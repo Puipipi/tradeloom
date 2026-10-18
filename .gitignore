@@ -35,6 +35,7 @@ out/
 build/
 tmp/
 .cache/
+data/runtime/
 *.log
 
 # ---- 二进制资产（用脚本拉，不入库）----
