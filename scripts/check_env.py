@@ -118,7 +118,7 @@ def find_ghostscript() -> Path | None:
             candidates.append(Path(found))
     # 本项目惯用位置（与仓库同级）
     candidates += [
-        ROOT.parent / "tools" / "gs" / "bin" / "gswin64c.exe",
+        ROOT.parent / "workspace" / "tools" / "gs" / "bin" / "gswin64c.exe",
         Path(r"C:\Program Files\gs\gs10.08.0\bin\gswin64c.exe"),
     ]
     for c in candidates:
@@ -130,7 +130,7 @@ def find_ghostscript() -> Path | None:
 def check_ghostscript(tmp: Path, src: Path | None) -> None:
     gs = find_ghostscript()
     if gs is None:
-        record("Ghostscript", False, "未找到 gswin64c（装好后把 GS_BIN 指向它，或放 tools/gs/bin/）")
+        record("Ghostscript", False, "未找到 gswin64c（装好后把 GS_BIN 指向它，或放 workspace/tools/gs/bin/）")
         record("RGB → CMYK", False, "依赖 Ghostscript，跳过")
         return
 

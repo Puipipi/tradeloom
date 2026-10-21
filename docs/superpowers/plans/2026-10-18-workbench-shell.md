@@ -1,5 +1,7 @@
 # Workbench Shell Implementation Plan
 
+> 实现栈更新（2026-10-19）：本计划保留首版实施过程；正式工作台已迁移为 Django + templates + PostgreSQL，FastAPI/Vue/SQLite 主流程停用。当前运行说明以 README 和 architecture 为准。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 构建一个真实可运行的 TradeLoom 工作台骨架，打通演示/CSV 导入、产品资料确认和 UTF-8 CSV 导出，并建立可扩展的多 Agent 接口。

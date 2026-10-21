@@ -1,5 +1,7 @@
 # TradeLoom 工作台骨架：批准范围
 
+> 实现栈更新（2026-10-19）：本文件保留最初 FastAPI/SQLite/Vue 范围的决策记录；正式工作台已迁移为 Django + Django templates + PostgreSQL。当前启动与接口以 [README](../../README.md) 和 [architecture](../architecture.md) 为准。
+
 | 项目 | 内容 |
 | --- | --- |
 | 日期 | 2026-10-18 |

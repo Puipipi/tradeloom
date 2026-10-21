@@ -1,10 +1,11 @@
 """把已写好的内容填进官方的《作品信息收集表》模板，生成一份可提交的 docx。
 
 用法：
-    .venv\\Scripts\\python.exe scripts\\fill_form.py
+    tradeloom\\.venv\\Scripts\\python.exe tradeloom\\scripts\\fill_form.py
 
-输入：docs/competition/赛题2-模板1-作品信息收集表-空白.docx（官方模板，原样保留）
-输出：docs/competition/赛题2-作品信息收集表-TradeLoom-填写稿.docx
+输入：competition/templates/【赛题2-模板1】…（本地权威模板，原样保留）
+输出：competition/submissions/赛题2-作品信息收集表-TradeLoom-填写稿.docx
+可用 TRADELOOM_COMPETITION_DIR 指向其他本地资料目录。
 
 设计取舍：
 - 只填空单元格，不动模板里的固定文案（赛题、应用领域、应用技术那几行是官方原文）。
@@ -15,13 +16,21 @@
 from __future__ import annotations
 
 import copy
+import os
 from pathlib import Path
 
 import docx
 
 ROOT = Path(__file__).resolve().parents[1]
-SRC = ROOT / "docs" / "competition" / "赛题2-模板1-作品信息收集表-空白.docx"
-DST = ROOT / "docs" / "competition" / "赛题2-作品信息收集表-TradeLoom-填写稿.docx"
+COMPETITION = Path(
+    os.environ.get("TRADELOOM_COMPETITION_DIR", ROOT.parent / "competition")
+)
+SRC = (
+    COMPETITION
+    / "templates"
+    / "【赛题2-模板1】创新赛-作品信息收集表-学校-队名-队长姓名-手机号 （初赛阶段）.docx"
+)
+DST = COMPETITION / "submissions" / "赛题2-作品信息收集表-TradeLoom-填写稿.docx"
 
 TBD = "（待填）"
 

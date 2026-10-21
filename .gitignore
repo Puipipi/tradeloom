@@ -20,6 +20,7 @@ __pycache__/
 venv/
 .env
 .env.*
+!.env.example
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
@@ -49,3 +50,12 @@ assets/fonts/*.ttc
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# ---- SDD 执行账本与临时评审包 ----
+.superpowers/
+
+# ---- 项目外 runtime、运行数据与本地测试证据 ----
+/workspace/
+/testing/
+/0
+/1
