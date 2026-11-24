@@ -6,7 +6,9 @@
 {% block content %}
 <div class="page-stack agent-center-page" data-testid="assistant-workbench"
      data-connections-endpoint="{% business_path '/api/assistant/connections' %}"
-     data-overview-endpoint="{% business_path '/api/assistant/overview' %}">
+     data-overview-endpoint="{% business_path '/api/assistant/overview' %}"
+     data-suggestions-endpoint="{% business_path '/api/assistant/suggestions' %}"
+     data-process-endpoint="{% business_path '/api/assistant/process' %}">
   <nav class="workflow-page-navigation" aria-label="中心助手导航">
     <a class="button secondary small" href="#assistant-connections-heading">外部连接</a>
     <a class="button secondary small" href="#assistant-suggestions-heading">建议收件箱</a>
@@ -97,21 +99,52 @@
 
   <section class="panel state-card">
     <div class="panel-heading">
-      <div><h2 id="assistant-suggestions-heading">建议收件箱</h2><p>规则引擎基于事件生成的建议；接受后才会创建派发。</p></div>
+      <div><h2 id="assistant-suggestions-heading">建议收件箱</h2><p>规则引擎基于事件生成的建议；接受后才会创建派发，接受不可逆。</p></div>
+      <button id="assistant-run-rules" class="button secondary small" type="button">运行规则引擎</button>
+      <span class="mono count-badge" data-testid="assistant-suggestion-count">{{ pending_suggestions }}</span>
     </div>
-    <div class="empty-state compact">
-      <h3>暂无待处理建议</h3>
-      <p>连接启用并产生事件后，建议会出现在这里。</p>
+    <div class="workflow-form assistant-dispatch-target">
+      <div class="workflow-form-grid">
+        <div class="field">
+          <label for="assistant-recipient-preset">派发目标预设</label>
+          <select id="assistant-recipient-preset">
+            <option value="tradeloom-center" selected>tradeloom-center（中心）</option>
+            <option value="tradeloom-product">tradeloom-product（产品）</option>
+            <option value="tradeloom-delivery">tradeloom-delivery（交付）</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="assistant-recipient-agent">目标 agent_id</label>
+          <input id="assistant-recipient-agent" type="text" value="tradeloom-workbench" maxlength="256">
+        </div>
+        <div class="field">
+          <label for="assistant-recipient-session">目标 session_id</label>
+          <input id="assistant-recipient-session" type="text" value="local-workbench" maxlength="256">
+        </div>
+      </div>
+      <p class="muted-text">派发只是把任务放进收件会话的队列（BusinessDispatch），助手自己不执行；执行方认领后回执可在下方派发记录看到。</p>
+    </div>
+    <div id="assistant-suggestion-list" class="compact-list">
+      {% if pending_suggestions %}
+      <p class="muted-text">有 {{ pending_suggestions }} 条待处理建议；刷新后由页面加载明细。</p>
+      {% else %}
+      <div class="empty-state compact">
+        <h3>暂无待处理建议</h3>
+        <p>连接启用并产生事件后，建议会出现在这里。</p>
+      </div>
+      {% endif %}
     </div>
   </section>
 
   <section class="panel state-card">
     <div class="panel-heading">
-      <div><h2 id="assistant-dispatch-heading">派发记录</h2><p>助手只派发任务，执行由收件 agent 会话完成。</p></div>
+      <div><h2 id="assistant-dispatch-heading">派发记录</h2><p>助手只派发任务，执行由收件 agent 会话完成；回执状态实时反映。</p></div>
     </div>
-    <div class="empty-state compact">
-      <h3>暂无派发记录</h3>
-      <p>接受建议后会在这里看到派发去向与执行回执。</p>
+    <div id="assistant-dispatch-list" class="compact-list">
+      <div class="empty-state compact">
+        <h3>暂无派发记录</h3>
+        <p>接受建议后会在这里看到派发去向与执行回执。</p>
+      </div>
     </div>
   </section>
 </div>

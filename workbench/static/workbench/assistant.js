@@ -6,8 +6,15 @@
   const businessUrl = globalThis.TradeLoomBusiness?.businessUrl || (value => value);
   const connectionsUrl = root.dataset.connectionsEndpoint;
   const overviewUrl = root.dataset.overviewEndpoint;
+  const suggestionsUrl = root.dataset.suggestionsEndpoint;
+  const processUrl = root.dataset.processEndpoint;
 
   const statusLabels = { active: "正常", disabled: "停用", error: "异常" };
+  const dispatchStatusLabels = { queued: "已排队", claimed: "执行中", acknowledged: "已确认", completed: "已完成", failed: "已失败" };
+  const eventLabels = {
+    "email.new_message": "新邮件", "email.sent": "邮件已发出", "dns.changed": "DNS 变更",
+    "sitemap.changed": "站点地图变更", "connection.error": "连接异常",
+  };
   const configFieldSpecs = {
     email: [
       { name: "config.host", label: "POP3 服务器", type: "text", placeholder: "pop.example.com" },
@@ -218,6 +225,74 @@
     return row;
   }
 
+  function recipientFromForm() {
+    const preset = root.querySelector("#assistant-recipient-preset")?.value || "tradeloom-center";
+    const agentId = root.querySelector("#assistant-recipient-agent")?.value.trim() || "tradeloom-workbench";
+    const sessionId = root.querySelector("#assistant-recipient-session")?.value.trim() || "local-workbench";
+    return { agent_id: agentId, session_id: sessionId, agent_preset: preset };
+  }
+
+  function renderSuggestionRow(suggestion) {
+    const row = node("article", "compact-row assistant-suggestion-row");
+    row.dataset.suggestionId = suggestion.id;
+    const eventInfo = suggestion.event || {};
+    const title = node("strong", "", suggestion.title);
+    const meta = node("span", "",
+      `${eventLabels[eventInfo.event_type] || eventInfo.event_type || ""} · 规则 ${suggestion.rule_id}`);
+    const summary = node("span", "muted-text", suggestion.summary);
+    const actions = node("span", "assistant-suggestion-actions");
+    const acceptButton = node("button", "button primary small", "接受并派发");
+    acceptButton.type = "button";
+    acceptButton.addEventListener("click", async () => {
+      const recipient = recipientFromForm();
+      if (!window.confirm(
+        `接受建议「${suggestion.title}」并派发到 ${recipient.agent_preset} / ${recipient.agent_id} / ${recipient.session_id}？接受后不可撤销。`
+      )) return;
+      acceptButton.disabled = true;
+      try {
+        const body = await request(`${suggestionsUrl}/${encodeURIComponent(suggestion.id)}/accept`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ recipient }),
+        });
+        announce(`已派发（${body.dispatch_status}），派发 ID：${body.dispatch_id}`);
+        await refreshOverview();
+      } catch (requestError) {
+        announce(`派发失败：${requestError.message}`, true);
+      } finally {
+        acceptButton.disabled = false;
+      }
+    });
+    const ignoreButton = node("button", "button secondary small", "忽略");
+    ignoreButton.type = "button";
+    ignoreButton.addEventListener("click", async () => {
+      if (!window.confirm(`忽略建议「${suggestion.title}」？`)) return;
+      ignoreButton.disabled = true;
+      try {
+        await request(`${suggestionsUrl}/${encodeURIComponent(suggestion.id)}/ignore`, { method: "POST" });
+        await refreshOverview();
+      } catch (requestError) {
+        announce(`忽略失败：${requestError.message}`, true);
+      } finally {
+        ignoreButton.disabled = false;
+      }
+    });
+    actions.append(acceptButton, ignoreButton);
+    row.append(title, meta, summary, actions);
+    return row;
+  }
+
+  function renderDispatchRow(item) {
+    const row = node("article", "compact-row");
+    const title = node("strong", "", item.source);
+    const meta = node("span", "", `→ ${item.recipient_preset} / ${item.recipient_agent_id} / ${item.recipient_session_id}`);
+    const status = node("span", "", dispatchStatusLabels[item.status] || item.status);
+    const time = node("span", "muted-text", (item.created_at || "").slice(0, 16).replace("T", " "));
+    const detail = node("span", "muted-text mono", item.id);
+    row.append(title, meta, status, time, detail);
+    return row;
+  }
+
   async function refreshOverview() {
     const body = await request(overviewUrl);
     const list = root.querySelector("#assistant-connection-list");
@@ -235,7 +310,45 @@
     const daemonTag = root.querySelector('[data-testid="assistant-daemon-state"]');
     daemonTag.textContent = body.daemon.pid == null ? "守护进程未启动"
       : body.daemon.fresh ? `守护进程在线 · PID ${body.daemon.pid}` : "守护进程心跳过期";
+    const suggestionList = root.querySelector("#assistant-suggestion-list");
+    if (suggestionList) {
+      suggestionList.replaceChildren(...body.suggestions.map(renderSuggestionRow));
+      if (!body.suggestions.length) {
+        const empty = node("div", "empty-state compact");
+        empty.append(node("h3", "", "暂无待处理建议"));
+        empty.append(node("p", "", "连接启用并产生事件后，建议会出现在这里。"));
+        suggestionList.append(empty);
+      }
+      const badge = root.querySelector('[data-testid="assistant-suggestion-count"]');
+      if (badge) badge.textContent = body.counts.pending_suggestions;
+    }
+    const dispatchList = root.querySelector("#assistant-dispatch-list");
+    if (dispatchList) {
+      dispatchList.replaceChildren(...body.dispatches.map(renderDispatchRow));
+      if (!body.dispatches.length) {
+        const empty = node("div", "empty-state compact");
+        empty.append(node("h3", "", "暂无派发记录"));
+        empty.append(node("p", "", "接受建议后会在这里看到派发去向与执行回执。"));
+        dispatchList.append(empty);
+      }
+    }
     return body;
+  }
+
+  async function runRulesEngine() {
+    const body = await request(processUrl, { method: "POST" });
+    announce(`规则引擎完成：新增 ${body.created} 条建议。`);
+    await refreshOverview();
+  }
+
+  const processButton = root.querySelector("#assistant-run-rules");
+  if (processButton) {
+    processButton.addEventListener("click", async () => {
+      processButton.disabled = true;
+      try { await runRulesEngine(); }
+      catch (requestError) { announce(`规则引擎执行失败：${requestError.message}`, true); }
+      finally { processButton.disabled = false; }
+    });
   }
 
   renderConfigFields(root.querySelector("#assistant-connector-type").value);

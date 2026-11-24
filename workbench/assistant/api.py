@@ -9,7 +9,7 @@ from typing import Any
 from django.http import HttpRequest, JsonResponse
 from django.utils import timezone
 
-from ..models import AssistantConnection, AssistantDaemonState, AssistantSuggestion
+from ..models import AssistantConnection, AssistantDaemonState, AssistantSuggestion, BusinessDispatch
 from . import service
 from .connectors import ConnectorError
 from .service import AssistantValidationError
@@ -138,6 +138,77 @@ def connection_send_email(request: HttpRequest, connection_id: str) -> JsonRespo
     return JsonResponse(result)
 
 
+def suggestions_collection(request: HttpRequest) -> JsonResponse:
+    if request.method != "GET":
+        return _error("method_not_allowed", status=405)
+    if set(request.GET) - {"status", "limit"}:
+        return _error("invalid_request")
+    status = request.GET.get("status", "pending")
+    if status not in {"pending", "accepted", "ignored", "all"}:
+        return _error("invalid_request", "status 只能是 pending/accepted/ignored/all")
+    raw_limit = request.GET.get("limit", "20")
+    if not raw_limit.isdigit() or not 1 <= int(raw_limit) <= 100:
+        return _error("invalid_request", "limit 必须是 1 到 100")
+    queryset = AssistantSuggestion.objects.select_related("event", "event__connection", "dispatch")
+    if status != "all":
+        queryset = queryset.filter(status=status)
+    suggestions = queryset[: int(raw_limit)]
+    return JsonResponse({
+        "suggestions": [service.project_suggestion(item) for item in suggestions],
+    })
+
+
+def suggestion_accept(request: HttpRequest, suggestion_id: str) -> JsonResponse:
+    suggestion = _get_suggestion(suggestion_id)
+    if suggestion is None:
+        return _error("suggestion_not_found", status=404)
+    if request.method != "POST":
+        return _error("method_not_allowed", status=405)
+    if request.content_type != "application/json":
+        return _error("invalid_request", "请求体必须是 application/json")
+    body, invalid = _parse_standard_json(request)
+    if invalid:
+        return invalid
+    if not isinstance(body, dict) or set(body) != {"recipient"}:
+        return _error("invalid_request", "字段只能是 recipient")
+    try:
+        dispatch = service.accept_suggestion(suggestion, recipient=body["recipient"])
+    except AssistantValidationError as exc:
+        return _error(exc.code, str(exc))
+    return JsonResponse({
+        "suggestion": service.project_suggestion(suggestion),
+        "dispatch_id": dispatch.id,
+        "dispatch_status": dispatch.status,
+    }, status=202)
+
+
+def suggestion_ignore(request: HttpRequest, suggestion_id: str) -> JsonResponse:
+    suggestion = _get_suggestion(suggestion_id)
+    if suggestion is None:
+        return _error("suggestion_not_found", status=404)
+    if request.method != "POST":
+        return _error("method_not_allowed", status=405)
+    try:
+        service.ignore_suggestion(suggestion)
+    except AssistantValidationError as exc:
+        return _error(exc.code, str(exc))
+    return JsonResponse({"suggestion": service.project_suggestion(suggestion)})
+
+
+def assistant_process(request: HttpRequest) -> JsonResponse:
+    """手动触发规则引擎处理未建议事件（daemon 每轮也会自动跑）。"""
+    if request.method != "POST":
+        return _error("method_not_allowed", status=405)
+    created = service.process_pending_events()
+    return JsonResponse({"created": created})
+
+
+def _get_suggestion(suggestion_id: str) -> AssistantSuggestion | None:
+    if not suggestion_id or len(suggestion_id) != 32:
+        return None
+    return AssistantSuggestion.objects.filter(pk=suggestion_id).first()
+
+
 def connection_events(request: HttpRequest, connection_id: str) -> JsonResponse:
     connection = _get_connection(connection_id)
     if connection is None:
@@ -162,6 +233,11 @@ def overview(request: HttpRequest) -> JsonResponse:
             pk=1,
             last_heartbeat_at__gte=timezone.now() - _HEARTBEAT_FRESH_WINDOW,
         ).exists()
+    pending_suggestions = AssistantSuggestion.objects.select_related(
+        "event", "event__connection").filter(
+        status=AssistantSuggestion.Status.PENDING)[:20]
+    assistant_dispatches = BusinessDispatch.objects.filter(
+        sender_session_id__startswith="assistant-")[:20]
     return JsonResponse({
         "connections": connections,
         "daemon": {
@@ -169,6 +245,18 @@ def overview(request: HttpRequest) -> JsonResponse:
             "last_heartbeat_at": heartbeat,
             "fresh": daemon_fresh,
         },
+        "suggestions": [service.project_suggestion(item) for item in pending_suggestions],
+        "dispatches": [{
+            "id": item.id,
+            "status": item.status,
+            "source": item.source,
+            "recipient_preset": item.recipient_preset,
+            "recipient_agent_id": item.recipient_agent_id,
+            "recipient_session_id": item.recipient_session_id,
+            "requirement": item.requirement[:200],
+            "created_at": item.created_at.isoformat(),
+            "closed_at": item.closed_at.isoformat() if item.closed_at else None,
+        } for item in assistant_dispatches],
         "counts": {
             "connections": len(connections),
             "connections_active": sum(1 for row in connections if row["status"] == "active"),

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import urllib.parse
 import uuid
 from typing import Any
@@ -282,3 +284,169 @@ def send_email(connection: AssistantConnection, *, to_address: str, subject: str
 
 def has_pending_suggestions() -> bool:
     return AssistantSuggestion.objects.filter(status=AssistantSuggestion.Status.PENDING).exists()
+
+
+# ---------------------------------------------------------------------------
+# 规则引擎编排与建议处理
+# ---------------------------------------------------------------------------
+
+_ACTOR_FIELDS = {"agent_id", "session_id", "agent_preset"}
+_RECIPIENT_PRESETS = {"tradeloom-center", "tradeloom-product", "tradeloom-delivery"}
+_ASSISTANT_AGENT_ID = "tradeloom-assistant"
+
+
+def known_sender_emails() -> frozenset[str]:
+    """已确认客户别名中的邮箱文本（casefold），用于"客户来信"规则匹配。"""
+    from ..models import CustomerAlias
+
+    rows = CustomerAlias.objects.filter(
+        decision=CustomerAlias.Decision.CONFIRMED, customer__isnull=False,
+    ).values_list("normalized_text", flat=True)
+    return frozenset(
+        value.strip().casefold() for value in rows if isinstance(value, str) and "@" in value
+    )
+
+
+def process_pending_events(*, limit: int = 200) -> int:
+    """对尚无建议的事件跑规则引擎，落 AssistantSuggestion；返回新增数。
+
+    (event, rule_id) 唯一约束 + get_or_create 保证重复执行幂等；
+    email.sent 为审计事件，不产生建议。
+    """
+    from . import rules
+
+    events = list(
+        AssistantEvent.objects.filter(suggestions__isnull=True)
+        .exclude(event_type=AssistantEvent.EventType.EMAIL_SENT)
+        .select_related("connection")[:limit]
+    )
+    senders = known_sender_emails()
+    created = 0
+    for event in events:
+        for draft in rules.evaluate_event(event.event_type, event.payload or {}, known_senders=senders):
+            _suggestion, was_created = AssistantSuggestion.objects.get_or_create(
+                event=event,
+                rule_id=draft.rule_id,
+                defaults={
+                    "title": draft.title[:200],
+                    "summary": draft.summary[:2000],
+                    "subtask_proposals": list(draft.subtask_proposals),
+                },
+            )
+            created += 1 if was_created else 0
+    return created
+
+
+def project_suggestion(suggestion: AssistantSuggestion) -> dict:
+    event = suggestion.event
+    return {
+        "id": suggestion.id,
+        "rule_id": suggestion.rule_id,
+        "title": suggestion.title,
+        "summary": suggestion.summary,
+        "subtask_proposals": suggestion.subtask_proposals,
+        "status": suggestion.status,
+        "accepted_at": suggestion.accepted_at.isoformat() if suggestion.accepted_at else None,
+        "dispatch_id": suggestion.dispatch_id,
+        "event": {
+            "id": event.id,
+            "event_type": event.event_type,
+            "payload": event.payload,
+            "connection_id": event.connection_id,
+            "created_at": event.created_at.isoformat(),
+        },
+        "created_at": suggestion.created_at.isoformat(),
+    }
+
+
+def _requirement_text(suggestion: AssistantSuggestion) -> str:
+    lines = [
+        f"【中心助手派发】{suggestion.title}",
+        f"规则：{suggestion.rule_id}",
+        f"摘要：{suggestion.summary}",
+        "建议子任务：",
+    ]
+    for index, proposal in enumerate(suggestion.subtask_proposals or [], start=1):
+        if not isinstance(proposal, dict):
+            continue
+        lines.append(
+            f"{index}. {proposal.get('title', '')} — {proposal.get('description', '')}"
+            f"（建议接收预设：{proposal.get('suggested_recipient_preset', '')}）"
+        )
+    event = suggestion.event
+    lines.append(f"原始事件：AssistantEvent {event.id}（{event.event_type}，{event.created_at.isoformat()}）")
+    return "\n".join(lines)[:4000]
+
+
+def _valid_recipient(recipient) -> bool:
+    return (
+        isinstance(recipient, dict)
+        and set(recipient) == _ACTOR_FIELDS
+        and recipient["agent_preset"] in _RECIPIENT_PRESETS
+        and all(
+            isinstance(recipient[key], str) and 1 <= len(recipient[key]) <= 256
+            and recipient[key].strip() == recipient[key]
+            for key in ("agent_id", "session_id")
+        )
+    )
+
+
+def accept_suggestion(suggestion: AssistantSuggestion, *, recipient: dict) -> "BusinessDispatch":
+    """人工接受建议 → 创建 BusinessDispatch（kind=action，QUEUED）。
+
+    助手只派发不执行：执行由收件 agent 会话经既有 inbox→claim→receipt 闭环完成。
+    idempotency_key = sugg-{suggestion_id}，重复接受幂等。
+    """
+    from ..models import BusinessDispatch
+
+    if suggestion.status != AssistantSuggestion.Status.PENDING:
+        raise AssistantValidationError("suggestion_not_pending", "建议已处理（accepted/ignored 不可逆）")
+    if not _valid_recipient(recipient):
+        raise AssistantValidationError(
+            "invalid_recipient",
+            "收件会话需要 agent_id/session_id（1-256 字）与 agent_preset"
+            "（tradeloom-center/tradeloom-product/tradeloom-delivery）",
+        )
+    fingerprint = hashlib.sha256(
+        json.dumps(
+            {"recipient": recipient, "suggestion": suggestion.id},
+            ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+        ).encode("utf-8"),
+    ).hexdigest()
+    idempotency_key = f"sugg-{suggestion.id}"
+    sender_session_id = f"assistant-{suggestion.event.connection_id}"
+    try:
+        with transaction.atomic():
+            dispatch = BusinessDispatch.objects.create(
+                kind=BusinessDispatch.Kind.ACTION,
+                status=BusinessDispatch.Status.QUEUED,
+                sender_session_id=sender_session_id,
+                sender_agent_id=_ASSISTANT_AGENT_ID,
+                sender_preset="tradeloom-center",
+                recipient_session_id=recipient["session_id"],
+                recipient_agent_id=recipient["agent_id"],
+                recipient_preset=recipient["agent_preset"],
+                source=f"assistant:{suggestion.rule_id}"[:200],
+                requirement=_requirement_text(suggestion),
+                idempotency_key=idempotency_key,
+                request_fingerprint=fingerprint,
+                delivery_result={"state": "queued"},
+            )
+    except IntegrityError:
+        # 幂等重放：派发已存在，补齐建议收尾后返回既有派发
+        dispatch = BusinessDispatch.objects.get(
+            sender_session_id=sender_session_id, idempotency_key=idempotency_key)
+    if suggestion.status == AssistantSuggestion.Status.PENDING:
+        suggestion.status = AssistantSuggestion.Status.ACCEPTED
+        suggestion.accepted_at = timezone.now()
+        suggestion.dispatch = dispatch
+        suggestion.save(update_fields=["status", "accepted_at", "dispatch", "updated_at"])
+    return dispatch
+
+
+def ignore_suggestion(suggestion: AssistantSuggestion) -> AssistantSuggestion:
+    if suggestion.status != AssistantSuggestion.Status.PENDING:
+        raise AssistantValidationError("suggestion_not_pending", "建议已处理（accepted/ignored 不可逆）")
+    suggestion.status = AssistantSuggestion.Status.IGNORED
+    suggestion.save(update_fields=["status", "updated_at"])
+    return suggestion
