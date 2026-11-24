@@ -1491,3 +1491,97 @@ class VariantComponent(models.Model):
         constraints = [
             models.UniqueConstraint(fields=["variant", "position"], name="uniq_variant_component_position"),
         ]
+
+
+class AssistantConnection(models.Model):
+    """中心助手外部连接（邮箱/Cloudflare/站点地图）。
+
+    凭据经 SECRET_KEY 派生混淆后存 credentials_encrypted（见 workbench.assistant.crypto），
+    config 只存非敏感参数。status 同时承载"用户停用"（disabled）与"轮询失败"（error）；
+    state 保存各连接器的去重游标（UIDL 清单、DNS 集合哈希、站点地图快照）。
+    """
+
+    class ConnectorType(models.TextChoices):
+        EMAIL = "email", "邮箱"
+        CLOUDFLARE = "cloudflare", "Cloudflare"
+        SITEMAP = "sitemap", "站点地图"
+
+    class Status(models.TextChoices):
+        ACTIVE = "active", "正常"
+        DISABLED = "disabled", "停用"
+        ERROR = "error", "异常"
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    connector_type = models.CharField(max_length=16, choices=ConnectorType.choices)
+    name = models.CharField(max_length=120)
+    config = models.JSONField(default=dict)
+    credentials_encrypted = models.JSONField(null=True, blank=True)
+    state = models.JSONField(default=dict)
+    poll_interval_seconds = models.PositiveIntegerField(default=300)
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.DISABLED)
+    last_checked_at = models.DateTimeField(null=True, blank=True)
+    last_error = models.JSONField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["created_at", "id"]
+
+
+class AssistantEvent(models.Model):
+    """中心助手连接器产生的外部事件；幂等键保证重复轮询不产生重复事件。"""
+
+    class EventType(models.TextChoices):
+        EMAIL_NEW_MESSAGE = "email.new_message", "新邮件"
+        EMAIL_SENT = "email.sent", "邮件已发出"
+        DNS_CHANGED = "dns.changed", "DNS 变更"
+        SITEMAP_CHANGED = "sitemap.changed", "站点地图变更"
+        CONNECTION_ERROR = "connection.error", "连接异常"
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    connection = models.ForeignKey(AssistantConnection, on_delete=models.CASCADE, related_name="events")
+    event_type = models.CharField(max_length=32, choices=EventType.choices)
+    payload = models.JSONField(default=dict)
+    idempotency_key = models.CharField(max_length=200, unique=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+
+
+class AssistantSuggestion(models.Model):
+    """确定性规则引擎基于事件生成的建议；人工接受后落地为 BusinessDispatch。
+
+    accepted 状态不可逆；dispatch 指向接受时创建的派发记录。
+    """
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "待处理"
+        ACCEPTED = "accepted", "已接受"
+        IGNORED = "ignored", "已忽略"
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    event = models.ForeignKey(AssistantEvent, on_delete=models.PROTECT, related_name="suggestions")
+    rule_id = models.CharField(max_length=80)
+    title = models.CharField(max_length=200)
+    summary = models.TextField(max_length=2000)
+    subtask_proposals = models.JSONField(default=list)
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING)
+    accepted_at = models.DateTimeField(null=True, blank=True)
+    dispatch = models.ForeignKey(
+        "BusinessDispatch", null=True, blank=True, on_delete=models.SET_NULL, related_name="assistant_suggestions",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+
+
+class AssistantDaemonState(models.Model):
+    """中心助手轮询守护进程的单行心跳，供 overview 判断 daemon 是否存活。"""
+
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1)
+    pid = models.IntegerField()
+    started_at = models.DateTimeField(auto_now_add=True)
+    last_heartbeat_at = models.DateTimeField()

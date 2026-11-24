@@ -1,0 +1,119 @@
+{% extends "workbench/base.html" %}
+{% load business_urls %}
+{% block stylesheets %}<link rel="stylesheet" href="{{ '/static/workbench/styles.css?v=business-ui-density8'|business_url }}">{% endblock %}
+{% block page_eyebrow %}中心助手 / 外部连接{% endblock %}
+{% block page_title %}中心助手{% endblock %}
+{% block content %}
+<div class="page-stack agent-center-page" data-testid="assistant-workbench"
+     data-connections-endpoint="{% business_path '/api/assistant/connections' %}"
+     data-overview-endpoint="{% business_path '/api/assistant/overview' %}">
+  <nav class="workflow-page-navigation" aria-label="中心助手导航">
+    <a class="button secondary small" href="#assistant-connections-heading">外部连接</a>
+    <a class="button secondary small" href="#assistant-suggestions-heading">建议收件箱</a>
+    <a class="button secondary small" href="#assistant-dispatch-heading">派发记录</a>
+  </nav>
+  <p class="muted-text">中心助手读取邮箱、Cloudflare 与站点地图产生事件与建议；它只派发任务、不做写操作——发信与派发都要你确认后才生效。</p>
+
+  <section class="panel">
+    <div class="panel-heading">
+      <div>
+        <h2>连接总览</h2>
+        <p>当前连接了什么、守护进程是否在线。</p>
+      </div>
+      <span class="tag demo-tag mono" data-testid="assistant-daemon-state">—</span>
+    </div>
+    <div class="stat-grid stat-grid-three">
+      <article class="stat-card">
+        <span class="stat-label">外部连接</span>
+        <strong class="stat-value mono" data-testid="assistant-connection-count">{{ connection_count }}</strong>
+        <span class="stat-note">邮箱 / Cloudflare / 站点地图</span>
+      </article>
+      <article class="stat-card">
+        <span class="stat-label">正常连接</span>
+        <strong class="stat-value mono" data-testid="assistant-active-count">{{ active_count }}</strong>
+        <span class="stat-note">状态为正常的连接</span>
+      </article>
+      <article class="stat-card">
+        <span class="stat-label">待处理建议</span>
+        <strong class="stat-value mono" data-testid="assistant-pending-count">{{ pending_suggestions }}</strong>
+        <span class="stat-note">等待人工接受或忽略</span>
+      </article>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-heading">
+      <div><h2 id="assistant-connections-heading">外部连接</h2><p>凭据经本机密钥混淆存储；测试连接不会产生事件。</p></div>
+      <span class="mono count-badge" data-testid="assistant-list-count">{{ connection_count }}</span>
+    </div>
+    <div id="assistant-connection-list" class="compact-list">
+      {% for connection in connections %}
+      <article class="compact-row" data-connection-id="{{ connection.id }}">
+        <strong>{{ connection.name }}</strong>
+        <span>{{ connection.connector_type_label }} · <span class="status-pill {{ connection.status }}">{{ connection.status }}</span></span>
+        <span class="muted-text">每 {{ connection.poll_interval_seconds }} 秒轮询</span>
+        {% if connection.last_error %}<span class="muted-text">错误：{{ connection.last_error.code }}</span>{% endif %}
+      </article>
+      {% empty %}
+      <div class="empty-state compact"><h3>还没有外部连接</h3><p>添加邮箱、Cloudflare 或站点地图连接后，事件与建议会出现在这里。</p></div>
+      {% endfor %}
+    </div>
+    <details class="workflow-create-disclosure" id="assistant-create-disclosure">
+      <summary class="workflow-create-summary">
+        <span><strong>添加连接</strong><small>选择类型并填写配置；保存后可先测试再启用。</small></span>
+        <span class="button secondary small" aria-hidden="true">展开表单</span>
+      </summary>
+      <div class="workflow-create-body">
+        <form id="assistant-connection-form" class="workflow-form">
+          <div class="workflow-form-grid">
+            <div class="field">
+              <label for="assistant-connector-type">连接类型</label>
+              <select id="assistant-connector-type" name="connector_type" required>
+                <option value="email">邮箱（POP3 收信 / SMTP 发信）</option>
+                <option value="cloudflare">Cloudflare（域名托管只读）</option>
+                <option value="sitemap">站点地图（网站 sitemap 只读）</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="assistant-connection-name">名称</label>
+              <input id="assistant-connection-name" name="name" type="text" maxlength="120" required placeholder="例如：企业邮箱 / 官网域名">
+            </div>
+            <div class="field">
+              <label for="assistant-poll-interval">轮询间隔（秒）</label>
+              <input id="assistant-poll-interval" name="poll_interval_seconds" type="number" min="30" max="86400" placeholder="默认邮箱 120、其余 300">
+            </div>
+          </div>
+          <div id="assistant-config-fields" class="workflow-form-grid"></div>
+          <div class="workflow-form-actions">
+            <button class="button primary" type="submit">保存连接</button>
+            <span class="muted-text">保存后连接为停用状态；测试通过后再启用。</span>
+          </div>
+          <p id="assistant-form-notice" class="muted-text" role="status" aria-live="polite" hidden></p>
+          <p id="assistant-form-error" class="form-error" role="alert" aria-live="polite" hidden></p>
+        </form>
+      </div>
+    </details>
+  </section>
+
+  <section class="panel state-card">
+    <div class="panel-heading">
+      <div><h2 id="assistant-suggestions-heading">建议收件箱</h2><p>规则引擎基于事件生成的建议；接受后才会创建派发。</p></div>
+    </div>
+    <div class="empty-state compact">
+      <h3>暂无待处理建议</h3>
+      <p>连接启用并产生事件后，建议会出现在这里。</p>
+    </div>
+  </section>
+
+  <section class="panel state-card">
+    <div class="panel-heading">
+      <div><h2 id="assistant-dispatch-heading">派发记录</h2><p>助手只派发任务，执行由收件 agent 会话完成。</p></div>
+    </div>
+    <div class="empty-state compact">
+      <h3>暂无派发记录</h3>
+      <p>接受建议后会在这里看到派发去向与执行回执。</p>
+    </div>
+  </section>
+</div>
+{% endblock %}
+{% block scripts %}<script src="{{ '/static/workbench/assistant.js?v=assistant1'|business_url }}" defer></script>{% endblock %}

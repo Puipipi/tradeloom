@@ -11,6 +11,7 @@ from .requirements import api as requirement_api
 from .execution_plans import api as execution_plan_api
 from .procurement import api as procurement_api
 from .materials import api as material_api
+from .assistant import api as assistant_api, views as assistant_views
 from . import canvas_workflow_api, native_artifact_api, dispatch_api, canvas_workflow_definition_api
 
 
@@ -29,6 +30,12 @@ urlpatterns = [
     path("customers", customer_views.customer_list, name="customer-list"),
     path("customers/<str:customer_id>", customer_views.customer_detail, name="customer-detail"),
     path("agent-center", views.agent_center, name="agent-center"),
+    path("assistant-center", assistant_views.assistant_center, name="assistant-center"),
+    path("api/assistant/connections", assistant_api.connections_collection),
+    path("api/assistant/connections/<str:connection_id>", assistant_api.connection_detail),
+    path("api/assistant/connections/<str:connection_id>/test", assistant_api.connection_test),
+    path("api/assistant/connections/<str:connection_id>/events", assistant_api.connection_events),
+    path("api/assistant/overview", assistant_api.overview),
     path("workflow-tasks/<str:workflow_id>", workflow_views.workflow_detail, name="workflow-detail"),
     path("artifacts", views.artifacts, name="artifacts"),
     path("runs", views.runs, name="runs"),
