@@ -234,6 +234,10 @@ def run_poll(connection: AssistantConnection, *, pop3_factory=None, transport=No
     try:
         if connection.connector_type == AssistantConnection.ConnectorType.EMAIL:
             created, message_count = polling.poll_email(connection, pop3_factory=pop3_factory)
+        elif connection.connector_type == AssistantConnection.ConnectorType.CLOUDFLARE:
+            created, message_count = polling.poll_cloudflare(connection, transport=transport)
+        elif connection.connector_type == AssistantConnection.ConnectorType.SITEMAP:
+            created, message_count = polling.poll_sitemap(connection, transport=transport)
         else:
             raise connectors.ConnectorError(
                 "unknown_connector", f"未知连接器类型：{connection.connector_type}")

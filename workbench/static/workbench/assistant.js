@@ -199,7 +199,7 @@
       try {
         const body = await request(`${connectionsUrl}/${encodeURIComponent(connection.id)}/poll`, { method: "POST" });
         announce(body.poll.ok
-          ? `「${connection.name}」轮询完成：新增 ${body.poll.events_created} 个事件（邮箱 ${body.poll.message_count} 封）`
+          ? `「${connection.name}」轮询完成：新增 ${body.poll.events_created} 个事件（读取 ${body.poll.message_count} 项）`
           : `「${connection.name}」轮询失败：${body.poll.message}`, !body.poll.ok);
         await refreshOverview();
       } catch (requestError) {
