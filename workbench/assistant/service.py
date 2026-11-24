@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import urllib.parse
+import uuid
 from typing import Any
 
 from django.db import transaction
@@ -224,6 +225,55 @@ def clear_poll_result(connection: AssistantConnection) -> None:
         last_checked_at=now,
         updated_at=now,
     )
+
+
+def run_poll(connection: AssistantConnection, *, pop3_factory=None, transport=None) -> dict:
+    """执行一次连接轮询；连接器失败落状态与错误事件，成功恢复 active。"""
+    from . import polling
+
+    try:
+        if connection.connector_type == AssistantConnection.ConnectorType.EMAIL:
+            created, message_count = polling.poll_email(connection, pop3_factory=pop3_factory)
+        else:
+            raise connectors.ConnectorError(
+                "unknown_connector", f"未知连接器类型：{connection.connector_type}")
+    except connectors.ConnectorError as error:
+        record_poll_failure(connection, error.code, str(error))
+        return {"ok": False, "error_code": error.code, "message": str(error)}
+    except AssistantCryptoError as error:
+        record_poll_failure(connection, "credentials_unreadable", str(error))
+        return {"ok": False, "error_code": "credentials_unreadable", "message": str(error)}
+    clear_poll_result(connection)
+    return {"ok": True, "events_created": created, "message_count": message_count}
+
+
+_EMAIL_ADDRESS_MAX = 320
+
+
+def send_email(connection: AssistantConnection, *, to_address: str, subject: str, body: str) -> dict:
+    """人工确认后的 SMTP 发信；API 层要求 confirmed=true 才允许进入这里。
+
+    每次发信落一条 email.sent 审计事件（幂等键含随机串，重放会新建记录——
+    发信本身不可重放）。
+    """
+    if connection.connector_type != AssistantConnection.ConnectorType.EMAIL:
+        raise AssistantValidationError("not_email_connection", "只有邮箱连接可以发信")
+    if not isinstance(to_address, str) or "@" not in to_address or len(to_address) > _EMAIL_ADDRESS_MAX \
+            or to_address.strip() != to_address:
+        raise AssistantValidationError("invalid_recipient", "收件人地址无效")
+    subject = _clean_text(subject, "subject", 200)
+    if not isinstance(body, str) or not body.strip() or len(body) > 10000:
+        raise AssistantValidationError("invalid_body", "正文必须是 1 到 10000 字")
+    config = connection.config if isinstance(connection.config, dict) else {}
+    credentials = decrypt_credentials(connection.credentials_encrypted)
+    connectors.smtp_send(config, credentials, to_address=to_address, subject=subject, body=body)
+    event = AssistantEvent.objects.create(
+        connection=connection,
+        event_type=AssistantEvent.EventType.EMAIL_SENT,
+        payload={"to": to_address, "subject": subject},
+        idempotency_key=f"email.sent:{connection.id}:{uuid.uuid4().hex}",
+    )
+    return {"sent": True, "event_id": event.id}
 
 
 def has_pending_suggestions() -> bool:

@@ -93,9 +93,10 @@ def pop3_login(config: dict, credentials: dict, *, pop3_factory=None):
 
 def pop3_list_messages(client, *, limit: int = 50) -> list[dict]:
     """列出邮箱内邮件（UIDL + 头部摘要），按服务器顺序返回。"""
-    _, uidls, _ = client.uidl()
-    tokens = uidls.decode("ascii", errors="replace").split()
-    # uidl 响应为 "<序号> <唯一标识>" 对；解析回 (message_number, uidl) 列表。
+    _response, uidl_lines, _octets = client.uidl()
+    raw = b"\n".join(uidl_lines) if isinstance(uidl_lines, (list, tuple)) else uidl_lines
+    tokens = raw.decode("ascii", errors="replace").split()
+    # uidl 响应行为 "<序号> <唯一标识>" 对；解析回 (message_number, uidl) 列表。
     pairs: list[tuple[int, str]] = []
     for index in range(0, len(tokens) - 1, 2):
         try:
@@ -105,7 +106,8 @@ def pop3_list_messages(client, *, limit: int = 50) -> list[dict]:
     parser = BytesParser(policy=policy.default)
     messages: list[dict] = []
     for number, uidl in pairs[-limit:]:
-        response_lines, _octets = client.top(number, 0)
+        # TOP n 30：头部 + 前 30 行正文，够做预览；完整取正文交给派发后的执行方。
+        response_lines, _octets = client.top(number, 30)
         header_blob = b"\r\n".join(response_lines)
         parsed = parser.parsebytes(header_blob)
         body_text = ""
@@ -145,6 +147,8 @@ def smtp_send(config: dict, credentials: dict, *, to_address: str, subject: str,
     message.set_content(body)
     try:
         client = factory(config["smtp_host"], int(config["smtp_port"]), use_ssl)
+    except smtplib.SMTPAuthenticationError as error:
+        raise ConnectorError("email_auth_failed", "SMTP 服务器拒绝了登录信息") from error
     except (OSError, socket.timeout) as error:
         raise ConnectorError("email_connect_failed", f"无法连接 SMTP 服务器 {config['smtp_host']}:{config['smtp_port']}") from error
     try:

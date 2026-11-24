@@ -192,7 +192,23 @@
         deleteButton.disabled = false;
       }
     });
-    actions.append(testButton, eventsButton, toggleButton, deleteButton);
+    const pollButton = node("button", "button secondary small", "立即轮询");
+    pollButton.type = "button";
+    pollButton.addEventListener("click", async () => {
+      pollButton.disabled = true;
+      try {
+        const body = await request(`${connectionsUrl}/${encodeURIComponent(connection.id)}/poll`, { method: "POST" });
+        announce(body.poll.ok
+          ? `「${connection.name}」轮询完成：新增 ${body.poll.events_created} 个事件（邮箱 ${body.poll.message_count} 封）`
+          : `「${connection.name}」轮询失败：${body.poll.message}`, !body.poll.ok);
+        await refreshOverview();
+      } catch (requestError) {
+        announce(`轮询请求失败：${requestError.message}`, true);
+      } finally {
+        pollButton.disabled = false;
+      }
+    });
+    actions.append(testButton, pollButton, eventsButton, toggleButton, deleteButton);
     if (connection.last_error && connection.last_error.code) {
       const errorNote = node("span", "muted-text", `错误：${connection.last_error.code}`);
       row.append(title, meta, interval, errorNote, actions);

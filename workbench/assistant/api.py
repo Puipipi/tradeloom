@@ -11,6 +11,7 @@ from django.utils import timezone
 
 from ..models import AssistantConnection, AssistantDaemonState, AssistantSuggestion
 from . import service
+from .connectors import ConnectorError
 from .service import AssistantValidationError
 
 _MAX_PAGE = 50
@@ -98,6 +99,43 @@ def connection_test(request: HttpRequest, connection_id: str) -> JsonResponse:
         return _error("method_not_allowed", status=405)
     result = service.test_connection(connection)
     return JsonResponse({"test": result})
+
+
+def connection_poll(request: HttpRequest, connection_id: str) -> JsonResponse:
+    connection = _get_connection(connection_id)
+    if connection is None:
+        return _error("connection_not_found", status=404)
+    if request.method != "POST":
+        return _error("method_not_allowed", status=405)
+    if connection.status == AssistantConnection.Status.DISABLED:
+        return _error("connection_disabled", "连接已停用；启用后再轮询", status=409)
+    result = service.run_poll(connection)
+    return JsonResponse({"poll": result})
+
+
+def connection_send_email(request: HttpRequest, connection_id: str) -> JsonResponse:
+    connection = _get_connection(connection_id)
+    if connection is None:
+        return _error("connection_not_found", status=404)
+    if request.method != "POST":
+        return _error("method_not_allowed", status=405)
+    if request.content_type != "application/json":
+        return _error("invalid_request", "请求体必须是 application/json")
+    body, invalid = _parse_standard_json(request)
+    if invalid:
+        return invalid
+    if not isinstance(body, dict) or set(body) != {"to", "subject", "body", "confirmed"}:
+        return _error("invalid_request", "字段只能是 to/subject/body/confirmed")
+    if body["confirmed"] is not True:
+        return _error("confirm_required", "发信必须显式 confirmed=true（人工门禁）")
+    try:
+        result = service.send_email(
+            connection, to_address=body["to"], subject=body["subject"], body=body["body"])
+    except AssistantValidationError as exc:
+        return _error(exc.code, str(exc))
+    except ConnectorError as error:
+        return JsonResponse({"sent": False, "error_code": error.code, "message": str(error)})
+    return JsonResponse(result)
 
 
 def connection_events(request: HttpRequest, connection_id: str) -> JsonResponse:

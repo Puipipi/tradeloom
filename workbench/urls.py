@@ -34,6 +34,8 @@ urlpatterns = [
     path("api/assistant/connections", assistant_api.connections_collection),
     path("api/assistant/connections/<str:connection_id>", assistant_api.connection_detail),
     path("api/assistant/connections/<str:connection_id>/test", assistant_api.connection_test),
+    path("api/assistant/connections/<str:connection_id>/poll", assistant_api.connection_poll),
+    path("api/assistant/connections/<str:connection_id>/send-email", assistant_api.connection_send_email),
     path("api/assistant/connections/<str:connection_id>/events", assistant_api.connection_events),
     path("api/assistant/overview", assistant_api.overview),
     path("workflow-tasks/<str:workflow_id>", workflow_views.workflow_detail, name="workflow-detail"),
