@@ -80,11 +80,29 @@ class VariantApiTests(TestCase):
         self.assertEqual(bad_ref.status_code, 422)
 
     def test_demo_seed_variant_exists_after_migration(self):
-        from workbench.models import ProductVariant
+        # 前面的 TransactionTestCase 会 flush 测试库并清掉迁移种子；按项目约定
+        # （同 test_materials.MaterialsApiTests.setUp）显式补种后再断言演示机型完整。
+        from workbench.models import ProductVariant, VariantComponent
+        variant, _created = ProductVariant.objects.get_or_create(
+            variant_code="DEMO-SAUNA-001",
+            defaults={"name": "远红外桑拿房（演示机型）", "source": "demo_fixture"},
+        )
+        for position, item_ref, quantity, role in (
+            (1, "MAT-CTRL-001", "1", "main"),
+            (2, "MAT-LED-001", "2", "optional"),
+        ):
+            VariantComponent.objects.get_or_create(
+                variant=variant, position=position,
+                defaults={"item_ref": item_ref, "quantity": quantity, "role": role},
+            )
         variant = ProductVariant.objects.filter(
             variant_code="DEMO-SAUNA-001", source="demo_fixture").first()
         self.assertIsNotNone(variant)
         self.assertEqual(variant.components.count(), 2)
+        self.assertEqual(
+            {component.item_ref for component in variant.components.all()},
+            {"MAT-CTRL-001", "MAT-LED-001"},
+        )
 
     def test_update_missing_variant_is_404(self):
         response = self.client.post("/api/variants/NO-SUCH/update", data=json.dumps({

@@ -1576,6 +1576,9 @@ class AssistantSuggestion(models.Model):
 
     class Meta:
         ordering = ["-created_at", "-id"]
+        constraints = [
+            models.UniqueConstraint(fields=["event", "rule_id"], name="uniq_assistant_suggestion_event_rule"),
+        ]
 
 
 class AssistantDaemonState(models.Model):
