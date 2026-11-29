@@ -25,6 +25,6 @@ $runtimeNote = if ($Edition -ne 'factory' -and $OriginalStage617Archive) {
   '此程序不会启动本机 DSH。'
 }
 if ($Edition -ne 'factory' -and $OriginalDshArchive) { $runtimeNote += '场景 AI 会话助手继续使用原有运行库与配置目录。' }
-Set-Content -LiteralPath (Join-Path $outputRoot '使用说明.txt') -Encoding utf8 -Value "双击 TradeLoom 企业服务器客户端.exe，粘贴管理员提供的整条公司连接（同机可输入本机地址），点击「检查连接」，核对显示的公司名称和服务器地址是否与管理员提供的信息一致，如有不符请停止，一致时点击「确认连接」后输入织贸账号和密码，再填写绑定邮箱收到的六位登录验证码。认证后直接进入同一企业工作台，场景和功能按账号权限显示。在个人端工作台选择「工作台工具 → 服务器与账号 → 切换账号 → 退出并切换账号」，即可用另一个账号登录同一服务器。本机保存已确认的服务器地址与公司标识。需配套支持公司身份与邮箱验证的新版服务器。此程序不会启动本机 PostgreSQL 或 Django。$runtimeNote"
+Set-Content -LiteralPath (Join-Path $outputRoot '使用说明.txt') -Encoding utf8 -Value "在个人电脑完整解压 Personal ZIP，双击 TradeLoom 企业服务器客户端.exe，粘贴管理员提供的整条 HTTPS 公司链接，点击「检查连接」，核对显示的公司名称和服务器地址是否与管理员提供的信息一致，如有不符请停止，一致时点击「确认连接」后输入织贸账号和密码，再填写绑定邮箱收到的六位登录验证码。认证后直接进入同一企业工作台，场景和功能按账号权限显示。在个人端工作台选择「工作台工具 → 服务器与账号 → 切换账号 → 退出并切换账号」，即可用另一个账号登录同一服务器。本机保存已确认的服务器地址与公司标识。需配套支持公司身份与邮箱验证的新版服务器。此程序不会启动本机 PostgreSQL 或 Django。$runtimeNote"
 Write-Output "Package: $outputRoot"
 Write-Output "Electron: v$version"
