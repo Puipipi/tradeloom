@@ -58,6 +58,31 @@ function Invoke-Checked([string]$Executable, [string[]]$Arguments, [string]$Fail
   if ($LASTEXITCODE -ne 0) { throw $Failure }
 }
 
+function New-PrivateInitdbStage {
+  $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+  if ($tempRoot -notmatch '^[A-Za-z]:\\' -or $tempRoot -match '[^\x00-\x7f]' -or
+      [IO.DriveInfo]::new([IO.Path]::GetPathRoot($tempRoot)).DriveType -ne 'Fixed') { return }
+  for ($parent = [IO.DirectoryInfo]::new($tempRoot); $null -ne $parent; $parent = $parent.Parent) {
+    if (-not $parent.Exists -or ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return }
+  }
+
+  $stage = Join-Path $tempRoot ('tradeloom-initdb-' + [guid]::NewGuid().ToString('N'))
+  $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+  $acl = New-Object Security.AccessControl.DirectorySecurity
+  $acl.SetOwner($sid)
+  $acl.SetAccessRuleProtection($true, $false)
+  $inherit = [Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit'
+  $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', $inherit, 'None', 'Allow'))
+  try {
+    if ($PSVersionTable.PSEdition -eq 'Desktop') {
+      [IO.Directory]::CreateDirectory($stage, $acl) | Out-Null
+    } else {
+      [IO.FileSystemAclExtensions]::Create([IO.DirectoryInfo]::new($stage), $acl)
+    }
+  } catch [UnauthorizedAccessException], [IO.IOException] { return }
+  return $stage
+}
+
 if ($Port -lt 1024 -or $Port -gt 65535) { throw 'HTTP port must be between 1024 and 65535.' }
 if ($PostgresPort -lt 1024 -or $PostgresPort -gt 65535) { throw 'PostgreSQL port must be between 1024 and 65535.' }
 if ($PostgresPort -eq $Port) { throw 'PostgreSQL port must differ from the HTTP port.' }
@@ -136,10 +161,36 @@ $config = @{
 $config | Set-Content -LiteralPath $configFile -Encoding UTF8
 
 $pgBin = Join-Path $postgresRoot 'bin'
-Invoke-Checked (Join-Path $pgBin 'initdb.exe') @(
+$initdbArguments = @(
   '-D', $pgData, '-U', 'postgres', "--pwfile=$pgAdminPasswordFile",
   '--auth-local=scram-sha-256', '--auth-host=scram-sha-256', '--encoding=UTF8', '--no-locale'
-) 'PostgreSQL initialization failed.'
+)
+$initdbStage = $null
+try {
+  if ($postgresRoot -match '[^\x00-\x7f]') {
+    # PostgreSQL BUG #16926: bootstrap COPY reads sql_features.txt through the share path.
+    $sourceShare = Join-Path $sourceRuntime.Postgres 'share'
+    if ($sourceShare -notmatch '[^\x00-\x7f]') {
+      $initdbArguments += '-L', $sourceShare
+    } else {
+      $initdbStage = New-PrivateInitdbStage
+      if ($initdbStage) {
+        $stagedShare = Join-Path $initdbStage 'share'
+        Copy-Item -LiteralPath $sourceShare -Destination $stagedShare -Recurse
+        $initdbArguments += '-L', $stagedShare
+      }
+    }
+  }
+  Invoke-Checked (Join-Path $pgBin 'initdb.exe') $initdbArguments 'PostgreSQL initialization failed.'
+} finally {
+  if ($initdbStage) {
+    $stageItem = Get-Item -LiteralPath $initdbStage -Force
+    if ($stageItem.FullName -ne $initdbStage -or ($stageItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+      throw 'PostgreSQL initialization staging directory changed unexpectedly.'
+    }
+    Remove-Item -LiteralPath $initdbStage -Recurse -Force
+  }
+}
 $configAppend = @"
 listen_addresses = '127.0.0.1'
 port = $pgPort
