@@ -1,0 +1,13 @@
+<form class="tl-wf-inspector">
+  <div class="tl-wf-dialog-header"><strong>节点设置</strong></div>
+  <div class="tl-wf-dialog-fields">
+    <label>节点名称 <input name="node_title" required maxlength="80" value="{{ node_title }}"{% if stale %} disabled{% endif %}></label>
+    <label>说明 <textarea name="description" rows="3" maxlength="500"{% if stale %} disabled{% endif %}>{{ node_description }}</textarea></label>
+    <p class="tl-wf-error" data-editor-message role="status"{% if not stale %} hidden{% endif %}>{% if stale %}工作流已更新。请关闭窗口，刷新画布后重新编辑。{% endif %}</p>
+  </div>
+  <footer class="tl-wf-dialog-actions">
+    <button type="button" class="is-danger" data-remove-node{% if standalone and not can_remove %} disabled{% endif %}>删除节点</button>
+    <button type="button" data-node-cancel>取消</button>
+    <button type="submit" class="is-primary"{% if stale %} disabled{% endif %}>保存节点</button>
+  </footer>
+</form>

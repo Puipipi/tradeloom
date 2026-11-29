@@ -10,7 +10,9 @@ class Command(BaseCommand):
         owners, owners_created = Group.objects.get_or_create(name="企业老板")
         owner_permissions = model_permissions.filter(codename__in=[
             "add_enterpriseentry", "change_enterpriseentry", "delete_enterpriseentry",
-            "view_enterpriseentry", "view_all_enterpriseentry", "view_business_data",
+            "view_enterpriseentry", "view_all_enterpriseentry", "view_business_data", "confirm_product_batch",
+            "edit_batch_product_facts", "edit_workbook_requirement", "confirm_workbook_requirement",
+            "edit_workbook_execution_plan",
         ])
         if owners_created:
             owners.permissions.set(owner_permissions)

@@ -1,0 +1,4 @@
+{% extends "workbench/base.html" %}
+{% load static %}
+{% block stylesheets %}<link rel="stylesheet" href="{% static 'workbench/styles.css' %}?v=deliverables-split-scroll1">{% endblock %}
+{% block content %}<div class="page-stack">{% include "workbench/deliverable_versions.html" %}</div>{% endblock %}

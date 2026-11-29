@@ -25,10 +25,13 @@ try {
   & $Python -B manage.py configure_enterprise_groups
   if ($LASTEXITCODE -ne 0) { throw "Enterprise group setup failed: $LASTEXITCODE" }
   if ($CreateAdmin) {
-    & $Python -B manage.py createsuperuser
+    & $Python -B manage.py bootstrap_enterprise_admin
     if ($LASTEXITCODE -ne 0) { throw "Superuser creation failed: $LASTEXITCODE" }
   }
   Write-Host "企业服务入口: http://${BindHost}:${Port}/enterprise/"
-  & $Python -B manage.py runserver "${BindHost}:${Port}" --noreload --insecure
+  & $Python -B manage.py collectstatic --noinput
+  if ($LASTEXITCODE -ne 0) { throw "Enterprise static asset collection failed: $LASTEXITCODE" }
+  $listenHost = if ($BindHost -eq '::1') { '[::1]' } else { $BindHost }
+  & $Python -B manage.py serve_enterprise "${listenHost}:${Port}"
   if ($LASTEXITCODE -ne 0) { throw "Enterprise server exited: $LASTEXITCODE" }
 } finally { Pop-Location }

@@ -10,6 +10,10 @@ def is_enterprise_owner(user):
         and user.has_perm("enterprise_portal.view_all_enterpriseentry"))))
 
 
+def can_view_business_workflows(user):
+    return is_enterprise_owner(user) and not user.groups.filter(name="服务运维员").exists()
+
+
 def capability_policy(user):
     active = bool(user.is_authenticated and user.is_active)
     owner = is_enterprise_owner(user)
@@ -18,7 +22,7 @@ def capability_policy(user):
     diagnostic_role = user.groups.filter(name="服务运维员").exists() or (
         not owner and user.has_perm("enterprise_portal.use_server_operations"))
     business_allowed = active and not registrar and not diagnostic_role
-    return {
+    capabilities = {
         "business_data": business_allowed and user.has_perm("enterprise_portal.view_business_data"),
         "customer_data": business_allowed and (owner or user.has_perm("workbench.view_customer")),
         "quotation_data": business_allowed and (owner or (
@@ -28,9 +32,37 @@ def capability_policy(user):
         "records_all_factories": owner,
         "records_read_all_factories": owner and user.has_perm("enterprise_portal.view_enterpriseentry"),
         "records_create_all_factories": owner and user.has_perm("enterprise_portal.add_enterpriseentry"),
-        "owner_tools": owner, "privileged_ai": ops, "local_workbench": owner,
+        "owner_tools": owner, "privileged_ai": ops, "local_workbench": owner, "erpnext_status": owner,
         "server_ops": ops,
     }
+    capabilities["batch_detail"] = capabilities["business_data"] and can_view_business_workflows(user)
+    capabilities["batch_confirm"] = capabilities["batch_detail"] and user.has_perm(
+        "enterprise_portal.confirm_product_batch",
+    )
+    capabilities["batch_product_edit"] = capabilities["batch_detail"] and user.has_perm(
+        "enterprise_portal.edit_batch_product_facts",
+    )
+    owner_workflows = can_view_business_workflows(user)
+    capabilities["workbook_requirement_read"] = owner_workflows
+    capabilities["workbook_requirement_edit"] = owner_workflows and user.has_perm("enterprise_portal.edit_workbook_requirement")
+    capabilities["workbook_requirement_confirm"] = owner_workflows and user.has_perm("enterprise_portal.confirm_workbook_requirement")
+    capabilities["workbook_plan_edit"] = owner_workflows and user.has_perm("enterprise_portal.edit_workbook_execution_plan")
+    capabilities["customer_insights"] = capabilities["customer_data"] and can_view_business_workflows(user)
+    capabilities["customer_alias_data"] = capabilities["customer_data"] and (
+        capabilities["customer_insights"] or user.has_perm("workbench.view_customeralias")
+    )
+    insights = capabilities["customer_insights"]
+    capabilities["customer_event_create"] = insights and user.has_perm("workbench.add_customerevent")
+    capabilities["customer_alias_create"] = capabilities["customer_event_create"] and user.has_perm("workbench.add_customeralias")
+    capabilities["customer_alias_decide"] = insights and user.has_perm("workbench.change_customeralias")
+    capabilities["customer_alias_reassign"] = insights and user.has_perm("workbench.change_customeralias")
+    capabilities["customer_merge"] = insights and user.has_perm("workbench.change_customer")
+    capabilities["customer_create_from_alias"] = capabilities["customer_alias_decide"] and user.has_perm("workbench.add_customer")
+    capabilities["customer_action_decide"] = insights and user.has_perm("workbench.change_customeraction")
+    # The existing API also returns source text, production instructions, payment
+    # amounts and optional ERPNext data. Keep its accepted Owner-only boundary.
+    capabilities["order_followup"] = capabilities["local_workbench"] or owner
+    return capabilities
 
 
 def visible_entries(user):
@@ -51,7 +83,23 @@ def permission_rows(user):
     definitions = [
         ("records", "工厂登记记录", "records_read", "records_create", "全部工厂登记记录" if caps["records_all_factories"] else "本人私有记录及所属工厂组记录"),
         ("business", "服务端批次与商品资料", "business_data", None, "企业数据库 Task/Product 固定字段只读；不含商品价格或个人本地工作台数据"),
+        ("batch_confirmation", "批次确认与商品版本", "batch_detail", "batch_confirm", "企业老板且有批次确认权限；可确认待确认批次并处理旗下商品版本，已确认批次可导出 CSV"),
+        ("batch_product_facts", "批次商品资料", "batch_detail", "batch_product_edit", "企业老板可查看同批商品及其现有图片；修改六个商品字段需批次商品编辑权限，保存后批次重新待确认"),
+        ("workbook_requirement_edit", "工作簿生产要求", "workbook_requirement_read", "workbook_requirement_edit", "仅本人工作簿候选的生产要求、修订和文字依据"),
+        ("workbook_requirement_confirm", "工作簿生产要求确认", "workbook_requirement_read", "workbook_requirement_confirm", "仅本人已补齐出处的当前生产要求版本"),
+        ("workbook_execution_plans", "工作簿物料与工序计划", "workbook_requirement_read", "workbook_plan_edit", "仅本人已确认的生产要求版本；计划始终为草稿"),
+        ("order_followup", "订单与生产跟进", "order_followup", None, "完整订单编号精确查询；完整响应含客户来源原文、生产指令、回款及可选 ERPNext 记录，本轮仅企业老板或现有 local_workbench 能力可读；只读，不写入订单或 ERP"),
+        ("erpnext_status", "ERPNext 连接状态", "erpnext_status", None, "企业老板可检查服务端已配置的 ERPNext 连接并读取状态；不显示连接配置或凭据"),
         ("customer_directory", "服务端客户名录", "customer_data", None, "当前未合并客户名称与时间；不含联系方式、备注或原始来源"),
+        ("customer_aliases", "已确认客户别名", "customer_alias_data", None, "个人端可查询已确认别名及其当前归并后的客户；需具备客户名录权限"),
+        ("customer_insights", "客户洞察", "customer_insights", None, "企业老板只读已登记事件的类型、日期和数量、最近订单日期、已存跟进建议及状态；不含完整订单、金额、备注与原始来源"),
+        ("customer_event_create", "商业候选事件登记", "customer_insights", "customer_event_create", "企业老板且有新增客户事件权限；仅当前有效商业候选"),
+        ("customer_alias_create", "生成待确认客户别名", "customer_insights", "customer_alias_create", "在商业候选事件登记权限之外，另须新增客户别名权限"),
+        ("customer_alias_decide", "商业候选别名确认与拒绝", "customer_insights", "customer_alias_decide", "企业老板且有修改客户别名权限；仅待确认别名"),
+        ("customer_alias_reassign", "已确认客户别名改派", "customer_insights", "customer_alias_reassign", "企业老板且有修改客户别名权限；仅改派当前客户下的已确认别名，影响新登记事件"),
+        ("customer_merge", "客户合并", "customer_insights", "customer_merge", "企业老板且有修改客户权限；所选客户合并入当前客户，保留原始记录"),
+        ("customer_create_from_alias", "确认别名并新建客户", "customer_insights", "customer_create_from_alias", "另须新增客户权限"),
+        ("customer_action_decide", "客户跟进建议与状态处理", "customer_insights", "customer_action_decide", "企业老板且有修改客户跟进权限；仅为当前客户生成规则建议或处理其状态"),
         ("quotation_records", "来源报价记录数值", "quotation_data", None, "确认客户关系及有效商业来源快照中的单价/金额/币种；非商品价目或ERP，不推算数量/价格"),
         ("factories", "其他工厂登记", "records_read_all_factories", "records_create_all_factories", "老板具备登记读取权限时可读全部工厂；具备创建权限时可向任意合法工厂新增；不代表可修改或删除现有记录"),
         ("operations", "服务状态、网站与凭据状态", "server_ops", None, "老板或显式授权技术员的只读安全诊断"),
@@ -123,6 +171,41 @@ def can_use_server_operations(user):
     return capability_policy(user)["server_ops"]
 
 
+def workbench_projection(caps, *, registrar, conflict, workflows, owner, console, can_view_accounts, can_maintain_login):
+    """Fixed desktop surface identifiers, derived from the actual route capabilities."""
+    if conflict:
+        return {"personal": [], "server": [], "agents": []}
+    personal = ["records"] if caps["records_read"] or caps["records_create"] else []
+    if registrar:
+        return {"personal": personal, "server": [], "agents": []}
+    for allowed, surface in (
+        (caps["business_data"], "products"),
+        (caps["customer_data"], "customers"),
+        (caps["quotation_data"], "quotations"),
+        (caps["order_followup"] and caps["business_data"], "orders"),
+        (workflows, "workflows"),
+        (owner, "deliveries"),
+    ):
+        if allowed:
+            personal.append(surface)
+    server = ["console"] if console else []
+    for allowed, surface in (
+        (can_view_accounts, "accounts"),
+        (owner, "groups"),
+        (can_view_accounts, "permissions"),
+        (caps["server_ops"], "database"),
+        (owner, "credentials"),
+        (can_maintain_login, "login-security"),
+    ):
+        if console and allowed:
+            server.append(surface)
+    return {
+        "personal": personal,
+        "server": server,
+        "agents": ["server-operations"] if caps["server_ops"] and caps["privileged_ai"] else [],
+    }
+
+
 def ui_policy_snapshot(user):
     """Authorization metadata only: no business rows, credentials or providers."""
     import hashlib
@@ -133,10 +216,24 @@ def ui_policy_snapshot(user):
              "superuser": user.is_superuser, "groups": groups,
              "permissions": sorted(user.get_all_permissions()), "capabilities": caps}
     revision = hashlib.sha256(json.dumps(state, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    return {"ui_revision": revision, "capabilities": caps,
-            "console_access": not any(name == "工厂登记员" for _, name in groups) and bool(caps["server_ops"] or (user.is_staff and user.has_perm("auth.view_user"))),
-            "role": "owner" if is_enterprise_owner(user) else "registrar" if any(name == "工厂登记员" for _, name in groups) else "member",
-            "configuration_conflict": any(name == "工厂登记员" for _, name in groups) and any(name == "企业老板" for _, name in groups)}
+    names = {name for _, name in groups}
+    registrar = "工厂登记员" in names
+    owner = is_enterprise_owner(user)
+    conflict = registrar and "企业老板" in names
+    can_view_accounts = owner or (user.is_staff and user.has_perm("auth.view_user"))
+    console = not registrar and bool(caps["server_ops"] or can_view_accounts)
+    return {
+        "ui_revision": revision,
+        "capabilities": caps,
+        "console_access": console,
+        "role": "owner" if owner else "registrar" if registrar else "member",
+        "configuration_conflict": conflict,
+        "workbench": workbench_projection(
+            caps, registrar=registrar, conflict=conflict, workflows=can_view_business_workflows(user),
+            owner=owner, console=console, can_view_accounts=can_view_accounts,
+            can_maintain_login=user.is_active and user.is_superuser,
+        ),
+    }
 
 
 def live_policy_context(request):

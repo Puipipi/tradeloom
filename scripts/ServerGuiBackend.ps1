@@ -1,5 +1,5 @@
 ﻿param(
-  [ValidateSet('status','start','create','open','mail','manage-status','manage-start','manage-stop','manage-restart')][string]$Action = 'status',
+  [ValidateSet('status','start','create','open','mail','manage-status','manage-start','manage-stop','manage-restart','manage-activate-https','company-read','company-save','native-account-scope','backup-status','backup-start','backup-verify')][string]$Action = 'status',
   [string]$DataRoot = (Join-Path $env:LOCALAPPDATA 'TradeLoomEnterpriseServer'),
   [string]$RuntimeSource = '',
   [int]$Port = 27417,
@@ -8,12 +8,15 @@
 $operation = $Action
 $ErrorActionPreference = 'Stop'
 $management = $operation.StartsWith('manage-')
+$backup = $operation -in @('backup-status','backup-start','backup-verify')
 if ($management) { $operation = $operation.Substring(7) }
 $ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
 [Console]::InputEncoding = New-Object Text.UTF8Encoding($false)
 . (Join-Path $PSScriptRoot 'EnterpriseServerHttps.ps1')
+. (Join-Path $PSScriptRoot 'EnterpriseWebProcess.ps1')
 $root = [IO.Path]::GetFullPath($DataRoot)
+if ($backup -and $root.Length -gt 3) { $root = $root.TrimEnd('\') }
 $configFile = Join-Path $root 'server-config.json'
 $startupMutex = $null
 $startupLock = $false
@@ -21,6 +24,16 @@ $startupLock = $false
 function Assert-ProcessOwner($Process) {
   $owner = Invoke-CimMethod -InputObject $Process -MethodName GetOwnerSid -ErrorAction Stop
   if ($owner.ReturnValue -ne 0 -or $owner.Sid -ne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) { throw '服务进程 Windows 账号归属不符；未操作该进程。' }
+}
+function Get-NativeAccountConnections {
+  $netstat = Join-Path $env:SystemRoot 'System32\netstat.exe'
+  $connections = & $netstat -ano -p TCP
+  if ($LASTEXITCODE -ne 0) { throw '未取得本机监听列表。' }
+  foreach ($connection in $connections) {
+    if ($connection -match '^\s*TCP\s+([\d.]+):(\d+)\s+([\d.]+):(\d+)\s+\S+\s+(\d+)\s*$') {
+      [pscustomobject]@{ LocalAddress=$Matches[1]; LocalPort=[int]$Matches[2]; RemoteAddress=$Matches[3]; RemotePort=[int]$Matches[4]; OwningProcess=[int]$Matches[5] }
+    }
+  }
 }
 function Assert-DatabaseOwner($Config) {
   $pgListeners = @(Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort ([int]$Config.postgres_port) -State Listen -ErrorAction SilentlyContinue)
@@ -37,12 +50,52 @@ function Assert-DatabaseOwner($Config) {
   if ($pgListeners.Count -gt 0) { throw '数据库端口由其他进程占用；未操作该进程。' }
   return $false
 }
-function Get-OwnedState([switch]$AllowUnhealthy) {
+function Assert-PrivateBackupPath {
+  $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  $allowed = @($sid, 'S-1-5-18', 'S-1-5-32-544', 'S-1-3-4')
+  $inherit = [Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [Security.AccessControl.InheritanceFlags]::ObjectInherit
+  $current = [IO.DirectoryInfo]::new($root)
+  while ($null -ne $current) {
+    if (-not $current.Exists -or ($current.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+      throw 'The backup data root requires ordinary directories.'
+    }
+    $current = $current.Parent
+  }
+  foreach ($directory in @($root, (Join-Path $root 'backups'), (Join-Path $root 'backups\database'))) {
+    if (-not (Test-Path -LiteralPath $directory)) { continue }
+    $item = Get-Item -LiteralPath $directory -Force
+    if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+      throw 'The backup location requires ordinary directories.'
+    }
+    $acl = [IO.Directory]::GetAccessControl($directory)
+    $rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
+    if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $sid) {
+      throw 'The backup location is not owned by this installation user.'
+    }
+    $privateInheritance = $false
+    foreach ($rule in $rules) {
+      if ($rule.AccessControlType -ne 'Allow') { continue }
+      if ($rule.IdentityReference.Value -notin $allowed) {
+        throw 'The backup location allows access by other users.'
+      }
+      if ($rule.IdentityReference.Value -eq $sid -and $rule.InheritanceFlags -eq $inherit -and
+          $rule.PropagationFlags -eq 'None' -and $rule.FileSystemRights -eq 'FullControl') {
+        $privateInheritance = $true
+      }
+    }
+    if (-not $privateInheritance) { throw 'The backup location ACL does not protect newly created files.' }
+  }
+}
+function Read-OwnedConfiguration {
   $config = Get-Content -LiteralPath $configFile -Raw | ConvertFrom-Json
   if ([IO.Path]::GetFullPath([string]$config.install_root).TrimEnd('\') -ine $root.TrimEnd('\')) { throw '配置归属与数据目录不符；未修改现有安装。' }
   foreach ($pair in @(@('app_root','app'), @('runtime_root','runtime'), @('postgres_data','postgres-data'))) {
     if ([IO.Path]::GetFullPath([string]$config.($pair[0])).TrimEnd('\') -ine (Join-Path $root $pair[1]).TrimEnd('\')) { throw '配置中的应用、运行库或数据库目录归属不符；未操作现有安装。' }
   }
+  return $config
+}
+function Get-OwnedState([switch]$AllowUnhealthy) {
+  $config = Read-OwnedConfiguration
   $databaseRunning = Assert-DatabaseOwner $config
   $python = Join-Path $config.runtime_root 'python\python.exe'
   $pidFile = Join-Path $root 'django.pid'
@@ -52,22 +105,22 @@ function Get-OwnedState([switch]$AllowUnhealthy) {
     if (-not [int]::TryParse((Get-Content -LiteralPath $pidFile -Raw).Trim(), [ref]$serverPid)) { throw '服务 PID 文件无效；未修改现有安装。' }
     $process = Get-CimInstance Win32_Process -Filter "ProcessId=$serverPid" -ErrorAction SilentlyContinue
     if ($process) {
-      $scriptArg = $process.CommandLine.Contains((Join-Path $config.app_root 'manage.py')) -or $process.CommandLine.Contains(' -B manage.py ')
-      $owned = $process.ExecutablePath -ieq $python -and $scriptArg -and $process.CommandLine.Contains("runserver 127.0.0.1:$($config.http_port)")
+      $owned = Get-EnterpriseWebProcessKind $process $python $config.app_root ([int]$config.http_port)
       if (-not $owned) { throw '保存的服务 PID 属于其他进程；未操作该进程。' }
       Assert-ProcessOwner $process
     }
   }
   $listeners = @(Get-NetTCPConnection -State Listen -LocalPort ([int]$config.http_port) -ErrorAction SilentlyContinue)
   if ($listeners.Count -gt 0 -and (-not $owned -or @($listeners | Where-Object OwningProcess -ne $serverPid).Count -gt 0)) { throw 'HTTP 端口由其他进程占用；未操作该进程。' }
-  if (-not $owned) { return @{ installed=$true; running=$false; database_running=$databaseRunning; healthy=$false; has_admin=$false; message='服务尚未启动。点击“启动服务”后检查管理员。' } }
+  if (-not $owned) { return @{ installed=$true; running=$false; database_running=$databaseRunning; healthy=$false; message='服务尚未启动。点击“启动服务”后检查管理员。' } }
+  if ($operation -eq 'native-account-scope' -and ($listeners.Count -ne 1 -or $listeners[0].LocalAddress -ne '127.0.0.1')) { throw '未确认本安装的 HTTP 回环监听。' }
   $httpsEnabled = Get-EnterpriseHttpsEnabled -Configuration $config
   $authority = ''
   if ($httpsEnabled) { $authority = (Get-EnterpriseHttpsConfiguration -ExternalHttpsUrl ([string]$config.external_https_url)).Authority }
   $healthy = Test-EnterpriseServerHealthMode -Port ([int]$config.http_port) -HttpsEnabled $httpsEnabled -PublicAuthority $authority
   if (-not $healthy -and -not $AllowUnhealthy) { throw '本安装的服务进程存在，但健康检查失败；未停止或重启服务。' }
   if (-not $databaseRunning -and -not $AllowUnhealthy) { throw '本安装数据库未运行；未执行管理员操作。' }
-  return @{ installed=$true; running=$true; database_running=$databaseRunning; healthy=($healthy -and $databaseRunning); config=$config; python=$python }
+  return @{ installed=$true; running=$true; database_running=$databaseRunning; healthy=($healthy -and $databaseRunning); config=$config; python=$python; server_process=$process }
 }
 function Invoke-AdminHelper($State, [string]$Operation, [string]$Payload = '') {
   $info = New-Object Diagnostics.ProcessStartInfo
@@ -93,36 +146,174 @@ function Invoke-AdminHelper($State, [string]$Operation, [string]$Payload = '') {
   $process.StandardInput.Close()
   $outputTask = $process.StandardOutput.ReadToEndAsync()
   $errorTask = $process.StandardError.ReadToEndAsync()
-  if (-not $process.WaitForExit(30000)) { $process.Kill(); throw '管理员检查超时；请刷新状态核实实际结果。' }
+  $timeout = switch ($Operation) { 'backup-start' { 185000 } 'backup-verify' { 270000 } default { 30000 } }
+  if (-not $process.WaitForExit($timeout)) { $process.Kill(); $process.Dispose(); throw '管理员检查超时；请刷新状态核实实际结果。' }
   $output = $outputTask.GetAwaiter().GetResult()
   $null = $errorTask.GetAwaiter().GetResult()
   $process.Dispose()
   try { return ($output | ConvertFrom-Json) } catch { throw '管理员助手未返回有效结果；未输出账号信息。' }
+}
+function Read-NativeAccountScope($InputPayload) {
+  if ($InputPayload.origin -isnot [string] -or $InputPayload.sessionKey -isnot [string] -or
+      $InputPayload.sessionKey -cnotmatch '^[a-z0-9]{32}$' -or $InputPayload.identity -isnot [string]) { return @{} }
+  if ($InputPayload.identity) {
+    if ($InputPayload.identity -cnotmatch '^([0-9]{4,5}):([1-9][0-9]{0,9}):([1-9][0-9]{0,18})$') { return @{} }
+    $anchorPort = [int]$Matches[1]
+    $serverId = [int]$Matches[2]
+    $creation = [long]$Matches[3]
+    $config = Read-OwnedConfiguration
+    $savedPid = (Get-Content -LiteralPath (Join-Path $root 'django.pid') -Raw).Trim()
+    if ($anchorPort -ne [int]$config.http_port -or $savedPid -cne [string]$serverId) { return @{} }
+    $precision = 1
+  } else {
+    $state = Get-OwnedState
+    if (-not ($state.running -and $state.healthy)) { return @{} }
+    $config = $state.config
+    $serverId = [int]$state.server_process.ProcessId
+    $creation = $state.server_process.CreationDate.ToUniversalTime().Ticks
+    # WMI reports creation time to microsecond precision. The cached value uses the process handle's ticks.
+    $precision = 10
+  }
+  if (-not (Get-EnterpriseHttpsEnabled -Configuration $config)) { return @{} }
+  $https = Get-EnterpriseHttpsConfiguration -ExternalHttpsUrl ([string]$config.external_https_url)
+  if (-not $https.Enabled -or $InputPayload.origin -cne $https.Origin) { return @{} }
+  $port = [int]$config.http_port
+  if ($port -lt 1024 -or $port -gt 65535) { return @{} }
+
+  $server = [Diagnostics.Process]::GetProcessById($serverId)
+  $client = [Net.Sockets.TcpClient]::new([Net.Sockets.AddressFamily]::InterNetwork)
+  try {
+    # Keep the validated process handle alive and check the connected socket before sending the cookie.
+    $null = $server.Handle
+    $started = $server.StartTime.ToUniversalTime().Ticks
+    if ([Math]::Abs($started - $creation) -ge $precision -or
+        $server.MainModule.FileName -ine (Join-Path $config.runtime_root 'python\python.exe')) { return @{} }
+    $client.Connect([Net.IPAddress]::Loopback, $port)
+    $clientPort = $client.Client.LocalEndPoint.Port
+    $peer = @(Get-NativeAccountConnections | Where-Object {
+      $_.LocalAddress -eq '127.0.0.1' -and $_.LocalPort -eq $port -and
+      $_.RemoteAddress -eq '127.0.0.1' -and $_.RemotePort -eq $clientPort
+    })
+    if ($server.HasExited -or $peer.Count -ne 1 -or $peer[0].OwningProcess -ne $server.Id) { return @{} }
+
+    $stream = $client.GetStream()
+    $stream.ReadTimeout = 2000
+    $stream.WriteTimeout = 2000
+    $request = "GET /enterprise/workbench/assistant-scope/ HTTP/1.0`r`nHost: $($https.Authority)`r`nX-Forwarded-Proto: https`r`nCookie: sessionid=$($InputPayload.sessionKey)`r`nConnection: close`r`n`r`n"
+    $bytes = [Text.Encoding]::ASCII.GetBytes($request)
+    try { $stream.Write($bytes, 0, $bytes.Length) } finally { [Array]::Clear($bytes, 0, $bytes.Length) }
+
+    $bytes = [byte[]]::new(4096)
+    $offset = 0
+    while ($offset -lt $bytes.Length) {
+      $read = $stream.Read($bytes, $offset, $bytes.Length - $offset)
+      if ($read -eq 0) { break }
+      $offset += $read
+    }
+    if ($offset -eq $bytes.Length -or $server.HasExited) { return @{} }
+    $response = [Text.Encoding]::UTF8.GetString($bytes, 0, $offset)
+    if ($response -cnotmatch '\AHTTP/1\.[01] 200 [^\r\n]+\r\n') { return @{} }
+    $boundary = $response.IndexOf("`r`n`r`n", [StringComparison]::Ordinal)
+    if ($boundary -lt 0) { return @{} }
+    $scope = $response.Substring($boundary + 4) | ConvertFrom-Json
+    if ($scope.scope -isnot [string] -or $scope.revision -isnot [string] -or
+        $scope.scope -cnotmatch '^[a-f0-9]{64}$' -or $scope.revision -cnotmatch '^[a-f0-9]{64}$') { return @{} }
+    $identity = "${port}:$($server.Id):$started"
+    return @{ scope=$scope.scope; revision=$scope.revision; identity=$identity }
+  } finally {
+    $client.Dispose()
+    $server.Dispose()
+  }
 }
 try {
   if ($management -and $operation -in @('stop','restart')) {
     $confirmation = [Console]::ReadLine() | ConvertFrom-Json
     if (@($confirmation.PSObject.Properties).Count -ne 1 -or $confirmation.confirmed -isnot [bool] -or -not $confirmation.confirmed) { throw '停止或重启需要在管理助手中明确确认；服务未变更。' }
   }
-  if ($operation -in @('start','stop','restart')) {
+  if ($operation -in @('start','stop','restart','activate-https')) {
     $sha = [Security.Cryptography.SHA256]::Create()
     try { $mutexKey = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes(([Security.Principal.WindowsIdentity]::GetCurrent().User.Value + $root.ToLowerInvariant())))).Replace('-','') } finally { $sha.Dispose() }
     $startupMutex = New-Object Threading.Mutex($false, ('Global\TradeLoomServerStartup-' + $mutexKey))
     try { $startupLock = $startupMutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $startupLock = $true }
     if (-not $startupLock) { throw '此数据目录正在由另一个启动器准备服务，请稍后刷新状态。' }
   }
+  if ($backup) { Assert-PrivateBackupPath }
   if (-not (Test-Path -LiteralPath $configFile -PathType Leaf)) {
+    if ($backup) { throw 'Missing installation configuration.' }
     if (Test-Path -LiteralPath $root) {
       if (@(Get-ChildItem -LiteralPath $root -Force).Count -gt 0) { throw '数据目录非空但缺少安装配置，可能是未完成安装。已保留全部文件；请另选空目录，或由管理员核查并备份后处理。' }
     }
-    if ($operation -ne 'start') { @{ ok=$true; installed=$false; running=$false; has_admin=$false; message='尚未安装。点击“启动服务”准备本机服务，再自行创建首个管理员。' } | ConvertTo-Json -Compress; exit 0 }
+    if ($operation -ne 'start') { @{ ok=$true; installed=$false; running=$false; message='尚未安装。点击“启动服务”准备本机服务，再自行创建首个管理员。' } | ConvertTo-Json -Compress; exit 0 }
     if (-not $RuntimeSource) { $RuntimeSource = Join-Path $PSScriptRoot '..\enterprise-runtime-bundle' }
     if (-not (Test-Path -LiteralPath $RuntimeSource -PathType Container)) { throw '缺少服务运行库。请使用完整服务器包，或通过 -RuntimeSource 指定受信运行库目录。' }
     & (Join-Path $PSScriptRoot 'Install-EnterpriseServer.ps1') -DataRoot $root -RuntimeSource $RuntimeSource -Port $Port -PostgresPort $PostgresPort -DeferAdministratorSetup *> $null
   }
+  if ($operation -eq 'native-account-scope') {
+    $scope = Read-NativeAccountScope ([Console]::ReadLine() | ConvertFrom-Json)
+    $scope | ConvertTo-Json -Compress
+    exit 0
+  }
   $state = Get-OwnedState -AllowUnhealthy:$management
+  if ($backup) {
+    if (-not ($state.running -and $state.healthy)) { throw 'The owned server is not healthy.' }
+    $payload = [Console]::ReadLine()
+    if (-not $payload -or $payload.Length -gt 1024) {
+      @{ ok=$false; code='denied' } | ConvertTo-Json -Compress
+      exit 1
+    }
+    Invoke-AdminHelper $state $operation $payload | ConvertTo-Json -Compress
+    exit 0
+  }
+  if ($operation -eq 'activate-https') {
+    $activation = [Console]::ReadLine() | ConvertFrom-Json
+    $fields = @($activation.PSObject.Properties.Name | Sort-Object) -join ','
+    if (($fields -cne 'current,origin' -and $fields -cne 'cloudflare,current,origin') -or
+        ($fields -ceq 'cloudflare,current,origin' -and ($activation.cloudflare -isnot [bool] -or -not $activation.cloudflare)) -or
+        $activation.origin -isnot [string] -or $activation.current -isnot [string] -or
+        $activation.origin.Length -gt 254 -or $activation.current.Length -gt 254) { throw '连接地址请求无效。' }
+    $target = Get-EnterpriseHttpsConfiguration -ExternalHttpsUrl $activation.origin
+    if (-not $target.Enabled -or $activation.origin -cne $target.Origin) { throw '请输入有效的 HTTPS 服务器地址。' }
+    if (-not ($state.running -and $state.healthy)) { throw '请先启动本安装的服务并检查健康状态。' }
+    if (Get-EnterpriseHttpsEnabled -Configuration $state.config) { throw 'HTTPS 已启用。请使用服务器维护脚本更换或关闭当前地址。' }
+    $current = "http://127.0.0.1:$($state.config.http_port)"
+    if ($activation.current -ine $current) { throw '当前连接地址已经变化，请重新登录后再试。' }
+    $verifyOptions = @{}
+    if ($activation.cloudflare) {
+      $identity = Invoke-AdminHelper $state 'company-read' ''
+      if (-not $identity.ok -or $identity.company.companyId -cnotmatch $script:EnterpriseCompanyIdPattern) {
+        throw '暂时无法读取本安装的公司身份。'
+      }
+      $verifyOptions.ExpectedCompanyId = $identity.company.companyId
+    }
+    $originalConfiguration = Get-Content -LiteralPath $configFile -Raw
+    try {
+      $connectorStopped = $true
+      & (Join-Path $PSScriptRoot 'Stop-EnterpriseServer.ps1') -DataRoot $root -ConnectorStopped ([ref]$connectorStopped) *> $null
+      $stopped = Get-OwnedState -AllowUnhealthy
+      if ($stopped.running -or $stopped.database_running -or -not $connectorStopped) { throw '无法确认本安装的服务和连接器已停止。' }
+      & (Join-Path $PSScriptRoot 'Start-EnterpriseServer.ps1') -DataRoot $root -EnableHttps -ExternalHttpsUrl $activation.origin -VerifyExternalHttps @verifyOptions *> $null
+    } catch {
+      if ((Get-Content -LiteralPath $configFile -Raw) -cne $originalConfiguration) {
+        throw '连接设置已在启用期间变化。请核对当前设置和服务状态。'
+      }
+      try {
+        $recovery = Get-OwnedState -AllowUnhealthy
+        if (-not ($recovery.running -and $recovery.healthy)) {
+          & (Join-Path $PSScriptRoot 'Start-EnterpriseServer.ps1') -DataRoot $root *> $null
+        }
+        $recovery = Get-OwnedState
+        if (-not ($recovery.running -and $recovery.healthy)) { throw '服务未恢复。' }
+      } catch { throw '无法启用 HTTPS，原连接设置仍保留。请在服务器启动页面重新启动服务。' }
+      @{ok=$false; message='HTTPS 地址未通过本安装身份及连通检查，原连接已恢复。'} | ConvertTo-Json -Compress
+      exit 1
+    }
+    $message = if ($activation.cloudflare) { '已发布并验证公司身份与数据库健康。请使用发布地址重新登录，再复制公司连接。' } else { '已确认 HTTPS 地址连接到本安装。请使用新地址重新登录。' }
+    @{ok=$true; message=$message} | ConvertTo-Json -Compress
+    exit 0
+  }
+  $connectorStopped = $true
   if ($management -and $operation -in @('stop','restart')) {
-    & (Join-Path $PSScriptRoot 'Stop-EnterpriseServer.ps1') -DataRoot $root *> $null
+    & (Join-Path $PSScriptRoot 'Stop-EnterpriseServer.ps1') -DataRoot $root -ConnectorStopped ([ref]$connectorStopped) *> $null
     $state = Get-OwnedState -AllowUnhealthy
     if ($state.running -or $state.database_running) { throw '停止后仍检测到本安装服务；未继续重启，请刷新状态。' }
   }
@@ -130,8 +321,15 @@ try {
     & (Join-Path $PSScriptRoot 'Start-EnterpriseServer.ps1') -DataRoot $root *> $null
     $state = Get-OwnedState
   }
+  if ($operation -in @('company-read','company-save')) {
+    if (-not ($state.running -and $state.healthy)) { throw '请先启动本安装的服务。' }
+    $payload = if ($operation -eq 'company-save') { [Console]::ReadLine() } else { '' }
+    Invoke-AdminHelper $state $operation $payload | ConvertTo-Json -Compress
+    exit 0
+  }
   if ($management) {
     $message = if ($state.running -and $state.healthy) { '本安装网页服务和数据库运行正常，健康检查通过。' } elseif ($state.running) { '本安装网页进程存在，但健康检查未通过；可确认停止或重启。' } elseif ($state.database_running) { '网页服务未运行，数据库仍在运行；可启动或确认停止。' } else { '本安装网页服务和数据库均已停止。' }
+    if (-not $connectorStopped) { $message += ' 未能确认本安装的 Cloudflare 连接器已停止，请检查连接器状态。' }
     @{ok=$true; installed=$true; running=[bool]$state.running; database_running=[bool]$state.database_running; healthy=[bool]$state.healthy; message=$message} | ConvertTo-Json -Compress
     exit 0
   }
@@ -144,14 +342,45 @@ try {
     $result = Invoke-AdminHelper $state $operation $payload
     $payload = $null
   } else { $result = Invoke-AdminHelper $state 'status' }
-  if (-not $result.ok) { $result | ConvertTo-Json -Compress; exit 1 }
-  if ($operation -eq 'open') {
-    if (-not $result.has_admin) { throw '请先自行创建首个管理员。' }
-    & (Join-Path $PSScriptRoot 'Open-ServerConsole.ps1') -DataRoot $root *> $null
+  $response = @{
+    ok=[bool]$result.ok; installed=$true; running=$true; database_running=$true; healthy=$true; message=[string]$result.message
   }
-  @{ ok=$true; installed=$true; running=$true; has_admin=[bool]$result.has_admin; smtp_configured=[bool]$result.smtp_configured; message= $(if ($operation -eq 'mail') { '登录安全设置已保存；未创建业务登录会话。' } elseif ($operation -eq 'create') { '首个管理员已创建。请先配置验证码发信，再使用两步登录。' } elseif ($result.has_admin) { '服务运行正常。可在“登录安全设置”补绑账号邮箱和配置发信。' } else { '服务运行正常。请在下方自行填写首个管理员账号、邮箱和密码。' }) } | ConvertTo-Json -Compress
+  foreach ($key in @('has_admin','smtp_configured','admin_binding_pending','admin_email_verified','binding_confirmation_required')) {
+    if ($result.PSObject.Properties[$key]) { $response[$key]=[bool]$result.$key }
+  }
+  foreach ($key in @('smtp_from_email','admin_email_state')) {
+    if ($result.PSObject.Properties[$key]) { $response[$key]=[string]$result.$key }
+  }
+  if (-not $result.ok) { $response | ConvertTo-Json -Compress; exit 1 }
+  if ($operation -eq 'open') {
+    if (-not ($result.has_admin -and $result.admin_email_state -eq 'ready' -and $result.smtp_configured -and $result.smtp_from_email)) {
+      throw '请先完成 SMTP 和管理员邮箱设置。'
+    }
+    & (Join-Path $PSScriptRoot 'Open-ServerConsole.ps1') -DataRoot $root -SignIn
+    $response.message = '已打开登录。'
+  }
+  if (-not $response.message) {
+    $response.message = if (-not ($result.smtp_configured -and $result.smtp_from_email)) {
+      if ($result.smtp_configured) {
+        '已保存的发信配置无法读取。请在下方重置并保存可访问的 SMTP 配置，再继续管理员邮箱设置。'
+      } else {
+        '服务和数据库已就绪。请先填写并保存可访问的 SMTP 发信配置，再继续管理员邮箱验证。'
+      }
+    } elseif (-not $result.has_admin) {
+      '发信配置已保存。请发送验证码并验证邮箱，再创建首位管理员。'
+    } elseif ($result.admin_email_state -eq 'inactive') {
+      '服务运行正常。没有已启用的密码管理员，请由维护人员恢复原有账号。'
+    } elseif ($result.admin_email_state -ne 'ready') {
+      '服务运行正常。请完成已有管理员的邮箱绑定与验证。'
+    } else {
+      '服务和管理员登录已就绪。'
+    }
+  }
+  $response | ConvertTo-Json -Compress
 } catch {
-  @{ ok=$false; message=$_.Exception.Message } | ConvertTo-Json -Compress
+  if ($operation -eq 'native-account-scope') { '{}' }
+  elseif ($backup) { @{ ok=$false; code='failed' } | ConvertTo-Json -Compress }
+  else { @{ ok=$false; message=$_.Exception.Message } | ConvertTo-Json -Compress }
   exit 1
 }
 finally {

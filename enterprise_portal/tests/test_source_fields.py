@@ -1,0 +1,299 @@
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date
+from io import BytesIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Barrier
+from uuid import uuid4
+
+from django.contrib.auth.models import Group, Permission, User
+from django.db import connections
+from django.test import Client, TransactionTestCase, override_settings
+from django.urls import reverse
+from openpyxl import Workbook
+
+from enterprise_portal.models import WorkbookCandidateLink, WorkbookFieldMapping, WorkbookImport, WorkbookProductionCandidate
+from enterprise_portal.testing import EmailVerifiedClient, EmailVerifiedTestCase
+from workbench.intake.schemas import FIELD_SCHEMAS
+from workbench.models import IntakeCandidate, IntakeMappingRevision, IntakeSourceVersion, WorkbookSnapshot
+
+from .test_workbooks import initialize_test_store, uploaded
+
+
+def source_book():
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "生产订单"
+    sheet["A1"] = "合成来源单号"
+    sheet["B1"] = 12.5
+    sheet["C1"] = date(2026, 11, 30)
+    sheet["D1"] = "=2+3"
+    sheet["M21"] = "窗格外坐标"
+    book.create_sheet("规格")["A1"] = "蓝色样件"
+    content = BytesIO()
+    book.save(content)
+    return content.getvalue()
+
+
+class EnterpriseCandidateLinkConcurrencyTests(TransactionTestCase):
+    def test_opposite_retries_from_one_workbook_create_one_decision(self):
+        owner = User.objects.create_user("concurrent-links-owner")
+        owners = Group.objects.create(name="企业老板")
+        owners.permissions.add(*Permission.objects.filter(
+            content_type__app_label="enterprise_portal", codename__in=("view_business_data", "view_all_enterpriseentry"),
+        ))
+        owner.groups.add(owners)
+        source = IntakeSourceVersion.objects.create(
+            sha256="a" * 64, storage_key="fixture", original_name="并发.xlsx", byte_size=1,
+        )
+        workbook = WorkbookImport.objects.create(owner=owner, source=source, display_name="并发.xlsx")
+        snapshot = WorkbookSnapshot.objects.create(source=source, parser_version="fixture", status="ready")
+        ids = []
+        for revision in (1, 2):
+            mapping = WorkbookFieldMapping.objects.create(
+                workbook=workbook, snapshot=snapshot, revision=revision, mapping={}, mapping_sha256="b" * 64,
+            )
+            WorkbookProductionCandidate.objects.create(mapping=mapping, typed_payload={}, provenance={})
+            ids.append(mapping.pk)
+        url = reverse("enterprise-workbench-source-detail", args=[workbook.pk]) + "?tab=links"
+        barrier = Barrier(2, timeout=15)
+        request_id = uuid4()
+
+        def submit(pair):
+            try:
+                client = EmailVerifiedClient()
+                client.force_login(owner)
+                barrier.wait()
+                return client.post(url, {
+                    "left": pair[0], "right": pair[1], "request_id": request_id,
+                    "decision": "confirmed", "reason": "并发判断",
+                }).status_code
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(list(pool.map(submit, (ids, ids[::-1]))), [302, 302])
+        self.assertEqual(list(WorkbookCandidateLink.objects.values_list("left_id", "right_id")), [tuple(ids)])
+
+
+class EnterpriseSourceFieldTests(EmailVerifiedTestCase):
+    @classmethod
+    def setUpTestData(cls):
+        owners = Group.objects.create(name="企业老板")
+        owners.permissions.add(*Permission.objects.filter(
+            content_type__app_label="enterprise_portal", codename__in=("view_business_data", "view_all_enterpriseentry"),
+        ))
+        cls.owner, cls.peer, cls.registrar, cls.ops = [
+            User.objects.create_user(f"source-field-{name}") for name in ("owner", "peer", "registrar", "ops")
+        ]
+        for user in (cls.owner, cls.peer, cls.registrar, cls.ops):
+            user.groups.add(owners)
+        cls.registrar.groups.add(Group.objects.create(name="工厂登记员"))
+        cls.ops.groups.add(Group.objects.create(name="服务运维员"))
+
+    def setUp(self):
+        super().setUp()
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.data = Path(temporary.name).resolve()
+        self.root = initialize_test_store(self.data)
+        settings = override_settings(
+            TRADELOOM_DATA_ROOT=self.data, TRADELOOM_INTAKE_ROOT=self.root,
+            MEDIA_ROOT=self.data / "media", STATIC_ROOT=self.data / "static",
+        )
+        settings.enable()
+        self.addCleanup(settings.disable)
+        self.client.force_login(self.owner)
+        self.source_list = reverse("enterprise-workbench-sources")
+        self.content = source_book()
+
+    def upload(self, client=None, name="生产指令.xlsx"):
+        client = client or self.client
+        listing = client.get(self.source_list)
+        return client.post(self.source_list, {
+            "workbook": uploaded(name, self.content), "csrfmiddlewaretoken": listing.cookies["csrftoken"].value,
+        }).url
+
+    def mapping_form(self, revision=0, **fields):
+        return {
+            "action": "save", "revision": str(revision),
+            **{f"field_{name}": fields.get(name, "") for name in FIELD_SCHEMAS["production_instruction"]},
+        }
+
+    def test_link_saved_workbook_candidates_privately_with_append_only_history(self):
+        def candidate(client, name):
+            path = self.upload(client, name)
+            fields = path + "?tab=fields"
+            self.assertEqual(client.post(fields, self.mapping_form(source_order_reference="1:A1")).status_code, 302)
+            self.assertEqual(client.post(fields, {"action": "candidate", "revision": "1"}).status_code, 302)
+            return path, WorkbookProductionCandidate.objects.latest("pk").mapping_id
+
+        path, left = candidate(self.client, "来源.xlsx")
+        self.assertContains(self.client.get(path), "核对与关联")
+        self.content = source_book() + b"second"
+        target_path, right = candidate(self.client, "对照.xlsx")
+        peer = EmailVerifiedClient()
+        peer.force_login(self.peer)
+        _, private = candidate(peer, "另一账号.xlsx")
+        url = path + "?tab=links"
+        reverse_url = target_path + "?tab=links"
+        client = EmailVerifiedClient(enforce_csrf_checks=True)
+        client.force_login(self.owner)
+        page = client.get(url)
+        self.assertContains(page, "对照.xlsx")
+        self.assertNotContains(page, "另一账号.xlsx")
+        self.assertNotContains(page, "合成来源单号")
+        post = {"left": left, "right": right, "decision": "suggested", "reason": "对照理由", "request_id": uuid4()}
+        self.assertEqual(client.post(url, post).status_code, 403)
+        post["csrfmiddlewaretoken"] = client.cookies["csrftoken"].value
+        self.assertEqual(client.post(url, {**post, "right": private}).status_code, 404)
+        self.assertEqual(client.post(url, {**post, "right": left}).status_code, 400)
+        self.assertEqual(client.post(url, {**post, "decision": "merged"}).status_code, 400)
+        self.assertEqual(client.post(url, {**post, "reason": " "}).status_code, 400)
+        self.assertEqual(client.post(url, {**post, "left": right, "right": left}).status_code, 404)
+        self.assertRedirects(client.post(url, post), url)
+        self.assertRedirects(client.post(reverse_url, {**post, "left": right, "right": left}), reverse_url)
+        self.assertEqual(WorkbookCandidateLink.objects.count(), 1)
+        changed = {**post, "decision": "confirmed", "reason": "复核理由"}
+        self.assertEqual(client.post(url, changed).status_code, 409)
+        self.assertRedirects(client.post(url, {**changed, "request_id": uuid4()}), url)
+        for audit_url in (url, reverse_url):
+            rendered = client.get(audit_url)
+            self.assertContains(rendered, "对照理由")
+            self.assertContains(rendered, "复核理由")
+            self.assertLess(rendered.content.index("复核理由".encode()), rendered.content.index("对照理由".encode()))
+        self.assertEqual(peer.get(url).status_code, 404)
+        self.assertEqual(peer.post(url, post).status_code, 404)
+        self.assertEqual(Client().get(url).status_code, 302)
+        unverified = Client()
+        unverified.force_login(self.owner)
+        self.assertEqual(unverified.get(url).status_code, 302)
+        self.assertEqual(unverified.post(url, post).status_code, 302)
+        for name in ("registrar", "ops"):
+            forbidden = EmailVerifiedClient()
+            forbidden.force_login(getattr(self, name))
+            self.assertEqual(forbidden.get(url).status_code, 403)
+            self.assertEqual(forbidden.post(url, post).status_code, 403)
+        self.assertEqual(client.get(url + "&history_page=1&history_page=2").status_code, 400)
+        for number in range(20):
+            self.assertEqual(client.post(url, {
+                **post, "decision": "rejected", "reason": f"历史记录 {number}", "request_id": uuid4(),
+            }).status_code, 302)
+        self.assertNotContains(client.get(url), "对照理由")
+        self.assertContains(client.get(url + "&history_page=2"), "对照理由")
+
+    def test_owner_upload_choose_cells_save_reload_generate_and_reopen(self):
+        client = EmailVerifiedClient(enforce_csrf_checks=True)
+        client.force_login(self.owner)
+        overview = client.get(reverse("enterprise-workbench-overview"))
+        self.assertContains(overview, "核对来源与生产要求")
+        self.assertContains(overview, f'href="{self.source_list}"')
+        path = self.upload(client)
+        self.assertContains(client.get(path), "字段核对")
+        self.assertNotContains(client.get(path), "窗格外坐标")
+        fields_path = path + "?tab=fields"
+        review = client.get(fields_path)
+        self.assertContains(review, 'data-intake-map-cell="1:A1"')
+        self.assertContains(review, "enterprise-source-fields.js")
+        self.assertContains(client.get(fields_path + "&sheet=2"), "蓝色样件")
+        self.assertContains(client.get(fields_path + "&row=21&column=13"), 'data-intake-map-cell="1:M21"')
+        self.assertNotContains(review, "/api/intake/")
+        data = self.mapping_form(
+            source_order_reference="1:a1", quantity="1:B1\n1:D1", due_date="1:C1", description="2:A1",
+        )
+        self.assertEqual(client.post(fields_path, data).status_code, 403)
+        csrf = client.cookies["csrftoken"].value
+        data["csrfmiddlewaretoken"] = csrf
+        saved = client.post(fields_path, data)
+        revision_url = fields_path + "&mapping=1"
+        self.assertEqual(saved.url, revision_url)
+        self.assertContains(client.get(revision_url), "生成待确认候选")
+        self.assertContains(client.get(revision_url), "1:A1")
+        self.assertEqual(client.post(fields_path, data).url, revision_url)
+        self.assertEqual(WorkbookFieldMapping.objects.count(), 1)
+        candidate_form = {"action": "candidate", "revision": "1"}
+        self.assertEqual(client.post(revision_url, candidate_form).status_code, 403)
+        candidate_form["csrfmiddlewaretoken"] = csrf
+        result = client.post(revision_url, candidate_form, follow=True)
+        self.assertContains(result, "待确认的生产指令候选已生成")
+        self.assertContains(result, "公式缓存为空")
+        self.assertContains(result, "12.5")
+        self.assertContains(result, "2026-11-30")
+        self.assertNotContains(result, "生成待确认候选")
+        reopened = client.get(revision_url)
+        self.assertContains(reopened, 'data-testid="intake-production-candidate"')
+        self.assertContains(reopened, "蓝色样件")
+        payload = WorkbookProductionCandidate.objects.get()
+        self.assertEqual(payload.typed_payload["fields"]["quantity"], [
+            {"state": "present", "type": "decimal", "value": "12.5"},
+            {"state": "formula_cache_empty", "type": "decimal", "value": None},
+        ])
+        self.assertEqual(payload.typed_payload["semantics"]["historical_or_reference"], "unconfirmed")
+        source = payload.provenance["description"][0]
+        self.assertEqual((source["sheet_index"], source["sheet_title"], source["coordinate"]), (2, "规格", "A1"))
+        self.assertEqual(source["snapshot_id"], payload.mapping.snapshot_id)
+        self.assertEqual(source["source_sha256"], payload.mapping.workbook.source.sha256)
+        self.assertEqual(client.post(revision_url, candidate_form).url, revision_url)
+        self.assertEqual(WorkbookProductionCandidate.objects.count(), 1)
+        self.assertEqual(IntakeMappingRevision.objects.count(), 0)
+        self.assertEqual(IntakeCandidate.objects.count(), 0)
+
+    def test_uploads_with_identical_bytes_do_not_share_owner_mapping_or_candidate(self):
+        owner_path = self.upload()
+        owner_fields = owner_path + "?tab=fields"
+        self.assertEqual(self.client.post(owner_fields, self.mapping_form(description="1:A1")).status_code, 302)
+        self.assertEqual(self.client.post(owner_fields, {"action": "candidate", "revision": "1"}).status_code, 302)
+        peer_client = EmailVerifiedClient()
+        peer_client.force_login(self.peer)
+        peer_path = self.upload(peer_client, name="另一老板资料.xlsx")
+        peer_fields = peer_path + "?tab=fields"
+        self.assertNotEqual(peer_path, owner_path)
+        self.assertEqual(peer_client.get(owner_fields + "&mapping=1").status_code, 404)
+        self.assertEqual(peer_client.post(owner_fields, self.mapping_form(1, description="2:A1")).status_code, 404)
+        self.assertEqual(peer_client.post(owner_fields, {"action": "candidate", "revision": "1"}).status_code, 404)
+        self.assertNotContains(peer_client.get(peer_fields), "映射 v1")
+        self.assertEqual(peer_client.post(peer_fields, self.mapping_form(description="2:A1")).status_code, 302)
+        self.assertEqual(peer_client.post(peer_fields, {"action": "candidate", "revision": "1"}).status_code, 302)
+        self.assertEqual(WorkbookImport.objects.values("source_id").distinct().count(), 1)
+        self.assertEqual(WorkbookSnapshot.objects.count(), 1)
+        self.assertEqual(list(WorkbookFieldMapping.objects.order_by("revision").values_list("revision", flat=True)), [1, 1])
+        typed = {
+            row.mapping.workbook.owner_id: row.typed_payload["fields"]["description"][0]["value"]
+            for row in WorkbookProductionCandidate.objects.select_related("mapping__workbook")
+        }
+        self.assertEqual(typed, {self.owner.pk: "合成来源单号", self.peer.pk: "蓝色样件"})
+
+    def test_source_version_input_failures_and_old_mapping_stays_readable(self):
+        fields = self.upload() + "?tab=fields"
+        for coordinate in ("not a cell", "1:A1\n1:a1", "1:XFD1048576", "3:A1", ""):
+            self.assertEqual(self.client.post(fields, self.mapping_form(description=coordinate)).status_code, 422)
+        self.assertEqual(WorkbookFieldMapping.objects.count(), 0)
+        self.assertEqual(self.client.post(fields, self.mapping_form(description="1:A1")).status_code, 302)
+        stale = self.client.post(fields, self.mapping_form(description="2:A1"))
+        self.assertContains(stale, "字段映射已更新", status_code=409)
+        self.assertEqual(self.client.post(fields, self.mapping_form(1, description="2:A1")).status_code, 302)
+        old = self.client.get(fields + "&mapping=1")
+        self.assertContains(old, "正在查看历史映射 v1")
+        self.assertNotContains(old, "保存字段映射")
+        self.assertEqual(self.client.post(fields, {"action": "candidate", "revision": "1"}).status_code, 409)
+        self.assertEqual(self.client.post(fields, {"action": "candidate", "revision": "2"}).status_code, 302)
+        self.assertEqual(WorkbookProductionCandidate.objects.count(), 1)
+
+    def test_role_session_and_private_source_integrity(self):
+        path = self.upload()
+        fields = path + "?tab=fields"
+        self.assertEqual(self.client.post(fields, self.mapping_form(description="1:A1")).status_code, 302)
+        for user in (self.registrar, self.ops):
+            self.client.force_login(user)
+            self.assertEqual(self.client.get(fields).status_code, 403)
+            self.assertEqual(self.client.post(fields, {"action": "candidate", "revision": "1"}).status_code, 403)
+        unverified = Client()
+        unverified.force_login(self.owner)
+        self.assertEqual(unverified.get(fields).status_code, 302)
+        self.client.force_login(self.owner)
+        record = WorkbookImport.objects.get()
+        file = self.root / "objects" / record.source.storage_key
+        file.write_bytes(b"x" * len(self.content))
+        self.assertEqual(self.client.get(fields).status_code, 503)
+        self.assertEqual(self.client.post(fields, {"action": "candidate", "revision": "1"}).status_code, 503)
+        self.assertFalse(WorkbookProductionCandidate.objects.exists())

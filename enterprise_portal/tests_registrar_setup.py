@@ -4,6 +4,7 @@ from django.core.management import call_command
 from .testing import EmailVerifiedClient as Client, EmailVerifiedTestCase as TestCase
 
 from .models import EnterpriseEntry
+from .registrar_sessions import session_generation
 
 
 class RegistrarSetupTests(TestCase):
@@ -81,14 +82,15 @@ class RegistrarSetupTests(TestCase):
         self.client.force_login(self.admin)
         update = {"action": "update", "user_id": self.registrar.pk, "factory_groups": [self.second.pk], "is_active": "on"}
         self.assertEqual(self.client.post(self.url, update).status_code, 302)
+        self.assertIsNone(session_generation(self.registrar.pk))
         self.assertNotContains(worker.get("/enterprise/"), "old-first-record")
         self.assertEqual(worker.post("/enterprise/entries", {"factory_group": self.first.pk, "body": "forbidden-old-factory"}).status_code, 403)
         self.assertEqual(worker.post("/enterprise/entries", {"factory_group": self.second.pk, "body": "new-second-record"}).status_code, 302)
         row.refresh_from_db()
         self.assertEqual(row.factory_group_id, self.first.pk)
         self.assertEqual(self.client.post(self.url, {k: v for k, v in update.items() if k != "is_active"}).status_code, 302)
-        self.assertEqual(worker.get("/enterprise/").status_code, 302)
         self.assertEqual(self.client.post(self.url, update).status_code, 302)
+        self.assertEqual(worker.get("/enterprise/").status_code, 302)
         self.assertTrue(get_user_model().objects.get(pk=self.registrar.pk).is_active)
 
     def test_mixed_legacy_high_privilege_or_direct_grants_not_taken_over(self):

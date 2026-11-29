@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>个人端连接地址</title>
+  <link rel="stylesheet" href="workbench.css">
+  <script src="client-endpoint.js" defer></script>
+</head>
+<body>
+  <main>
+    <h1>个人端连接地址</h1>
+    <p id="handoff"></p>
+    <p><output id="current"></output> <button id="copy" type="button" disabled>复制公司连接</button></p>
+    <label for="company-name">公司名称</label>
+    <input id="company-name" type="text" maxlength="160" disabled>
+    <p><button id="save-company" type="button" disabled>保存公司名称</button></p>
+    <h2>其他电脑使用的 HTTPS 地址</h2>
+    <p id="instructions">填写维护人员为这套服务器准备的 HTTPS 地址。</p>
+    <label for="draft">HTTPS 地址草稿（未启用）</label>
+    <input id="draft" type="url" placeholder="https://trade.example.com" maxlength="254" disabled>
+    <p>
+      <button id="probe" type="button" disabled>检查 HTTPS 连通</button>
+      <button id="save" type="button" disabled>保存未启用草稿</button>
+      <button id="activate" type="button" disabled hidden>验证并启用 HTTPS</button>
+    </p>
+    <section id="publish-controls" hidden>
+      <h2>通过 Cloudflare 发布</h2>
+      <label for="publish-zone">Cloudflare 区域</label>
+      <input id="publish-zone" type="text" placeholder="example.com" maxlength="253" spellcheck="false" disabled>
+      <label for="publish-host">一级子域名</label>
+      <input id="publish-host" type="text" placeholder="workbench.example.com" maxlength="253" spellcheck="false" disabled>
+      <label for="publish-token">Cloudflare API 令牌</label>
+      <input id="publish-token" type="password" maxlength="128" autocomplete="off" disabled>
+      <p><button id="publish" type="button" disabled>发布并验证 HTTPS</button></p>
+    </section>
+    <p id="result" role="status" aria-live="polite"></p>
+  </main>
+</body>
+</html>

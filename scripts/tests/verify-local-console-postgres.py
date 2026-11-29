@@ -85,7 +85,8 @@ try:
     # Permission normally comes from the coordinated ops migration.
     run([python, "-B", app / "manage.py", "shell", "-c", "from django.contrib.contenttypes.models import ContentType; from django.contrib.auth.models import Permission; c=ContentType.objects.get(app_label='enterprise_portal',model='enterpriseentry'); Permission.objects.get_or_create(content_type=c,codename='use_server_operations',defaults={'name':'Synthetic operations'})"])
     log = (root / "server.log").open("wb")
-    server = subprocess.Popen([str(python), "-B", str(app / "manage.py"), "runserver", f"127.0.0.1:{http_port}", "--noreload", "--insecure"], env=env, cwd=app,
+    subprocess.run([str(python), "-B", str(app / "manage.py"), "collectstatic", "--noinput"], check=True, env=env, cwd=app)
+    server = subprocess.Popen([str(python), "-B", str(app / "manage.py"), "serve_enterprise", f"127.0.0.1:{http_port}"], env=env, cwd=app,
                               stdout=log, stderr=log, creationflags=subprocess.CREATE_NO_WINDOW)
     (root / "django.pid").write_text(str(server.pid))
     for _ in range(100):

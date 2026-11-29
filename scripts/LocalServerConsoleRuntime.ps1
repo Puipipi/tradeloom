@@ -1,4 +1,6 @@
-﻿function Invoke-LocalServerConsoleCommand {
+﻿. (Join-Path $PSScriptRoot 'EnterpriseWebProcess.ps1')
+
+function Invoke-LocalServerConsoleCommand {
   param([string]$DataRoot, [ValidateSet('enable', 'open')][string]$Action)
   $root = (Resolve-Path -LiteralPath $DataRoot).Path
   $config = Get-Content -LiteralPath (Join-Path $root 'server-config.json') -Raw | ConvertFrom-Json
@@ -17,9 +19,7 @@
   $app = [IO.Path]::GetFullPath([string]$config.app_root)
   $serverPid = [int](Get-Content -LiteralPath (Join-Path $root 'django.pid') -Raw).Trim()
   $process = Get-CimInstance Win32_Process -Filter "ProcessId=$serverPid"
-  if (-not $process -or $process.ExecutablePath -ine $python -or
-      -not $process.CommandLine.Contains((Join-Path $app 'manage.py')) -or
-      -not $process.CommandLine.Contains("runserver 127.0.0.1:$($config.http_port)")) {
+  if (-not (Get-EnterpriseWebProcessKind $process $python $app ([int]$config.http_port))) {
     throw '无法确认当前安装的服务器进程；未签发授权。'
   }
   $owner = Invoke-CimMethod -InputObject $process -MethodName GetOwnerSid

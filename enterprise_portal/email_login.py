@@ -19,13 +19,29 @@ from django.views.decorators.debug import sensitive_post_parameters
 from django.views.decorators.http import require_http_methods
 from .models import EmailLoginChallenge
 from . import login_mail
+from .connection_contract import CONNECTION_INFO_PATH
+from .registrar_sessions import session_generation
 
 PENDING = "enterprise_email_pending"
 VERIFIED = "enterprise_email_verified_v1"
 
 
 def fingerprint(user):
-    return salted_hmac("enterprise-email-binding", f"{user.pk}:{user.email.strip().lower()}:{user.get_session_auth_hash()}").hexdigest()
+    identity = f"{user.pk}:{user.email.strip().lower()}:{user.get_session_auth_hash()}"
+    generation = session_generation(user.pk)
+    if generation is not None:
+        identity += f":{generation.hex}"
+    return salted_hmac("enterprise-email-binding", identity).hexdigest()
+
+
+def is_verified_enterprise_session(request):
+    user = request.user
+    if (not user.is_authenticated or not user.is_active
+            or request.session.get("_tradeloom_local_console") is not None):
+        return False
+    return constant_time_compare(
+        str(request.session.get(VERIFIED, "")), fingerprint(user)
+    )
 
 
 def digest(token, code):
@@ -89,7 +105,9 @@ def consume(token, code):
             challenge.code_digest = ""
             challenge.attempts_left = 0
             challenge.save(update_fields=["code_digest", "attempts_left"])
-            return user
+            # Reuse the version checked while the user row was locked. A
+            # later transition must not upgrade this already consumed code.
+            return user, challenge.credential_version
     # Raise after the transaction so failed-attempt counters are committed.
     raise ValueError(error)
 
@@ -131,10 +149,10 @@ def sign_in(request):
             elif action == "restart":
                 request.session.pop(PENDING, None)
             else:
-                user = consume(request.session.get(PENDING, ""), request.POST.get("code", ""))
+                user, verified_version = consume(request.session.get(PENDING, ""), request.POST.get("code", ""))
                 next_url = request.session.pop("enterprise_email_next", "/enterprise/")
                 login(request, user, backend="django.contrib.auth.backends.ModelBackend")
-                request.session[VERIFIED] = fingerprint(user)
+                request.session[VERIFIED] = verified_version
                 request.session.pop(PENDING, None)
                 return HttpResponseRedirect(next_url)
         except ValueError as exc:
@@ -152,6 +170,8 @@ class EmailVerificationMiddleware:
         self.get_response = get_response
 
     def __call__(self, request):
+        if request.path_info == CONNECTION_INFO_PATH:
+            return self.get_response(request)
         if request.user.is_authenticated and request.session.get("_tradeloom_local_console") is None:
             if not constant_time_compare(str(request.session.get(VERIFIED, "")), fingerprint(request.user)):
                 logout(request)

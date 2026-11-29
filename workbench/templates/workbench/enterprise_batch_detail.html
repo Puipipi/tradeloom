@@ -1,0 +1,78 @@
+{% extends "workbench/base.html" %}
+{% load business_urls %}
+{% block stylesheets %}<link rel="stylesheet" href="{{ '/static/workbench/styles.css?v=business-ui-density9'|business_url }}">{% endblock %}
+{% block page_title %}批次详情{% endblock %}
+{% block content %}
+<section class="task-detail" data-testid="enterprise-batch-detail" data-batch-id="{{ batch.id }}">
+  <div class="detail-heading">
+    <div>
+      <a class="text-button back-link" href="{% url 'enterprise-workbench-overview' %}">← 返回总览</a>
+      <a class="text-button back-link" href="{% url 'enterprise-workbench-products' %}">← 返回产品资料</a>
+      <div class="title-line">
+        <h2>{{ batch.title }}</h2>
+        <span class="status-pill">{{ batch_status_label }}</span>
+      </div>
+      <p>{{ products|length }} 个产品，{{ missing_count }} 个存在缺项。<span>更新于 {{ batch.updated_at|date:"Y-m-d H:i" }}</span></p>
+    </div>
+    {% if batch_confirmation_marker %}
+    <form method="post" action="{% url 'enterprise-batch-confirm' batch.id %}">
+      {% csrf_token %}
+      <input type="hidden" name="marker" value="{{ batch_confirmation_marker }}">
+      <button class="button primary" type="submit" data-testid="confirm-task">确认全部资料</button>
+    </form>
+    {% elif batch_csv_available %}
+    <a class="button secondary" href="{% url 'enterprise-batch-csv' batch.id %}" download>导出 CSV</a>
+    {% endif %}
+  </div>
+  {% for message in messages %}<p role="status">{{ message }}</p>{% endfor %}
+  {% if batch_confirmation_error %}<p role="status">{{ batch_confirmation_error }}</p>{% endif %}
+  <div class="product-grid">
+    {% for product in products %}
+      <article class="product-card" data-testid="enterprise-batch-product" data-product-id="{{ product.id }}">
+        <div class="product-visual">
+          {% if product.photo_url %}
+          <img src="{{ product.photo_url }}" alt="{{ product.name }} 的产品图片" loading="lazy" data-testid="batch-product-photo">
+          {% else %}
+          <div class="image-placeholder"><strong>暂无可预览图片</strong></div>
+          {% endif %}
+        </div>
+        <div class="product-body">
+          <div class="product-card-heading">
+            <div><p class="mono product-sku">{{ product.sku }}</p><h3>{{ product.name }}</h3></div>
+            {% if product.has_missing %}<span class="status-pill awaiting_confirmation">资料待补</span>{% else %}<span class="status-pill confirmed">资料齐全</span>{% endif %}
+          </div>
+          <div class="field-readout">
+            <div><span>品类</span><strong>{{ product.category|default:"未填写" }}</strong></div>
+            <div><span>材质</span><strong>{{ product.material|default:"未填写" }}</strong></div>
+            <div><span>尺寸</span><strong>{{ product.size|default:"未填写" }}</strong></div>
+            <div><span>颜色</span><strong>{{ product.color|default:"未填写" }}</strong></div>
+          </div>
+          {% if product.has_missing %}
+            <div class="missing-row"><span>待补：</span>{% for label in product.missing_labels %}<span class="missing-chip">{{ label }}</span>{% empty %}<span class="missing-chip">缺项待核对</span>{% endfor %}</div>
+          {% endif %}
+          {% if product.edit_marker %}
+          <details>
+            <summary class="button secondary small" data-testid="edit-{{ product.sku }}">编辑 {{ product.sku }}</summary>
+            <form class="edit-grid edit-form" method="post" action="{% url 'enterprise-batch-product-edit' batch.id product.id %}">
+              {% csrf_token %}
+              <input type="hidden" name="marker" value="{{ product.edit_marker }}">
+              {% for field, label, value, limit in product.edit_fields %}
+              <label class="field">{{ label }}
+                <input name="{{ field }}" value="{{ value }}" maxlength="{{ limit }}"{% if field != "material" %} required{% else %} data-testid="material-input"{% endif %}>
+              </label>
+              {% endfor %}
+              <div class="edit-actions">
+                <button class="button primary small" type="submit" data-testid="save-product">保存修改</button>
+              </div>
+            </form>
+          </details>
+          {% endif %}
+        </div>
+      </article>
+    {% empty %}
+      <div class="empty-state compact"><p>当前批次还没有产品资料。</p></div>
+    {% endfor %}
+  </div>
+</section>
+{% endblock %}
+{% block scripts %}{% include "enterprise_portal/live_permissions.html" %}{% endblock %}

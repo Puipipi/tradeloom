@@ -79,11 +79,12 @@ try:
     print('launcher_exit=' + str(result.value), flush=True)
     assert result.value == 0, {2: 'Product form hidden', 3: 'Console visible', 4: 'Visibility not sampled'}.get(result.value, 'Launcher failed')
     if a.theme:
-        for name, size in [('server', (650, 540)), ('management', (624, 260)),
-                           ('email', (540, 530)), ('smtp', (540, 530))]:
+        for name, size in [('server', (650, 540)),
+                           ('email', (540, 530)), ('smtp', (540, 530)), ('smtp-guide', (540, 530)),
+                           ('smtp-locked', (540, 530))]:
             raw = (output / (name + '.png')).read_bytes()
             assert raw[:8] == b'\x89PNG\r\n\x1a\n' and struct.unpack('>II', raw[16:24]) == size
-        print('PASS: ' + a.theme + ' synthetic main/management/email/SMTP snapshots; private desktop never activated')
+        print('PASS: ' + a.theme + ' synthetic setup/email/SMTP and guide snapshots; private desktop never activated')
     else:
         print('PASS: own product form visible, own console hidden; private desktop never activated')
 finally:

@@ -123,8 +123,10 @@ def normalize_party_text(value: object) -> tuple[str, str]:
     return raw, normalized
 
 
-def _candidate_party_text(candidate: IntakeCandidate) -> str:
-    if candidate.candidate_type != "commercial_source":
+def _candidate_party_text(candidate: IntakeCandidate, *, allow_enterprise_source=False) -> str:
+    if candidate.candidate_type != "commercial_source" and not (
+        allow_enterprise_source and candidate.candidate_type == IntakeCandidate.ENTERPRISE_CUSTOMER_SOURCE
+    ):
         raise CustomerError("unsupported_customer_candidate")
     fields = candidate.typed_payload.get("fields")
     values = fields.get("party_text") if isinstance(fields, dict) else None
@@ -138,10 +140,11 @@ def _candidate_party_text(candidate: IntakeCandidate) -> str:
 
 
 def alias_payload(alias: CustomerAlias) -> dict:
+    private = alias.source_candidate_id and alias.source_candidate.candidate_type == IntakeCandidate.ENTERPRISE_CUSTOMER_SOURCE
     return {
         "id": alias.pk,
         "customer_id": alias.customer_id,
-        "source_candidate_id": alias.source_candidate_id,
+        "source_candidate_id": None if private else alias.source_candidate_id,
         "raw_text": alias.raw_text,
         "normalized_text": alias.normalized_text,
         "decision": alias.decision,
@@ -151,15 +154,16 @@ def alias_payload(alias: CustomerAlias) -> dict:
 
 
 def event_payload(event: CustomerEvent) -> dict:
+    private = event.source_candidate.candidate_type == IntakeCandidate.ENTERPRISE_CUSTOMER_SOURCE
     return {
         "id": event.pk,
         "customer_id": event.customer_id,
         "alias_id": event.alias_id,
-        "source_candidate_id": event.source_candidate_id,
+        "source_candidate_id": None if private else event.source_candidate_id,
         "event_type": event.event_type,
         "occurred_on": event.occurred_on.isoformat(),
-        "payload": event.payload,
-        "source_refs": event.source_refs,
+        "payload": {} if private else event.payload,
+        "source_refs": {} if private else event.source_refs,
         "created_at": event.created_at.isoformat(),
     }
 
@@ -245,8 +249,8 @@ def customer_detail_payload(customer: Customer) -> dict:
     return {
         **customer_payload(customer),
         "customer_family_ids": family_ids,
-        "aliases": [alias_payload(row) for row in CustomerAlias.objects.filter(customer_id__in=family_ids)[:100]],
-        "events": [event_payload(row) for row in CustomerEvent.objects.filter(customer_id__in=family_ids)[:100]],
+        "aliases": [alias_payload(row) for row in CustomerAlias.objects.select_related("source_candidate").filter(customer_id__in=family_ids)[:100]],
+        "events": [event_payload(row) for row in CustomerEvent.objects.select_related("source_candidate").filter(customer_id__in=family_ids)[:100]],
         "metric_snapshots": [
             metric_payload(row)
             for row in CustomerMetricSnapshot.objects.filter(customer_id__in=family_ids)[:100]
@@ -259,8 +263,8 @@ def customer_detail_payload(customer: Customer) -> dict:
     }
 
 
-def resolve_party_alias(candidate: IntakeCandidate) -> CustomerAlias:
-    raw = _candidate_party_text(candidate)
+def resolve_party_alias(candidate: IntakeCandidate, *, allow_enterprise_source=False) -> CustomerAlias:
+    raw = _candidate_party_text(candidate, allow_enterprise_source=allow_enterprise_source)
     _, normalized = normalize_party_text(raw)
     alias, _ = CustomerAlias.objects.get_or_create(
         normalized_text=normalized,
@@ -270,7 +274,7 @@ def resolve_party_alias(candidate: IntakeCandidate) -> CustomerAlias:
 
 
 def record_event_from_candidate(
-    candidate_id: str, event_type: str, occurred_on: date
+    candidate_id: str, event_type: str, occurred_on: date, *, allow_enterprise_source=False,
 ) -> tuple[CustomerEvent | None, CustomerAlias, bool]:
     if event_type not in CustomerEvent.Kind.values or type(occurred_on) is not date:
         raise CustomerError("invalid_customer_event")
@@ -281,7 +285,7 @@ def record_event_from_candidate(
     )
     if candidate is None:
         raise CustomerError("candidate_not_found", 404)
-    _candidate_party_text(candidate)
+    _candidate_party_text(candidate, allow_enterprise_source=allow_enterprise_source)
     dedupe_key = _hash({"candidate_id": candidate.pk, "event_type": event_type})
     existing = CustomerEvent.objects.filter(dedupe_key=dedupe_key).first()
     if existing is not None:
@@ -289,7 +293,7 @@ def record_event_from_candidate(
             raise CustomerError("idempotency_conflict", 409)
         return existing, existing.alias, False
 
-    alias = resolve_party_alias(candidate)
+    alias = resolve_party_alias(candidate, allow_enterprise_source=allow_enterprise_source)
     if alias.decision == CustomerAlias.Decision.REJECTED:
         raise CustomerError("party_rejected", 409)
     if alias.decision != CustomerAlias.Decision.CONFIRMED or alias.customer_id is None:
@@ -331,12 +335,16 @@ def decide_alias(
     *,
     customer_id: str | None = None,
     display_name: str | None = None,
+    allow_enterprise_source: bool = False,
 ) -> CustomerAlias:
     if decision not in {"confirm", "reject"}:
         raise CustomerError("invalid_alias_decision")
     with transaction.atomic():
         alias = CustomerAlias.objects.select_for_update().filter(pk=alias_id).first()
-        if alias is None:
+        if alias is None or (
+            not allow_enterprise_source and alias.source_candidate_id
+            and alias.source_candidate.candidate_type == IntakeCandidate.ENTERPRISE_CUSTOMER_SOURCE
+        ):
             raise CustomerError("alias_not_found", 404)
         if alias.decision == CustomerAlias.Decision.CONFIRMED:
             same_customer = (
@@ -667,6 +675,39 @@ def _month_shift(month: date, offset: int) -> date:
     return date(value // 12, value % 12 + 1, 1)
 
 
+def customer_activity_months(as_of):
+    this_month = as_of.replace(day=1)
+    return [_month_shift(this_month, offset) for offset in range(-11, 1)]
+
+
+def customer_monthly_activity(monthly, as_of):
+    return [
+        {
+            "month": month.strftime("%Y-%m"),
+            "event_count": 0,
+            "order_count": 0,
+            "quotation_count": 0,
+            "inquiry_count": 0,
+            **monthly.get(month, {}),
+        }
+        for month in customer_activity_months(as_of)
+    ]
+
+
+def customer_event_chart_context(event_counts, monthly_activity, labels):
+    max_monthly = max((row["event_count"] for row in monthly_activity), default=0)
+    return {
+        "event_breakdown": [
+            {"key": kind, "label": labels[kind], "count": event_counts.get(kind, 0)}
+            for kind in CustomerEvent.Kind.values
+        ],
+        "monthly_activity": [
+            {**row, "bar_height": round(row["event_count"] * 100 / max_monthly) if max_monthly else 0}
+            for row in monthly_activity
+        ],
+    }
+
+
 def analyze_customer(customer_id: str, as_of: date) -> dict:
     if type(as_of) is not date:
         raise CustomerError("invalid_analysis_date")
@@ -687,7 +728,6 @@ def analyze_customer(customer_id: str, as_of: date) -> dict:
         event_counts[event.event_type] += 1
         month = event.occurred_on.replace(day=1)
         bucket = monthly.setdefault(month, {
-            "month": month.strftime("%Y-%m"),
             "event_count": 0,
             "order_count": 0,
             "quotation_count": 0,
@@ -712,17 +752,7 @@ def analyze_customer(customer_id: str, as_of: date) -> dict:
         snapshot_id = event.source_refs.get("snapshot_id")
         if isinstance(snapshot_id, str) and snapshot_id:
             snapshot_ids.add(snapshot_id)
-    this_month = as_of.replace(day=1)
-    monthly_activity = [
-        monthly.get(_month_shift(this_month, offset), {
-            "month": _month_shift(this_month, offset).strftime("%Y-%m"),
-            "event_count": 0,
-            "order_count": 0,
-            "quotation_count": 0,
-            "inquiry_count": 0,
-        })
-        for offset in range(-11, 1)
-    ]
+    monthly_activity = customer_monthly_activity(monthly, as_of)
     prediction_outcomes = {kind: 0 for kind in CustomerPrediction.Outcome.values}
     for outcome in CustomerPrediction.objects.filter(customer_id__in=family_ids).values_list("outcome", flat=True):
         prediction_outcomes[outcome] += 1

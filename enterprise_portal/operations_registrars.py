@@ -10,6 +10,8 @@ from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.utils import timezone
 
+from .registrar_sessions import change_registrar_status, session_generation
+
 
 audit = logging.getLogger("tradeloom.operations.audit")
 
@@ -60,6 +62,9 @@ def snapshot(user):
              "direct": sorted(user.user_permissions.values_list("pk", flat=True)),
              "groups": [(g.pk, g.name, sorted(g.permissions.values_list("pk", flat=True)))
                         for g in user.groups.order_by("pk")]}
+    generation = session_generation(user.pk)
+    if generation is not None:
+        value["session_generation"] = generation.hex
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=True).encode()).hexdigest()
 
 
@@ -139,8 +144,7 @@ def resolve(request, token, decision):
             elif snapshot(target) != value.get("snapshot"):
                 rejected = Rejected("账号状态或工厂已变化；提案已作废，请核对当前状态后重新准备。", 409, describe(target))
             else:
-                target.is_active = value["desired"]
-                target.save(update_fields=["is_active"])
+                change_registrar_status(target, value["desired"])
                 result = {"effect": "applied", "proposal": None, "result": {"detail": "已保存；后续请求按新状态检查权限。", "registrar": describe(target)}}
         audit.info("registrar_proposal_resolved actor_id=%s target_id=%s decision=%s outcome=%s", request.user.pk,
                    value.get("target"), decision, "rejected" if rejected else result["effect"])

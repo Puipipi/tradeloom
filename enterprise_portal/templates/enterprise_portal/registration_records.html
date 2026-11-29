@@ -1,0 +1,21 @@
+  {% if can_add %}
+    <section class="entry-form-section{% if enterprise_business_pane %} panel{% endif %}">
+      <h2>登记业务记录</h2>
+      <form class="entry-form{% if enterprise_business_pane %} field{% endif %}" method="post" action="{% if desktop_overview %}{% url 'enterprise-workbench-overview' %}{% else %}/enterprise/entries{% endif %}">
+        {% csrf_token %}
+        {% if can_view_business %}<label>关联业务批次
+          <select name="task_id"><option value="">不关联</option>{% for task in tasks %}<option value="{{ task.id }}">{{ task.title }}（{{ task.id }}）</option>{% endfor %}</select>
+        </label>{% endif %}
+        <label>工厂范围
+          <select name="factory_group"><option value="">仅本人和老板可见</option>{% for group in factory_groups %}<option value="{{ group.id }}">{{ group.name }}</option>{% endfor %}</select>
+        </label>
+        <label class="entry-body">登记内容 <input name="body" maxlength="500" required></label>
+        <button class="{% if enterprise_business_pane %}button {% endif %}primary" type="submit">保存登记</button>
+      </form>
+    </section>
+  {% endif %}
+
+  <section{% if enterprise_business_pane %} class="panel"{% endif %}>
+    <h2>可访问的登记记录</h2>
+    {% if entries %}<ul>{% for entry in entries %}<li>{{ entry.created_at }} · {{ entry.created_by.get_username }}{% if can_view_business and entry.task %} · {{ entry.task.title }}{% endif %}{% if entry.factory_group %} · {{ entry.factory_group.name }}{% endif %} · {{ entry.body }}</li>{% endfor %}</ul>{% else %}<p>暂无可访问的登记记录。</p>{% endif %}
+  </section>

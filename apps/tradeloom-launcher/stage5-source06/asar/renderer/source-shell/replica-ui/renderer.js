@@ -839,6 +839,14 @@ const SCENE_ICONS = Object.freeze({
   runs: 'M17.5 10a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0ZM10 5.5v5l3.5 2',
   'user-profile': 'M13 6.5a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM3.5 17c.7-3.1 3.1-4.8 6.5-4.8s5.8 1.7 6.5 4.8',
   erpnext: 'M3 4a1.5 1.5 0 0 1 1.5-1.5h11A1.5 1.5 0 0 1 17 4v12a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 16ZM6 6h8M6 9h8M6 12h3M11.5 12H14M6 15h3M11.5 15H14',
+  console: 'M3 3.5h14v9H3zM7 16.5h6M10 12.5v4M5.5 8h2l1-2 2 4 1-2h3',
+  permissions: 'M10 2.5 16.5 5v4.5c0 3.5-2.5 6.2-6.5 8-4-1.8-6.5-4.5-6.5-8V5zM7 9.5l2 2 4-4',
+  accounts: 'M2.5 4.5h15v11h-15zM9 8a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM4.5 13a2.5 2.5 0 0 1 5 0M12 8h3M12 11.5h3',
+  groups: 'M11.5 6.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0ZM3.5 16a5.5 5.5 0 0 1 11 0M14 4.5a2.5 2.5 0 0 1 0 5M15 11.5a4.5 4.5 0 0 1 2.5 4',
+  database: 'M16.5 5c0 1.4-2.9 2.5-6.5 2.5S3.5 6.4 3.5 5s2.9-2.5 6.5-2.5S16.5 3.6 16.5 5ZM3.5 5v10c0 1.4 2.9 2.5 6.5 2.5s6.5-1.1 6.5-2.5V5M3.5 10c0 1.4 2.9 2.5 6.5 2.5s6.5-1.1 6.5-2.5',
+  credentials: 'M11.5 7.5a4 4 0 1 1-4-4 4 4 0 0 1 4 4ZM10.5 10.5 17 17M14.5 14.5l2-2M7.5 7.5h.01',
+  'login-security': 'M4.5 8.5h11v8.5h-11zM7 8.5V6a3 3 0 0 1 6 0v2.5M10 12v2',
+  'server-operations': 'M3 3.5h14v13H3zM6 7l3 3-3 3M11 13h3',
 })
 function createSceneIcon(scene) {
   const key = scene.templateSceneId ?? scene.id
@@ -1077,6 +1085,21 @@ function refreshPanel(wrap) {
   return true
 }
 
+function refreshSinglePanel(wrap) {
+  const meta = wrap.__meta
+  if (wrap.classList.contains('pi-closed') || wrap.classList.contains('pi-tab-inactive')) return
+  const refresh = cleanups.get(meta.id)?.refresh
+  if (refresh) {
+    refresh()
+  } else if (meta.type === 'canvas') {
+    wrap.querySelector('.workflow-header-actions [aria-label="刷新工作流画布"]')?.click()
+  } else if (meta.type === 'erpnext-status') {
+    wrap.querySelector('.tl-erpnext-panel-header button')?.click()
+  } else if (meta.type !== 'chat' || !window.businessBridge?.renderRolePanel) {
+    refreshPanel(wrap)
+  }
+}
+
 function refreshCurrentScenePanels() {
   // Canvas drafts, assistant conversations and connector status are stateful
   // operations; their own controls remain the authoritative refresh actions.
@@ -1114,6 +1137,7 @@ function makePanel(meta, idx) {
     else expandPanel(wrap, exp)
   })
   identity.append(exp)
+  controls.append(iconBtn(createReplicaIcon('M20 11a8 8 0 1 0-2 6M20 4v7h-7'), '刷新面板', () => refreshSinglePanel(wrap)))
   head.append(controls)
 
   const content = make('div', 'panel-content')

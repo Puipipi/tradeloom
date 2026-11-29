@@ -73,6 +73,7 @@ STATUS_LABELS = {
 TASK_TYPE_LABELS = {
     "prepare_product_data": "产品资料准备",
     "generate_catalog": "目录生成",
+    "generate_deliverables": "交付文件生成",
     "quality_check": "质量检查",
 }
 
@@ -185,10 +186,7 @@ def agents(request):
     )
 
 
-@ensure_csrf_cookie
-def home(request):
-    service = WorkbenchService()
-    tasks = service.list_tasks()
+def overview_context(tasks, *, batch_count, product_count, workflow_count):
     pending_batches = [
         {
             **task,
@@ -202,21 +200,28 @@ def home(request):
     actionable_batches = [
         task for task in pending_batches if task["can_confirm"]
     ]
-    return render(
-        request,
-        "workbench/home.html",
-        _page_context(
-            "home",
-            batch_count=len(tasks),
-            product_count=Product.objects.count(),
-            pending_count=len(pending_batches),
-            workflow_count=WorkflowTask.objects.count(),
-            actionable_count=len(actionable_batches),
-            pending_batches=pending_batches[:8],
-            pending_more=max(0, len(pending_batches) - 8),
-            actionable_batches=actionable_batches[:5],
-        ),
+    return _page_context(
+        "home",
+        batch_count=batch_count,
+        product_count=product_count,
+        pending_count=len(pending_batches),
+        workflow_count=workflow_count,
+        actionable_count=len(actionable_batches),
+        pending_batches=pending_batches[:8],
+        pending_more=max(0, len(pending_batches) - 8),
+        actionable_batches=actionable_batches[:5],
     )
+
+
+@ensure_csrf_cookie
+def home(request):
+    tasks = WorkbenchService().list_tasks()
+    return render(request, "workbench/home.html", overview_context(
+        tasks,
+        batch_count=len(tasks),
+        product_count=Product.objects.count(),
+        workflow_count=WorkflowTask.objects.count(),
+    ))
 
 
 @ensure_csrf_cookie

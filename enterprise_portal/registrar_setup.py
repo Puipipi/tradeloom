@@ -14,6 +14,7 @@ from django.views.decorators.debug import sensitive_post_parameters
 from django.views.decorators.http import require_http_methods
 
 from .policy import is_enterprise_owner
+from .registrar_sessions import change_registrar_status
 
 REGISTRAR = "工厂登记员"
 REGISTRAR_GRANTS = {"enterprise_portal.view_enterpriseentry", "enterprise_portal.add_enterpriseentry"}
@@ -140,8 +141,7 @@ def setup(request):
                                 raise ValidationError("请选择可由此入口管理的登记员。")
                             if not manageable_target(user, actor):
                                 raise ValidationError("此账号含其他角色、授权或管理身份，请使用原管理后台；未修改账号。")
-                            user.is_active = form.cleaned_data["is_active"]
-                            user.save(update_fields=["is_active"])
+                            change_registrar_status(user, form.cleaned_data["is_active"])
                         user.groups.set([role, *factories])
                         target_pk = user.pk
                 audit.info("registrar_setup actor_id=%s target_id=%s action=%s", request.user.pk, target_pk, action)

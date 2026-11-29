@@ -11,7 +11,7 @@ try {
   function Get-Acl { param($LiteralPath) [pscustomobject]@{ Access = @() } }
   function Get-CimInstance { param($ClassName, $Filter) [pscustomobject]@{
     ExecutablePath = Join-Path $scratch 'python\python.exe'
-    CommandLine = ((Join-Path $scratch 'manage.py') + ' runserver 127.0.0.1:27429')
+    CommandLine = ('python -B "{0}" serve_enterprise 127.0.0.1:27429' -f (Join-Path $scratch 'manage.py'))
   } }
   function Invoke-CimMethod { param($InputObject, $MethodName) [pscustomobject]@{ ReturnValue = 0; Sid = 'S-1-5-21-111-222-333-9999' } }
   function Get-NetTCPConnection { throw 'Listener access must not be reached after identity refusal.' }

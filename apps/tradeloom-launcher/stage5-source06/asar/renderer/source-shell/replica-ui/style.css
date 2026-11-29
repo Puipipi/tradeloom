@@ -375,6 +375,7 @@ html[data-theme="light"] .tab.active{color:var(--accent)}
   .panel-title{flex:1;min-width:0}
   .panel-sub{display:none}
   .panel-controls{gap:0}
+  .panel-controls>.icon-control[aria-label="刷新面板"],
   .panel-controls>.pi-fullscreen{display:none}
 }
 @container (max-width:300px){

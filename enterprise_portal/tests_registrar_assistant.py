@@ -1,14 +1,19 @@
 import json
+import re
 from datetime import timedelta
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group, Permission
 from django.contrib.sessions.models import Session
+from django.core import mail
 from django.core.management import call_command
+from django.test import Client, override_settings
 from django.utils import timezone
 
 from . import operations, operations_ai, operations_registrars as actions
+from .models import EmailLoginChallenge
+from .registrar_sessions import session_generation
 from .testing import EmailVerifiedTestCase, EmailVerifiedClient
 
 
@@ -71,6 +76,41 @@ class RegistrarAssistantTests(EmailVerifiedTestCase):
         self.assertIsNone(result.json()["proposal"])
         self.target.refresh_from_db()
         self.assertTrue(self.target.is_active)
+
+    @override_settings(ENTERPRISE_LOGIN_MAIL_TEST_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+    def test_status_round_trip_revokes_untouched_session_pending_code_and_old_proposal(self):
+        old_session = EmailVerifiedClient()
+        old_session.force_login(self.target)
+        other_session = EmailVerifiedClient()
+        other_session.force_login(self.admin)
+        pending = Client()
+        login = "/accounts/login/"
+        credentials = {"username": self.target.username, "password": "Synthetic-registrar-456!"}
+        headers = {"HTTP_ACCEPT": "application/json"}
+        self.assertEqual(pending.post(login, credentials, **headers).status_code, 202)
+        old_code = re.search(r"\b[0-9]{6}\b", mail.outbox[-1].body).group()
+        previous = (self.target.email, self.target.password)
+        stale_proposal = self.prepare()
+        self.assertEqual(self.resolve(self.prepare()).status_code, 200)
+        enable = self.post({"registrar": {"operation": "enable", "username": self.target.username}})
+        self.assertEqual(self.resolve(enable.json()["proposal"]["token"]).status_code, 200)
+        self.target.refresh_from_db()
+        self.assertEqual((self.target.email, self.target.password), previous)
+        self.assertTrue(self.target.is_active)
+        self.assertEqual(self.resolve(stale_proposal).status_code, 409)
+        self.assertEqual(old_session.get("/enterprise/capabilities/").status_code, 302)
+        self.assertEqual(other_session.get("/enterprise/capabilities/").status_code, 200)
+        self.assertIsNone(session_generation(self.admin.pk))
+        self.assertEqual(pending.post(login, {"action": "verify", "code": old_code}, **headers).status_code, 400)
+        self.assertEqual(pending.post(login, credentials, **headers).status_code, 400)
+        self.assertEqual(len(mail.outbox), 1)
+
+        EmailLoginChallenge.objects.filter(user=self.target).update(last_sent_at=timezone.now() - timedelta(seconds=61))
+        self.assertEqual(pending.post(login, credentials, **headers).status_code, 202)
+        self.assertEqual(EmailLoginChallenge.objects.get(user=self.target).sends_in_window, 2)
+        fresh_code = re.search(r"\b[0-9]{6}\b", mail.outbox[-1].body).group()
+        self.assertEqual(pending.post(login, {"action": "verify", "code": fresh_code}, **headers).status_code, 302)
+        self.assertEqual(pending.get("/enterprise/capabilities/").status_code, 200)
 
     def test_roles_and_unmanageable_accounts_denied(self):
         for user in (self.owner, self.tech, self.target):

@@ -1,0 +1,1442 @@
+const { existsSync, mkdtempSync, rmSync } = require('node:fs')
+const { tmpdir } = require('node:os')
+const { isIP } = require('node:net')
+const path = require('node:path')
+const { pathToFileURL } = require('node:url')
+const { projectWorkbench, originalPaneRoutes } = require('./projection.cjs')
+const { attachAssistantGuest } = require('./assistant-guest.cjs')
+const { createLocalFiles } = require('./local-files.cjs')
+const { createProviderWindows } = require('./provider-windows.cjs')
+const { panelThemeVariables, isThemePreference, createAccountThemeStore } = require('./panel-theme.cjs')
+const { workflowTicketURL, workflowTicket, previewWorkflowTicket } = require('./workflow-start.cjs')
+
+const themedPanePaths = new Set(Object.values(originalPaneRoutes).filter(route => route !== originalPaneRoutes.credentials))
+const themedServerPaths = new Set(['/enterprise/console/', '/enterprise/console/login-security/'])
+const themedPersonalPaths = new Set([
+  '/enterprise/business/products/', '/enterprise/business/customers/',
+  '/enterprise/business/quotations/', '/enterprise/business/orders/',
+  '/enterprise/deliveries/', '/enterprise/workbooks/', '/enterprise/workflows/',
+  '/enterprise/workflow-runs/', '/enterprise/portable-canvas/',
+  '/enterprise/workbench/panes/customers/',
+  '/enterprise/workbench/panes/customers/candidates/',
+])
+const personalUuidDetailPath = /^\/enterprise\/(?:workbooks|portable-canvas)\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\/$/
+const workflowDetailPath = /^\/enterprise\/workflows\/[A-Za-z0-9_-]{1,64}\/$/
+const batchDetailPath = /^\/enterprise\/business\/batches\/[A-Za-z0-9_-]{1,32}\/$/
+const productDetailPath = /^\/enterprise\/workbench\/panes\/products\/[A-Za-z0-9_-]{1,32}\/$/
+const customerDetailPath = /^\/enterprise\/workbench\/panes\/customers\/[a-f0-9]{32}\/$/
+const customerOperationPath = /^\/enterprise\/workbench\/panes\/customers\/(?:candidates\/[a-f0-9]{32}\/(?:record|alias)|[a-f0-9]{32}\/followup\/[a-f0-9]{32})\/$/
+const sourcePaneDetailPath = /^\/enterprise\/workbench\/panes\/sources\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\/$/
+const referencePaneDetailPath = /^\/enterprise\/workbench\/panes\/run-reference\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\/$/
+const sourceDownloadPath = /^\/enterprise\/workbooks\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\/download\/$/
+const workflowScene = 'agent-center'
+const workflowPanel = workflowScene + '/business-main'
+const workflowAssistant = workflowScene + '/native-chat'
+const canvasQuery = /^\?canvas=[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
+const nodeEditorQuery = /^(\?canvas=[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})&node=(?:[0-9]|[1-3][0-9])&revision=[0-9]{1,16}$/
+const erpNextStatusPath = '/enterprise/workbench/panes/erpnext-status/'
+const orderScene = 'order-production'
+const orderPanel = orderScene + '/business-main'
+
+function currentOrderKey(source, base, route) {
+  try {
+    const key = new URL(source).searchParams.get('order_key')
+    if (!key || key.length > 140 || key !== key.trim()) return null
+    return source === new URL(base + route + '?order_key=' + encodeURIComponent(key)).href ? key : null
+  } catch { return null }
+}
+
+function projectedSalesOrderURL(projection, key, selected) {
+  const order = projection?.order
+  const erp = order?.erpnext
+  if (projection?.ok !== true || order?.schema_version !== 'order-followup.v1' || order.order_key !== key
+      || erp?.status !== 'matched' || !Array.isArray(erp.records) || erp.records.length !== 1) return null
+  const [record] = erp.records
+  const reference = record?.external_ref
+  if (record?.doctype !== 'Sales Order' || record.name !== key || reference?.system !== 'erpnext'
+      || reference.doctype !== record.doctype || reference.name !== key
+      || typeof reference.instance_id !== 'string' || !reference.instance_id.trim() || reference.instance_id.length > 128
+      || !(reference.modified === null || typeof reference.modified === 'string')) return null
+  try {
+    const raw = record.url
+    if (typeof raw !== 'string' || /[\\\u0000-\u0020\u007f]/.test(raw)) return null
+    const authority = /^https?:\/\/([^@/?#]+)\/[^?#]+$/.exec(raw)?.[1]
+    if (!authority) return null
+    const url = new URL(raw)
+    if (url.username || url.password || url.href !== selected) return null
+    if (url.protocol === 'http:') {
+      const host = (authority.startsWith('[') ? authority.slice(1, authority.indexOf(']')) : authority.split(':')[0]).toLowerCase()
+      const loopback = host === 'localhost' || (isIP(host) === 4 && host.startsWith('127.'))
+        || (isIP(host) === 6 && url.hostname === '[::1]')
+      if (!loopback) return null
+    }
+    // Match Python's quote(..., safe='') for the last path segment.
+    const encoded = encodeURIComponent(key).replace(/[!'()*]/g, char => '%' + char.charCodeAt(0).toString(16).toUpperCase())
+    return url.pathname.endsWith('/app/sales-order/' + encoded) ? url.href : null
+  } catch { return null }
+}
+
+function normalizeOrigin(origin) {
+  const url = new URL(origin)
+  if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password
+      || url.pathname !== '/' || url.search || url.hash) throw new TypeError('Invalid enterprise origin')
+  return url.origin
+}
+
+async function readPolicy(session, origin, mode, signal) {
+  const url = origin + '/enterprise/capabilities/?ui=1'
+  const response = await session.fetch(url, {
+    redirect: 'error',
+    cache: 'no-store',
+    credentials: 'include',
+    signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
+  })
+  if (!response.ok || response.redirected || (response.url && response.url !== url)) return null
+  return projectWorkbench(await response.json(), mode)
+}
+
+function panelBounds(rect, win) {
+  const area = win.getContentBounds()
+  if (!rect || !Array.isArray(rect) || rect.length !== 4 || !rect.every(Number.isFinite)) return null
+  const [left, top, right, bottom] = rect
+  const x = Math.ceil(Math.max(0, Math.min(area.width, left)))
+  const y = Math.ceil(Math.max(0, Math.min(area.height, top)))
+  const width = Math.floor(Math.min(area.width, right)) - x
+  const height = Math.floor(Math.min(area.height, bottom)) - y
+  return width > 0 && height > 0 ? { x, y, width, height } : null
+}
+
+async function openEnterpriseWorkbench({
+  BrowserWindow, WebContentsView, parent, origin, session, mode, sceneId, canShow = () => true,
+  nativeAssistant, nativeAccount, sessionFromPartition, providerWindows, openPersonalConnection, localFilePlatform, openClientEndpoint, databaseBackup,
+  themePreferencePath, workflowFolderPath,
+  panelThemeState = { colorScheme: 'dark', variables: {}, listeners: new Set() },
+}) {
+  const base = normalizeOrigin(origin)
+  const lifecycle = new AbortController()
+  let projection
+  try { projection = await readPolicy(session, base, mode, lifecycle.signal) }
+  catch { return null }
+  if (!projection || parent?.isDestroyed()) return null
+  if (sceneId !== undefined && !projection.scenes.some(scene => scene.id === sceneId)) return null
+
+  let temporary
+  let page = path.join(__dirname, 'renderer', 'source-entry.html')
+  if (!existsSync(page)) {
+    temporary = mkdtempSync(path.join(tmpdir(), 'tradeloom-dsh-'))
+    try {
+      require('./stage-renderer.cjs').stageRenderer(temporary)
+      page = path.join(temporary, 'source-entry.html')
+    } catch (error) {
+      rmSync(temporary, { recursive: true, force: true })
+      throw error
+    }
+  }
+  const query = sceneId === undefined ? undefined : { scene: sceneId, solo: '1' }
+  const localPage = pathToFileURL(page)
+  if (query) localPage.search = new URLSearchParams(query).toString()
+  const win = new BrowserWindow({
+    title: '织贸工作台',
+    width: 1440, height: 920,
+    minWidth: 900, minHeight: 620,
+    frame: false, show: false, autoHideMenuBar: true,
+    webPreferences: {
+      partition: `persist:tradeloom-enterprise-dsh-${mode}`,
+      preload: path.join(__dirname, 'preload.cjs'),
+      sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true,
+    },
+  })
+  const contents = win.webContents
+  providerWindows ??= createProviderWindows(BrowserWindow, win, mode, base, projection.revision)
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  contents.on('will-navigate', event => event.preventDefault())
+  contents.on('will-frame-navigate', event => event.preventDefault())
+  const closeWithParent = () => { if (!win.isDestroyed()) win.destroy() }
+  parent?.once('closed', closeWithParent)
+
+  const panels = new Map()
+  const canDetachWorkflow = mode === 'personal' && (sceneId === undefined || sceneId === workflowScene)
+    && projection.scenes.some(scene => scene.id === workflowScene
+      && scene.panels.some(panel => panel.id === 'business-main'))
+    && projection.routes.get(workflowPanel) === originalPaneRoutes.workflowCanvas
+  let workflowWindow
+  let startingWorkflow
+  let erpNextWindow
+  let openingErpNext
+  const canOpenErpNext = sceneId === undefined && projection.erpnextStatus
+  const assistants = new Map()
+  let activeScene = sceneId
+  let editGuest
+  let editRevision = 0
+  function resetNativeEditTarget() {
+    editGuest = undefined
+    editRevision++
+  }
+  win.on('blur', resetNativeEditTarget)
+  let orderVisibility = 0
+  let assistantGeneration = 0
+  if (mode === 'personal' && typeof nativeAssistant?.open === 'function'
+      && typeof sessionFromPartition === 'function') {
+    for (const [id, seat] of projection.assistantSeats) {
+      if (sceneId === undefined || seat.sceneId === sceneId) assistants.set(id, seat)
+    }
+  }
+  const accountAvailable = () => sceneId === undefined
+    && typeof nativeAccount?.open === 'function' && typeof sessionFromPartition === 'function'
+    && nativeAccount.ownsSession() && (mode === 'server'
+      ? projection.routes.has('login-security') : projection.owner)
+  const accountPluginNavigation = () => mode === 'personal' && nativeAccount?.pluginNavigation === true && accountAvailable()
+  if (sceneId === undefined) panelThemeState.accountManaged = accountAvailable()
+  const themeStore = createAccountThemeStore(sceneId === undefined && panelThemeState.accountManaged && themePreferencePath)
+  let themePreference = themeStore.read()
+  const initialPreference = themePreference.pending ?? themePreference.preference
+  if (initialPreference) panelThemeState.accountDisplay = { preference: initialPreference }
+  const clientEndpointAvailable = mode === 'server' && sceneId === undefined
+    && typeof openClientEndpoint === 'function' && projection.routes.has('login-security')
+  const databaseBackupAvailable = mode === 'server' && sceneId === undefined && projection.owner
+    && projection.routes.get('database') === originalPaneRoutes.database && typeof databaseBackup === 'function'
+  let account
+  let accountVisible = false
+  const memoryAvailable = () => projection.owner
+    && typeof nativeAccount?.resolveMemoryScope === 'function' && nativeAccount.ownsSession()
+  const memory = memoryAvailable() ? require('./workbench-memory-window.cjs').createMemoryWindow({
+    BrowserWindow, parent: win,
+    resolveScope: signal => nativeAccount.resolveMemoryScope({
+      signal, authorize, policyRevision: projection.revision,
+    }),
+    currentScene: () => stillCurrent() && memoryAvailable() && !accountVisible
+      ? projection.scenes.find(scene => scene.id === activeScene) : undefined,
+    colorScheme: () => panelThemeState.colorScheme,
+  }) : undefined
+  let accountGeneration = 0
+  let accountTitleHeight = 36
+  let accountOverlayRequest = 0
+  let policyCheck = null
+  const stillCurrent = () => !lifecycle.signal.aborted && !win.isDestroyed()
+  const closeFor = reason => {
+    if (!stillCurrent()) return
+    win.enterpriseWorkbenchCloseReason = reason
+    win.destroy()
+  }
+  function removeView(id) {
+    const panel = panels.get(id)
+    if (!panel) return
+    panels.delete(id)
+    closeNodeEditor(panel)
+    const assistantWindow = panel.assistantWindow
+    panel.assistantWindow = undefined
+    if (assistantWindow && !assistantWindow.isDestroyed()) {
+      assistantWindow.contentView.removeChildView(panel.view)
+      assistantWindow.destroy()
+    }
+    panel.lifetime?.abort()
+    const view = panel.view
+    if (!view) return
+    if (id === workflowPanel && workflowWindow) {
+      const child = workflowWindow
+      workflowWindow = undefined
+      if (!child.isDestroyed()) child.destroy()
+      if (stillCurrent()) notifyWorkflowPlacement()
+    } else if (!win.isDestroyed()) win.contentView.removeChildView(view)
+    if (!view.webContents.isDestroyed()) view.webContents.close({ waitForBeforeUnload: false })
+  }
+  async function authorize() {
+    if (!stillCurrent()) return false
+    if (!policyCheck) {
+      policyCheck = readPolicy(session, base, mode, lifecycle.signal)
+        .then(next => next?.revision === projection.revision
+          && next.owner === projection.owner
+          && next.erpnextStatus === projection.erpnextStatus
+          && JSON.stringify([...next.routes]) === JSON.stringify([...projection.routes])
+          && JSON.stringify(next.scenes) === JSON.stringify(projection.scenes)
+          && JSON.stringify([...next.assistantSeats]) === JSON.stringify([...projection.assistantSeats]), () => false)
+        .finally(() => { policyCheck = null })
+    }
+    const valid = await policyCheck
+    if (!valid) closeFor('authorization-changed')
+    return valid && stillCurrent()
+  }
+  const recheck = setInterval(() => { void authorize() }, 15000)
+  recheck.unref()
+  win.once('closed', () => {
+    lifecycle.abort()
+    clearInterval(recheck)
+    panelThemeState.listeners.delete(refreshPanelThemes)
+    panelThemeState.accountListeners?.delete(sendAccountTheme)
+    if (erpNextWindow && !erpNextWindow.isDestroyed()) erpNextWindow.destroy()
+    closeAccount()
+    memory?.close()
+    parent?.removeListener('closed', closeWithParent)
+    for (const id of panels.keys()) removeView(id)
+    if (temporary) {
+      try { rmSync(temporary, { recursive: true, force: true }) } catch { /* Chromium may still be closing file handles. */ }
+    }
+  })
+
+  function localSender(event) {
+    return stillCurrent() && event.senderFrame === contents.mainFrame && event.senderFrame?.url === localPage.href
+  }
+  contents.ipc.handle('enterprise-dsh:workbench-memory', event =>
+    localSender(event) && memoryAvailable() && memory ? memory.open() : false)
+  const localFiles = mode === 'personal' && localFilePlatform
+    ? createLocalFiles({
+      platform: localFilePlatform, win, authorize, localSender,
+      scenes: projection.scenes.filter(scene => (!sceneId || scene.id === sceneId)
+        && scene.panels.some(panel => panel.id === 'files') && scene.panels.some(panel => panel.id === 'preview')),
+    })
+    : undefined
+  contents.ipc.on('enterprise-dsh:active-local-scene', (event, id) => {
+    if (!localSender(event) || !projection.scenes.some(scene => scene.id === id)
+        || (sceneId !== undefined && id !== sceneId)) return
+    if (activeScene === orderScene && id !== orderScene) orderVisibility++
+    if (activeScene !== id) {
+      resetNativeEditTarget()
+      memory?.close()
+    }
+    activeScene = id
+    if (id !== workflowScene) startingWorkflow?.abort()
+    if (id !== workflowScene) closeNodeEditor(panels.get(workflowPanel))
+    localFiles?.activate(id)
+  })
+  if (localFiles) {
+    contents.ipc.handle('enterprise-dsh:local-files', localFiles.request)
+  }
+  contents.ipc.handle('enterprise-dsh:open-provider', async (event, provider) => {
+    if (!localSender(event) || !providerWindows.has(provider)
+        || !await authorize() || !localSender(event)) return false
+    return providerWindows.open(provider)
+  })
+  contents.ipc.handle('enterprise-dsh:open-erpnext-status', async event => {
+    if (!canOpenErpNext || !localSender(event) || !await authorize() || !localSender(event)) return false
+    if (openingErpNext) return openingErpNext
+    if (erpNextWindow && !erpNextWindow.isDestroyed()) {
+      if (erpNextWindow.isMinimized()) erpNextWindow.restore()
+      erpNextWindow.focus()
+      return true
+    }
+    const url = base + erpNextStatusPath
+    const child = new BrowserWindow({
+      title: 'ERPNext 服务 · 织贸工作台', width: 680, height: 440, minWidth: 420, minHeight: 280,
+      center: true, show: false, autoHideMenuBar: true,
+      webPreferences: { session, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true },
+    })
+    erpNextWindow = child
+    child.once('closed', () => { if (erpNextWindow === child) erpNextWindow = undefined })
+    child.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    for (const name of ['will-navigate', 'will-frame-navigate']) {
+      child.webContents.on(name, (event, destination) => {
+        if ((typeof destination === 'string' ? destination : event.url) !== url
+            || event.isMainFrame === false) event.preventDefault()
+      })
+    }
+    child.webContents.on('will-redirect', event => event.preventDefault())
+    openingErpNext = (async () => {
+      try {
+        await child.loadURL(url)
+        if (!child.isDestroyed() && await authorize() && !child.isDestroyed()) {
+          child.show()
+          child.focus()
+          return true
+        }
+      } catch { /* The fixed status page is unavailable. */ }
+      if (!child.isDestroyed()) child.destroy()
+      return false
+    })().finally(() => { openingErpNext = undefined })
+    return openingErpNext
+  })
+  contents.ipc.handle('enterprise-dsh:database-backup', async (event, action) => {
+    const isCurrent = () => activeScene === 'database' && localSender(event) && parent && !parent.isDestroyed()
+        && parent.webContents.getURL() === base + '/enterprise/'
+        && parent.webContents.mainFrame.url === base + '/enterprise/'
+    const authorizeBackup = async () => isCurrent() && await authorize() && isCurrent()
+    if (!databaseBackupAvailable || !['status', 'start', 'verify'].includes(action) || !isCurrent()) {
+      return { ok: false, code: 'denied' }
+    }
+    try {
+      const result = await databaseBackup(action, authorizeBackup)
+      return isCurrent() ? result : { ok: false, code: 'denied' }
+    } catch {
+      return { ok: false, code: 'failed' }
+    }
+  })
+  contents.ipc.handle('enterprise-dsh:scenes', event => localSender(event) ? {
+    mode, scenes: projection.scenes, routes: [...projection.routes.keys()], assistantSeats: [...assistants.values()],
+    nativeAccount: accountAvailable(),
+    workbenchMemory: Boolean(memory && memoryAvailable()),
+    pluginNavigation: accountPluginNavigation(),
+    applicationMenus: mode === 'personal',
+    accountTheme: panelThemeState.accountManaged === true,
+    accountThemeOwner: accountAvailable(),
+    initialAccountTheme: panelThemeState.accountDisplay,
+    workflowPopout: canDetachWorkflow,
+    erpnextStatus: canOpenErpNext,
+    serverConnection: clientEndpointAvailable,
+    databaseBackup: databaseBackupAvailable,
+    personalConnection: mode === 'personal' && typeof openPersonalConnection === 'function',
+    localFileScenes: localFiles ? localFiles.sceneIds : [],
+    businessFilePanels: [...projection.routes].filter(([, route]) => route === originalPaneRoutes.files).map(([id]) => id),
+  } : null)
+  contents.ipc.handle('enterprise-dsh:personal-connection', event => {
+    if (!localSender(event) || mode !== 'personal' || typeof openPersonalConnection !== 'function') return false
+    return openPersonalConnection()
+  })
+  let openingEndpoint = false
+  contents.ipc.handle('enterprise-dsh:server-connection', async event => {
+    if (!localSender(event) || !clientEndpointAvailable || openingEndpoint) return false
+    openingEndpoint = true
+    try {
+      const ownsSession = () => stillCurrent() && parent && !parent.isDestroyed()
+        && parent.webContents.getURL() === base + '/enterprise/'
+        && parent.webContents.mainFrame.url === base + '/enterprise/'
+      const authorizeEndpoint = async () => ownsSession() && await authorize() && ownsSession()
+      if (!await authorizeEndpoint() || !localSender(event)) return false
+      return await openClientEndpoint({ parent: win, origin: base, authorize: authorizeEndpoint })
+    } catch { return false }
+    finally { openingEndpoint = false }
+  })
+  const detached = new Map()
+  contents.ipc.handle('enterprise-dsh:detach', async (event, id) => {
+    if (!localSender(event) || sceneId !== undefined || !projection.scenes.some(scene => scene.id === id)) return false
+    let pending = detached.get(id)
+    if (!pending) {
+      pending = openEnterpriseWorkbench({
+        BrowserWindow, WebContentsView, parent: win, origin: base, session, mode, sceneId: id,
+        nativeAssistant, sessionFromPartition, providerWindows, openPersonalConnection, localFilePlatform, panelThemeState, workflowFolderPath,
+      })
+        .then(child => {
+          if (!child || child.isDestroyed()) return null
+          child.once('closed', () => {
+            detached.delete(id)
+            if (child.enterpriseWorkbenchCloseReason) closeFor(child.enterpriseWorkbenchCloseReason)
+          })
+          return child
+        })
+      detached.set(id, pending)
+    }
+    try {
+      const child = await pending
+      if (!child || child.isDestroyed()) {
+        detached.delete(id)
+        return false
+      }
+      child.focus()
+      return true
+    } catch {
+      detached.delete(id)
+      return false
+    }
+  })
+  contents.ipc.handle('enterprise-dsh:window', (event, action) => {
+    if (!localSender(event)) return
+    if (action === 'minimize') win.minimize()
+    if (action === 'isMaximized') return win.isMaximized()
+    if (action === 'toggleMaximize') {
+      if (win.isMaximized()) win.unmaximize()
+      else win.maximize()
+    }
+    if (action === 'close') win.close()
+  })
+  function currentEditGuest(target) {
+    return target && target.scene === activeScene && target.id.startsWith(activeScene + '/')
+      && panels.get(target.id) === target.panel && target.panel.ready && !accountVisible
+      && !target.panel.assistantWindow && !(target.id === workflowPanel && workflowWindow)
+      && target.panel.view?.webContents === target.guest && !target.guest.isDestroyed()
+      && target.guest.mainFrame === target.frame && target.frame?.url === target.url
+  }
+
+  function trackEditGuest(id, panel, view) {
+    if (mode !== 'personal') return
+    const guest = view.webContents
+    guest.on('focus', () => {
+      const target = { id, panel, guest, frame: guest.mainFrame, url: guest.mainFrame?.url, scene: activeScene }
+      if (!currentEditGuest(target) || !panel.bounds) return
+      if (editGuest?.guest !== guest || !currentEditGuest(editGuest)) {
+        resetNativeEditTarget()
+        editGuest = target
+      }
+      contents.send('enterprise-dsh:native-edit-focus')
+    })
+    const resetOnNavigation = (details, _url, _sameDocument, isMainFrame) => {
+      if (editGuest?.guest === guest && (details?.isMainFrame || isMainFrame)) resetNativeEditTarget()
+    }
+    guest.on('did-start-navigation', resetOnNavigation)
+    guest.on('did-navigate-in-page', resetOnNavigation)
+    guest.once('destroyed', () => {
+      if (editGuest?.guest === guest) resetNativeEditTarget()
+    })
+  }
+
+  contents.ipc.on('enterprise-dsh:reset-native-edit-target', event => {
+    if (mode === 'personal' && localSender(event)) resetNativeEditTarget()
+  })
+  contents.ipc.handle('enterprise-dsh:application-menu', async (event, name, x, y, sourceEditor) => {
+    if (!localSender(event) || mode !== 'personal' || !['application', 'edit'].includes(name)
+        || typeof sourceEditor !== 'boolean' || ![x, y].every(value => Number.isFinite(value) && value >= 0)) return false
+    const area = win.getContentBounds()
+    if (x >= area.width || y >= area.height || accountVisible) return false
+    const scene = activeScene
+    const revision = editRevision
+    const target = !sourceEditor && currentEditGuest(editGuest) ? editGuest : undefined
+    const current = () => localSender(event) && scene === activeScene && !accountVisible && win.isFocused()
+    const authorizedAction = async () => current() && await authorize() && current()
+    if (!await authorizedAction()) return false
+    const { Menu, dialog, app } = require('electron')
+    const about = { label: '关于织贸', async click() {
+      if (await authorizedAction()) await dialog.showMessageBox(win, {
+        type: 'info', title: '关于织贸', message: '织贸企业客户端', detail: '版本 ' + app.getVersion(),
+      }).catch(() => {})
+    } }
+    const items = name === 'application' ? [about, { type: 'separator' }, { label: '退出织贸', accelerator: 'Alt+F4', async click() {
+      if (await authorizedAction()) app.quit()
+    } }] : [
+      ['撤销', 'undo', 'CmdOrCtrl+Z'], ['重做', 'redo', 'CmdOrCtrl+Y'], [],
+      ['剪切', 'cut', 'CmdOrCtrl+X'], ['复制', 'copy', 'CmdOrCtrl+C'], ['粘贴', 'paste', 'CmdOrCtrl+V'],
+      ['删除', 'delete'], ['全选', 'selectAll', 'CmdOrCtrl+A'],
+    ].map(([label, command, accelerator]) => command ? { label, accelerator, async click() {
+      if (!await authorizedAction() || revision !== editRevision) return
+      if (target && (editGuest !== target || !currentEditGuest(target) || !target.panel.bounds)) return
+      const editingContents = target?.guest || contents
+      editingContents[command]?.()
+    } } : { type: 'separator' })
+    Menu.buildFromTemplate(items).popup({ window: win, x: Math.floor(x), y: Math.floor(y) })
+    return true
+  })
+
+  function placeView(panel) {
+    if (!panel.view) return
+    const detachedCanvas = workflowWindow && panels.get(workflowPanel) === panel
+    panel.syncNodeEditorVisibility?.(accountVisible || (!panel.bounds && !detachedCanvas))
+    if (panel.assistantWindow || (workflowWindow && panels.get(workflowPanel) === panel)) return
+    if (panel.bounds) panel.view.setBounds(panel.bounds)
+    panel.view.setVisible(!accountVisible && Boolean(panel.bounds) && panel.ready)
+  }
+
+  function notifyAssistantPlacement(id, panel) {
+    if (stillCurrent()) contents.send('enterprise-dsh:assistant-placement', id, assistantPlacement(panel))
+  }
+
+  function assistantPlacement(panel) {
+    if (panel?.assistantWindow) return 'popped-out'
+    if (panel?.ready) return 'docked'
+    if (panel?.blockedBy?.assistantWindow) return 'owned-elsewhere'
+    return 'unavailable'
+  }
+
+  function focusAssistantWindow(child, panel) {
+    if (child.isMinimized()) child.restore()
+    child.show()
+    child.focus()
+    panel.view.webContents.focus()
+  }
+
+  function returnAssistant(id, panel, child) {
+    if (!stillCurrent() || panels.get(id) !== panel || panel.assistantWindow !== child) return
+    try {
+      if (!child.isDestroyed()) child.contentView.removeChildView(panel.view)
+      win.contentView.addChildView(panel.view)
+      panel.assistantWindow = undefined
+      placeView(panel)
+      if (!child.isDestroyed()) child.destroy()
+      panel.notifyLayout()
+      notifyAssistantPlacement(id, panel)
+      if (panel.bounds && !accountVisible) setImmediate(() => {
+        if (!stillCurrent() || panels.get(id) !== panel || panel.assistantWindow
+            || assistants.get(id).sceneId !== activeScene
+            || !panel.bounds || accountVisible || panel.view.webContents.isDestroyed()) return
+        if (win.isMinimized()) win.restore()
+        win.show()
+        win.focus()
+        panel.view.webContents.focus()
+      })
+      retryAssistantSeats(panel)
+    } catch {
+      removeView(id)
+      if (!child.isDestroyed()) child.destroy()
+      notifyAssistantPlacement(id)
+      contents.send('enterprise-dsh:panel-unavailable', id)
+    }
+  }
+
+  contents.ipc.handle('enterprise-dsh:assistant-placement', async (event, id, action) => {
+    if (!localSender(event) || !assistants.has(id)) return null
+    if (action === 'status') return assistantPlacement(panels.get(id))
+    if (!['open', 'return', 'refresh'].includes(action) || !await authorize() || !localSender(event)) return null
+    const panel = panels.get(id)
+    const active = assistants.get(id).sceneId === activeScene
+    if (action === 'refresh') {
+      if (!active || accountVisible) return null
+      if (panel?.ready && !panel.view.webContents.isDestroyed()) {
+        placeView(panel)
+        panel.notifyLayout?.()
+      }
+      return assistantPlacement(panel)
+    }
+    if (action === 'open' && !active) return null
+    if (action === 'open' && panel?.blockedBy?.assistantWindow && panel.bounds && !accountVisible) {
+      focusAssistantWindow(panel.blockedBy.assistantWindow, panel.blockedBy)
+      return 'owned-elsewhere'
+    }
+    if (!panel?.ready || panel.view.webContents.isDestroyed()) return null
+    if (panel.assistantWindow) {
+      if (action === 'return') returnAssistant(id, panel, panel.assistantWindow)
+      else focusAssistantWindow(panel.assistantWindow, panel)
+      return assistantPlacement(panels.get(id))
+    }
+    if (action !== 'open' || !panel.bounds || accountVisible || panel.view.webContents.getURL() !== 'dsh-app://app/') return null
+    const child = new BrowserWindow({
+      title: '织贸助手 · ' + assistants.get(id).label,
+      width: 1040, height: 760, minWidth: 600, minHeight: 420,
+      center: true, show: false, autoHideMenuBar: true,
+      webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true },
+    })
+    child.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    for (const name of ['will-navigate', 'will-frame-navigate', 'will-redirect']) {
+      child.webContents.on(name, event => event.preventDefault())
+    }
+    const fill = () => {
+      if (panel.assistantWindow !== child || child.isDestroyed() || child.isMinimized()) return
+      const { width, height } = child.getContentBounds()
+      panel.view.setBounds({ x: 0, y: 0, width, height })
+    }
+    for (const name of ['resize', 'maximize', 'unmaximize', 'restore']) child.on(name, fill)
+    child.on('focus', () => {
+      if (panel.assistantWindow === child && !panel.view.webContents.isDestroyed()) panel.view.webContents.focus()
+    })
+    child.on('close', event => {
+      if (panel.assistantWindow !== child) return
+      event.preventDefault()
+      void authorize().then(allowed => { if (allowed) returnAssistant(id, panel, child) })
+    })
+    child.once('closed', () => returnAssistant(id, panel, child))
+    panel.assistantWindow = child
+    try {
+      win.contentView.removeChildView(panel.view)
+      child.contentView.addChildView(panel.view)
+      fill()
+      panel.view.setVisible(true)
+      focusAssistantWindow(child, panel)
+      panel.notifyLayout()
+      notifyAssistantPlacement(id, panel)
+      return 'popped-out'
+    } catch {
+      returnAssistant(id, panel, child)
+      return null
+    }
+  })
+
+  function notifyWorkflowPlacement() {
+    if (stillCurrent()) contents.send('enterprise-dsh:workflow-placement', Boolean(workflowWindow))
+  }
+
+  function returnWorkflowToDock(panel, child, closeWindow = true) {
+    if (!stillCurrent() || workflowWindow !== child || panels.get(workflowPanel) !== panel) return
+    if (!child.isDestroyed()) child.contentView.removeChildView(panel.view)
+    win.contentView.addChildView(panel.view)
+    workflowWindow = undefined
+    placeView(panel)
+    if (closeWindow && !child.isDestroyed()) child.destroy()
+    notifyWorkflowPlacement()
+    if (panel.bounds && !accountVisible) {
+      if (win.isMinimized()) win.restore()
+      win.focus()
+      panel.view.webContents.focus()
+    }
+  }
+
+  contents.ipc.handle('enterprise-dsh:workflow-placement', async (event, action) => {
+    if (!canDetachWorkflow || !localSender(event)) return null
+    if (action === 'status') return Boolean(workflowWindow)
+    if (!['open', 'return'].includes(action) || !await authorize() || !localSender(event)) return null
+    const panel = panels.get(workflowPanel)
+    if (!panel?.ready || panel.view.webContents.isDestroyed()) return null
+    if (workflowWindow) {
+      const child = workflowWindow
+      if (action === 'return') {
+        returnWorkflowToDock(panel, child)
+        return false
+      }
+      if (child.isMinimized()) child.restore()
+      child.show()
+      child.focus()
+      return true
+    }
+    if (action !== 'open' || !panel.bounds || accountVisible) return null
+    const canvas = new URL(panel.view.webContents.getURL())
+    if (canvas.origin !== base || canvas.pathname !== originalPaneRoutes.workflowCanvas) return null
+    const title = '织贸工作台 · 工作流画布'
+    const child = new BrowserWindow({
+      title, width: 1040, height: 760, minWidth: 600, minHeight: 420, center: true,
+      show: false, autoHideMenuBar: true,
+      webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true },
+    })
+    child.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    child.webContents.on('will-navigate', event => event.preventDefault())
+    child.on('page-title-updated', event => event.preventDefault())
+    const fill = () => {
+      if (workflowWindow !== child || child.isDestroyed() || child.isMinimized()) return
+      const { width, height } = child.getContentBounds()
+      panel.view.setBounds({ x: 0, y: 0, width, height })
+    }
+    for (const name of ['resize', 'maximize', 'unmaximize', 'restore']) child.on(name, fill)
+    child.on('focus', () => {
+      if (workflowWindow === child && !panel.view.webContents.isDestroyed()) panel.view.webContents.focus()
+    })
+    child.on('close', event => {
+      if (workflowWindow !== child) return
+      event.preventDefault()
+      void authorize().then(allowed => {
+        if (allowed) returnWorkflowToDock(panel, child)
+      })
+    })
+    child.once('closed', () => returnWorkflowToDock(panel, child, false))
+    workflowWindow = child
+    try {
+      // Move the authenticated guest, preserving the current DOM and canvas state.
+      win.contentView.removeChildView(panel.view)
+      child.contentView.addChildView(panel.view)
+      fill()
+      panel.view.setVisible(true)
+      child.show()
+      child.focus()
+      notifyWorkflowPlacement()
+      return true
+    } catch {
+      returnWorkflowToDock(panel, child)
+      return null
+    }
+  })
+
+  function accountBounds() {
+    const area = win.getContentBounds()
+    return {
+      x: 0, y: accountTitleHeight, width: area.width, height: Math.max(0, area.height - accountTitleHeight),
+    }
+  }
+
+  function showAccount(visible) {
+    if (visible) {
+      startingWorkflow?.abort()
+      memory?.close()
+    }
+    if (visible && !accountVisible) orderVisibility++
+    accountVisible = visible
+    for (const panel of panels.values()) placeView(panel)
+    if (account?.view && !win.isDestroyed()) {
+      if (visible) {
+        win.contentView.addChildView(account.view)
+        account.view.setBounds(accountBounds())
+      }
+      account.view.setVisible(visible)
+      accountOverlayRequest++
+      if (!account.view.webContents.isDestroyed()) {
+        account.view.webContents.send('source-shell:account-overlay-state', accountOverlayState())
+      }
+      if (visible) account.view.webContents.focus()
+      else contents.focus()
+    }
+    if (stillCurrent()) contents.send('enterprise-dsh:account-state', visible)
+  }
+
+  function accountOverlayState() {
+    return { generation: accountGeneration, requestId: accountOverlayRequest, eligible: accountVisible }
+  }
+
+  function closeAccount() {
+    if (!account) return
+    const closed = account
+    if (accountVisible && stillCurrent()) showAccount(false)
+    account = undefined
+    closed.signal.abort()
+    closed.finish(false)
+    if (closed.view && !win.isDestroyed()) win.contentView.removeChildView(closed.view)
+  }
+
+  win.on('resize', () => {
+    if (accountVisible && account?.view) account.view.setBounds(accountBounds())
+  })
+
+  contents.ipc.on('enterprise-dsh:account-title-height', (event, height) => {
+    if (!localSender(event) || !accountAvailable() || !Number.isFinite(height) || height < 20 || height > 80) return
+    accountTitleHeight = Math.ceil(height)
+    if (account?.view) account.view.setBounds(accountBounds())
+  })
+
+  async function selectAccount(event, action) {
+    if (!localSender(event) || !accountAvailable()) return false
+    if (accountVisible && !action) {
+      showAccount(false)
+      return true
+    }
+    if (!await authorize() || !localSender(event) || !accountAvailable()) return false
+    if (account?.theme?.needsReattach()) closeAccount()
+    if (!account) {
+      const pending = Promise.withResolvers()
+      const candidate = { signal: new AbortController(), finish: pending.resolve, ready: pending.promise }
+      account = candidate
+      const current = () => stillCurrent() && account === candidate && accountAvailable()
+      void attachAssistantGuest({
+        WebContentsView, sessionFromPartition, nativeAssistant: nativeAccount, account: true, accountSettings: mode === 'personal',
+        accountPluginNavigation: accountPluginNavigation(),
+        signal: candidate.signal.signal, current, authorize, bounds: accountBounds,
+        binding: { generation: ++accountGeneration, policyRevision: projection.revision, authorize },
+        accountOverlay: accountOverlayState,
+        publishAccountTheme(snapshot, acknowledged) {
+          if (!current()) return
+          const first = !candidate.hasTheme
+          candidate.hasTheme = true
+          const queued = first ? themePreference.pending : null
+          if (queued && queued !== snapshot.preference) {
+            candidate.initialTheme = candidate.theme.setPreference(queued).catch(() => false).then(ok => {
+              candidate.initialTheme = null
+              if (!ok && current()) confirmAccountTheme(snapshot)
+            })
+          } else {
+            confirmAccountTheme(snapshot, acknowledged ?? queued)
+          }
+        },
+        closeOverlay(request) {
+          if (!current() || !accountVisible || request?.action !== 'collapse-workbench-pair'
+              || Object.keys(request).length !== 3 || request.requestId !== accountOverlayRequest
+              || request.generation !== accountGeneration) return false
+          showAccount(false)
+          return true
+        },
+        failed: () => { if (account === candidate) closeAccount() },
+        mounted(openSettings, _startWorkflow, openPluginManager) {
+          candidate.openSettings = openSettings
+          candidate.openPluginManager = openPluginManager
+          candidate.finish(true)
+        },
+        addView(view, _notify, theme) {
+          candidate.view = view
+          candidate.theme = theme
+          win.contentView.addChildView(view)
+          view.setBounds(accountBounds())
+        },
+      }).catch(() => { if (account === candidate) closeAccount() })
+    }
+    const activeAccount = account
+    if (!await activeAccount.ready) return false
+    if (activeAccount.initialTheme) await activeAccount.initialTheme
+    if (!await authorize() || !localSender(event)
+        || !accountAvailable() || account !== activeAccount) return false
+    const switched = !accountVisible
+    if (switched) showAccount(true)
+    if (!action) return true
+    const overlayRequest = accountOverlayRequest
+    const opened = await activeAccount[action]?.() === true
+    if (!opened && switched && account === activeAccount && accountVisible
+        && overlayRequest === accountOverlayRequest) showAccount(false)
+    return opened
+  }
+  contents.ipc.handle('enterprise-dsh:account', event => selectAccount(event))
+  contents.ipc.handle('enterprise-dsh:account-settings', event => mode === 'personal' && selectAccount(event, 'openSettings'))
+  contents.ipc.handle('enterprise-dsh:account-plugins', (event, ...args) => args.length === 0
+    && accountPluginNavigation() && selectAccount(event, 'openPluginManager'))
+
+  function sendAccountTheme() {
+    if (stillCurrent() && !contents.isDestroyed() && contents.mainFrame?.url === localPage.href) {
+      contents.send('enterprise-dsh:account-theme-state', panelThemeState.accountDisplay)
+    }
+  }
+  function broadcastAccountTheme() {
+    for (const send of panelThemeState.accountListeners) send()
+    const snapshot = panelThemeState.accountDisplay
+    if (snapshot?.palette) updatePanelTheme(snapshot.colorScheme, snapshot.palette, panelThemeState.scale || 1)
+  }
+  function saveAccountPreference(preference, pending) {
+    if (preference === themePreference.preference && pending === themePreference.pending) return true
+    const next = { preference, pending }
+    try { themeStore.write(next) } catch { return false }
+    themePreference = next
+    return true
+  }
+  function confirmAccountTheme(snapshot, acknowledged) {
+    const pending = themePreference.pending
+    saveAccountPreference(snapshot.preference, acknowledged === pending && acknowledged === snapshot.preference ? null : pending)
+    panelThemeState.accountSnapshot = snapshot
+    const { preference, colorScheme, palette } = snapshot
+    panelThemeState.accountDisplay = { preference, colorScheme, palette }
+    broadcastAccountTheme()
+  }
+  if (panelThemeState.accountManaged) {
+    panelThemeState.accountListeners ??= new Set()
+    panelThemeState.accountListeners.add(sendAccountTheme)
+  }
+  contents.ipc.handle('enterprise-dsh:get-account-theme', event =>
+    localSender(event) && panelThemeState.accountManaged ? panelThemeState.accountDisplay ?? null : null)
+  contents.ipc.handle('enterprise-dsh:set-account-theme', async (event, preference) => {
+    if (!localSender(event) || !accountAvailable() || !isThemePreference(preference)
+        || !await authorize() || !localSender(event) || !accountAvailable()) return false
+    if (account?.initialTheme) return false
+    const matchesAccount = account?.hasTheme && panelThemeState.accountSnapshot?.preference === preference
+    if (!saveAccountPreference(themePreference.preference, matchesAccount ? null : preference)) return false
+    if (matchesAccount) return true
+    const needsReattach = account?.theme?.needsReattach()
+    const reopen = needsReattach && accountVisible
+    if (needsReattach) closeAccount()
+    if (account?.hasTheme) {
+      return account.theme.setPreference(preference)
+    }
+    panelThemeState.accountDisplay = { preference }
+    broadcastAccountTheme()
+    if (reopen && !await selectAccount(event)) return false
+    return 'queued'
+  })
+
+  function previewTarget(value) {
+    try {
+      const url = new URL(value)
+      if (url.origin === base && !url.username && !url.password && !url.search && !url.hash
+          && /^\/enterprise\/deliveries\/[A-Za-z0-9_-]{1,32}\/[A-Za-z0-9_-]{1,32}\/preview$/.test(url.pathname)) return url.href
+    } catch {}
+    return null
+  }
+
+  function applyPanelTheme(id, guest, exactURL) {
+    const route = projection.routes.get(id)
+    if (typeof route !== 'string' || route === originalPaneRoutes.credentials || guest.isDestroyed()) return
+    const current = new URL(guest.getURL() || 'about:blank')
+    const pathname = current.pathname
+    const knownPage = themedPanePaths.has(pathname) || (mode === 'server'
+      ? themedServerPaths.has(pathname)
+      : themedPersonalPaths.has(pathname) || personalUuidDetailPath.test(pathname)
+        || workflowDetailPath.test(pathname) || (!current.search && batchDetailPath.test(pathname))
+        || productDetailPath.test(pathname) || customerDetailPath.test(pathname) || customerOperationPath.test(pathname)
+        || sourcePaneDetailPath.test(pathname) || referencePaneDetailPath.test(pathname))
+    if (!knownPage || current.origin !== base || current.username || current.password) return
+    // The origin and path are checked again inside the document in case it navigates
+    // before this code runs. The guest gets no access to the local preload or IPC.
+    return guest.executeJavaScript(`
+      if (location.origin === ${JSON.stringify(base)}
+          && location.pathname === ${JSON.stringify(pathname)}
+          && (${JSON.stringify(exactURL || '')} === '' || location.href === ${JSON.stringify(exactURL || '')})
+          && document.contentType === 'text/html') {
+        document.documentElement.dataset.colorScheme = ${JSON.stringify(panelThemeState.colorScheme)}
+        for (const [key, value] of Object.entries(${JSON.stringify(panelThemeState.variables)})) {
+          document.documentElement.style.setProperty(key, value)
+        }
+      }
+    `).catch(() => {})
+  }
+
+  function refreshPanelThemes() {
+    for (const [id, panel] of panels) {
+      if (panel.view) applyPanelTheme(id, panel.view.webContents)
+      if (panel.nodeEditor) applyPanelTheme(id, panel.nodeEditor.webContents, panel.nodeEditorURL)
+    }
+  }
+  panelThemeState.listeners.add(refreshPanelThemes)
+  function updatePanelTheme(colorScheme, palette, scale) {
+    const variables = panelThemeVariables({ colorScheme, palette, scale })
+    if (!variables) return
+    panelThemeState.colorScheme = colorScheme
+    panelThemeState.variables = variables
+    for (const refresh of panelThemeState.listeners) refresh()
+  }
+  contents.ipc.on('enterprise-dsh:theme', (event, theme) => {
+    if (!localSender(event) || (panelThemeState.accountManaged && sceneId !== undefined)
+        || !panelThemeVariables(theme)) return
+    panelThemeState.scale = theme.scale
+    const snapshot = panelThemeState.accountDisplay
+    if (snapshot?.palette) updatePanelTheme(snapshot.colorScheme, snapshot.palette, theme.scale)
+    else updatePanelTheme(theme.colorScheme, theme.palette, theme.scale)
+  })
+
+  function closeNodeEditor(panel) {
+    panel?.cancelNodeEditor?.()
+  }
+
+  function nodeEditorPlacement(panel) {
+    const owner = workflowWindow || win
+    const ownerBounds = owner.getContentBounds()
+    const workArea = require('electron').screen?.getDisplayMatching(ownerBounds).workArea || ownerBounds
+    const width = Math.min(370, workArea.width)
+    const height = Math.min(270, workArea.height)
+    const edge = workflowWindow ? ownerBounds.x + ownerBounds.width : ownerBounds.x + panel.bounds.x + panel.bounds.width
+    const left = edge + width <= workArea.x + workArea.width ? edge : edge - width - 12
+    return {
+      width, height,
+      x: Math.max(workArea.x, Math.min(left, workArea.x + workArea.width - width)),
+      y: Math.max(workArea.y, Math.min(ownerBounds.y + (panel.bounds?.y || 0) + 42, workArea.y + workArea.height - height)),
+    }
+  }
+
+  async function mountPanel(id, panel, route) {
+    panel.loading = true
+    if (!await authorize() || panels.get(id) !== panel) return
+    const canStartWorkflow = mode === 'personal' && projection.owner && id === workflowPanel
+      && route === originalPaneRoutes.workflowCanvas && assistants.get(workflowAssistant)?.fixed === true
+    const canBindFolder = mode === 'personal' && projection.owner && id === workflowPanel
+      && route === originalPaneRoutes.workflowCanvas && localFiles?.sceneIds.includes(workflowScene)
+      && typeof workflowFolderPath === 'function'
+    const view = new WebContentsView({ webPreferences: {
+      session, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true,
+      ...(canStartWorkflow || canBindFolder ? {
+        preload: path.join(__dirname, 'workflow-start-preload.cjs'),
+        additionalArguments: [
+          ...(canBindFolder ? ['--tradeloom-workflow-project-folder'] : []),
+          ...(!canStartWorkflow ? ['--tradeloom-workflow-folder-only'] : []),
+        ],
+      } : {}),
+    } })
+    panel.view = view
+    trackEditGuest(id, panel, view)
+    const guest = view.webContents
+    const canEditNode = () => id === workflowPanel && route === originalPaneRoutes.workflowCanvas
+      && projection.routes.get(id) === route && panels.get(id) === panel && panel.ready
+      && activeScene === workflowScene && !accountVisible && Boolean(panel.bounds || workflowWindow)
+    let navigation = 0
+    const mainNavigation = (details, _url, _sameDocument, mainFrame) =>
+      details?.isMainFrame === true || mainFrame === true
+    if (canStartWorkflow || canBindFolder) {
+      guest.on('did-start-navigation', (...args) => { if (mainNavigation(...args)) navigation++ })
+    }
+    if (canBindFolder) {
+      guest.on('did-navigate-in-page', (...args) => { if (mainNavigation(...args)) navigation++ })
+      guest.ipc.handle('enterprise-dsh:workflow-project-folder', async (event, operation, selection) => {
+        if (!['read', 'pick', 'open'].includes(operation)) return { status: 'denied' }
+        const frame = event.senderFrame
+        const source = frame?.url
+        const generation = navigation
+        const owner = workflowWindow || win
+        const current = () => stillCurrent() && !guest.isDestroyed() && event.sender === guest
+          && guest.mainFrame === frame && frame.url === source && navigation === generation
+          && projection.routes.get(id) === route && panels.get(id) === panel
+          && activeScene === workflowScene && !accountVisible && Boolean(panel.bounds || workflowWindow)
+          && (panel.ready || (operation === 'read' && panel.loading)) && (workflowWindow || win) === owner
+          && !owner.isDestroyed() && (operation === 'read' || (!owner.isMinimized() && owner.isVisible?.() !== false))
+        const ticket = workflowTicketURL(source, base, route, selection)
+        if (!ticket || source !== base + route + '?canvas=' + selection?.id || !current()) return { status: 'denied' }
+        const verifiedPath = async () => {
+          if (!current() || !await authorize() || !current()) return null
+          const response = await session.fetch(ticket, {
+            cache: 'no-store', credentials: 'include', redirect: 'error',
+            signal: AbortSignal.any([lifecycle.signal, AbortSignal.timeout(8000)]),
+          })
+          if (!response.ok || response.redirected || (response.url && response.url !== ticket) || !current()) return null
+          void response.body?.cancel().catch(() => {})
+          const filename = await workflowFolderPath(selection.id, projection.revision, lifecycle.signal)
+          return current() && typeof filename === 'string' && path.isAbsolute(filename) ? filename : null
+        }
+        try {
+          const filename = await verifiedPath()
+          if (!filename) return { status: 'denied' }
+          // Picker confirmation can outlive the document or its server scope.
+          const confirm = () => verifiedPath().then(next => next === filename)
+          const result = await localFiles.projectFolder(workflowScene, operation, filename, current, owner, confirm)
+          if (!current()) return { status: 'denied' }
+          if (result.status === 'selected' || result.status === 'opened') {
+            contents.send('enterprise-dsh:workflow-folder-changed', workflowScene)
+          }
+          return result
+        } catch { return { status: 'denied' } }
+      })
+    }
+    if (canStartWorkflow) {
+      guest.ipc.handle('enterprise-dsh:workflow-start', async (event, selection) => {
+        const frame = event.senderFrame
+        const source = frame?.url
+        const generation = navigation
+        const owner = workflowWindow || win
+        const request = new AbortController()
+        const signal = AbortSignal.any([request.signal, lifecycle.signal])
+        const current = () => !signal.aborted && stillCurrent() && !guest.isDestroyed()
+          && event.sender === guest && guest.mainFrame === frame && frame.url === source && navigation === generation
+          && canEditNode() && (workflowWindow || win) === owner && !owner.isDestroyed()
+        const url = workflowTicketURL(source, base, route, selection)
+        if (startingWorkflow || !url || !current()) return { status: 'denied' }
+        startingWorkflow = request
+        const abort = () => request.abort()
+        const onNavigation = (...args) => { if (mainNavigation(...args)) abort() }
+        guest.on('did-start-navigation', onNavigation)
+        guest.once('destroyed', abort)
+        owner.once('closed', abort)
+        try {
+          if (!await authorize() || !current()) return { status: 'denied' }
+          const response = await session.fetch(url, {
+            cache: 'no-store', credentials: 'include', redirect: 'error',
+            signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
+          })
+          if (!response.ok || response.redirected || (response.url && response.url !== url) || !current()) {
+            return { status: response.status === 409 ? 'stale' : 'denied' }
+          }
+          const text = workflowTicket(await response.json())
+          if (!text || !current()) return { status: 'denied' }
+          if (!await previewWorkflowTicket({ BrowserWindow, owner, text, signal })) return { status: 'cancelled' }
+          if (!current() || !await authorize() || !current()) return { status: 'denied' }
+          const assistant = panels.get(workflowAssistant)
+          const ownsAssistant = () => current() && panels.get(workflowAssistant) === assistant
+            && assistant?.ready === true
+          try {
+            if (ownsAssistant() && await assistant.startWorkflow?.(text, ownsAssistant, signal)) return { status: 'sent' }
+          } catch { /* A transport failure may leave the prompt acknowledgement unknown. */ }
+          if (!current()) return { status: 'denied' }
+          try {
+            require('electron').clipboard.writeText(text)
+            return { status: 'copied' }
+          } catch {
+            return { status: 'manual', text }
+          }
+        } catch {
+          return { status: 'denied' }
+        } finally {
+          guest.removeListener('did-start-navigation', onNavigation)
+          guest.removeListener('destroyed', abort)
+          owner.removeListener('closed', abort)
+          if (startingWorkflow === request) startingWorkflow = undefined
+          abort()
+        }
+      })
+    }
+    let pendingNodeEditor
+    const orderPane = mode === 'personal' && id === orderPanel && route === originalPaneRoutes.orders
+      && typeof localFilePlatform?.shell?.openExternal === 'function'
+    let orderNavigation = 0
+    let openingOrder = false
+    if (orderPane) {
+      const nextNavigation = () => { orderNavigation++ }
+      guest.on('did-start-navigation', nextNavigation)
+      guest.on('did-navigate-in-page', nextNavigation)
+    }
+    async function openSalesOrder({ url, frameName, postBody, referrer }, source) {
+      const frame = guest.mainFrame
+      const navigation = orderNavigation
+      const visibility = orderVisibility
+      const key = currentOrderKey(source, base, route)
+      const current = () => stillCurrent() && !guest.isDestroyed() && !accountVisible && activeScene === orderScene
+        && panels.get(id) === panel && panel.ready && Boolean(panel.bounds)
+        && win.isVisible?.() !== false && !win.isMinimized()
+        && guest.mainFrame === frame && frame?.url === source && frame.frames?.length === 0
+        && guest.getURL() === source && orderNavigation === navigation && orderVisibility === visibility
+      if (openingOrder || !key || !['', '_blank'].includes(frameName) || postBody
+          || (referrer?.url && referrer.url !== source) || !current()) return
+      openingOrder = true
+      try {
+        if (!await authorize() || !current()) return
+        const endpoint = new URL(base + '/enterprise/business/api/orders?order_key=' + encodeURIComponent(key)).href
+        const response = await session.fetch(endpoint, {
+          headers: { Accept: 'application/json' }, cache: 'no-store', credentials: 'include', redirect: 'error',
+          signal: AbortSignal.any([lifecycle.signal, AbortSignal.timeout(15000)]),
+        })
+        if (!response.ok || response.redirected || (response.url && response.url !== endpoint) || !current()) return
+        const target = projectedSalesOrderURL(await response.json(), key, url)
+        if (target && current() && await authorize() && current()) await localFilePlatform.shell.openExternal(target)
+      } catch { /* Leave the order pane open if verification or browser handoff fails. */ }
+      finally { openingOrder = false }
+    }
+    guest.setWindowOpenHandler(({ url, frameName, postBody, referrer }) => {
+      const source = guest.getURL()
+      if (orderPane) {
+        void openSalesOrder({ url, frameName, postBody, referrer }, source)
+        return { action: 'deny' }
+      }
+      if (canEditNode() && !panel.nodeEditor && !pendingNodeEditor && ['', '_blank'].includes(frameName)
+          && !postBody && referrer?.url === source) {
+        const target = new URL(url)
+        const from = new URL(source)
+        const match = nodeEditorQuery.exec(target.search)
+        if (match && target.href === base + route + target.search
+            && from.href === base + route + from.search
+            && (!from.search || (canvasQuery.test(from.search) && from.search === match[1]))) {
+          pendingNodeEditor = { url, source, canvas: match[1] }
+          return { action: 'allow', overrideBrowserWindowOptions: {
+            ...nodeEditorPlacement(panel),
+            parent: workflowWindow || win, modal: false, show: false, autoHideMenuBar: true,
+            minWidth: 280, minHeight: 220,
+            webPreferences: { session, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true },
+          } }
+        }
+      }
+      const overviewDelivery = id === 'center/business-main' && route === originalPaneRoutes.overview
+        && projection.routes.get('center/files') === originalPaneRoutes.files
+        && (source === base + originalPaneRoutes.files || source === base + originalPaneRoutes.deliverables)
+      const sourceCanPreview = overviewDelivery
+        || ([originalPaneRoutes.files, originalPaneRoutes.deliverables].includes(route) && source === base + route)
+      const target = sourceCanPreview ? previewTarget(url) : null
+      if (target) {
+        const previewId = id.slice(0, id.indexOf('/') + 1) + 'preview'
+        const preview = panels.get(previewId)
+        if (preview && projection.routes.has(previewId)) {
+          if (localFiles) contents.send('enterprise-dsh:delivery-preview', previewId)
+          if (preview.view && preview.ready) {
+            void authorize().then(allowed => {
+              if (allowed && panels.get(previewId) === preview) return preview.view.webContents.loadURL(target)
+            }).catch(() => {})
+          } else if (!preview.loading) void mountPanel(previewId, preview, target)
+        }
+      }
+      return { action: 'deny' }
+    })
+    if (id === workflowPanel) {
+      panel.cancelNodeEditor = () => {
+        pendingNodeEditor = undefined
+        const child = panel.nodeEditor
+        panel.nodeEditor = panel.nodeEditorURL = panel.syncNodeEditorVisibility = undefined
+        if (child && !child.isDestroyed()) child.destroy()
+      }
+      guest.on('did-start-navigation', details => {
+        if (details.isMainFrame) closeNodeEditor(panel)
+      })
+      guest.on('did-navigate-in-page', details => {
+        if (details.isMainFrame) closeNodeEditor(panel)
+      })
+      guest.once('destroyed', () => closeNodeEditor(panel))
+      guest.on('did-create-window', (child, { url }) => {
+        const request = pendingNodeEditor
+        pendingNodeEditor = undefined
+        if (!request || request.url !== url || panel.nodeEditor || !canEditNode()) return child.destroy()
+        panel.nodeEditor = child
+        panel.nodeEditorURL = url
+        const childContents = child.webContents
+        const dismiss = () => {
+          if (panel.nodeEditor === child) closeNodeEditor(panel)
+        }
+        const loadDeadline = setTimeout(dismiss, 15000)
+        loadDeadline.unref()
+        child.once('closed', () => {
+          clearTimeout(loadDeadline)
+          if (panel.nodeEditor === child) {
+            panel.nodeEditor = panel.nodeEditorURL = panel.syncNodeEditorVisibility = undefined
+          }
+        })
+        childContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+        childContents.on('will-redirect', event => {
+          event.preventDefault()
+          dismiss()
+        })
+        let initialNavigation = true
+        childContents.on('will-frame-navigate', event => {
+          if (!initialNavigation || !event.isMainFrame || event.url !== url) event.preventDefault()
+          else initialNavigation = false
+        })
+        childContents.on('did-navigate-in-page', dismiss)
+        childContents.once('did-fail-load', dismiss)
+        childContents.once('did-finish-load', () => {
+          void (async () => {
+            if (!await authorize() || !canEditNode() || child.isDestroyed() || guest.getURL() !== request.source
+                || childContents.getURL() !== url) return dismiss()
+            // With no explicit canvas query, Django selected the most recent canvas.
+            // Verify that it is still the document displayed in the opener.
+            const valid = await guest.executeJavaScript(`
+              location.href === ${JSON.stringify(request.source)}
+                && document.querySelector('.workbench-workflow .tl-wf')?.dataset.editUrl
+                  === ${JSON.stringify(route + request.canvas)}
+            `)
+            if (!valid || !canEditNode() || child.isDestroyed() || guest.getURL() !== request.source
+                || !await childContents.executeJavaScript("Boolean(window.opener && document.querySelector('.workflow-node-window .workbench-node-editor'))")) {
+              return dismiss()
+            }
+            await applyPanelTheme(id, childContents, url)
+            if (!canEditNode() || child.isDestroyed()) return dismiss()
+            clearTimeout(loadDeadline)
+            let hiddenByHost = false
+            panel.syncNodeEditorVisibility = occluded => {
+              if (panel.nodeEditor !== child || child.isDestroyed()) return
+              if (occluded && !hiddenByHost && child.isVisible()) {
+                hiddenByHost = true
+                child.hide()
+              } else if (!occluded && hiddenByHost) {
+                hiddenByHost = false
+                child.showInactive()
+              }
+            }
+            child.show()
+          })().catch(dismiss)
+        })
+      })
+    }
+    function guardNavigation(event, target) {
+      let url, pathname
+      try {
+        url = new URL(typeof target === 'string' ? target : event.url)
+        pathname = decodeURIComponent(url.pathname)
+      } catch { event.preventDefault(); return }
+      const logout = url.origin === base && pathname.startsWith('/accounts/')
+      const management = /^\/enterprise\/(?:console|local-console)(?:\/|$)/.test(pathname)
+      const panePath = projection.routes.get(id)
+      let allowedPath
+      if (panePath === null) {
+        allowedPath = Boolean(previewTarget(url.href))
+      } else if (panePath === originalPaneRoutes.sources) {
+        allowedPath = pathname === panePath || sourcePaneDetailPath.test(pathname) || sourceDownloadPath.test(pathname)
+      } else {
+        allowedPath = (pathname.startsWith('/enterprise/') && (mode === 'server' || !management))
+          || (mode === 'server' && pathname.startsWith('/admin/'))
+      }
+      if (url.origin !== base || !allowedPath || url.username || url.password) event.preventDefault()
+      if (logout) closeFor('signed-out')
+    }
+    guest.on('dom-ready', () => applyPanelTheme(id, guest))
+    guest.on('will-navigate', guardNavigation)
+    guest.on('will-redirect', guardNavigation)
+    guest.on('will-frame-navigate', guardNavigation)
+    view.setVisible(false)
+    win.contentView.addChildView(view)
+    try {
+      await guest.loadURL(new URL(route, base).href)
+      if (panels.get(id) !== panel || !stillCurrent()) return
+      panel.ready = true
+      panel.loading = false
+      placeView(panel)
+    } catch {
+      if (panels.get(id) === panel && stillCurrent()) {
+        removeView(id)
+        contents.send('enterprise-dsh:panel-unavailable', id)
+      }
+    }
+  }
+
+  function retryAssistantSeats(previous) {
+    for (const [id, panel] of panels) {
+      if (panel.blockedBy !== previous) continue
+      panel.blockedBy = undefined
+      if (panel.bounds && assistants.get(id).sceneId === activeScene) mountAssistant(id, panel)
+    }
+  }
+
+  function mountAssistant(id, panel) {
+    const seat = assistants.get(id)
+    for (const [otherId, other] of panels) {
+      if (other === panel || assistants.get(otherId)?.roleId !== seat.roleId) continue
+      if (other.assistantWindow) {
+        if (panel.blockedBy !== other) {
+          panel.blockedBy = other
+          void authorize().then(allowed => {
+            if (allowed && panels.get(id) === panel && activeScene === seat.sceneId
+                && panel.bounds && !accountVisible && other.assistantWindow) {
+              focusAssistantWindow(other.assistantWindow, other)
+            }
+          })
+        }
+        notifyAssistantPlacement(id, panel)
+        return
+      }
+      if (other.view || other.loading) {
+        if (!other.bounds) removeView(otherId)
+        else {
+          panel.blockedBy = other
+          notifyAssistantPlacement(id, panel)
+          return
+        }
+      }
+    }
+    panel.loading = true
+    panel.lifetime = new AbortController()
+    const current = () => stillCurrent() && panels.get(id) === panel
+    const failed = () => {
+      if (!current()) return
+      removeView(id)
+      notifyAssistantPlacement(id)
+      contents.send('enterprise-dsh:panel-unavailable', id)
+      retryAssistantSeats(panel)
+    }
+    void authorize().then(allowed => {
+      if (!allowed || !current()) return
+      return attachAssistantGuest({
+        WebContentsView, sessionFromPartition, nativeAssistant, current, authorize, failed,
+        signal: panel.lifetime.signal,
+        binding: {
+          sceneId: seat.sceneId, panelId: seat.panelId,
+          roleId: seat.roleId, origin: base, session, mode, policyRevision: projection.revision,
+          generation: ++assistantGeneration,
+        },
+        addView(view, notifyLayout) {
+          panel.view = view
+          trackEditGuest(id, panel, view)
+          panel.notifyLayout = notifyLayout
+          win.contentView.addChildView(view)
+        },
+        bounds: () => panel.assistantWindow?.getContentBounds() ?? panel.bounds,
+        embedded: () => !panel.assistantWindow,
+        mounted(_settings, startWorkflow) {
+          if (id === workflowAssistant) panel.startWorkflow = startWorkflow
+          panel.ready = true
+          panel.loading = false
+          placeView(panel)
+          notifyAssistantPlacement(id, panel)
+        },
+      })
+    }).catch(failed)
+  }
+
+  contents.ipc.handle('enterprise-dsh:workflow-refresh', async event => {
+    const panel = panels.get(workflowPanel)
+    const guest = panel?.view?.webContents
+    const route = originalPaneRoutes.workflowCanvas
+    const current = () => localSender(event) && activeScene === workflowScene && !accountVisible
+      && projection.routes.get(workflowPanel) === route && panels.get(workflowPanel) === panel
+      && panel?.ready && !panel.nodeEditor && !workflowWindow && guest && !guest.isDestroyed()
+    if (!current() || !await authorize() || !current()) return false
+    try {
+      const source = guest.getURL()
+      const url = new URL(source)
+      if (url.origin !== base || url.pathname !== route || url.username || url.password || url.hash) return false
+      return await guest.executeJavaScript(`(() => {
+        if (location.href !== ${JSON.stringify(source)}) return false
+        const canvas = document.querySelector('.workbench-workflow .tl-wf')
+        const button = canvas?.querySelector('button[data-reload]')
+        if (!button || button.disabled || canvas.getAttribute('aria-busy') === 'true') return false
+        button.click()
+        return true
+      })()`)
+    } catch { return false }
+  })
+
+  contents.ipc.on('enterprise-dsh:place', (event, placement) => {
+    if (!Array.isArray(placement)) return
+    const [id, rect] = placement
+    if (!localSender(event) || (!projection.routes.has(id)
+        && (!assistants.has(id) || assistants.get(id).sceneId !== activeScene))) return
+    let panel = panels.get(id)
+    if (!panel) {
+      panel = {}
+      panels.set(id, panel)
+    }
+    const bounds = panelBounds(rect, win)
+    if (id === orderPanel && panel.bounds && !bounds) orderVisibility++
+    panel.bounds = bounds
+    if (id === workflowPanel && !panel.bounds && !workflowWindow) startingWorkflow?.abort()
+    placeView(panel)
+    const route = projection.routes.get(id)
+    if (panel.loading || panel.view) return
+    if (route) void mountPanel(id, panel, route)
+    else if (panel.bounds && assistants.has(id)) mountAssistant(id, panel)
+  })
+
+  contents.ipc.on('enterprise-dsh:remove', (event, id) => {
+    if (!localSender(event)) return
+    const panel = panels.get(id)
+    if ((id === workflowPanel && workflowWindow) || panel?.assistantWindow) {
+      if (panel) {
+        panel.bounds = null
+        closeNodeEditor(panel)
+      }
+      return
+    }
+    removeView(id)
+    if (panel) retryAssistantSeats(panel)
+  })
+  contents.ipc.on('enterprise-dsh:close-assistant-tab', (event, id) => {
+    const seat = assistants.get(id)
+    if (!localSender(event) || seat?.fixed !== false || seat.sceneId !== activeScene) return
+    const panel = panels.get(id)
+    removeView(id)
+    if (panel) retryAssistantSeats(panel)
+  })
+  try {
+    await win.loadFile(page, { query })
+    if (!stillCurrent()) return null
+    if (!canShow()) {
+      win.destroy()
+      return null
+    }
+    win.show()
+    return win
+  } catch (error) {
+    if (stillCurrent()) win.destroy()
+    throw error
+  }
+}
+
+module.exports = { openEnterpriseWorkbench }

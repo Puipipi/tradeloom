@@ -93,4 +93,25 @@ function verifyCode(ses, origin, code, post) {
 
 function resendCode(ses, origin) { return submitLogin(ses, origin, { action: 'resend' }) }
 
-module.exports = { signIn, verifyCode, resendCode, sessionPolicy }
+async function signOut(ses, origin, post = postForm) {
+  const home = enterpriseUrl(origin)
+  const url = origin + '/accounts/logout/'
+  const signal = AbortSignal.timeout(15000)
+  try {
+    const page = await ses.fetch(home, { redirect: 'error', cache: 'no-store', credentials: 'include', signal })
+    if (!page.ok || page.redirected || (page.url && page.url !== home)) throw new Error()
+    const form = (await page.text()).match(/<form\b(?=[^>]*\bmethod=["']post["'])(?=[^>]*\baction=["']\/accounts\/logout\/["'])[^>]*>([\s\S]*?)<\/form>/i)?.[1]
+    const token = form?.match(/name=["']csrfmiddlewaretoken["'][^>]*value=["']([a-zA-Z0-9]{32,128})["']/)?.[1]
+    if (!token) throw new Error()
+    const response = await post(ses, url, {
+      signal, headers: { 'Content-Type': 'application/x-www-form-urlencoded', Origin: origin, Referer: home },
+      body: new URLSearchParams({ csrfmiddlewaretoken: token }).toString(),
+    })
+    const location = response.headers.get('location')
+    if (response.status !== 302 || !location || new URL(location, origin).href !== origin + '/accounts/login/') throw new Error()
+  } catch {
+    throw new Error('无法确认已退出登录，请检查服务器连接后重试。')
+  }
+}
+
+module.exports = { signIn, signOut, verifyCode, resendCode, sessionPolicy }

@@ -1,12 +1,17 @@
-const { app, BrowserWindow, ipcMain, session, Menu, dialog, shell } = require('electron')
+const { net, app, BrowserWindow, WebContentsView, ipcMain, session, Menu, dialog, shell, protocol, safeStorage } = require('electron')
 const fs = require('node:fs')
 const path = require('node:path')
-const { createHash } = require('node:crypto')
+const { createHash, randomUUID } = require('node:crypto')
 const { pathToFileURL } = require('node:url')
-const { normalizeServerOrigin, enterpriseUrl, isSameOriginRequest } = require('./security.cjs')
-const { signIn, verifyCode, resendCode, sessionPolicy } = require('./login.cjs')
+const { CompanyMismatchError, parseCompanyAddress, checkCompany, PERSONAL_OVERVIEW_PATH, isPersonalNavigation, enterpriseUrl, isSameOriginRequest, workbenchSurfaces, availableWorkbenchSurfaces } = require('./security.cjs')
+const { createLocalProviderStore } = require('./local-provider-store.cjs')
+const { signIn, signOut, verifyCode, resendCode, sessionPolicy } = require('./login.cjs')
 
 app.setName('TradeLoom Enterprise Client')
+protocol.registerSchemesAsPrivileged([{
+  scheme: 'dsh-app',
+  privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true, codeCache: true },
+}])
 const SETTINGS_PARTITION = 'persist:tradeloom-enterprise-settings'
 const PRODUCT_PARTITION = 'persist:tradeloom-enterprise-web'
 const SMOKE_STANDALONE = process.argv.includes('--smoke-standalone')
@@ -35,14 +40,22 @@ if (edition !== 'generic') {
 }
 let productWindow = null
 let connectedOrigin = ''
+let connectedCompanyId = ''
 let authorizationEpoch = 0
 const settingsWindows = new Set()
 const pendingSignIns = new WeakSet()
 let settingsWindow = null
-const emailChallenges = new Map()
+let requestSettingsPresentation
+const emailChallenges = new WeakMap()
+const companyChecks = new WeakMap()
+const providerSettingsScopes = new WeakMap()
 
 let policyRequest = null
 let installedMenuState = ''
+const assistantScopeHeader = 'x-tradeloom-desktop-scope-request'
+const assistantScopeProof = randomUUID()
+
+const signedOut = Symbol('signed-out')
 
 function policyContext() {
   const win = productWindow
@@ -72,10 +85,14 @@ async function currentPolicy() {
   request.promise = (async () => {
     try {
       const url = `${context.origin}/enterprise/capabilities/?ui=1`
-      const response = await context.win.webContents.session.fetch(url, { redirect: 'error', cache: 'no-store', credentials: 'include', signal: AbortSignal.timeout(8000) })
+      const response = await context.win.webContents.session.fetch(url, { redirect: 'manual', cache: 'no-store', credentials: 'include', signal: AbortSignal.timeout(8000) })
+      if (response.status === 401 || response.type === 'opaqueredirect' || response.status === 302) {
+        return currentContext(context) ? signedOut : null
+      }
       if (!response.ok || response.redirected || (response.url && response.url !== url)) return null
       const policy = await response.json()
-      return currentContext(context) ? policy : null
+      if (!currentContext(context)) return null
+      return policy.authentication?.email_verified === true ? policy : signedOut
     } catch { return null }
     finally { if (policyRequest === request) policyRequest = null }
   })()
@@ -84,7 +101,7 @@ async function currentPolicy() {
 }
 
 function permits(policy, capability) {
-  return policy && policy.configuration_conflict !== true && policy.capabilities?.[capability] === true
+  return policy?.authentication?.email_verified === true && policy.configuration_conflict === false && policy.capabilities?.[capability] === true
     && (capability !== 'local_workbench' || (policy.role === 'owner' && policy.capabilities?.owner_tools === true))
 }
 
@@ -92,35 +109,70 @@ async function authorized(capability = 'local_workbench') {
   return Boolean(permits(await currentPolicy(), capability))
 }
 
+function returnToSignIn(context) {
+  if (!currentContext(context)) return
+  authorizationEpoch += 1
+  installLocalMenu(false)
+  const existing = settingsWindow
+  const settings = localSettingsWindow()
+  context.win.destroy()
+  if (existing === settings && !pendingSignIns.has(settings.webContents)) settings.webContents.reload()
+}
+
+function restrictedSurface(url) {
+  const { pathname } = new URL(url)
+  return workbenchSurfaces.find(([, , route]) => pathname.startsWith(route))
+}
+
 async function refreshLocalMenu() {
   const context = policyContext()
   const policy = await currentPolicy()
-  if (currentContext(context)) installLocalMenu(Boolean(permits(policy, 'local_workbench')), Boolean(permits(policy, 'server_ops')))
+  if (!currentContext(context)) return
+  if (policy === signedOut) {
+    returnToSignIn(context)
+    return
+  }
+  const surfaces = availableWorkbenchSurfaces(policy)
+  installLocalMenu(Boolean(permits(policy, 'local_workbench')), surfaces)
+  const active = restrictedSurface(context.url)
+  const home = enterpriseUrl(context.origin)
+  if (active && !surfaces.includes(active)) await context.win.loadURL(home).catch(() => {})
+  if (!SMOKE_ENTERPRISE && context.url === home && surfaces.some(([id]) => id === 'records')) {
+    await context.win.loadURL(context.origin + PERSONAL_OVERVIEW_PATH).catch(() => {})
+  }
 }
 
-async function openOwnerPage(relative) {
-  if (!await authorized("server_ops")) { installLocalMenu(false); return }
-  await productWindow.loadURL(`${connectedOrigin}${relative}`)
+async function openFallbackSurface(surface) {
+  const context = policyContext()
+  const policy = await currentPolicy()
+  if (!currentContext(context)) return
+  if (!availableWorkbenchSurfaces(policy).includes(surface)) {
+    await refreshLocalMenu()
+    return
+  }
+  await context.win.loadURL(context.origin + surface[2]).catch(() => {})
 }
 
-// Local application menu only. Remote pages cannot supply an executable path.
-function installLocalMenu(owner = false, ops = false) {
+// These are the authenticated web fallback within the existing Personal menu.
+function installLocalMenu(owner = false, surfaces = []) {
   const workbench = path.join(path.dirname(app.getPath('exe')), 'Workbench', '启动工作台.exe')
-  const state = `${owner && fs.existsSync(workbench)}:${ops}`
+  const localWorkbench = owner && fs.existsSync(workbench)
+  const state = JSON.stringify([localWorkbench, ...surfaces.map(([id]) => id)])
   if (state === installedMenuState) return
   installedMenuState = state
   Menu.setApplicationMenu(Menu.buildFromTemplate([{
     label: '个人端',
     submenu: [
-      { label: '连接台账服务', click: () => localSettingsWindow() },
-      { label: '打开本地完整工作台', enabled: owner && fs.existsSync(workbench), click: async () => {
-        if (!await authorized()) { installLocalMenu(false); return }
+      { label: '服务器与账号', click: () => localSettingsWindow() },
+      { label: '打开本地完整工作台', enabled: localWorkbench, click: async () => {
+        if (!await authorized()) { await refreshLocalMenu(); return }
         shell.openPath(workbench).then((error) => {
           if (error) dialog.showErrorBox('无法打开本地完整工作台', '请确认个人端目录中的 Workbench 程序完整。')
         })
       } },
-      { label: '服务端管理', enabled: ops, click: () => openOwnerPage('/enterprise/console/') },
-      { label: '服务端助手', enabled: ops, click: () => openOwnerPage('/enterprise/console/#assistant') },
+      ...(surfaces.length ? [{ label: '企业场景', submenu: surfaces.map(surface => ({
+        label: surface[1], click: () => openFallbackSurface(surface),
+      })) }] : []),
       { type: 'separator' },
       { role: 'quit', label: '退出个人端' },
     ],
@@ -134,30 +186,41 @@ function configPath() {
 function readConfig() {
   try {
     const parsed = JSON.parse(fs.readFileSync(configPath(), 'utf8'))
-    return { serverOrigin: normalizeServerOrigin(parsed.serverOrigin) }
+    const { serverOrigin, companyId } = parseCompanyAddress(parsed.serverOrigin + (parsed.companyId ? '#company=' + parsed.companyId : ''))
+    const companyBindings = new Map()
+    for (const [origin, id] of Object.entries(parsed.companyBindings || {})) {
+      try {
+        const address = parseCompanyAddress(origin + '#company=' + id)
+        companyBindings.set(address.serverOrigin, address.companyId)
+      } catch { /* Ignore invalid individual entries. */ }
+    }
+    if (companyId) companyBindings.set(serverOrigin, companyId)
+    return { serverOrigin, companyId, companyBindings }
   } catch {
-    return { serverOrigin: '' }
+    return { serverOrigin: '', companyBindings: new Map() }
   }
 }
 
-function saveConfig(raw) {
-  const serverOrigin = normalizeServerOrigin(raw)
+function saveConfig({ serverOrigin, companyId }) {
+  const { companyBindings } = readConfig()
+  companyBindings.delete(serverOrigin)
+  companyBindings.set(serverOrigin, companyId)
   fs.mkdirSync(path.dirname(configPath()), { recursive: true })
   const tempPath = `${configPath()}.tmp`
-  fs.writeFileSync(tempPath, JSON.stringify({ serverOrigin }, null, 2), { mode: 0o600 })
+  fs.writeFileSync(tempPath, JSON.stringify({ serverOrigin, companyId, companyBindings: Object.fromEntries(companyBindings) }, null, 2), { mode: 0o600 })
   fs.renameSync(tempPath, configPath())
   return serverOrigin
 }
 
 function localSettingsWindow(show = true) {
   if (settingsWindow && !settingsWindow.isDestroyed()) {
-    if (show) { settingsWindow.show(); settingsWindow.focus() }
+    if (show) requestSettingsPresentation()
     return settingsWindow
   }
   const win = new BrowserWindow({
     width: 500,
     height: 600,
-    show,
+    show: false,
     minWidth: 430,
     minHeight: 560,
     webPreferences: {
@@ -171,13 +234,75 @@ function localSettingsWindow(show = true) {
   settingsWindow = win
   const contents = win.webContents
   settingsWindows.add(contents)
-  win.on('closed', () => { settingsWindows.delete(contents); emailChallenges.delete(contents); if (settingsWindow === win) settingsWindow = null })
+  win.on('close', event => { if (pendingSignIns.has(contents)) event.preventDefault() })
+  let painted = false
+  let loaded = false
+  let requested = false
+  let failed = false
+  let prompting = false
+  let deadline
+  const current = () => settingsWindow === win && !win.isDestroyed()
+  const surface = () => {
+    if (!current() || !requested) return
+    if (failed) {
+      if (prompting) return
+      prompting = true
+      clearTimeout(deadline)
+      const retry = () => {
+        if (!current()) return
+        settingsWindow = null
+        requestSettingsPresentation = undefined
+        localSettingsWindow()
+        win.destroy()
+      }
+      const close = () => { if (current()) win.destroy() }
+      void dialog.showMessageBox({
+        type: 'error',
+        title: '无法打开织贸登录',
+        message: '登录页面未能加载。',
+        detail: '请选择重试，或关闭后重新打开织贸客户端。',
+        buttons: ['重试', '关闭'],
+        defaultId: 0,
+        cancelId: 1,
+      }).then(({ response }) => { if (response === 0) retry(); else close() }, close)
+      return
+    }
+    if (!loaded || !painted) return
+    clearTimeout(deadline)
+    win.show()
+    win.focus()
+  }
+  requestSettingsPresentation = () => {
+    if (!requested) {
+      requested = true
+      deadline = setTimeout(() => { failed = true; surface() }, 12000)
+    }
+    surface()
+  }
+  win.once('ready-to-show', () => { painted = true; surface() })
+  win.on('closed', () => {
+    clearTimeout(deadline)
+    settingsWindows.delete(contents)
+    emailChallenges.delete(contents)
+    if (settingsWindow === win) {
+      settingsWindow = null
+      requestSettingsPresentation = undefined
+    }
+  })
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   win.webContents.on('will-navigate', (event, target) => {
     if (target !== pathToFileURL(path.join(__dirname, 'index.html')).href) event.preventDefault()
   })
-  const loaded = win.loadFile(path.join(__dirname, 'index.html'))
-  if (SMOKE_STANDALONE) loaded.then(() => { console.log('standalone-settings-loaded'); app.exit(0) }, (error) => { console.error(error.message); app.exit(1) })
+  const loading = win.loadFile(path.join(__dirname, 'index.html'))
+  if (SMOKE_STANDALONE) {
+    void loading.then(() => { console.log('standalone-settings-loaded'); app.exit(0) }, () => {
+      console.error('standalone-settings-load-failed')
+      app.exit(1)
+    })
+  } else {
+    void loading.then(() => { loaded = true; surface() }, () => { failed = true; surface() })
+    if (show) requestSettingsPresentation()
+  }
   return win
 }
 
@@ -185,18 +310,203 @@ function installSameOriginFence(ses, serverOrigin) {
   ses.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, (details, callback) => {
     callback({ cancel: !isSameOriginRequest(details.url, serverOrigin) })
   })
+  ses.webRequest.onBeforeSendHeaders({ urls: ['<all_urls>'] }, (details, callback) => {
+    const headers = details.requestHeaders
+    const proofHeader = Object.keys(headers).find(name => name.toLowerCase() === assistantScopeHeader)
+    const proof = proofHeader && headers[proofHeader]
+    if (proofHeader) delete headers[proofHeader]
+    let pathname
+    try { pathname = decodeURIComponent(new URL(details.url).pathname) }
+    catch { return callback({ cancel: true }) }
+    if (/^\/enterprise\/workbench\/assistant-scope\/?$/u.test(pathname)
+        && (details.method !== 'GET' || proof !== assistantScopeProof)) return callback({ cancel: true })
+    callback({ requestHeaders: headers })
+  })
 }
 
-function serverSession(serverOrigin) {
-  const serverKey = createHash('sha256').update(serverOrigin).digest('hex').slice(0, 16)
+function serverSession(serverOrigin, companyId) {
+  const serverKey = createHash('sha256').update(serverOrigin + '\0' + companyId).digest('hex').slice(0, 16)
   const ses = session.fromPartition(`${PRODUCT_PARTITION}-${serverKey}`)
   installSameOriginFence(ses, serverOrigin)
   return ses
 }
 
-async function connect(rawOrigin, settingsWindow) {
-  const serverOrigin = normalizeServerOrigin(rawOrigin)
-  const ses = serverSession(serverOrigin)
+async function restoreSharedWorkbench(context, productSession) {
+  if (!context) return
+  const sameConnection = () => context.win === productWindow && !context.win.isDestroyed()
+    && context.origin === connectedOrigin && context.win.webContents.session === productSession
+  for (let attempt = 0; attempt < 2 && sameConnection(); attempt++) {
+    const active = policyContext()
+    if (!active) break
+    if (await restoreWorkbenchForContext(active, productSession)) return
+  }
+  if (sameConnection()) {
+    installLocalMenu(false)
+    localSettingsWindow()
+  }
+}
+
+async function restoreWorkbenchForContext(context, productSession) {
+  try {
+    await checkCompany(net.fetch, context.origin, connectedCompanyId)
+  } catch (error) {
+    if (!currentContext(context)) return false
+    if (error instanceof CompanyMismatchError) {
+      const settings = localSettingsWindow()
+      closeProductWindow(context.win)
+      if (!settings.isDestroyed() && !pendingSignIns.has(settings.webContents)) settings.webContents.reload()
+      await clearCompanySession(productSession).catch(() => {})
+    } else {
+      installLocalMenu(false)
+      localSettingsWindow()
+    }
+    return true
+  }
+  if (!currentContext(context)) return false
+  const policy = await currentPolicy()
+  if (!currentContext(context)) return false
+  if (policy === signedOut) {
+    returnToSignIn(context)
+    return true
+  }
+  if (policy?.configuration_conflict === false && Array.isArray(policy.workbench?.personal)) {
+    if (await openSharedWorkbench(context.win, context.origin, productSession, context)) return true
+  }
+  if (!currentContext(context)) return false
+  await refreshLocalMenu()
+  const fallback = policyContext()
+  if (!currentContext(context) && !(fallback?.win === context.win && fallback.origin === context.origin
+      && fallback.url === enterpriseUrl(context.origin))) return false
+  context.win.show()
+  return true
+}
+
+function enterpriseModule(filename) {
+  return [
+    path.join(__dirname, 'enterprise-dsh', filename),
+    path.join(__dirname, '..', 'tradeloom-launcher', 'enterprise-dsh', filename),
+  ].find(file => fs.existsSync(file))
+}
+
+let localProviderStore
+function getLocalProviderStore() {
+  if (safeStorage) localProviderStore ??= createLocalProviderStore(app.getPath('userData'), safeStorage)
+  return localProviderStore
+}
+
+async function openSharedWorkbench(parent, origin, productSession, restoreContext) {
+  if (SMOKE_ENTERPRISE || !WebContentsView) return false
+  const host = enterpriseModule('host.cjs')
+  if (!host) return false
+  try {
+    const { openEnterpriseWorkbench } = require(host)
+    const context = policyContext()
+    let nativeAssistant, nativeAccount, themePreferencePath, workflowFolderPath
+    const runtimeBase = path.dirname(host)
+    if (edition !== 'factory' && context?.win === parent) {
+      const companyId = connectedCompanyId
+      const ownsSession = () => currentContext(context) && connectedCompanyId === companyId
+        && parent.webContents.session === productSession
+      const companyVerified = companyId && context.origin === origin && ownsSession()
+      if (companyVerified) {
+        const companyKey = createHash('sha256').update(JSON.stringify([origin, companyId])).digest('hex')
+        themePreferencePath = path.join(app.getPath('userData'), `workbench-theme-${companyKey}.json`)
+      }
+      const scopeHeaders = { [assistantScopeHeader]: assistantScopeProof }
+      const assistantScopeModule = path.join(runtimeBase, 'assistant-provider.cjs')
+      if (companyVerified && fs.existsSync(assistantScopeModule)) {
+        const { readScope } = require(assistantScopeModule)
+        workflowFolderPath = async (canvas, revision, signal) => {
+          if (!ownsSession()) return null
+          const scope = await readScope(productSession, origin, scopeHeaders, signal)
+          if (!ownsSession() || scope?.revision !== revision) return null
+          const key = createHash('sha256').update(JSON.stringify([origin, companyId, scope.scope, canvas])).digest('hex')
+          return path.join(app.getPath('userData'), `workflow-folder-${key}.json`)
+        }
+      }
+      function hasLocalDeepSeekKey(scope) {
+        try { return getLocalProviderStore()?.describe(origin, companyId, scope).configured === true }
+        catch { return false }
+      }
+      async function readTenantDeepSeekKey(scope) {
+        try {
+          if (!companyId || !ownsSession() || !await checkCompany(net.fetch, origin, companyId)
+              || !ownsSession()) return undefined
+          return getLocalProviderStore()?.read(origin, companyId, scope)
+        } catch { return undefined }
+      }
+      const legacyRoot = path.join(runtimeBase, 'original-runtime')
+      const legacyAvailable = fs.existsSync(path.join(legacyRoot, 'release-manifest.json'))
+      const provider = path.join(runtimeBase, 'assistant-provider.cjs')
+      if (legacyAvailable && fs.existsSync(provider)) {
+        const { createAssistantProvider } = require(provider)
+        nativeAssistant = createAssistantProvider({ origin, session: productSession,
+          profileBase: path.join(app.getPath('userData'), 'original-assistant-profiles'),
+          scopeHeaders, ownsSession,
+          hasLocalDeepSeekKey, readLocalDeepSeekKey: readTenantDeepSeekKey,
+          resolveMemoryScope: options => nativeAccount?.resolveMemoryScope(options),
+        })
+      }
+      const stageRoot = path.join(runtimeBase, 'original-runtime-stage617')
+      const stageAvailable = fs.existsSync(path.join(stageRoot, 'release-manifest.json'))
+      const accountProvider = path.join(runtimeBase, 'account-provider.cjs')
+      if ((stageAvailable || legacyAvailable) && fs.existsSync(accountProvider)) {
+        try {
+          const { createAccountProvider } = require(accountProvider)
+          const { createOriginalRuntime } = require(path.join(runtimeBase, 'original-runtime-manifest.cjs'))
+          nativeAccount = createAccountProvider({ origin, session: productSession, ownsSession, scopeHeaders,
+            mode: 'personal', hasLocalDeepSeekKey,
+            async readLocalDeepSeekKey(scope, revision) {
+              const policy = await currentPolicy()
+              if (!ownsSession() || !permits(policy, 'local_workbench') || policy.ui_revision !== revision) return undefined
+              return readTenantDeepSeekKey(scope)
+            },
+            profileBase: path.join(app.getPath('userData'), stageAvailable ? 'stage617-native-account' : 'original-account-profiles'),
+            runtime: stageAvailable ? createOriginalRuntime(stageRoot, 'stage6.17') : createOriginalRuntime(legacyRoot),
+          })
+        } catch { /* Keep the established workbench and role assistants available. */ }
+      }
+    }
+    const shellWindow = await openEnterpriseWorkbench({ BrowserWindow, WebContentsView, parent, origin,
+      canShow: restoreContext ? () => currentContext(restoreContext) : undefined,
+      localFilePlatform: { dialog, shell },
+      session: productSession, mode: 'personal', nativeAssistant, nativeAccount,
+      themePreferencePath, workflowFolderPath,
+      openPersonalConnection: () => {
+        if (parent !== productWindow || parent.isDestroyed() || connectedOrigin !== origin) return false
+        localSettingsWindow()
+        return true
+      },
+      sessionFromPartition: name => session.fromPartition(name),
+    })
+    if (!shellWindow) return false
+    if (parent !== productWindow || parent.isDestroyed() || (restoreContext && !currentContext(restoreContext))) {
+      shellWindow.close()
+      return false
+    }
+    shellWindow.once('closed', async () => {
+      if (parent !== productWindow || parent.isDestroyed()) return
+      const context = policyContext()
+      const closeReason = shellWindow.enterpriseWorkbenchCloseReason
+      if (closeReason === 'signed-out') {
+        returnToSignIn(context)
+      } else if (closeReason === 'authorization-changed') {
+        await restoreSharedWorkbench(context, productSession)
+      } else {
+        parent.close()
+      }
+    })
+    return true
+  } catch {
+    if (restoreContext && !currentContext(restoreContext)) return false
+    dialog.showErrorBox('无法打开织贸工作台', '当前连接可继续使用企业门户。请检查工作台程序是否完整。')
+    return false
+  }
+}
+
+async function connect(company, settingsWindow) {
+  const { serverOrigin, companyId } = company
+  const ses = serverSession(serverOrigin, companyId)
   const previous = productWindow
   const candidate = new BrowserWindow({
     width: 1280,
@@ -218,10 +528,7 @@ async function connect(rawOrigin, settingsWindow) {
     if (candidate !== productWindow) return
     const url = new URL(candidate.webContents.getURL())
     if (url.pathname === '/accounts/login/') {
-      authorizationEpoch += 1
-      installLocalMenu(false)
-      localSettingsWindow()
-      candidate.close()
+      returnToSignIn(policyContext())
       return
     }
     await refreshLocalMenu()
@@ -236,25 +543,26 @@ async function connect(rawOrigin, settingsWindow) {
     if (candidate === productWindow) { productWindow = null; authorizationEpoch += 1; installLocalMenu(false) }
   })
   const targetUrl = enterpriseUrl(serverOrigin)
-  const permitTarget = target => {
-    try { return new URL(target).origin === serverOrigin } catch { return false }
-  }
   candidate.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-  for (const name of ['will-navigate', 'will-redirect']) candidate.webContents.on(name, (event, target) => {
-    if (!permitTarget(target)) event.preventDefault()
+  for (const name of ['will-navigate', 'will-redirect', 'will-frame-navigate']) candidate.webContents.on(name, (event, target) => {
+    if (!isPersonalNavigation(typeof target === 'string' ? target : event.url, serverOrigin)) event.preventDefault()
   })
   try {
     await candidate.loadURL(targetUrl)
     if (candidate.webContents.getURL() !== targetUrl) throw new Error('登录会话已失效，请重新登录。')
-    saveConfig(serverOrigin)
+    saveConfig(company)
     authorizationEpoch += 1
     connectedOrigin = serverOrigin
+    connectedCompanyId = companyId
     productWindow = candidate
-    if (!SMOKE_ENTERPRISE) candidate.show()
-    if (previous && !previous.isDestroyed()) previous.close()
+    if (previous && !previous.isDestroyed()) previous.destroy()
     await refreshLocalMenu()
+    if (!SMOKE_ENTERPRISE && !candidate.isDestroyed()) {
+      const opened = await openSharedWorkbench(candidate, serverOrigin, ses)
+      if (!opened && candidate === productWindow && !candidate.isDestroyed()) candidate.show()
+    }
     if (settingsWindow && !settingsWindow.isDestroyed()) setTimeout(() => {
-      if (!settingsWindow.isDestroyed()) settingsWindow.close()
+      if (candidate === productWindow && !settingsWindow.isDestroyed()) settingsWindow.close()
     }, 250)
     return { serverOrigin, targetUrl }
   } catch {
@@ -265,19 +573,175 @@ async function connect(rawOrigin, settingsWindow) {
 
 function requireSettingsSender(event) {
   const expected = pathToFileURL(path.join(__dirname, 'index.html')).href
-  if (!settingsWindows.has(event.sender) || event.senderFrame !== event.sender.mainFrame || event.senderFrame?.url !== expected || event.sender.getURL() !== expected) throw new Error('仅本地连接设置可调用此操作。')
+  if (!settingsWindows.has(event.sender) || event.sender.isDestroyed?.() || event.senderFrame !== event.sender.mainFrame || event.senderFrame?.url !== expected || event.sender.getURL() !== expected) throw new Error('仅本地连接设置可调用此操作。')
 }
 
-ipcMain.handle('enterprise:get-config', (event) => { requireSettingsSender(event); return { ...readConfig(), edition } })
-ipcMain.handle('enterprise:sign-in', async (event, credentials) => {
+async function providerSettingsContext(event) {
+  requireSettingsSender(event)
+  const context = policyContext()
+  const companyId = connectedCompanyId
+  if (edition === 'factory' || !context || !companyId || pendingSignIns.has(event.sender)) return null
+  const provider = enterpriseModule('assistant-provider.cjs')
+  if (!provider || !['original-runtime', 'original-runtime-stage617'].some(runtime =>
+    fs.existsSync(path.join(path.dirname(provider), runtime, 'release-manifest.json')))) return null
+  const store = getLocalProviderStore()
+  if (!store?.available()) return null
+  const policy = await currentPolicy()
+  if (!currentContext(context) || connectedCompanyId !== companyId || !permits(policy, 'local_workbench')) return null
+  const company = await checkCompany(net.fetch, context.origin, companyId).catch(() => null)
+  if (!company || !currentContext(context) || connectedCompanyId !== companyId) return null
+  const { readScope } = require(provider)
+  const scope = await readScope(context.win.webContents.session, context.origin,
+    { [assistantScopeHeader]: assistantScopeProof }, AbortSignal.timeout(8000)).catch(() => null)
+  requireSettingsSender(event)
+  if (!scope || scope.revision !== policy.ui_revision || !currentContext(context)
+      || connectedCompanyId !== companyId || pendingSignIns.has(event.sender)) return null
+  return { store, origin: context.origin, companyId, scope: scope.scope, revision: scope.revision, epoch: context.epoch }
+}
+
+ipcMain.handle('enterprise:describe-deepseek-key', async event => {
+  const context = await providerSettingsContext(event)
+  if (!context) return null
+  // Bind the editor to the verified account, including across account switches.
+  const { store, origin, companyId, scope, revision, epoch } = context
+  const token = randomUUID()
+  const metadata = store.describe(origin, companyId, scope)
+  providerSettingsScopes.set(event.sender, { token, origin, companyId, scope, revision, epoch })
+  return { ...metadata, token }
+})
+
+ipcMain.handle('enterprise:write-deepseek-key', async (event, token, operation, value) => {
+  requireSettingsSender(event)
+  if ((operation !== 'set' && operation !== 'unset') || (operation === 'unset' && value !== undefined)
+      || (operation === 'set' && (typeof value !== 'string' || !/^[\x21-\x7e]{1,1024}$/u.test(value)))) {
+    throw new Error('无效的 DeepSeek API Key 操作。')
+  }
+  const shown = providerSettingsScopes.get(event.sender)
+  if (!shown || token !== shown.token) throw new Error('请重新打开服务器与账号设置。')
+  const context = await providerSettingsContext(event)
+  if (!context || shown !== providerSettingsScopes.get(event.sender)
+      || context.origin !== shown.origin || context.companyId !== shown.companyId || context.scope !== shown.scope
+      || context.epoch !== shown.epoch || context.revision !== shown.revision) {
+    throw new Error('企业账号或权限已改变，请重新打开服务器与账号设置。')
+  }
+  const { store, origin, companyId, scope } = context
+  try {
+    if (operation === 'set') store.set(origin, companyId, scope, value)
+    else store.unset(origin, companyId, scope)
+    return store.describe(origin, companyId, scope)
+  } catch { throw new Error('无法保存本机 DeepSeek API Key。') }
+})
+
+ipcMain.handle('enterprise:get-config', event => {
+  requireSettingsSender(event)
+  const { serverOrigin, companyBindings } = readConfig()
+  return { serverOrigin, recentOrigins: [...companyBindings.keys()].reverse().slice(0, 8), edition, connected: Boolean(productWindow && !productWindow.isDestroyed()) }
+})
+function closeProductWindow(win) {
+  productWindow = null
+  connectedOrigin = ''
+  connectedCompanyId = ''
+  authorizationEpoch += 1
+  installLocalMenu(false)
+  win.destroy()
+}
+
+async function clearCompanySession(ses) {
+  await Promise.all([ses.clearStorageData(), ses.clearCache()])
+}
+
+ipcMain.handle('enterprise:sign-out', async (event, reason) => {
+  requireSettingsSender(event)
+  if (reason !== 'switch' && reason !== 'logout') throw new Error('无法识别账号操作。')
+  if (pendingSignIns.has(event.sender)) throw new Error('正在处理，请稍候。')
+  const win = productWindow
+  const origin = connectedOrigin
+  const companyId = connectedCompanyId
+  if (!win || win.isDestroyed() || !origin) return true
+  pendingSignIns.add(event.sender)
+  try {
+    const { response } = await dialog.showMessageBox(BrowserWindow.fromWebContents(event.sender), {
+      type: 'question',
+      title: reason === 'switch' ? '切换账号' : '退出登录',
+      message: '退出当前账号并关闭已打开的企业工作台窗口？',
+      detail: reason === 'switch' ? '退出后可在当前服务器登录另一个账号。' : '下次使用时需要重新登录。',
+      buttons: ['取消', reason === 'switch' ? '退出并切换账号' : '退出登录'],
+      defaultId: 0,
+      cancelId: 0,
+    })
+    if (response !== 1) return false
+    requireSettingsSender(event)
+    if (win !== productWindow || win.isDestroyed()) return !productWindow
+    const ses = win.webContents.session
+    const verified = companyId && await checkCompany(net.fetch, origin, companyId).catch(() => null)
+    if (win !== productWindow || win.isDestroyed()) return !productWindow
+    if (verified) await signOut(ses, origin)
+    if (win !== productWindow || win.isDestroyed()) return !productWindow
+    closeProductWindow(win)
+    if (!verified) await clearCompanySession(ses)
+    return true
+  } finally { pendingSignIns.delete(event.sender) }
+})
+ipcMain.handle('enterprise:check-company', async (event, raw) => {
+  requireSettingsSender(event)
+  if (pendingSignIns.has(event.sender)) throw new Error('正在登录，请稍候。')
+  emailChallenges.delete(event.sender)
+  const state = {}
+  companyChecks.set(event.sender, state)
+  const { serverOrigin, companyId } = parseCompanyAddress(raw)
+  const saved = readConfig()
+  const pinned = saved.companyBindings.get(serverOrigin)
+  if (pinned && companyId && pinned !== companyId) throw new Error('地址中的公司标识与已确认的信息不一致。')
+  const activeWindow = serverOrigin === connectedOrigin ? productWindow : null
+  const activeCompany = activeWindow ? connectedCompanyId : ''
+  let company
+  try {
+    company = await checkCompany(net.fetch, serverOrigin, activeCompany || pinned || companyId)
+  } catch (error) {
+    if (error instanceof CompanyMismatchError && activeCompany && activeWindow === productWindow
+        && connectedCompanyId === activeCompany && !activeWindow.isDestroyed()) {
+      const ses = activeWindow.webContents.session
+      closeProductWindow(activeWindow)
+      await clearCompanySession(ses)
+    }
+    throw error
+  }
+  if (companyChecks.get(event.sender) !== state) throw new Error('连接地址已更改，请重新检查。')
+  state.company = company
+  return company
+})
+
+function matchesCompanyAddress(company, address) {
+  return company?.serverOrigin === address.serverOrigin
+    && (!address.companyId || address.companyId === company.companyId)
+}
+
+ipcMain.handle('enterprise:confirm-company', (event, raw) => {
+  requireSettingsSender(event)
+  const state = companyChecks.get(event.sender)
+  const address = parseCompanyAddress(raw)
+  if (!matchesCompanyAddress(state?.company, address)) throw new Error('请先检查当前连接地址。')
+  state.confirmed = true
+})
+
+ipcMain.handle('enterprise:sign-in' , async (event, credentials) => {
   requireSettingsSender(event)
   if (pendingSignIns.has(event.sender)) throw new Error('正在登录，请稍候。')
   pendingSignIns.add(event.sender)
   try {
     const { serverOrigin, username, password } = credentials || {}
-    const origin = normalizeServerOrigin(serverOrigin)
-    const result = await signIn(serverSession(origin), origin, username, password)
-    emailChallenges.set(event.sender, origin)
+    const state = companyChecks.get(event.sender)
+    const address = parseCompanyAddress(serverOrigin)
+    if (!state?.confirmed || !matchesCompanyAddress(state.company, address)) throw new Error('请先检查并确认企业连接。')
+    const { serverOrigin: origin, companyId } = state.company
+    emailChallenges.delete(event.sender)
+    if (productWindow && !productWindow.isDestroyed() && origin === connectedOrigin) {
+      throw new Error('要在当前服务器登录其他账号，请先点“切换账号”。')
+    }
+    await checkCompany(net.fetch, origin, companyId)
+    requireSettingsSender(event)
+    const result = await signIn(serverSession(origin, companyId), origin, username, password)
+    emailChallenges.set(event.sender, state.company)
     return result
   } finally { pendingSignIns.delete(event.sender) }
 })
@@ -285,14 +749,17 @@ ipcMain.handle('enterprise:sign-in', async (event, credentials) => {
 for (const [channel, operation] of [['enterprise:verify-code', verifyCode], ['enterprise:resend-code', resendCode]]) {
   ipcMain.handle(channel, async (event, code) => {
     requireSettingsSender(event)
-    const origin = emailChallenges.get(event.sender)
-    if (!origin) throw new Error('请先验证账号密码。')
+    const company = emailChallenges.get(event.sender)
+    if (!company) throw new Error('请先验证账号密码。')
     if (pendingSignIns.has(event.sender)) throw new Error('正在登录，请稍候。')
     pendingSignIns.add(event.sender)
     try {
-      const result = await operation(serverSession(origin), origin, code)
+      const { serverOrigin: origin, companyId } = company
+      await checkCompany(net.fetch, origin, companyId)
+      requireSettingsSender(event)
+      const result = await operation(serverSession(origin, companyId), origin, code)
       if (channel === 'enterprise:resend-code') return result
-      const connected = await connect(origin, BrowserWindow.fromWebContents(event.sender))
+      const connected = await connect(company, BrowserWindow.fromWebContents(event.sender))
       emailChallenges.delete(event.sender)
       return connected
     } finally { pendingSignIns.delete(event.sender) }
@@ -303,18 +770,20 @@ ipcMain.handle('enterprise:restart-login', event => {
   requireSettingsSender(event)
   if (pendingSignIns.has(event.sender)) throw new Error('正在登录，请稍候。')
   emailChallenges.delete(event.sender)
+  companyChecks.delete(event.sender)
 })
 
 app.whenReady().then(async () => {
   installLocalMenu()
-  const { serverOrigin } = readConfig()
-  if (serverOrigin && !SMOKE_STANDALONE) {
+  const { serverOrigin, companyId } = readConfig()
+  if (companyId && serverOrigin && !SMOKE_STANDALONE) {
     try {
-      if (await sessionPolicy(serverSession(serverOrigin), serverOrigin)) {
-        await connect(serverOrigin)
+      const company = await checkCompany(net.fetch, serverOrigin, companyId)
+      if (await sessionPolicy(serverSession(serverOrigin, companyId), serverOrigin)) {
+        await connect(company)
         return
       }
-    } catch { /* Expired or unreachable: return to the same three-field entry. */ }
+    } catch { /* A connection that cannot be revalidated requires sign-in. */ }
   }
   localSettingsWindow(!SMOKE_STANDALONE && !SMOKE_ENTERPRISE)
 })

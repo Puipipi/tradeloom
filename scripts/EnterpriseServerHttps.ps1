@@ -132,3 +132,193 @@ function Test-EnterpriseServerHealthMode {
     return $false
   }
 }
+
+$script:EnterpriseCompanyIdPattern = '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+
+function Wait-EnterpriseActivationTask {
+  param([Threading.Tasks.Task]$Task, [Diagnostics.Stopwatch]$Elapsed)
+
+  $remaining = 6000 - $Elapsed.ElapsedMilliseconds
+  if ($remaining -le 0 -or -not $Task.Wait([int]$remaining) -or $Elapsed.ElapsedMilliseconds -ge 6000) {
+    throw [TimeoutException]::new('HTTPS activation request timed out.')
+  }
+}
+
+function Read-EnterpriseActivationBody {
+  param([IO.Stream]$Stream, [Diagnostics.Stopwatch]$Elapsed)
+
+  $buffer = [byte[]]::new(4097)
+  $size = 0
+  while ($size -lt $buffer.Length) {
+    $pending = $Stream.ReadAsync($buffer, $size, $buffer.Length - $size)
+    Wait-EnterpriseActivationTask -Task $pending -Elapsed $Elapsed
+    $count = $pending.GetAwaiter().GetResult()
+    if ($count -eq 0) { break }
+    $size += $count
+  }
+  if ($size -lt $buffer.Length) {
+    return [Text.Encoding]::UTF8.GetString($buffer, 0, $size)
+  }
+  return $null
+}
+
+function Invoke-EnterpriseActivationWebRequest {
+  param([uri]$Uri, [string]$UserAgent, [Diagnostics.Stopwatch]$Elapsed, [switch]$ReadJson)
+
+  if ($Uri.Scheme -cne 'https') { throw 'HTTPS activation requires an HTTPS origin.' }
+  $request = [Net.HttpWebRequest][Net.WebRequest]::Create($Uri)
+  $request.AllowAutoRedirect = $false
+  $request.CookieContainer = $null
+  $request.UserAgent = $UserAgent
+  $request.Headers['Cache-Control'] = 'no-store'
+  $response = $null
+  try {
+    if ($Elapsed.ElapsedMilliseconds -ge 6000) { throw [TimeoutException]::new('HTTPS activation request timed out.') }
+    $pending = $request.GetResponseAsync()
+    try {
+      Wait-EnterpriseActivationTask -Task $pending -Elapsed $Elapsed
+      $response = $pending.GetAwaiter().GetResult()
+    } catch {
+      $networkError = $_.Exception.GetBaseException()
+      if ($networkError -isnot [Net.WebException] -or $null -eq $networkError.Response) { throw }
+      $response = $networkError.Response
+    }
+
+    $result = [pscustomobject]@{
+      StatusCode = [int]$response.StatusCode
+      MediaType = ([string]$response.ContentType -split ';', 2)[0].Trim()
+      Mitigated = $null -ne $response.Headers.GetValues('cf-mitigated')
+      Body = $null
+    }
+    if ($ReadJson -and $result.StatusCode -eq 200 -and -not $result.Mitigated -and $result.MediaType -eq 'application/json') {
+      $result.Body = Read-EnterpriseActivationBody -Stream $response.GetResponseStream() -Elapsed $Elapsed
+    }
+    return $result
+  } finally {
+    $request.Abort()
+    if ($null -ne $response) { $response.Dispose() }
+  }
+}
+
+function Read-EnterpriseActivationJson {
+  param($Response)
+  if ($Response.StatusCode -ne 200 -or $Response.Mitigated -or $null -eq $Response.Body) { return $null }
+  return ($Response.Body | ConvertFrom-Json)
+}
+
+function Test-EnterpriseActivationCompany {
+  param($Company, [string]$ExpectedCompanyId)
+  return ($ExpectedCompanyId -cmatch $script:EnterpriseCompanyIdPattern -and
+    $Company -is [pscustomobject] -and
+    (@($Company.PSObject.Properties.Name | Sort-Object) -join ',') -ceq 'companyId,companyName,product,protocol' -and
+    $Company.companyId -is [string] -and $Company.companyId -ceq $ExpectedCompanyId -and
+    $Company.product -is [string] -and $Company.product -ceq 'tradeloom-enterprise' -and
+    ($Company.protocol -is [int] -or $Company.protocol -is [long]) -and $Company.protocol -eq 1 -and
+    $Company.companyName -is [string] -and -not [string]::IsNullOrWhiteSpace($Company.companyName) -and
+    $Company.companyName -ceq $Company.companyName.Trim())
+}
+
+function Get-EnterpriseActivationResponseDiagnostic {
+  param($Response, [long]$ElapsedMilliseconds)
+
+  $type = switch ($Response.MediaType) {
+    'application/json' { 'json' }
+    'text/html' { 'html' }
+    'text/plain' { 'plain' }
+    default { 'other' }
+  }
+  return [pscustomobject]@{
+    StatusCode = $Response.StatusCode
+    Mitigated = $Response.Mitigated
+    Type = $type
+    ElapsedMilliseconds = $ElapsedMilliseconds
+  }
+}
+
+function Confirm-EnterpriseHttpsActivation {
+  param(
+    [Parameter(Mandatory)][string]$Origin,
+    [Parameter(Mandatory)][string]$Key,
+    [string]$ExpectedCompanyId,
+    [ref]$Diagnostic
+  )
+
+  $trace = $null
+  $elapsed = $null
+  if ($null -ne $Diagnostic) {
+    $trace = [pscustomobject]@{
+      Stage = 'key-validation'
+      ElapsedMilliseconds = $null
+      Health = $null
+      Login = $null
+      Company = $null
+      HmacPresent = $null
+      HmacMatches = $null
+      PostgreSqlHealthy = $null
+      CompanyMatches = $null
+      ErrorType = $null
+    }
+    $Diagnostic.Value = $trace
+  }
+
+  if ($Key -cnotmatch '^[0-9a-f]{64}$') { throw 'Invalid activation key.' }
+  $nonce = [guid]::NewGuid().ToString('N')
+  $hmac = [Security.Cryptography.HMACSHA256]::new([Text.Encoding]::ASCII.GetBytes($Key))
+  try {
+    $expected = [BitConverter]::ToString($hmac.ComputeHash([Text.Encoding]::ASCII.GetBytes("TradeLoom HTTPS activation v1:$nonce"))).Replace('-', '').ToLowerInvariant()
+  } finally { $hmac.Dispose() }
+
+  try {
+    if ($trace) { $trace.Stage = 'client-setup' }
+    # Use the PowerShell web client identity supplied by this runtime.
+    $null = Get-Command Microsoft.PowerShell.Utility\Invoke-WebRequest
+    $userAgent = [Microsoft.PowerShell.Commands.WebRequestSession]::new().UserAgent
+    if ($trace) { $trace.Stage = 'health-request' }
+    $elapsed = [Diagnostics.Stopwatch]::StartNew()
+    $response = Invoke-EnterpriseActivationWebRequest -Uri "$Origin/api/health?activation_challenge=$nonce" -UserAgent $userAgent -Elapsed $elapsed -ReadJson
+    if ($trace) {
+      $trace.Health = Get-EnterpriseActivationResponseDiagnostic -Response $response -ElapsedMilliseconds $elapsed.ElapsedMilliseconds
+      $trace.Stage = 'health-validation'
+    }
+    $health = Read-EnterpriseActivationJson $response
+    $databaseHealthy = ($health -is [pscustomobject] -and $health.database -is [string] -and $health.database -ceq 'postgresql' -and
+      $health.database_ok -is [bool] -and $health.database_ok)
+    $proofMatches = ($health -is [pscustomobject] -and $health.activation_proof -is [string] -and $health.activation_proof -ceq $expected)
+    if ($trace) {
+      $trace.HmacPresent = ($health -is [pscustomobject] -and $health.activation_proof -is [string] -and $health.activation_proof.Length -gt 0)
+      $trace.HmacMatches = $proofMatches
+      $trace.PostgreSqlHealthy = $databaseHealthy
+    }
+    if ($health -isnot [pscustomobject] -or $health.status -isnot [string] -or $health.status -cne 'ok' -or
+        -not $databaseHealthy -or -not $proofMatches) { return $false }
+
+    if ($trace) { $trace.Stage = 'login-request' }
+    $requestStarted = $elapsed.ElapsedMilliseconds
+    $login = Invoke-EnterpriseActivationWebRequest -Uri "$Origin/accounts/login/" -UserAgent $userAgent -Elapsed $elapsed
+    if ($trace) {
+      $trace.Login = Get-EnterpriseActivationResponseDiagnostic -Response $login -ElapsedMilliseconds ($elapsed.ElapsedMilliseconds - $requestStarted)
+      $trace.Stage = 'login-validation'
+    }
+    if ($login.StatusCode -ne 200 -or $login.Mitigated -or $login.MediaType -ne 'text/html') { return $false }
+    if ($ExpectedCompanyId) {
+      if ($trace) { $trace.Stage = 'company-request' }
+      $requestStarted = $elapsed.ElapsedMilliseconds
+      $response = Invoke-EnterpriseActivationWebRequest -Uri "$Origin/api/connection-info/" -UserAgent $userAgent -Elapsed $elapsed -ReadJson
+      if ($trace) {
+        $trace.Company = Get-EnterpriseActivationResponseDiagnostic -Response $response -ElapsedMilliseconds ($elapsed.ElapsedMilliseconds - $requestStarted)
+        $trace.Stage = 'company-validation'
+      }
+      $identity = Read-EnterpriseActivationJson $response
+      $companyMatches = Test-EnterpriseActivationCompany -Company $identity -ExpectedCompanyId $ExpectedCompanyId
+      if ($trace) { $trace.CompanyMatches = $companyMatches }
+      if (-not $companyMatches) { return $false }
+    }
+    if ($trace) { $trace.Stage = 'passed' }
+    return $true
+  } catch {
+    if ($trace) { $trace.ErrorType = $_.Exception.GetBaseException().GetType().FullName }
+    return $false
+  } finally {
+    if ($trace -and $elapsed) { $trace.ElapsedMilliseconds = $elapsed.ElapsedMilliseconds }
+  }
+}

@@ -11,8 +11,8 @@
     @media (prefers-color-scheme:dark) { :root { color-scheme:dark; --bg:#0b0d12; --panel:#131722; --hover:#1a2030; --border:#232a3a; --text:#e6e8ee; --dim:#a5aec2; --accent:#4f8cff; --on-accent:#0b0d12; } }
     * { box-sizing:border-box; }
     [hidden] { display:none !important; }
-    body { margin:0; padding:24px; background:var(--bg); color:var(--text); font:14px/1.6 "Segoe UI","Microsoft YaHei",system-ui,sans-serif; }
-    main { max-width:448px; margin:0 auto; padding:24px; background:var(--panel); border:1px solid var(--border); border-radius:8px; }
+    body { display:grid; min-height:100vh; margin:0; padding:clamp(16px, 6vw, 40px); background:var(--panel); color:var(--text); font:14px/1.6 "Segoe UI","Microsoft YaHei",system-ui,sans-serif; }
+    main { width:100%; max-width:384px; margin:auto; overflow-wrap:anywhere; }
     h1 { margin:0; font-size:24px; line-height:1.4; font-weight:600; }
     p { margin:8px 0 0; color:var(--dim); }
     header { margin-bottom:24px; }
@@ -24,30 +24,58 @@
     button:not(:disabled):hover { background:var(--hover); }
     button:disabled { opacity:.55; cursor:default; }
     :focus-visible { outline:3px solid var(--accent); outline-offset:3px; }
+    #account-fields { min-width:0; border:0; padding:0; margin:0; }
+    #account-fields[hidden] { display:none; }
     #login-button { width:100%; margin-top:24px; background:var(--accent); color:var(--on-accent); border-color:var(--accent); font-weight:600; }
     #login-button:not(:disabled):hover { background:var(--accent); filter:brightness(.92); }
     #email-step>p { margin:0 0 20px; }
     #email-code { font-variant-numeric:tabular-nums; letter-spacing:.12em; }
     .secondary-actions { display:flex; flex-wrap:wrap; gap:10px; margin-top:16px; }
     .secondary-actions button { flex:1; }
+    #deepseek-settings { margin-top:24px; }
+    #deepseek-settings .secondary-actions { margin-top:8px; }
     #status { min-height:1.6em; margin-top:16px; overflow-wrap:anywhere; }
-    @media (max-width:440px) { body { padding:16px; } main { padding:24px 20px; } h1 { font-size:22px; } }
+    @media (max-width:440px) { h1 { font-size:22px; } }
+    @media (forced-colors:active) { #login-button { border:2px solid Highlight; } }
   </style>
 </head>
 <body>
   <main>
   <header><h1>登录织贸</h1>
   <p id="login-intro">使用企业提供的域名或公网 IP 和织贸内部账号登录。</p></header>
+  <section id="connection-actions" hidden aria-label="当前连接">
+    <p>当前服务器 <strong id="current-server"></strong></p>
+    <div class="secondary-actions">
+      <button id="change-server" type="button">更换服务器</button>
+      <button id="switch-account" type="button">切换账号</button>
+      <button id="sign-out" type="button">退出登录</button>
+    </div>
+  </section>
+  <form id="deepseek-settings" hidden>
+    <label for="deepseek-api-key">DeepSeek API Key</label>
+    <input id="deepseek-api-key" type="password" autocomplete="off" spellcheck="false" maxlength="1024" required aria-describedby="deepseek-key-status">
+    <p id="deepseek-key-status" role="status" aria-live="polite"></p>
+    <div class="secondary-actions">
+      <button id="save-deepseek-key" type="submit">保存</button>
+      <button id="remove-deepseek-key" type="button">移除</button>
+    </div>
+  </form>
   <form id="connect-form">
     <div id="password-step" class="fields"><div><label for="server-origin">域名或公网 IP</label>
-    <input id="server-origin" type="text" autocomplete="off" spellcheck="false" placeholder="trade.example.com 或 203.0.113.10:8443" aria-describedby="login-intro" required></div>
+    <input id="server-origin" list="recent-connections" type="text" autocomplete="off" spellcheck="false" placeholder="trade.example.com 或 203.0.113.10:8443" aria-describedby="login-intro" required><datalist id="recent-connections"></datalist></div>
+    <button id="check-company" type="button">检查连接</button>
+    <p id="company-info" hidden></p>
+    <button id="confirm-company" type="button" hidden>确认连接</button>
+    <fieldset id="account-fields" class="fields" disabled hidden>
     <div><label for="username">织贸内部账号</label>
     <input id="username" autocomplete="off" maxlength="150" required></div>
     <div><label for="password">密码</label>
     <input id="password" type="password" autocomplete="off" required></div>
+    </fieldset>
     </div>
     <div id="email-step" hidden><p id="email-hint">验证码已发送至管理员绑定的邮箱，5 分钟内有效。</p><label for="email-code">邮箱验证码</label><input id="email-code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" aria-describedby="email-hint"><div class="secondary-actions"><button id="resend-code" type="button">重新发送验证码</button><button id="restart-login" type="button">返回账号密码</button></div></div>
-    <button id="login-button" type="submit">登录</button>
+    <button id="login-button" type="submit" disabled>登录</button>
+    <div class="secondary-actions"><button id="cancel-change" type="button" hidden>取消更换</button></div>
   </form>
   <p id="status" role="status" aria-live="polite"></p>
   </main>

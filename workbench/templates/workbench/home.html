@@ -5,13 +5,16 @@
 {% block page_title %}业务协作总览{% endblock %}
 {% block content %}
 <div class="page-stack home-page">
+  {% if enterprise_business_pane and caps.customer_data %}
+    {% include "workbench/enterprise_product_navigation.html" %}
+  {% endif %}
   <section class="panel intro-panel">
     <div class="panel-heading">
       <div>
         <h2>从来源核对到交付检查</h2>
         <p>核对来源、确认要求、检查交付。</p>
       </div>
-      <span class="tag demo-tag">本地演示数据</span>
+      {% if enterprise_business_pane %}<span class="tag">企业业务数据</span>{% else %}<span class="tag demo-tag">本地演示数据</span>{% endif %}
     </div>
     <div class="stat-grid" data-testid="home-stats">
       <article class="stat-card">
@@ -36,11 +39,17 @@
       </article>
     </div>
     {% if pending_count %}<progress class="business-confirmation-progress" value="{{ actionable_count }}" max="{{ pending_count }}" aria-label="待确认批次中资料齐全的比例">{{ actionable_count }} / {{ pending_count }}</progress>{% endif %}
-    <p class="count-note"><span class="mono" data-testid="stat-actionable">{{ actionable_count }}</span> 个待确认批次资料齐全，可打开批次人工确认。</p>
+    <p class="count-note"><span class="mono" data-testid="stat-actionable">{{ actionable_count }}</span> 个待确认批次资料齐全{% if not enterprise_business_pane %}，可打开批次人工确认{% endif %}。</p>
     <div class="button-row intro-actions" aria-label="业务协作入口">
+      {% if enterprise_business_pane %}
+      <a class="button primary" href="{% url 'enterprise-workbench-sources' %}">核对来源与生产要求</a>
+      <a class="button secondary" href="{% url 'enterprise-workbench-workflow-plan' %}">查看工作流</a>
+      <a class="button secondary" href="{% url 'enterprise-workbench-deliverables' %}">检查交付版本</a>
+      {% else %}
       <a class="button primary" href="{% business_path '/artifacts' %}">核对来源与生产要求</a>
       <a class="button secondary" href="{% business_path '/agent-center' %}">查看工作流</a>
       <a class="button secondary" href="{% business_path '/artifacts' %}#deliverables">检查交付版本</a>
+      {% endif %}
     </div>
     <details class="home-business-explainer"><summary>业务说明与时间</summary><p>先核对来源与候选，再由人确认生产要求、查看物料与工序计划草稿，并在工作流中检查已登记交付。计划草稿不代表已排产或开始生产。</p><p class="timezone-note">时间均为上海时间（UTC+8）。</p></details>
   </section>
@@ -48,26 +57,26 @@
   <section class="panel home-action-panel">
     <div class="panel-heading">
       <div>
-        <h2>可立即确认的产品资料</h2>
-        <p>资料齐全的批次可直接打开并由你确认。</p>
+        <h2>{% if enterprise_business_pane %}资料齐全的待确认批次{% else %}可立即确认的产品资料{% endif %}</h2>
+        <p>{% if enterprise_business_pane and not caps.batch_confirm %}查看已备齐产品资料的批次。{% else %}资料齐全的批次可直接打开并由你确认。{% endif %}</p>
       </div>
-      <span class="status-pill confirmed">{{ actionable_count }} 个可操作</span>
+      <span class="status-pill confirmed">{{ actionable_count }} 个{% if enterprise_business_pane %}资料齐全{% else %}可操作{% endif %}</span>
     </div>
     {% if actionable_batches %}
     <div class="action-list" data-testid="actionable-batches">
       {% for batch in actionable_batches %}
       <article class="action-row" data-testid="actionable-batch-{{ batch.id }}">
         <div>
-          <a class="task-link" href="{% business_path '/tasks/' batch.id %}">{{ batch.title }}</a>
+          {% if enterprise_business_pane %}<a class="task-link" href="{% url 'enterprise-batch-detail' batch.id %}">{{ batch.title }}</a>{% else %}<a class="task-link" href="{% business_path '/tasks/' batch.id %}">{{ batch.title }}</a>{% endif %}
           <p>{{ batch.product_count }} 个产品 · 更新于 <span class="mono">{{ batch.updated_at_display }}</span></p>
         </div>
-        <a class="button secondary small" href="{% business_path '/tasks/' batch.id %}">去确认</a>
+        {% if enterprise_business_pane %}<a class="button secondary small" href="{% url 'enterprise-batch-detail' batch.id %}">{% if caps.batch_confirm %}去确认{% else %}查看批次{% endif %}</a>{% else %}<a class="button secondary small" href="{% business_path '/tasks/' batch.id %}">去确认</a>{% endif %}
       </article>
       {% endfor %}
     </div>
     {% else %}
     <div class="empty-state compact home-empty-inline" data-testid="actionable-empty">
-      <p>当前没有可立即确认的批次；先补齐待确认批次的资料缺项。</p>
+      <p>{% if enterprise_business_pane %}当前没有资料齐全的待确认批次。{% else %}当前没有可立即确认的批次；先补齐待确认批次的资料缺项。{% endif %}</p>
     </div>
     {% endif %}
   </section>
@@ -76,9 +85,9 @@
     <div class="panel-heading">
       <div>
         <h2>待确认批次</h2>
-        <p>显示最近更新的待确认批次；缺项批次需要先进入详情补齐。</p>
+        <p>{% if enterprise_business_pane %}查看待确认批次的产品数量、缺项和更新时间。{% else %}显示最近更新的待确认批次；缺项批次需要先进入详情补齐。{% endif %}</p>
       </div>
-      <a class="text-button" href="{% business_path '/' %}">查看全部任务</a>
+      {% if enterprise_business_pane %}<a class="text-button" href="{% url 'enterprise-products' %}">查看批次与商品</a>{% else %}<a class="text-button" href="{% business_path '/' %}">查看全部任务</a>{% endif %}
     </div>
     {% if pending_batches %}
     <div class="table-wrap" data-testid="pending-batches">
@@ -87,7 +96,7 @@
         <tbody>
           {% for batch in pending_batches %}
           <tr data-testid="pending-batch-{{ batch.id }}">
-            <td><a class="task-link" href="{% business_path '/tasks/' batch.id %}">{{ batch.title }}</a></td>
+            <td><a class="task-link" href="{% if enterprise_business_pane %}{% url 'enterprise-batch-detail' batch.id %}{% else %}{% business_path '/tasks/' batch.id %}{% endif %}">{{ batch.title }}</a></td>
             <td class="mono">{{ batch.product_count }}</td>
             <td class="mono">{{ batch.missing_count }}</td>
             <td class="mono">{{ batch.updated_at_display }}</td>
@@ -107,14 +116,19 @@
     </div>
     <p class="scroll-hint">表格可横向滚动查看完整列。</p>
     {% if pending_more %}
-    <p class="count-note">还有 {{ pending_more }} 个待确认批次，前往 <a href="{% business_path '/' %}">任务列表</a> 查看。</p>
+    <p class="count-note">还有 {{ pending_more }} 个待确认批次，前往 {% if enterprise_business_pane %}<a href="{% url 'enterprise-products' %}">批次与商品</a>{% else %}<a href="{% business_path '/' %}">任务列表</a>{% endif %} 查看。</p>
     {% endif %}
     {% else %}
     <div class="empty-state compact">
       <h3>当前没有待确认批次</h3>
-      <p>新建任务或导入 CSV 后，批次会出现在这里。</p>
+      {% if not enterprise_business_pane %}<p>新建任务或导入 CSV 后，批次会出现在这里。</p>{% endif %}
     </div>
     {% endif %}
   </section>
+  {% if enterprise_business_pane %}
+    {% include "enterprise_portal/website_notice.html" %}
+    {% include "enterprise_portal/registration_records.html" %}
+  {% endif %}
 </div>
 {% endblock %}
+{% block scripts %}{% if enterprise_business_pane %}{% include "enterprise_portal/live_permissions.html" %}{% endif %}{% endblock %}

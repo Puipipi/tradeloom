@@ -1,6 +1,6 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { signIn, verifyCode } = require('../login.cjs')
+const { signIn, signOut, verifyCode } = require('../login.cjs')
 const { normalizeServerOrigin } = require('../security.cjs')
 const origin = 'https://trade.example.com'
 const token = 'a'.repeat(64)
@@ -46,4 +46,30 @@ test('password success only starts email challenge, password-only redirect is re
   assert.equal(started.requests.length, 2)
   const legacy = fixture({ status: 302, headers: new Headers({ location: '/enterprise/' }) })
   await assert.rejects(signIn(legacy, origin, 'synthetic', 'secret', post))
+})
+
+test('logout uses the current origin and home form CSRF and requires the logout redirect', async () => {
+  const home = origin + '/enterprise/'
+  let posts = 0
+  const ses = { async fetch(url, options) {
+    assert.equal(url, home)
+    assert.equal(options.credentials, 'include')
+    return { ok: true, url, text: async () => `<form method="post" action="/other/"><input name="csrfmiddlewaretoken" value="${'b'.repeat(64)}"></form><form method="post" action="/accounts/logout/"><input name="csrfmiddlewaretoken" value="${token}"></form>` }
+  } }
+  function redirect(location, status = 302) {
+    return async (session, url, options) => {
+      posts++
+      assert.equal(session, ses)
+      assert.equal(url, origin + '/accounts/logout/')
+      assert.equal(options.headers.Origin, origin)
+      assert.equal(options.headers.Referer, home)
+      assert.equal(new URLSearchParams(options.body).get('csrfmiddlewaretoken'), token)
+      return { status, headers: new Headers({ location }) }
+    }
+  }
+  await signOut(ses, origin, redirect('/accounts/login/'))
+  await assert.rejects(signOut(ses, origin, redirect('/accounts/login/', 403)), /无法确认/)
+  await assert.rejects(signOut(ses, origin, redirect('https://other.invalid/accounts/login/')), /无法确认/)
+  await assert.rejects(signOut({ fetch: async () => ({ ok: true, text: async () => '<form method="post" action="/accounts/logout/"></form>' }) }, origin, redirect('/accounts/login/')), /无法确认/)
+  assert.equal(posts, 3)
 })

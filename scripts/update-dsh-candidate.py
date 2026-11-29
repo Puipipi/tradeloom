@@ -5,7 +5,8 @@ Never runs the installer/application, switches an installation or migrates data.
 Only reviewed versions are supported; a new nightly stops before asset download.
 """
 from pathlib import Path,PureWindowsPath
-import argparse,base64,datetime,hashlib,importlib.util,json,os,subprocess,sys,urllib.request
+from http.client import HTTPException
+import argparse,base64,datetime,hashlib,importlib.util,json,os,re,subprocess,sys,urllib.request
 sys.dont_write_bytecode=True
 R=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location('complete_candidate',R/'scripts/build-dsh-candidate.py')
@@ -18,6 +19,12 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 def open_official(url):
     # urllib's ordinary HTTPS trust/proxy handling is retained; no TLS bypass.
     return urllib.request.build_opener(NoRedirect).open(url,timeout=40)
+
+def fetch_feed():
+    with open_official(FEED_URL) as response:
+        if response.status != 200 or response.url != FEED_URL:
+            raise ValueError('unexpected official metadata response')
+        return response.read(65537)
 
 def parse_feed(raw):
     """Read the observed electron-updater YAML shape, not arbitrary YAML code."""
@@ -36,7 +43,8 @@ def parse_feed(raw):
         return value,index
     while i<len(lines):
         line=lines[i];i+=1
-        if not line.strip():continue
+        if not line.strip() or line.startswith('#'):
+            continue
         if '\t' in line:raise ValueError('unsupported feed indentation')
         indent=len(line)-len(line.lstrip(' '));text=line[indent:]
         if indent==0:
@@ -69,16 +77,59 @@ def parse_feed(raw):
     if not version or len(version)>128 or any(c in version for c in '/\\:'):raise ValueError('invalid feed version')
     return result
 
+class UnsupportedRelease(ValueError):
+    pass
+
 def resolve_release(feed):
     version=feed['version'];registry=build.replay.load(R/'dsh-base.manifest.json')['base']['upgrade']['recipes']
-    if version not in registry:raise ValueError('unsupported official version '+version+'; review upstream SDK/desktop/own-overlay differences before downloading assets')
+    if version not in registry:raise UnsupportedRelease('unsupported official version '+version+'; review upstream SDK/desktop/own-overlay differences before downloading assets')
     recipe_path=build.replay.safe(R,registry[version]);recipe=build.replay.load(recipe_path)
-    if not recipe.get('programRecipe'):raise ValueError('official version has no reviewed complete-program recipe: '+version)
+    if not recipe.get('programRecipe'):raise UnsupportedRelease('official version has no reviewed complete-program recipe: '+version)
     policy_path=build.replay.safe(recipe_path.parent,recipe['programRecipe']);program=build.replay.load(policy_path)
     acquisition=program['acquisition'];asset=feed['files'][0];frozen=program['upstream']['installer']
     if recipe['version']!=version or program['version']!=version or acquisition['feedURL']!=FEED_URL:raise ValueError('reviewed recipe version/channel mismatch')
     if (asset['url'],asset['size'],asset['sha512'])!=(frozen['url'],frozen['bytes'],frozen['sha512']):raise ValueError('official metadata differs from reviewed recipe; stop for asset/recipe review')
+    if acquisition['entry'] != Path(__file__).resolve().relative_to(R).as_posix():
+        raise ValueError('reviewed acquisition entry mismatch')
+    if not isinstance(acquisition['publisherSubject'], str) or not acquisition['publisherSubject']:
+        raise ValueError('reviewed publisher subject missing')
     return recipe_path,policy_path,program
+
+def version_order(version):
+    """Order the stable and numbered RC versions used by the DSH recipes."""
+    number = r'(0|[1-9][0-9]*)'
+    match = re.fullmatch(rf'{number}\.{number}\.{number}(?:-rc\.{number})?', version)
+    if not match:
+        raise ValueError('expected official DSH version such as 0.2.2-rc.3')
+    major, minor, patch, rc = match.groups()
+    return int(major), int(minor), int(patch), rc is None, int(rc or 0)
+
+def check_update(current_version):
+    report = {
+        'schemaVersion': 1,
+        'scope': 'metadata-only',
+        'currentVersion': current_version,
+        'feedURL': FEED_URL,
+        'upstreamVersion': None,
+        'expectedPublisherSubject': None,
+        'authenticodeVerified': False,
+    }
+    try:
+        current = version_order(current_version)
+        raw = fetch_feed()
+        feed = parse_feed(raw)
+        report.update(upstreamVersion=feed['version'], feedSha256=build.sha(raw))
+        _, policy_path, program = resolve_release(feed)
+        report.update(
+            status='supported-update' if version_order(feed['version']) > current else 'up-to-date',
+            programRecipe=policy_path.relative_to(R).as_posix(),
+            expectedPublisherSubject=program['acquisition']['publisherSubject'],
+        )
+    except UnsupportedRelease as exc:
+        report.update(status='unsupported-upstream', detail=str(exc))
+    except (OSError, HTTPException, ValueError, KeyError, TypeError) as exc:
+        report.update(status='error', detail=str(exc))
+    return report
 
 def parse_listing(raw):
     # The old private parser did not normalize binary CRLF and saw one record.
@@ -147,16 +198,43 @@ def require_installer_publisher(signature, expected):
         raise ValueError('official Authenticode/publisher verification failed')
     return {**signature,'publisherExact':True}
 
-def main():
-    parser=argparse.ArgumentParser(description=__doc__)
-    for name in ['cache-root','work-root','output-root','python-packages','postgresql','plugin-seed']:parser.add_argument('--'+name,type=Path,required=True)
-    parser.add_argument('--data-root',required=True);parser.add_argument('--node',default='node')
-    parser.add_argument('--extractor',type=Path,default=Path('C:/Program Files/7-Zip/7z.exe'))
-    parser.add_argument('--compiler',type=Path,default=Path(os.environ.get('WINDIR','C:/Windows'))/'Microsoft.NET/Framework64/v4.0.30319/csc.exe')
-    parser.add_argument('--apply-to',type=Path);parser.add_argument('--target-manifest',type=Path)
-    parser.add_argument('--target-manifest-sha256');parser.add_argument('--apply-work',type=Path)
-    parser.add_argument('--resource-editor',type=Path,help='exact pinned electron/rcedit executable; no global install')
-    args=parser.parse_args()
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--check', action='store_true', help='print JSON from the official feed and reviewed recipes only')
+    parser.add_argument('--current-version', help='current DSH base version for --check')
+    build_paths = ['cache-root', 'work-root', 'output-root', 'python-packages', 'postgresql', 'plugin-seed']
+    for name in build_paths:
+        parser.add_argument(f'--{name}', type=Path)
+    parser.add_argument('--data-root')
+    parser.add_argument('--node', default='node')
+    parser.add_argument('--extractor', type=Path, default=Path('C:/Program Files/7-Zip/7z.exe'))
+    compiler = Path(os.environ.get('WINDIR', 'C:/Windows')) / 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+    parser.add_argument('--compiler', type=Path, default=compiler)
+    parser.add_argument('--apply-to', type=Path)
+    parser.add_argument('--target-manifest', type=Path)
+    parser.add_argument('--target-manifest-sha256')
+    parser.add_argument('--apply-work', type=Path)
+    parser.add_argument('--resource-editor', type=Path, help='exact pinned electron/rcedit executable; no global install')
+    args = parser.parse_args(argv)
+    required = build_paths + ['data-root']
+    if args.check:
+        if args.current_version is None:
+            parser.error('--check requires --current-version')
+        mutation_args = required + ['apply-to', 'target-manifest', 'target-manifest-sha256', 'apply-work']
+        if any(getattr(args, name.replace('-', '_')) is not None for name in mutation_args):
+            parser.error('--check cannot be combined with build paths or same-path apply options')
+        report = check_update(args.current_version)
+        print(json.dumps(report))
+        return int(report['status'] == 'error')
+    if args.current_version is not None:
+        parser.error('--current-version requires --check')
+    missing = [f'--{name}' for name in required if getattr(args, name.replace('-', '_')) is None]
+    if missing:
+        parser.error('the following arguments are required: ' + ', '.join(missing))
+    build_update(args)
+    return 0
+
+def build_update(args):
     if os.name!='nt':raise ValueError('supported acquisition/signature contract requires Windows x64')
     apply_values=[args.apply_to,args.target_manifest,args.target_manifest_sha256,args.apply_work]
     if any(v is not None for v in apply_values) and not all(v is not None for v in apply_values):raise ValueError('same-path apply requires explicit target, reviewed baseline manifest/SHA and new apply work directory')
@@ -188,13 +266,10 @@ def main():
         write(label+'.command.json',{'command':[str(p) for p in command],'actualExitCode':result.returncode})
         if result.returncode:raise RuntimeError(label+' failed; original outputs retained; inspect apply state/rollback if applicable; installer/application not launched')
         return result.stdout
-    with open_official(FEED_URL) as response:
-        if response.status!=200 or response.url!=FEED_URL:raise ValueError('unexpected official metadata response')
-        raw=response.read(65537)
+    raw=fetch_feed()
     (work/'nightly.yml').write_bytes(raw);feed=parse_feed(raw)
     write('feed.json',{'url':FEED_URL,'utc':datetime.datetime.now(datetime.timezone.utc).isoformat(),'bytes':len(raw),'sha256':build.sha(raw),'metadata':feed})
     recipe_path,policy_path,program=resolve_release(feed);policy=program['acquisition'];installer_spec=program['upstream']['installer']
-    if policy['entry']!=Path(__file__).resolve().relative_to(R).as_posix():raise ValueError('reviewed acquisition entry mismatch')
     build.validate_windows_branding(program['windowsBranding'],args.resource_editor)
     source_paths=[Path(__file__).resolve(),R/policy['applyScript'],policy_path]
     source_pins={p.relative_to(R).as_posix():build.file_pin(p) for p in source_paths}
@@ -250,4 +325,5 @@ def main():
     write('update-receipt.json',{'status':'official metadata/input verified and supported complete candidate generated; application not launched','version':feed['version'],'entrySources':source_pins,'sourceFilesSha256':built['sourceFilesSha256'],'programZip':built['programZip'],'sourceZip':built['sourceZip'],'buildReceipt':build.file_pin(out/'build-receipt.json'),'cacheReuse':{'installer':reused_installer,'extractedTree':reused_vendor},'samePathApply':applied,'formalSwitchExecuted':False,'dataReadCreatedOrMigrated':False})
     print(json.dumps({'status':'isolated official-input update complete','version':feed['version'],'receipt':str(work/'update-receipt.json'),'programRoot':built['programRoot']}))
 
-if __name__=='__main__':main()
+if __name__ == '__main__':
+    sys.exit(main())

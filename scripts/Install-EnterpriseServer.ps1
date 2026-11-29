@@ -85,6 +85,8 @@ $sourceRuntime = Resolve-Runtime $RuntimeSource
 foreach ($required in @(
   (Join-Path $sourceRuntime.Packages 'django\__init__.py'),
   (Join-Path $sourceRuntime.Packages 'psycopg\__init__.py'),
+  (Join-Path $sourceRuntime.Packages 'waitress\__init__.py'),
+  (Join-Path $sourceRuntime.Packages 'whitenoise\__init__.py'),
   (Join-Path $sourceRuntime.Postgres 'bin\initdb.exe'),
   (Join-Path $sourceRuntime.Postgres 'bin\pg_ctl.exe'),
   (Join-Path $sourceRuntime.Postgres 'bin\psql.exe')
@@ -196,9 +198,7 @@ try {
   Invoke-Checked $python @('-B', 'manage.py', 'check') 'Django configuration check failed.'
   Invoke-Checked $python @('-B', 'manage.py', 'migrate', '--noinput') 'Database migrations failed.'
   Invoke-Checked $python @('-B', 'manage.py', 'configure_enterprise_groups') 'Default business groups setup failed.'
-  if (-not $DeferAdministratorSetup) {
-    Invoke-Checked $python @('-B', 'manage.py', 'createsuperuser') 'Boss administrator creation failed.'
-  }
+
 } finally {
   Pop-Location
   Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue
@@ -218,6 +218,15 @@ $config | Set-Content -LiteralPath $configFile -Encoding UTF8
 Protect-UserData $dataPath
 
 & (Join-Path $PSScriptRoot 'Start-EnterpriseServer.ps1') -DataRoot $dataPath
+if (-not $DeferAdministratorSetup) {
+  $env:TRADELOOM_ENTERPRISE_DATA_ROOT = $dataPath
+  $env:TRADELOOM_OPERATIONS_VAULT_DIR = Join-Path $dataPath 'operations-vault'
+  Push-Location $appRoot
+  try {
+    & $python -B manage.py bootstrap_enterprise_admin
+    if ($LASTEXITCODE -ne 0) { Write-Warning '管理员设置尚未完成。请从服务器快捷方式继续设置。' }
+  } finally { Pop-Location }
+}
 Write-Host "Local enterprise service: http://127.0.0.1:$Port/enterprise/"
 if ($httpsConfiguration.Enabled) {
   Write-Host "Configured HTTPS origin: $($httpsConfiguration.Origin)"

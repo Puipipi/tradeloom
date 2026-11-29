@@ -3,7 +3,10 @@
   const MAX_SOURCE_BYTES = 20 * 1024 * 1024;
   const root = document.querySelector("[data-file-browser]");
   const workbench = document.querySelector('[data-testid="intake-workbench"]');
-  if (!root || !workbench) return;
+  if (!root) return;
+  const enterpriseFiles = root.hasAttribute("data-enterprise-files");
+  if (!workbench && !enterpriseFiles) return;
+  if (enterpriseFiles) document.documentElement.dataset.businessBrowserMode = "deliverables";
 
   const by = selector => root.querySelector(selector);
   let mode = root.dataset.browserMode || "";
@@ -195,6 +198,7 @@
     button.setAttribute("aria-label", button.title);
     button.addEventListener("click", () => {
       choose(item.kind, item.id, true);
+      if (enterpriseFiles && item.preview_url) window.open(item.preview_url, "_blank", "noopener");
       if (displayMode !== "grid" || item.kind !== "source" || (!sourceImageError && !sourceThumbnailError)) return;
       if (item.source_record) {
         item.source_record.imagePreviewError = "";
@@ -205,7 +209,8 @@
       renderFiles([...sourceById.values()]);
       imageLoad.then(() => renderFiles([...sourceById.values()]));
     });
-    button.addEventListener("dragstart", event => {
+    if (enterpriseFiles) button.draggable = false;
+    else button.addEventListener("dragstart", event => {
       if (!event.dataTransfer) return;
       choose(item.kind, item.id, true);
       event.dataTransfer.effectAllowed = "copy";
@@ -451,12 +456,14 @@
   }
 
   const imageStage = by("[data-file-image-stage]");
-  by("[data-file-image]").addEventListener("load", fitImageToStage);
-  if (typeof ResizeObserver === "function") {
-    const imageStageObserver = new ResizeObserver(fitImageToStage);
-    imageStageObserver.observe(imageStage);
-  } else {
-    window.addEventListener("resize", fitImageToStage);
+  if (imageStage) {
+    by("[data-file-image]").addEventListener("load", fitImageToStage);
+    if (typeof ResizeObserver === "function") {
+      const imageStageObserver = new ResizeObserver(fitImageToStage);
+      imageStageObserver.observe(imageStage);
+    } else {
+      window.addEventListener("resize", fitImageToStage);
+    }
   }
 
   function announceRoleReady() {
@@ -475,6 +482,7 @@
     const sourceHost = by("[data-file-source-preview]");
     const iframe = by("[data-artifact-inline-preview]");
     const download = by("[data-file-download]");
+    const externalPreview = by("[data-file-external-preview]");
     const technical = by("[data-file-technical-details]");
     const technicalContent = by("[data-file-technical-content]");
     by("[data-file-preview-name]").textContent = item?.name || "未选择文件";
@@ -482,11 +490,17 @@
     sourceHost.hidden = true;
     technicalContent.replaceChildren();
     technical.hidden = true;
-    iframe.removeAttribute("src");
-    iframe.hidden = true;
+    if (iframe) {
+      iframe.removeAttribute("src");
+      iframe.hidden = true;
+    }
+    if (externalPreview) {
+      externalPreview.removeAttribute("href");
+      externalPreview.hidden = true;
+    }
     empty.hidden = true;
     download.hidden = true;
-    renderImage([], "");
+    if (!enterpriseFiles) renderImage([], "");
 
     if (item.kind === "source") {
       const source = sourceById.get(item.id);
@@ -520,6 +534,17 @@
       ["类别", artifact.category], ["版本", artifact.name], ["状态", artifact.status],
       ["更新时间", artifact.timestamp], ["所属批次", artifact.task_title],
     ]);
+    if (enterpriseFiles) {
+      download.href = artifact.download_url;
+      download.textContent = "下载交付文件";
+      download.hidden = false;
+      if (artifact.preview_url) {
+        externalPreview.href = artifact.preview_url;
+        externalPreview.hidden = false;
+      }
+      setStatus(artifact.preview_url ? "可在预览面板查看交付文件。" : "此文件类型暂不支持在线预览。");
+      return;
+    }
     const checksum = document.createElement("p");
     checksum.append(text("span", "SHA-256", "file-meta-label"), text("code", artifact.sha256, "mono"));
     const sources = document.createElement("p");
@@ -847,6 +872,7 @@
     renderFiles([...sourceById.values()]);
   });
   window.addEventListener("hashchange", () => {
+    if (enterpriseFiles) return;
     const previousMode = mode;
     mode = ["files", "preview", "deliverables"].includes(window.location.hash.slice(1))
       ? window.location.hash.slice(1)

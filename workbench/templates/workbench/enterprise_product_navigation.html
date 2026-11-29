@@ -1,0 +1,7 @@
+{% if caps.business_data and caps.customer_data %}
+{% url 'enterprise-workbench-products' as products_url %}
+<nav class="customer-context-nav" aria-label="产品与客户">
+  <a class="customer-context-link{% if current == "products" %} is-active{% endif %}" href="{{ product_list_url|default:products_url }}"{% if current == "products" %} aria-current="page"{% endif %}>产品资料</a>
+  <a class="customer-context-link{% if current == "customers" %} is-active{% endif %}" href="{% url 'enterprise-workbench-customers' %}"{% if current == "customers" %} aria-current="page"{% endif %}>{% if caps.customer_insights %}客户洞察{% else %}客户名录{% endif %}</a>
+</nav>
+{% endif %}

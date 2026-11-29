@@ -1,0 +1,1299 @@
+const { test } = require('node:test')
+const { EventEmitter } = require('node:events')
+const { pathToFileURL } = require('node:url')
+const assert = require('node:assert/strict')
+const { mkdtempSync, readFileSync, rmSync } = require('node:fs')
+const { tmpdir } = require('node:os')
+const path = require('node:path')
+const { runInNewContext } = require('node:vm')
+const { projectWorkbench } = require('../enterprise-dsh/projection.cjs')
+const { createAccountThemeSession, paletteKeys } = require('../enterprise-dsh/panel-theme.cjs')
+
+function accountThemeSnapshot(preference, colorScheme = preference) {
+  const palettes = Object.fromEntries(['light', 'dark'].map((scheme, index) =>
+    [scheme, Object.fromEntries(paletteKeys.map(key => [key, index ? '#12141c' : '#fafafa']))]))
+  return { preference, colorScheme, palette: palettes[colorScheme], palettes,
+    ui: { fontFamily: '"Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif',
+      fontBody: 14, fontCompact: 12, lineHeight: 1.45, topRowHeight: 48, navHeight: 38,
+      modelControl: 31, sceneTabHeight: 28, dockTabHeight: 28, controlHeight: 28,
+      toolbarHeight: 30, iconSize: 15, cornerRadius: 8 } }
+}
+
+test('Account theme without an acknowledgement retains confirmed state and can reattach', async () => {
+  const published = []
+  const sent = []
+  const send = (preference, request) => sent.push({ preference, request })
+  const publish = snapshot => published.push(snapshot.preference)
+  const closed = createAccountThemeSession({ generation: 7, send, publish, timeout: 5 })
+  closed.snapshot(accountThemeSnapshot('light'))
+  const result = closed.setPreference('dark')
+  const expired = sent.at(-1).request
+  assert.equal(await result, false)
+  assert.equal(closed.needsReattach(), true)
+  closed.snapshot(accountThemeSnapshot('dark'))
+  assert.deepEqual(published, ['light'])
+  closed.close()
+  assert.equal(closed.complete(expired, true), false)
+
+  const fresh = createAccountThemeSession({ generation: 8, send, publish })
+  fresh.snapshot(accountThemeSnapshot('light'))
+  const freshResult = fresh.setPreference('system')
+  assert.equal(fresh.complete(expired, true), false)
+  fresh.snapshot(accountThemeSnapshot('system', 'dark'))
+  assert.equal(fresh.complete(sent.at(-1).request, true), true)
+  assert.equal(await freshResult, true)
+  assert.deepEqual(published, ['light', 'light', 'system'])
+})
+
+test('staged Server scene tabs have distinct icons when collapsed', t => {
+  const { stageRenderer } = require('../enterprise-dsh/stage-renderer.cjs')
+  const { runInNewContext } = require('node:vm')
+  const destination = mkdtempSync(path.join(tmpdir(), 'tl-enterprise-scene-icons-'))
+  t.after(() => rmSync(destination, { recursive: true, force: true }))
+  stageRenderer(destination)
+  const source = readFileSync(path.join(destination, 'replica-ui/renderer.js'), 'utf8')
+  const iconCode = source.slice(source.indexOf('const SCENE_ICONS'), source.indexOf('function tabListOf'))
+  const createSceneIcon = runInNewContext(iconCode + '\ncreateSceneIcon', { createReplicaIcon: shape => shape })
+  const serverIds = ['console', 'permissions', 'accounts', 'groups', 'database', 'credentials', 'login-security', 'server-operations']
+  const shapes = serverIds.map(id => createSceneIcon({ id }))
+  assert.equal(new Set(shapes).size, serverIds.length)
+  assert.ok(!shapes.includes(createSceneIcon({ id: 'unknown-scene' })))
+  assert.equal(createSceneIcon({ id: 'personal-custom', templateSceneId: 'products' }), createSceneIcon({ id: 'products' }))
+})
+
+test('staged panel header and narrow menu share the targeted refresh action', t => {
+  const { stageRenderer } = require('../enterprise-dsh/stage-renderer.cjs')
+  const destination = mkdtempSync(path.join(tmpdir(), 'tl-enterprise-panel-refresh-'))
+  t.after(() => rmSync(destination, { recursive: true, force: true }))
+  stageRenderer(destination)
+  const asset = name => readFileSync(path.join(destination, 'replica-ui', name), 'utf8')
+  const source = asset('renderer.js')
+  assert.match(source, /'刷新面板', \(\) => refreshSinglePanel\(wrap\)/)
+  assert.match(asset('style.css'), /@container \(max-width:180px\)[^}]*}[^@]*\[aria-label="刷新面板"\][^@]*display:none/)
+  assert.match(asset('panel-interactions.js'), /label: '刷新面板'[^\n]+forwardButton: refreshButton/)
+  const code = source.slice(source.indexOf('function refreshPanel('), source.indexOf('function layoutGeometry('))
+  const calls = []
+  const panels = type => ({
+    __meta: { id: type, type, sceneId: 'current' },
+    classList: { contains: () => false },
+    querySelector: selector => selector === '.panel-content' ? { replaceChildren: () => calls.push('clear:' + type) } : null,
+  })
+  const active = ['doc', 'canvas', 'chat', 'erpnext-status'].map(panels)
+  const cleanups = new Map(active.map(({ __meta: { id } }) => [id, Object.assign(
+    () => calls.push('dispose:' + id), id === 'doc' ? {} : { refresh: () => calls.push('refresh:' + id) },
+  )]))
+  const context = {
+    cleanups, currentTab: 'current', grid: { querySelectorAll: () => active },
+    rendererRegistry: {}, unsupportedRenderer: meta => calls.push('render:' + meta.id),
+    window: {},
+  }
+  const { refreshSinglePanel, refreshCurrentScenePanels } = runInNewContext(
+    code + '\n({ refreshSinglePanel, refreshCurrentScenePanels })', context)
+  for (const panel of active) refreshSinglePanel(panel)
+  assert.deepEqual(calls, ['dispose:doc', 'clear:doc', 'render:doc', 'refresh:canvas', 'refresh:chat', 'refresh:erpnext-status'])
+  calls.length = 0
+  refreshCurrentScenePanels()
+  assert.deepEqual(calls, ['clear:doc', 'render:doc'])
+})
+
+test('staged Workbench uses the original Stage 6.17 metrics at each saved scale', t => {
+  const { stageRenderer } = require('../enterprise-dsh/stage-renderer.cjs')
+  const destination = mkdtempSync(path.join(tmpdir(), 'tl-enterprise-metrics-test-'))
+  t.after(() => rmSync(destination, { recursive: true, force: true }))
+  stageRenderer(destination)
+  const source = readFileSync(path.join(destination, 'replica-ui/renderer.js'), 'utf8')
+  const style = readFileSync(path.join(destination, 'replica-ui/style.css'), 'utf8')
+  assert.match(style, /--ui-titlebar-height:38px; --ui-titlebar-leading:48px; --ui-scenebar-height:40px;/)
+  assert.match(style, /--ui-panel-header-height:28px; --ui-control-size:20px;/)
+  assert.match(style, /enterprise-account-visible #titlebar-action-controls > :not\(#btn-theme\)/)
+  assert.doesNotMatch(style, /enterprise-account-visible #titlebar-action-controls\s*,/)
+  assert.match(source, /enterprise-account-visible'\)\) \{\s*trigger.hidden = true/)
+  assert.match(source, /addEventListener\('enterprise-account-presentation', syncOverflow\)/)
+  const properties = new Map()
+  const uploadedThemes = []
+  const saved = new Map()
+  const apply = runInNewContext(source.slice(source.indexOf('function applyUiScale(value) {'),
+    source.indexOf('function applyUiMotion(enabled) {')) + '\napplyUiScale', {
+    window: {}, document: { documentElement: { style: { setProperty: (key, value) => properties.set(key, value) },
+      dataset: { theme: 'light' } } },
+    publishEnterprisePaneTheme: (...theme) => uploadedThemes.push(theme),
+    localStorage: { setItem: (key, value) => saved.set(key, value) },
+    requestAnimationFrame() {}, UI_SCALE_KEY: 'existing-scale-key',
+  })
+  const keys = ['font-size', 'titlebar-height', 'titlebar-leading', 'scenebar-height', 'icon-width',
+    'grid-gap', 'grid-padding', 'panel-header-height', 'control-size', 'sidebar-width']
+  for (const [scale, expected] of [
+    [0.9, [12, 36, 45, 36, 30, 4, 4, 26, 18, 243]],
+    [1, [13, 38, 48, 40, 34, 5, 5, 28, 20, 270]],
+    [1.1, [14, 42, 54, 44, 38, 6, 6, 31, 22, 297]],
+  ]) {
+    apply(scale)
+    assert.deepEqual(keys.map(key => properties.get('--ui-' + key)), expected.map(value => value + 'px'))
+    assert.equal(saved.get('existing-scale-key'), String(scale))
+    assert.deepEqual(uploadedThemes.at(-1), ['light', scale])
+  }
+})
+
+test('staged Settings retains edition-specific connections and owner memory in Workbench Tools', async t => {
+  const { stageRenderer } = require('../enterprise-dsh/stage-renderer.cjs')
+  const destination = mkdtempSync(path.join(tmpdir(), 'tl-enterprise-settings-test-'))
+  t.after(() => rmSync(destination, { recursive: true, force: true }))
+  stageRenderer(destination)
+  const source = readFileSync(path.join(destination, 'replica-ui/renderer.js'), 'utf8')
+  const segment = (start, end) => source.slice(source.indexOf(start), source.indexOf(end))
+  function element(_tag, _className, ...children) {
+    return { children, listeners: {}, setAttribute(name, value) { this[name] = value },
+      append(...nodes) { this.children.push(...nodes) },
+      getBoundingClientRect() { return { left: 10, bottom: 40 } },
+      addEventListener(name, handler) { this.listeners[name] = handler } }
+  }
+  const calls = []
+  const statuses = []
+  let modal
+  let pending = Promise.withResolvers()
+  const context = {
+    enterpriseNativeAccount: true, enterprisePersonalConnection: true, enterpriseServerConnection: false,
+    enterpriseWorkbenchMemory: true,
+    enterpriseErpNextStatus: true, enterprisePluginNavigation: true, enterpriseApplicationMenus: true, enterpriseSourceEditor: undefined,
+    toolModalBack: null, el: element, make: element, readUiScale: () => 1, ensureScaleOption() {},
+    setStatus: (...status) => statuses.push(status),
+    openModal(title, render) { modal = { title, body: element() }; render(modal.body) },
+    closeModal() { modal = undefined },
+    document: { getElementById: () => ({ textContent: modal?.title }) },
+    window: { enterpriseWorkbench: {
+      resetNativeEditTarget() { calls.push('reset-edit-target') },
+      openAccountSettings() { calls.push('native'); return pending.promise },
+      async openPersonalConnection() { calls.push('personal'); return true },
+      async openServerConnection() { calls.push('server'); return true },
+      async openErpNextStatus() { calls.push('erpnext-status'); return true },
+      async openPluginManager() { calls.push('plugins'); return true },
+      async openMemory() { calls.push('memory'); return true },
+      async openApplicationMenu(name, x, y, sourceEditor) { calls.push([name, x, y, sourceEditor]); return true },
+    } },
+  }
+  const actions = runInNewContext([
+    segment('function showTools() {', 'function showERPNextService() {'),
+    segment('function showAppsEditor() {', 'function showAssistantCapabilities() {'),
+    segment('function enterpriseConnectionLabel() {', 'function positionToolbarPanel('),
+    '({ showTools, showSettings })',
+  ].join('\n'), context)
+  function descendants(node) {
+    return node.children.flatMap(child => typeof child === 'string' ? [] : [child, ...descendants(child)])
+  }
+  const byLabel = name => descendants(modal.body).filter(node => node['aria-label'] === name)
+  const first = actions.showSettings()
+  await actions.showSettings()
+  assert.deepEqual(calls, ['native'])
+  assert.equal(modal, undefined)
+  pending.resolve(true)
+  await first
+  assert.equal(modal, undefined)
+
+  actions.showTools()
+  assert.equal(modal.title, '工作台工具')
+  assert.equal(byLabel('打开ERPNext 服务').length, 1)
+  byLabel('打开工作台记忆')[0].listeners.click()
+  assert.equal(calls.pop(), 'memory')
+  assert.equal(modal, undefined)
+  actions.showTools()
+  assert.equal(byLabel('打开界面大小与动效').length, 1)
+  assert.equal(byLabel('打开服务器与账号').length, 1)
+  byLabel('打开界面大小与动效')[0].listeners.click()
+  assert.equal(modal.title, '界面大小与动效')
+  assert.equal(descendants(modal.body).some(node => node.children.includes('服务器与账号')), false)
+  actions.showTools()
+  byLabel('打开服务器与账号')[0].listeners.click()
+  assert.deepEqual(calls, ['native', 'personal'])
+  actions.showTools()
+  byLabel('打开DSH 插件管理')[0].listeners.click()
+  assert.equal(modal, undefined)
+  assert.equal(calls.pop(), 'plugins')
+  actions.showTools()
+  byLabel('打开应用 / 编辑')[0].listeners.click()
+  const edit = descendants(modal.body).find(node => node.children.includes('打开编辑菜单'))
+  await edit.listeners.click()
+  assert.deepEqual(calls.pop(), ['edit', 10, 40, false])
+  const localFocus = runInNewContext(
+    segment('function trackLocalEditFocus(event) {', "      document.addEventListener('pointerdown'") + '\ntrackLocalEditFocus', context,
+  )
+  const focusAt = selector => localFocus({ target: { closest: value => value === selector ? {} : null } })
+  focusAt('#btn-tools, #btn-toolbar-overflow')
+  assert.deepEqual(calls, ['native', 'personal'])
+  actions.showTools()
+  focusAt('#modal-mask')
+  assert.deepEqual(calls, ['native', 'personal'])
+  focusAt('local-non-editor')
+  assert.equal(calls.pop(), 'reset-edit-target')
+
+  pending = Promise.withResolvers()
+  const revoked = actions.showSettings()
+  pending.resolve(false)
+  await revoked
+  assert.equal(modal.title, '设置')
+  assert.equal(descendants(modal.body).some(node => node.children.includes('DSH 原生设置暂不可用。')), true)
+  assert.equal(descendants(modal.body).filter(node => node.children.includes('服务器与账号')).length, 1)
+  context.enterpriseNativeAccount = false
+  await actions.showSettings()
+  assert.equal(calls.filter(call => call === 'native').length, 2)
+  assert.equal(descendants(modal.body).some(node => node.children.includes('DSH 原生设置暂不可用。')), false)
+
+  Object.assign(context, { enterpriseNativeAccount: true, enterprisePersonalConnection: false, enterpriseServerConnection: true })
+  Object.assign(context, { enterpriseErpNextStatus: false, enterprisePluginNavigation: false, enterpriseApplicationMenus: false })
+  await actions.showSettings()
+  assert.equal(calls.filter(call => call === 'native').length, 2)
+  assert.equal(descendants(modal.body).filter(node => node.children.includes('个人端连接地址')).length, 1)
+  actions.showTools()
+  assert.equal(byLabel('打开ERPNext 服务').length, 0)
+  assert.equal(byLabel('打开DSH 插件管理').length, 0)
+  assert.equal(byLabel('打开应用 / 编辑').length, 0)
+  byLabel('打开工作台记忆')[0].listeners.click()
+  assert.equal(calls.pop(), 'memory')
+  context.enterpriseWorkbenchMemory = false
+  actions.showTools()
+  assert.equal(byLabel('打开工作台记忆').length, 0)
+  assert.equal(byLabel('打开个人端连接地址').length, 1)
+  byLabel('打开个人端连接地址')[0].listeners.click()
+  assert.deepEqual(calls, ['native', 'personal', 'native', 'server'])
+  assert.deepEqual(statuses, [])
+})
+
+const verified = {
+  ui_revision: 'current',
+  authentication: { email_verified: true },
+  configuration_conflict: false,
+  role: 'owner',
+  capabilities: { erpnext_status: true },
+  workbench: {
+    personal: ['products', 'records', 'orders', 'workflows', 'deliveries', '/admin/'],
+    server: ['console', 'groups', 'credentials', 'login-security'],
+    agents: ['server-operations'],
+  },
+}
+
+test('Personal and Server synchronize their own lazy Account and detached Workbench themes', async t => {
+  const { openEnterpriseWorkbench } = require('../enterprise-dsh/host.cjs')
+  const message = 'enterprise-dsh:account-theme-state'
+  const publish = 'source-shell:themePublish'
+  const complete = 'source-shell:themePreferenceResult'
+  const preference = 'source-shell:theme-preference-event'
+  class Contents extends EventEmitter {
+    mainFrame = {}
+    handlers = new Map()
+    ipc = Object.assign(new EventEmitter(), { handle: (key, handler) => this.handlers.set(key, handler) })
+    event() { return { sender: this, senderFrame: this.mainFrame } }
+    invoke(key, ...args) { return this.handlers.get(key)(this.event(), ...args) }
+    send(key, ...args) { this.emit(key, ...args) }
+    setWindowOpenHandler() {}
+    isDestroyed() { return this.closed === true }
+    focus() {}
+    close() { this.closed = true }
+  }
+  const windows = []
+  class Window extends EventEmitter {
+    webContents = new Contents()
+    contentView = { addChildView() {}, removeChildView() {} }
+    constructor() { super(); windows.push(this) }
+    async loadFile(file, { query }) {
+      const url = pathToFileURL(file)
+      if (query) url.search = new URLSearchParams(query)
+      this.webContents.mainFrame.url = url.href
+    }
+    destroy() { this.closed = true; this.emit('closed') }
+    isDestroyed() { return this.closed === true }
+    getContentBounds() { return { width: 1200, height: 800 } }
+    show() {}
+    focus() {}
+  }
+  const mainFrameURL = 'dsh-app://app/'
+  const accounts = []
+  let accountCreated
+  class AccountView {
+    webContents = new Contents()
+    mount = Promise.withResolvers()
+    constructor() {
+      accounts.push(this.webContents)
+      this.webContents.loadURL = async url => {
+        this.webContents.mainFrame.url = url
+        await this.mount.promise
+        const descriptor = await this.webContents.invoke('dsh-desktop:native-surface-descriptor')
+        await this.webContents.invoke('dsh-desktop:native-surface-mounted', descriptor)
+      }
+      accountCreated(this)
+    }
+    setBounds() {}
+    setVisible(visible) { this.visible = visible }
+  }
+  const sessionFromPartition = () => Object.assign(new EventEmitter(), {
+    protocol: { handle() {}, unhandle() {} },
+    webRequest: { onBeforeRequest() {}, onBeforeSendHeaders() {} },
+    setPermissionRequestHandler() {}, setPermissionCheckHandler() {},
+  })
+  const nativeAccount = {
+    ownsSession: () => true,
+    pluginNavigation: true,
+    open: async ({ signal }) => ({
+      transport: { signal }, frontendRoot: __dirname, preloadPath: path.join(__dirname, 'fixture-preload.cjs'),
+      isCurrent: () => !signal.aborted, verify: async () => true,
+    }),
+  }
+  for (const mode of ['personal', 'server']) {
+    await t.test(mode, async t => {
+      const directory = mkdtempSync(path.join(tmpdir(), 'tl-account-theme-restart-'))
+      t.after(() => rmSync(directory, { recursive: true, force: true }))
+      const themePath = path.join(directory, mode + '-scope.json')
+      const otherPath = path.join(directory, mode + '-other-scope.json')
+      const record = () => JSON.parse(readFileSync(themePath, 'utf8'))
+      async function open(themePreferencePath, policy = verified) {
+        const win = await openEnterpriseWorkbench({
+          BrowserWindow: Window, WebContentsView: AccountView, origin: 'https://example.test', mode, nativeAccount,
+          themePreferencePath,
+          session: { fetch: async () => ({ ok: true, json: async () => policy }) }, sessionFromPartition,
+        })
+        t.after(() => { if (!win.isDestroyed()) win.destroy() })
+        return win
+      }
+      const count = accounts.length
+      const first = await open(themePath)
+      assert.equal((await first.webContents.invoke('enterprise-dsh:scenes')).initialAccountTheme, undefined)
+      assert.equal(await first.webContents.invoke('enterprise-dsh:set-account-theme', 'light'), 'queued')
+      assert.equal(await first.webContents.invoke('enterprise-dsh:set-account-theme', 'dark'), 'queued')
+      assert.deepEqual(record(), { preference: null, pending: 'dark' })
+      first.destroy()
+      const unrelated = await open(otherPath)
+      assert.equal((await unrelated.webContents.invoke('enterprise-dsh:scenes')).initialAccountTheme, undefined)
+      unrelated.destroy()
+      const win = await open(themePath)
+      const root = win.webContents
+      const bootstrap = await root.invoke('enterprise-dsh:scenes')
+      assert.deepEqual(bootstrap.initialAccountTheme, { preference: 'dark' })
+      const scene = bootstrap.scenes[0].id
+      assert.equal(accounts.length, count)
+      assert.equal(await root.invoke('enterprise-dsh:detach', scene), true)
+      const child = windows.at(-1).webContents
+      assert.equal(await child.invoke('enterprise-dsh:set-account-theme', 'light'), false)
+      const received = []
+      child.on(message, value => received.push(value))
+      const created = new Promise(resolve => { accountCreated = resolve })
+      const opening = root.invoke('enterprise-dsh:account')
+      const view = await created
+      const account = view.webContents
+      const requests = []
+      const requested = new EventEmitter()
+      account.on(preference, (...args) => { requests.push(args); requested.emit('write', args) })
+      const nextWrite = () => new Promise(resolve => requested.once('write', resolve))
+      await assert.rejects(account.handlers.get(publish)({
+        sender: account, senderFrame: { url: mainFrameURL },
+      }, accountThemeSnapshot('light')))
+      account.mainFrame.url = 'dsh-app://foreign/'
+      await assert.rejects(account.invoke(publish, accountThemeSnapshot('light')))
+      account.mainFrame.url = mainFrameURL
+      await assert.rejects(account.invoke(publish, { ...accountThemeSnapshot('light'), injected: true }))
+      const firstWrite = nextWrite()
+      await account.invoke(publish, accountThemeSnapshot('light'))
+      view.mount.resolve()
+      const [choice, request] = await firstWrite
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(choice, 'dark')
+      assert.equal(view.visible, false)
+      assert.equal((await child.invoke('enterprise-dsh:get-account-theme')).preference, 'dark')
+      await account.invoke(publish, accountThemeSnapshot('dark'))
+      assert.equal(view.visible, false)
+      assert.equal(received.length, 0)
+      assert.equal(await account.invoke(complete, { ...request, generation: request.generation + 1 }, true), false)
+      assert.deepEqual(record(), { preference: null, pending: 'dark' })
+      assert.equal(await account.invoke(complete, request, true), true)
+      assert.deepEqual(record(), { preference: 'dark', pending: null })
+      assert.equal(await opening, true)
+      assert.equal(view.visible, true)
+      assert.equal(received.at(-1).preference, 'dark')
+      const failedWrite = nextWrite()
+      const refused = root.invoke('enterprise-dsh:set-account-theme', 'system')
+      const [, failedRequest] = await failedWrite
+      await account.invoke(publish, accountThemeSnapshot('system', 'dark'))
+      await account.invoke(complete, failedRequest, false)
+      assert.equal(await refused, false)
+      assert.equal(received.at(-1).preference, 'dark')
+      assert.deepEqual(record(), { preference: 'dark', pending: 'system' })
+
+      assert.equal(await root.invoke('enterprise-dsh:account'), true)
+      await account.invoke(publish, accountThemeSnapshot('system', 'dark'))
+      await account.invoke(publish, accountThemeSnapshot('system', 'light'))
+      assert.equal(received.at(-1).preference, 'system')
+      assert.equal(received.at(-1).colorScheme, 'light')
+      assert.equal(received.at(-1).palette.header, '#fafafa')
+      assert.deepEqual(record(), { preference: 'system', pending: 'system' })
+      assert.equal(requests.length, 2)
+      assert.equal(await root.invoke('enterprise-dsh:account'), true)
+      assert.equal(accounts.length, count + 1)
+      assert.equal((await child.invoke('enterprise-dsh:get-account-theme')).preference, 'system')
+      assert.equal(bootstrap.pluginNavigation, mode === 'personal')
+      assert.equal((await child.invoke('enterprise-dsh:scenes')).pluginNavigation, false)
+      assert.equal(await child.invoke('enterprise-dsh:account-plugins'), false)
+      assert.equal(await root.invoke('enterprise-dsh:account-plugins', 'arbitrary-package'), false)
+      if (mode === 'personal') {
+        const pluginRequest = new Promise(resolve => account.once('dsh-desktop:plugin-navigation-request', resolve))
+        const openPlugins = root.invoke('enterprise-dsh:account-plugins')
+        const payload = await pluginRequest
+        assert.deepEqual(Object.keys(payload).sort(), ['action', 'generation', 'requestId'])
+        assert.equal(payload.action, 'openList')
+        const result = 'dsh-desktop:plugin-navigation-result'
+        await assert.rejects(account.handlers.get(result)({ sender: account, senderFrame: { url: mainFrameURL } }, payload, { opened: true }))
+        await assert.rejects(account.invoke(result, { ...payload, generation: payload.generation + 1 }, { opened: true }))
+        await assert.rejects(account.invoke(result, payload, { opened: true, extra: true }))
+        await account.invoke(result, payload, { opened: true })
+        assert.equal(await openPlugins, true)
+        await assert.rejects(account.invoke(result, payload, { opened: true }))
+        const unavailableRequest = new Promise(resolve => account.once('dsh-desktop:plugin-navigation-request', resolve))
+        const unavailable = root.invoke('enterprise-dsh:account-plugins')
+        await account.invoke(result, await unavailableRequest, { error: 'unavailable' })
+        assert.equal(await unavailable, false)
+        const limited = await open(otherPath, { ...verified, role: 'registrar' })
+        assert.ok(limited)
+        assert.equal((await limited.webContents.invoke('enterprise-dsh:scenes')).pluginNavigation, false)
+        assert.equal(await limited.webContents.invoke('enterprise-dsh:account-plugins'), false)
+      } else {
+        assert.equal(await root.invoke('enterprise-dsh:account-plugins'), false)
+        assert.equal(account.handlers.has('dsh-desktop:plugin-navigation-result'), false)
+        assert.equal(await root.invoke('enterprise-dsh:application-menu', 'edit', 10, 20, false), false)
+      }
+      win.destroy()
+      await assert.rejects(account.invoke(publish, accountThemeSnapshot('light')))
+    })
+  }
+})
+
+test('trusted policy selects locally fixed routes and separate edition scenes', () => {
+  const personal = projectWorkbench(verified, 'personal')
+  const server = projectWorkbench(verified, 'server')
+  assert.deepEqual(personal.scenes.map(scene => scene.id),
+    ['center', 'user-profile', 'products', 'order-production', 'deliverables', 'agent-center', 'runs'])
+  assert.equal(personal.routes.get('center/business-main'), '/enterprise/workbench/panes/overview/')
+  assert.equal(personal.routes.get('products/business-main'), '/enterprise/workbench/panes/products/')
+  assert.equal(personal.routes.get('user-profile/business-main'), '/enterprise/workbench/panes/sources/')
+  assert.equal(personal.routes.get('user-profile/files'), '/enterprise/workbench/panes/files/')
+  assert.equal(personal.routes.get('user-profile/preview'), null)
+  assert.equal(personal.routes.get('deliverables/business-main'), '/enterprise/workbench/panes/deliverables/')
+  assert.equal(personal.routes.get('deliverables/files'), '/enterprise/workbench/panes/files/')
+  assert.equal(personal.routes.get('deliverables/preview'), null)
+  assert.equal(personal.routes.get('order-production/business-main'), '/enterprise/workbench/panes/orders/')
+  assert.equal(personal.routes.get('order-production/files'), '/enterprise/workbench/panes/files/')
+  assert.equal(personal.routes.get('order-production/preview'), null)
+  assert.equal(personal.routes.get('agent-center/business-main'), '/enterprise/workbench/panes/workflow-canvas/')
+  assert.equal(personal.routes.get('agent-center/business-plan'), '/enterprise/workbench/panes/workflow-plan/')
+  assert.equal(personal.routes.get('runs/business-main'), '/enterprise/workbench/panes/runs/')
+  assert.equal(personal.routes.get('runs/auxiliary'), '/enterprise/workbench/panes/workflow-plan/')
+  assert.equal(personal.routes.get('runs/reference'), '/enterprise/workbench/panes/run-reference/')
+  const order = personal.scenes.find(scene => scene.id === 'order-production')
+  assert.equal(order.label, '订单与生产')
+  assert.deepEqual(order.panels.filter(panel => !panel.optional).map(({ id, col, row, w, h }) => [id, col, row, w, h]),
+    [['business-main', 1, 1, 3, 3], ['files', 4, 1, 1, 2], ['preview', 4, 3, 1, 2], ['native-chat', 1, 4, 3, 1]])
+  assert.equal(personal.routes.has('server-operations'), false)
+  assert.equal(personal.erpnextStatus, true)
+  assert.equal(server.erpnextStatus, false)
+  assert.equal(projectWorkbench({ ...verified, role: 'member' }, 'personal').erpnextStatus, false)
+  assert.equal(projectWorkbench({ ...verified, capabilities: {} }, 'personal').erpnextStatus, false)
+  assert.deepEqual([...server.routes], [
+    ['console', '/enterprise/console/'],
+    ['groups', '/enterprise/console/panes/groups/'],
+    ['credentials', '/enterprise/console/panes/credentials/'],
+    ['login-security', '/enterprise/console/login-security/'],
+    ['server-operations', '/enterprise/console/panes/assistant/'],
+  ])
+  assert.equal(server.routes.has('center'), false)
+})
+
+test('conflict, unverified session and registrar restrictions fail closed', () => {
+  assert.equal(projectWorkbench({ ...verified, configuration_conflict: true }, 'personal'), null)
+  assert.equal(projectWorkbench({ ...verified, authentication: {} }, 'personal'), null)
+  const registrar = { ...verified, role: 'registrar' }
+  assert.equal(projectWorkbench(registrar, 'server'), null)
+  const workflowsOnly = { ...verified, workbench: { personal: ['orders', 'workflows'] } }
+  const orders = projectWorkbench(workflowsOnly, 'personal')
+  assert.equal(orders.routes.get('order-production/files'), '/enterprise/workbooks/')
+  assert.equal(orders.routes.has('order-production/preview'), false)
+  assert.deepEqual([...projectWorkbench(registrar, 'personal').routes.keys()], ['center/business-main'])
+})
+
+test('only granted Personal roles appear as optional assistant seats alongside each fixed assistant', () => {
+  const policy = { ...verified, workbench: { personal: ['records', 'products'] } }
+  const projected = projectWorkbench(policy, 'personal')
+  const seats = scene => [...projected.assistantSeats.values()].filter(seat => seat.sceneId === scene)
+  assert.deepEqual(seats('products').map(({ id, label, fixed }) => [id, label, fixed]), [
+    ['products/native-chat', '商品助手', true], ['products/assistant-center', '中心助手', false],
+  ])
+  assert.deepEqual(seats('center').map(({ id, label, fixed }) => [id, label, fixed]), [
+    ['center/native-chat', '中心助手', true], ['center/assistant-product', '商品助手', false],
+  ])
+  assert.equal(projectWorkbench({ ...policy, role: 'registrar' }, 'personal').assistantSeats.size, 0)
+  assert.equal(projectWorkbench({ ...policy, role: 'member' }, 'personal').assistantSeats.size, 0)
+  assert.equal(projectWorkbench(verified, 'server').assistantSeats.size, 0)
+  assert.equal(projected.assistantSeats.has('center/assistant-order-production'), false)
+})
+
+test('fills missing optional seats from the permitted fixed role catalog', () => {
+  const policy = { ...verified, workbench: { personal: ['records', 'products', 'orders', 'deliveries', 'workflows'] } }
+  const { assistantSeats } = projectWorkbench(policy, 'personal')
+  for (const sceneId of ['center', 'runs']) {
+    const seats = [...assistantSeats.values()].filter(seat => seat.sceneId === sceneId)
+    assert.deepEqual(seats.filter(seat => !seat.fixed).map(seat => seat.roleId).sort(),
+      ['delivery', 'order-production', 'product', 'user-profile'])
+    assert.deepEqual(assistantSeats.get(sceneId + '/assistant-order-production'), {
+      id: sceneId + '/assistant-order-production', sceneId, panelId: 'assistant-order-production',
+      roleId: 'order-production', label: '订单跟进助手', fixed: false,
+      nativeTarget: { sceneId: 'order-production', panelId: 'native-chat' },
+    })
+  }
+  assert.equal(assistantSeats.get('center/assistant-product').nativeTarget, undefined)
+})
+
+test('Personal hands only the exact currently visible ERPNext Sales Order to the system browser', async t => {
+  const { openEnterpriseWorkbench } = require('../enterprise-dsh/host.cjs')
+  const origin = 'https://enterprise.fixture.test'
+  const orderPane = '/enterprise/workbench/panes/orders/'
+  const key = "SO/发货'1"
+  const query = new URLSearchParams({ order_key: key }).toString()
+  const source = origin + orderPane + '?' + query
+  const endpoint = origin + '/enterprise/business/api/orders?' + query
+  const target = 'https://erp.fixture.test/site/app/sales-order/SO%2F%E5%8F%91%E8%B4%A7%271'
+  const purchase = target.replace('/sales-order/', '/purchase-order/')
+  const record = { name: key, doctype: 'Sales Order', url: target,
+    external_ref: { system: 'erpnext', instance_id: 'erp-fixture', doctype: 'Sales Order', name: key, modified: null } }
+  const body = value => ({ ok: true, order: { schema_version: 'order-followup.v1', order_key: key,
+    erpnext: { status: 'matched', records: [value] } } })
+  let guest, respond = () => Response.json(body(record)), policy = verified
+  const requests = [], opened = []
+  class Window extends EventEmitter {
+    webContents = Object.assign(new EventEmitter(), {
+      ipc: Object.assign(new EventEmitter(), { handle() {} }),
+      mainFrame: {}, setWindowOpenHandler() {},
+    })
+    contentView = { addChildView() {}, removeChildView() {} }
+    async loadFile(file) { this.webContents.mainFrame.url = pathToFileURL(file).href }
+    destroy() { this.closed = true; this.emit('closed') }
+    isDestroyed() { return this.closed === true }
+    isMinimized() { return false }
+    getContentBounds() { return { width: 1200, height: 800 } }
+    show() {}
+  }
+  class View {
+    webContents = Object.assign(new EventEmitter(), {
+      mainFrame: { frames: [] }, getURL() { return this.mainFrame.url },
+      isDestroyed() { return this.closed === true }, close() { this.closed = true },
+      async loadURL(url) { this.mainFrame.url = url },
+      setWindowOpenHandler(handler) { this.open = handler },
+    })
+    constructor() { guest = this.webContents }
+    setBounds() {}
+    setVisible() {}
+  }
+  const win = await openEnterpriseWorkbench({
+    BrowserWindow: Window, WebContentsView: View, origin, mode: 'personal',
+    localFilePlatform: { shell: { async openExternal(url) { opened.push(url) } } },
+    session: { fetch: async (url, options) => {
+      if (url.endsWith('/capabilities/?ui=1')) return Response.json(policy)
+      requests.push({ url, options })
+      return respond()
+    } },
+  })
+  t.after(() => { if (!win.isDestroyed()) win.destroy() })
+  const { ipc, mainFrame } = win.webContents
+  const localEvent = { senderFrame: mainFrame }
+  const tick = () => new Promise(resolve => setImmediate(resolve))
+  const activate = id => ipc.emit('enterprise-dsh:active-local-scene', localEvent, id)
+  const place = area => ipc.emit('enterprise-dsh:place', localEvent, ['order-production/business-main', area])
+  const click = (url, overrides) => {
+    assert.deepEqual(guest.open({ url, frameName: '', referrer: { url: '' }, ...overrides }), { action: 'deny' })
+  }
+  place([0, 0, 700, 700])
+  await tick()
+  await guest.loadURL(source)
+  click(target)
+  await tick()
+  assert.equal(requests.length, 0, 'inactive scene')
+  activate('order-production')
+  click(target)
+  await tick()
+  assert.deepEqual(opened, [target])
+  assert.equal(requests[0].url, endpoint)
+  assert.equal(requests[0].options.redirect, 'error')
+  assert.equal(requests[0].options.credentials, 'include')
+  assert.equal(requests[0].options.cache, 'no-store')
+  for (const url of [source + '&order_key=other', source + '&x=1', source + '#other', source.replace(orderPane, '/enterprise/business/orders/')]) {
+    await guest.loadURL(url)
+    click(target)
+  }
+  await guest.loadURL(source)
+  guest.mainFrame.frames = [{}]
+  click(target)
+  guest.mainFrame.frames = []
+  click(target, { referrer: { url: 'https://foreign.fixture.test/' } })
+  click(target, { postBody: {} })
+  place(null)
+  click(target)
+  place([0, 0, 700, 700])
+  await tick()
+  assert.equal(requests.length, 1)
+
+  click(purchase)
+  await tick()
+  click(target.replace('erp.fixture.test', 'foreign.fixture.test'))
+  await tick()
+  const wrong = [
+    { ...record, url: purchase, doctype: 'Purchase Order', external_ref: { ...record.external_ref, doctype: 'Purchase Order' } },
+    { ...record, external_ref: { ...record.external_ref, name: 'another-order' } },
+    { ...record, url: target.replace('https:', 'http:') },
+  ]
+  for (const candidate of wrong) {
+    respond = () => Response.json(body(candidate))
+    click(candidate.url)
+    await tick()
+  }
+  respond = () => new Response(null, { status: 403 })
+  click(target)
+  await tick()
+  respond = () => Object.defineProperty(Response.json(body(record)), 'redirected', { value: true })
+  click(target)
+  await tick()
+  assert.deepEqual(opened, [target])
+
+  const stale = Promise.withResolvers()
+  respond = () => stale.promise
+  click(target)
+  await tick()
+  guest.emit('did-navigate-in-page', { isMainFrame: true })
+  stale.resolve(Response.json(body(record)))
+  await tick()
+  assert.deepEqual(opened, [target])
+  const hidden = Promise.withResolvers()
+  respond = () => hidden.promise
+  click(target)
+  await tick()
+  activate('products')
+  activate('order-production')
+  hidden.resolve(Response.json(body(record)))
+  await tick()
+  assert.deepEqual(opened, [target])
+  const revoked = Promise.withResolvers()
+  respond = () => revoked.promise
+  click(target)
+  await tick()
+  policy = { ...verified, ui_revision: 'revoked' }
+  revoked.resolve(Response.json(body(record)))
+  await tick()
+  assert.deepEqual(opened, [target])
+  assert.equal(win.isDestroyed(), true)
+})
+
+
+test('the isolated host themes fixed panes and opens authenticated previews in the same scene', async t => {
+  const Module = require('node:module')
+  const load = Module._load
+  const menuRequests = []
+  const aboutRequests = []
+  let quits = 0
+  t.mock.method(Module, '_load', function (id, parent, isMain) {
+    if (id === 'electron' && parent?.filename.endsWith('enterprise-dsh' + path.sep + 'host.cjs')) {
+      return {
+        screen: { getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1200, height: 800 } }) },
+        Menu: { buildFromTemplate: items => ({ popup: options => menuRequests.push({ items, options }) }) },
+        dialog: { async showMessageBox(window, options) { aboutRequests.push({ window, options }) } },
+        app: { getVersion: () => '0.1.0', quit: () => quits++ },
+      }
+    }
+    return load.call(this, id, parent, isMain)
+  })
+  const { openEnterpriseWorkbench } = require('../enterprise-dsh/host.cjs')
+  const { paletteKeys } = require('../enterprise-dsh/panel-theme.cjs')
+  const light = { colorScheme: 'light', scale: 1,
+    palette: Object.fromEntries(paletteKeys.map(key => [key, '#fafafa'])) }
+  const dark = { colorScheme: 'dark', scale: 1.1,
+    palette: Object.fromEntries(paletteKeys.map(key => [key, '#12141c'])) }
+  class Contents extends EventEmitter {
+    ipc = Object.assign(new EventEmitter(), { handlers: new Map(), handle(name, handler) { this.handlers.set(name, handler) } })
+    scripts = []
+    mainFrame = {}
+    setWindowOpenHandler(handler) { this.openHandler = handler }
+    isDestroyed() { return this.closed === true }
+    getURL() { return this.mainFrame.url }
+    async loadURL(url) {
+      this.mainFrame.url = url
+      this.emit('dom-ready')
+    }
+    async executeJavaScript(source) { this.scripts.push(source) }
+    send(name, ...args) { this.emit(name, ...args) }
+    focus() { this.focused = true }
+    close() { this.closed = true }
+  }
+  const windows = []
+  class Window extends EventEmitter {
+    webContents = new Contents()
+    views = []
+    contentView = {
+      addChildView: view => this.views.push(view),
+      removeChildView: view => this.views.splice(this.views.indexOf(view), 1),
+    }
+    constructor(options) { super(); this.options = options; windows.push(this) }
+    async loadFile(file, { query }) {
+      const url = pathToFileURL(file)
+      if (query) url.search = new URLSearchParams(query)
+      this.webContents.mainFrame.url = url.href
+    }
+    async loadURL(url) { await this.webContents.loadURL(url) }
+    destroy() { this.closed = true; this.emit('closed') }
+    isDestroyed() { return this.closed === true }
+    getContentBounds() { return this.bounds ?? { width: 1200, height: 800 } }
+    isFocused() { return !this.blurred }
+    isMinimized() { return this.minimized === true }
+    restore() { this.minimized = false; this.emit('restore') }
+    focus() { this.focused = true; this.emit('focus') }
+    show() {}
+  }
+  class View {
+    webContents = new Contents()
+    constructor(options) { this.options = options }
+    setVisible(visible) { this.visible = visible }
+    setBounds(bounds) { this.bounds = bounds }
+  }
+  let policy = verified
+  const session = { fetch: async () => ({ ok: true, json: async () => policy }) }
+  let connectionOpens = 0
+  const openPersonalConnection = () => { connectionOpens++; return true }
+  const win = await openEnterpriseWorkbench({
+    BrowserWindow: Window, WebContentsView: View, origin: 'https://example.test', session, mode: 'personal',
+    openPersonalConnection,
+  })
+  try {
+    const { ipc, mainFrame } = win.webContents
+    assert.doesNotThrow(() => ipc.emit('enterprise-dsh:active-local-scene', { senderFrame: mainFrame }, 'products'))
+    assert.equal(ipc.handlers.has('enterprise-dsh:local-files'), false)
+    ipc.emit('enterprise-dsh:theme', { senderFrame: mainFrame }, light)
+    ipc.emit('enterprise-dsh:place', { senderFrame: mainFrame }, ['products/business-main', [0, 0, 600, 600]])
+    await new Promise(resolve => setImmediate(resolve))
+    const [view] = win.views
+    const guest = view.webContents
+    const openConnection = ipc.handlers.get('enterprise-dsh:personal-connection')
+    assert.equal(openConnection({ senderFrame: guest.mainFrame }), false)
+    assert.equal(openConnection({ senderFrame: { url: mainFrame.url } }), false)
+    assert.equal(openConnection({ senderFrame: mainFrame }), true)
+    assert.equal(connectionOpens, 1)
+    assert.equal(guest.getURL(), 'https://example.test/enterprise/workbench/panes/products/')
+    const menu = ipc.handlers.get('enterprise-dsh:application-menu')
+    const local = { senderFrame: mainFrame }
+    assert.equal(await menu({ senderFrame: guest.mainFrame }, 'edit', 12, 24, false), false)
+    assert.equal(await menu(local, 'cli', 12, 24, false), false)
+    assert.equal(await menu(local, 'edit', Infinity, 24, false), false)
+    let copied = 0
+    let localCopies = 0
+    guest.copy = () => copied++
+    win.webContents.copy = () => localCopies++
+    guest.emit('focus')
+    assert.equal(await menu(local, 'edit', 12, 24, false), true)
+    const editMenu = menuRequests.at(-1)
+    assert.equal(editMenu.options.window, win)
+    const copy = editMenu.items.find(item => item.accelerator === 'CmdOrCtrl+C')
+    await copy.click()
+    assert.equal(copied, 1)
+    assert.equal(await menu(local, 'edit', 12, 24, true), true)
+    await menuRequests.at(-1).items.find(item => item.accelerator === 'CmdOrCtrl+C').click()
+    assert.equal(localCopies, 1)
+    assert.equal(await menu(local, 'edit', 12, 24, false), true)
+    const beforeLocalControl = menuRequests.at(-1).items.find(item => item.accelerator === 'CmdOrCtrl+C')
+    ipc.emit('enterprise-dsh:reset-native-edit-target', { senderFrame: guest.mainFrame })
+    await beforeLocalControl.click()
+    assert.equal(copied, 2, 'guest sender cannot change the chrome focus record')
+    ipc.emit('enterprise-dsh:reset-native-edit-target', local)
+    await beforeLocalControl.click()
+    assert.equal(copied, 2, 'a local non-edit interaction invalidates the already open menu')
+    assert.equal(await menu(local, 'edit', 12, 24, false), true)
+    await menuRequests.at(-1).items.find(item => item.accelerator === 'CmdOrCtrl+C').click()
+    assert.equal(copied, 2, 'tools after a local non-edit control never target the old guest')
+
+    guest.emit('focus')
+    assert.equal(await menu(local, 'edit', 12, 24, false), true)
+    const beforeReload = menuRequests.at(-1).items.find(item => item.accelerator === 'CmdOrCtrl+C')
+    guest.emit('did-start-navigation', { isMainFrame: true })
+    await beforeReload.click()
+    assert.equal(copied, 2, 'reloading the same URL invalidates the captured view')
+
+    guest.emit('focus')
+    assert.equal(await menu(local, 'edit', 12, 24, false), true)
+    const beforeBlur = menuRequests.at(-1).items.find(item => item.accelerator === 'CmdOrCtrl+C')
+    win.blurred = true
+    win.emit('blur')
+    await beforeBlur.click()
+    assert.equal(copied, 2)
+    win.blurred = false
+
+    guest.emit('focus')
+    await menu(local, 'edit', 12, 24, false)
+    const beforeSceneSwitch = menuRequests.at(-1).items.find(item => item.accelerator === 'CmdOrCtrl+C')
+    ipc.emit('enterprise-dsh:active-local-scene', local, 'agent-center')
+    await beforeSceneSwitch.click()
+    assert.equal(copied, 2)
+    ipc.emit('enterprise-dsh:active-local-scene', local, 'products')
+    assert.equal(await menu(local, 'application', 12, 24, false), true)
+    const application = menuRequests.at(-1).items
+    assert.deepEqual(application.filter(item => item.label).map(item => item.label), ['关于织贸', '退出织贸'])
+    await application[0].click()
+    await application.at(-1).click()
+    assert.equal(aboutRequests[0].window, win)
+    assert.equal(quits, 1)
+    assert.equal(view.options.webPreferences.session, session)
+    assert.equal(view.options.webPreferences.preload, undefined)
+    for (const path of ['/enterprise/console/', '/enterprise/%63onsole/panes/accounts/', '/enterprise/local-console/', '/admin/', '/enterprise/business/customers/']) {
+      let prevented = false
+      const event = {
+        url: 'https://example.test' + path,
+        preventDefault: () => { prevented = true },
+      }
+      guest.emit('will-navigate', event)
+      assert.equal(prevented, path !== '/enterprise/business/customers/', path)
+    }
+    for (const [eventName, target] of [
+      ['will-navigate', '/enterprise/workbench/panes/products/'],
+      ['will-frame-navigate', '/enterprise/workbench/panes/products/'],
+      ['will-redirect', '/enterprise/business/batches/4ca576df2cb149ddbac5d0e1eb3cae3f/'],
+      ['will-navigate', '/enterprise/workbench/panes/products/'],
+    ]) {
+      let prevented = false
+      guest.emit(eventName, {
+        url: 'https://example.test' + target,
+        preventDefault: () => { prevented = true },
+      })
+      assert.equal(prevented, false, eventName + ' ' + target)
+    }
+    assert.match(guest.scripts[0], /dataset\.colorScheme = "light"/)
+    assert.match(guest.scripts[0], /"--wb-theme-panel":"#fafafa"/)
+    assert.match(guest.scripts[0], /"--wb-font-body":"14px"/)
+    ipc.emit('enterprise-dsh:theme', { senderFrame: { url: mainFrame.url } }, dark)
+    for (const invalid of [{ ...dark, scale: 2 }, { ...dark, colorScheme: 'system' },
+      { ...dark, palette: { ...dark.palette, panel: 'url(https://other.test/)' } },
+      { ...dark, palette: { ...dark.palette, arbitrary: '#000000' } }]) {
+      ipc.emit('enterprise-dsh:theme', { senderFrame: mainFrame }, invalid)
+    }
+    assert.equal(guest.scripts.length, 1)
+    await guest.loadURL(guest.getURL() + '?q=test')
+    ipc.emit('enterprise-dsh:theme', { senderFrame: mainFrame }, dark)
+    assert.match(guest.scripts.at(-1), /dataset\.colorScheme = "dark"/)
+    assert.match(guest.scripts.at(-1), /"--wb-theme-panel":"#12141c"/)
+    assert.match(guest.scripts.at(-1), /"--wb-font-body":"15px"/)
+    await guest.loadURL('https://example.test/enterprise/')
+    ipc.emit('enterprise-dsh:theme', { senderFrame: mainFrame }, light)
+    assert.equal(guest.scripts.length, 3)
+    for (const pathname of ['/enterprise/business/products/', '/enterprise/business/batches/legacy-batch_01/',
+      '/enterprise/business/batches/4ca576df2cb149ddbac5d0e1eb3cae3f/', '/enterprise/workbooks/',
+      '/enterprise/workbench/panes/products/legacy-product_01/',  '/enterprise/workbench/panes/customers/',
+      '/enterprise/workbench/panes/customers/4ca576df2cb149ddbac5d0e1eb3cae3f/',
+      '/enterprise/workbooks/00000000-0000-0000-0000-000000000001/',
+      '/enterprise/workflows/', '/enterprise/workflows/workflow-1/', '/enterprise/workflow-runs/']) {
+      const count = guest.scripts.length
+      await guest.loadURL('https://example.test' + pathname)
+      assert.equal(guest.scripts.length, count + 1, pathname)
+      const script = guest.scripts.at(-1)
+      const styles = {}
+      const context = { location: { origin: 'https://example.test', pathname },
+        document: { contentType: 'application/pdf', documentElement: {
+          dataset: {}, style: { setProperty: (key, value) => { styles[key] = value } },
+        } } }
+      runInNewContext(script, context)
+      assert.deepEqual(context.document.documentElement.dataset, {})
+      assert.deepEqual(styles, {})
+      context.document.contentType = 'text/html'
+      runInNewContext(script, context)
+      assert.equal(context.document.documentElement.dataset.colorScheme, 'light')
+      assert.equal(styles['--wb-theme-panel'], '#fafafa')
+      assert.equal(styles['--wb-ui-scale'], '1')
+      assert.equal(styles['--wb-control-height'], '28px')
+    }
+    const count = guest.scripts.length
+    for (const url of [
+      'https://other.test/enterprise/workflows/',
+      'https://other.test/enterprise/business/batches/legacy-batch_01/',
+      'https://other.test/enterprise/workbench/panes/products/legacy-product_01/',
+      'https://example.test/enterprise/workbench/panes/products/legacy-product_01/save/',
+      'https://example.test/enterprise/workbench/panes/customers/edit/',
+      'https://example.test/enterprise/business/batches/legacy-batch_01/confirm/',
+      'https://example.test/enterprise/business/batches/legacy-batch_01/?batch=other',
+      'https://example.test/enterprise/workflows/workflow-1/english-review/a/image/b/',
+      'https://example.test/enterprise/workbooks/00000000-0000-0000-0000-000000000001/download/',
+      'https://example.test/enterprise/console/panes/credentials/',
+    ]) await guest.loadURL(url)
+    assert.equal(guest.scripts.length, count)
+    const rect = [0, 0, 600, 600]
+    ipc.emit('enterprise-dsh:place', { senderFrame: mainFrame }, ['products/files', rect])
+    ipc.emit('enterprise-dsh:place', { senderFrame: mainFrame }, ['products/preview', rect])
+    await new Promise(resolve => setImmediate(resolve))
+    const files = win.views[1].webContents
+    assert.equal(files.getURL(), 'https://example.test/enterprise/workbench/panes/files/')
+    const previewPath = '/enterprise/deliveries/workflow-1/version-1/preview'
+    const previewUrl = 'https://example.test' + previewPath
+    assert.deepEqual(files.openHandler({ url: 'https://invalid.test' + previewPath }), { action: 'deny' })
+    assert.deepEqual(files.openHandler({ url: previewUrl + '?extra=true' }), { action: 'deny' })
+    assert.deepEqual(guest.openHandler({ url: previewUrl }), { action: 'deny' })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(win.views.length, 2)
+    assert.deepEqual(files.openHandler({ url: previewUrl }), { action: 'deny' })
+    await new Promise(resolve => setImmediate(resolve))
+    const preview = win.views[2]
+    assert.equal(preview.webContents.getURL(), previewUrl)
+    assert.equal(preview.options.webPreferences.session, session)
+    assert.deepEqual(preview.webContents.scripts, [])
+
+    ipc.emit('enterprise-dsh:place', { senderFrame: mainFrame }, ['agent-center/business-main', rect])
+    ipc.emit('enterprise-dsh:place', { senderFrame: mainFrame }, ['agent-center/business-plan', rect])
+    await new Promise(resolve => setImmediate(resolve))
+    const [canvas, plan] = win.views.slice(3)
+    assert.equal(canvas.webContents.getURL(), 'https://example.test/enterprise/workbench/panes/workflow-canvas/')
+    assert.equal(plan.webContents.getURL(), 'https://example.test/enterprise/workbench/panes/workflow-plan/')
+    assert.equal(canvas.options.webPreferences.session, session)
+    assert.equal(canvas.options.webPreferences.preload, undefined)
+    assert.match(canvas.webContents.scripts[0], /dataset\.colorScheme = "light"/)
+    await canvas.webContents.loadURL(canvas.webContents.getURL() + '?canvas=example')
+    assert.match(canvas.webContents.scripts.at(-1), /dataset\.colorScheme = "light"/)
+
+    ipc.emit('enterprise-dsh:place', { senderFrame: mainFrame }, ['user-profile/business-main', rect])
+    ipc.emit('enterprise-dsh:place', { senderFrame: mainFrame }, ['deliverables/business-main', rect])
+    ipc.emit('enterprise-dsh:place', { senderFrame: mainFrame }, ['deliverables/files', rect])
+    ipc.emit('enterprise-dsh:place', { senderFrame: mainFrame }, ['deliverables/preview', rect])
+    await new Promise(resolve => setImmediate(resolve))
+    const [sources, delivery, deliveryFiles] = win.views.slice(5).map(view => view.webContents)
+    const detailPath = '/enterprise/workbench/panes/sources/00000000-0000-0000-0000-000000000001/'
+    for (const [path, shouldPrevent] of [
+      [detailPath + '?sheet=2', false],
+      ['/enterprise/workbooks/00000000-0000-0000-0000-000000000001/download/', false],
+      ['/enterprise/workbench/panes/sources/not-an-id/', true],
+      ['/enterprise/workbooks/', true],
+      ['/enterprise/workbench/panes/deliverables/', true],
+    ]) {
+      let prevented = false
+      sources.emit('will-navigate', {
+        url: 'https://example.test' + path,
+        preventDefault: () => { prevented = true },
+      })
+      assert.equal(prevented, shouldPrevent, path)
+    }
+    await sources.loadURL('https://example.test' + detailPath + '?sheet=2')
+    assert.match(sources.scripts.at(-1), /dataset\.colorScheme = "light"/)
+    assert.equal(delivery.getURL(), 'https://example.test/enterprise/workbench/panes/deliverables/')
+    assert.match(delivery.scripts[0], /dataset\.colorScheme = "light"/)
+    assert.deepEqual(delivery.openHandler({ url: previewUrl }), { action: 'deny' })
+    await new Promise(resolve => setImmediate(resolve))
+    const deliveryPreview = win.views[8].webContents
+    assert.equal(deliveryPreview.getURL(), previewUrl)
+    const nextPreview = previewUrl.replace('version-1', 'version-2')
+    assert.deepEqual(deliveryFiles.openHandler({ url: nextPreview }), { action: 'deny' })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(deliveryPreview.getURL(), nextPreview)
+    assert.equal(preview.webContents.getURL(), previewUrl)
+
+    ipc.emit('enterprise-dsh:place', { senderFrame: mainFrame }, ['center/business-main', rect])
+    ipc.emit('enterprise-dsh:place', { senderFrame: mainFrame }, ['center/preview', rect])
+    await new Promise(resolve => setImmediate(resolve))
+    const overview = win.views.at(-1).webContents
+    const enterpriseFiles = 'https://example.test/enterprise/workbench/panes/files/'
+    const enterpriseDeliverables = 'https://example.test/enterprise/workbench/panes/deliverables/'
+    const workflowPlan = 'https://example.test/enterprise/workbench/panes/workflow-plan/'
+    const guardedViewCount = win.views.length
+    assert.deepEqual(overview.openHandler({ url: previewUrl }), { action: 'deny' })
+    await overview.loadURL(enterpriseFiles + '?arbitrary=1')
+    assert.deepEqual(overview.openHandler({ url: previewUrl }), { action: 'deny' })
+    await guest.loadURL(enterpriseFiles)
+    assert.deepEqual(guest.openHandler({ url: previewUrl }), { action: 'deny' })
+    await overview.loadURL(enterpriseFiles)
+    assert.deepEqual(overview.openHandler({ url: 'https://other.test' + previewPath }), { action: 'deny' })
+    assert.deepEqual(overview.openHandler({ url: previewUrl + '?extra=true' }), { action: 'deny' })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(win.views.length, guardedViewCount)
+    assert.deepEqual(overview.openHandler({ url: previewUrl }), { action: 'deny' })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(win.views.length, guardedViewCount + 1)
+    const overviewPreview = win.views.at(-1).webContents
+    assert.equal(overviewPreview.getURL(), previewUrl)
+    await overview.loadURL(enterpriseDeliverables + '?arbitrary=1')
+    assert.deepEqual(overview.openHandler({ url: nextPreview }), { action: 'deny' })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(overviewPreview.getURL(), previewUrl)
+    await overview.loadURL(enterpriseDeliverables)
+    assert.deepEqual(overview.openHandler({ url: nextPreview }), { action: 'deny' })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(overviewPreview.getURL(), nextPreview)
+    assert.equal(deliveryPreview.getURL(), nextPreview)
+
+    const event = { senderFrame: mainFrame }
+    const placement = ipc.handlers.get('enterprise-dsh:workflow-placement')
+    assert.equal(ipc.handlers.get('enterprise-dsh:scenes')(event).workflowPopout, true)
+    assert.equal(await placement({ senderFrame: canvas.webContents.mainFrame }, 'open'), null)
+    assert.equal(await placement({ senderFrame: { url: mainFrame.url } }, 'open'), null)
+    assert.equal(await placement(event, 'products/business-main'), null)
+    assert.equal(await placement(event, 'https://example.test/enterprise/'), null)
+    const canvasURL = canvas.webContents.getURL()
+    const refresh = ipc.handlers.get('enterprise-dsh:workflow-refresh')
+    assert.equal(await refresh({ senderFrame: canvas.webContents.mainFrame }), false)
+    ipc.emit('enterprise-dsh:active-local-scene', event, 'products')
+    assert.equal(await refresh(event), false)
+    ipc.emit('enterprise-dsh:active-local-scene', event, 'agent-center')
+    canvas.webContents.mainFrame.url = ''
+    assert.equal(await refresh(event), false)
+    const savedCanvas = new URL(canvasURL)
+    savedCanvas.searchParams.set('canvas', '11111111-1111-4111-8111-111111111111')
+    await canvas.webContents.loadURL(savedCanvas.href)
+    const editorRequest = { url: savedCanvas.href + '&node=0&revision=1', frameName: '_blank', referrer: { url: savedCanvas.href } }
+    assert.equal(canvas.webContents.openHandler({ ...editorRequest, referrer: { url: '' } }).action, 'deny')
+    assert.equal(canvas.webContents.openHandler(editorRequest).action, 'allow')
+    const nodeEditor = new EventEmitter()
+    const visibility = []
+    nodeEditor.webContents = new Contents()
+    nodeEditor.isDestroyed = () => nodeEditor.closed === true
+    nodeEditor.isVisible = () => nodeEditor.visible === true
+    const setVisible = (name, value) => { visibility.push(name); nodeEditor.visible = value }
+    nodeEditor.show = () => setVisible('show', true)
+    nodeEditor.hide = () => setVisible('hide', false)
+    nodeEditor.showInactive = () => setVisible('showInactive', true)
+    nodeEditor.destroy = () => { nodeEditor.closed = true; nodeEditor.emit('closed') }
+    const canvasContents = canvas.webContents
+    const execute = canvasContents.executeJavaScript
+    canvasContents.executeJavaScript = code => code.includes('dataset.editUrl') ? true : execute.call(canvasContents, code)
+    nodeEditor.webContents.executeJavaScript = async code => code.includes('window.opener')
+    canvasContents.emit('did-create-window', nodeEditor, { url: editorRequest.url })
+    await nodeEditor.webContents.loadURL(editorRequest.url)
+    nodeEditor.webContents.emit('did-finish-load')
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(visibility, ['show'])
+    win.emit('blur')
+    nodeEditor.emit('blur')
+    assert.deepEqual(visibility, ['show'])
+    assert.equal(await refresh(event), false, 'an open node editor blocks canvas refresh')
+    ipc.emit('enterprise-dsh:place', event, ['agent-center/business-main', null])
+    ipc.emit('enterprise-dsh:place', event, ['agent-center/business-main', null])
+    assert.equal(nodeEditor.isDestroyed(), false)
+    assert.deepEqual(visibility, ['show', 'hide'])
+    assert.equal(canvas.webContents, canvasContents)
+    assert.equal(canvasContents.getURL(), savedCanvas.href)
+    ipc.emit('enterprise-dsh:place', event, ['agent-center/business-main', rect])
+    assert.deepEqual(visibility, ['show', 'hide', 'showInactive'])
+    assert.equal(nodeEditor.isDestroyed(), false)
+    ipc.emit('enterprise-dsh:active-local-scene', event, 'products')
+    assert.equal(nodeEditor.isDestroyed(), true, 'leaving the canvas scene destroys the editor')
+    ipc.emit('enterprise-dsh:active-local-scene', event, 'agent-center')
+    canvasContents.executeJavaScript = execute
+    canvasContents.mainFrame.url = canvasURL
+    await refresh(event)
+    assert.match(canvas.webContents.scripts.at(-1), /button\[data-reload\]/)
+    assert.match(canvas.webContents.scripts.at(-1), /aria-busy/)
+    assert.equal(canvas.webContents.getURL(), canvasURL)
+    assert.deepEqual(await Promise.all([placement(event, 'open'), placement(event, 'open')]), [true, true])
+    assert.equal(await refresh(event), false)
+    assert.equal(windows.length, 2)
+    const child = windows.at(-1)
+    assert.deepEqual(child.views, [canvas])
+    assert.equal(child.options.webPreferences.preload, undefined)
+    assert.equal(child.options.frame, undefined)
+    assert.equal(child.focused, true)
+    assert.equal(canvas.webContents.focused, true)
+    assert.equal(win.views.includes(canvas), false)
+    assert.equal(win.views.includes(plan), true)
+    assert.equal(canvas.webContents.getURL(), canvasURL)
+    child.emit('blur')
+    assert.equal(child.isDestroyed(), false)
+    child.minimized = true
+    child.bounds = { width: 800, height: 540 }
+    assert.equal(await placement(event, 'open'), true)
+    assert.equal(child.isMinimized(), false)
+    assert.deepEqual(canvas.bounds, { x: 0, y: 0, width: 800, height: 540 })
+    ipc.emit('enterprise-dsh:remove', event, 'agent-center/business-main')
+    assert.equal(canvas.visible, true)
+    let closePrevented = false
+    child.emit('close', { preventDefault: () => { closePrevented = true } })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(closePrevented, true)
+    assert.equal(child.isDestroyed(), true)
+    assert.equal(await placement(event, 'status'), false)
+    assert.equal(canvas.visible, false)
+    assert.equal(win.views.includes(canvas), true)
+    ipc.emit('enterprise-dsh:place', event, ['agent-center/business-main', rect])
+    assert.equal(canvas.visible, true)
+    assert.equal(canvas.webContents.getURL(), canvasURL)
+    assert.equal(await placement(event, 'open'), true)
+    const reopened = windows.at(-1)
+    assert.equal(await placement(event, 'return'), false)
+    assert.equal(reopened.isDestroyed(), true)
+    assert.equal(await placement(event, 'open'), true)
+    const revoked = windows.at(-1)
+    const erpNext = ipc.handlers.get('enterprise-dsh:open-erpnext-status')
+    assert.equal(ipc.handlers.get('enterprise-dsh:scenes')(event).erpnextStatus, true)
+    assert.equal(await erpNext({ senderFrame: canvas.webContents.mainFrame }), false)
+    const priorWindows = windows.length
+    assert.deepEqual(await Promise.all([erpNext(event), erpNext(event)]), [true, true])
+    assert.equal(windows.length, priorWindows + 1)
+    const erpNextWindow = windows.at(-1)
+    const expectedErpNext = 'https://example.test/enterprise/workbench/panes/erpnext-status/'
+    assert.equal(erpNextWindow.webContents.getURL(), expectedErpNext)
+    assert.equal(erpNextWindow.options.webPreferences.session, session)
+    assert.equal(erpNextWindow.options.webPreferences.preload, undefined)
+    assert.equal(erpNextWindow.focused, true)
+    assert.deepEqual(erpNextWindow.webContents.openHandler({ url: expectedErpNext }), { action: 'deny' })
+    for (const [url, main, prevented] of [[expectedErpNext, true, false], [expectedErpNext, false, true],
+      [expectedErpNext + '?url=other', true, true], ['https://other.test/', true, true]]) {
+      let blocked = false
+      erpNextWindow.webContents.emit('will-frame-navigate', {
+        url, isMainFrame: main, preventDefault: () => { blocked = true },
+      })
+      assert.equal(blocked, prevented)
+    }
+    assert.equal(await ipc.handlers.get('enterprise-dsh:detach')(event, 'center'), true)
+    const detachedOverview = windows.at(-1)
+    const detachedFrame = { senderFrame: detachedOverview.webContents.mainFrame }
+    const detachedMenu = detachedOverview.webContents.ipc.handlers.get('enterprise-dsh:application-menu')
+    assert.equal(await detachedMenu(event, 'edit', 12, 24, false), false)
+    assert.equal(await detachedMenu(detachedFrame, 'edit', 12, 24, false), true)
+    assert.equal(menuRequests.at(-1).options.window, detachedOverview)
+    detachedOverview.webContents.ipc.emit('enterprise-dsh:place', detachedFrame, ['center/business-main', rect])
+    await new Promise(resolve => setImmediate(resolve))
+    const detachedGuest = detachedOverview.views[0].webContents
+    for (const [url, blocked] of [[enterpriseDeliverables, false], [workflowPlan, false],
+      [workflowPlan.replace('example.test', 'other.test'), true], ['https://example.test/enterprise/console/', true]]) {
+      let prevented = false
+      detachedGuest.emit('will-frame-navigate', { url, preventDefault: () => { prevented = true } })
+      assert.equal(prevented, blocked, url)
+    }
+    assert.match(detachedGuest.scripts.at(-1), /"--wb-theme-panel":"#fafafa"/)
+    ipc.emit('enterprise-dsh:theme', event, dark)
+    assert.match(detachedGuest.scripts.at(-1), /"--wb-theme-panel":"#12141c"/)
+    assert.match(overview.scripts.at(-1), /"--wb-theme-panel":"#12141c"/)
+    await detachedGuest.loadURL(enterpriseFiles)
+    assert.match(detachedGuest.scripts.at(-1), /"--wb-font-body":"15px"/)
+    detachedOverview.destroy()
+    assert.equal(await menu(event, 'edit', 12, 24, false), true)
+    const beforeRevocation = menuRequests.at(-1).items.find(item => item.accelerator === 'CmdOrCtrl+C')
+    const priorLocalCopies = localCopies
+    policy = { ...verified, ui_revision: 'different-user-or-policy' }
+    await beforeRevocation.click()
+    assert.equal(localCopies, priorLocalCopies)
+    assert.equal(await placement(event, 'return'), null)
+    assert.equal(win.isDestroyed(), true)
+    assert.equal(revoked.isDestroyed(), true)
+    assert.equal(erpNextWindow.isDestroyed(), true)
+    assert.equal(canvas.webContents.isDestroyed(), true)
+  } finally {
+    if (!win.isDestroyed()) win.destroy()
+    policy = verified
+  }
+
+  const personalFiles = await openEnterpriseWorkbench({
+    BrowserWindow: Window, WebContentsView: View, origin: 'https://example.test', session, mode: 'personal',
+    localFilePlatform: {},
+  })
+  try {
+    const { ipc, mainFrame } = personalFiles.webContents
+    const event = { senderFrame: mainFrame }
+    const request = ipc.handlers.get('enterprise-dsh:local-files')
+    await assert.rejects(request(event, 'products', { operation: 'current' }), /素材目录不可用/)
+    ipc.emit('enterprise-dsh:active-local-scene', event, 'products')
+    assert.equal(await request(event, 'products', { operation: 'current' }), null)
+    ipc.emit('enterprise-dsh:active-local-scene', event, 'agent-center')
+    await assert.rejects(request(event, 'products', { operation: 'current' }), /素材目录不可用/)
+  } finally {
+    personalFiles.destroy()
+  }
+
+  policy = { ...verified, workbench: { ...verified.workbench, personal: ['records'] } }
+  const overviewOnly = await openEnterpriseWorkbench({
+    BrowserWindow: Window, WebContentsView: View, origin: 'https://example.test', session, mode: 'personal',
+  })
+  try {
+    const { ipc, mainFrame } = overviewOnly.webContents
+    const bounds = [0, 0, 600, 600]
+    ipc.emit('enterprise-dsh:place', { senderFrame: mainFrame }, ['center/business-main', bounds])
+    ipc.emit('enterprise-dsh:place', { senderFrame: mainFrame }, ['center/preview', bounds])
+    await new Promise(resolve => setImmediate(resolve))
+    const [overview] = overviewOnly.views
+    await overview.webContents.loadURL('https://example.test/enterprise/workbench/panes/files/')
+    assert.deepEqual(overview.webContents.openHandler({
+      url: 'https://example.test/enterprise/deliveries/workflow-1/version-1/preview',
+    }), { action: 'deny' })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(overviewOnly.views, [overview])
+  } finally {
+    overviewOnly.destroy()
+    policy = verified
+  }
+
+  const server = await openEnterpriseWorkbench({
+    BrowserWindow: Window, WebContentsView: View, origin: 'https://example.test', session, mode: 'server',
+    openPersonalConnection,
+  })
+  try {
+    const { ipc, mainFrame } = server.webContents
+    const serverScenes = ipc.handlers.get('enterprise-dsh:scenes')({ senderFrame: mainFrame }).scenes
+    assert.doesNotThrow(() => {
+      ipc.emit('enterprise-dsh:active-local-scene', { senderFrame: mainFrame }, serverScenes[0].id)
+    })
+    assert.equal(ipc.handlers.has('enterprise-dsh:local-files'), false)
+    assert.equal(ipc.handlers.get('enterprise-dsh:scenes')({ senderFrame: mainFrame }).workflowPopout, false)
+    assert.equal(ipc.handlers.get('enterprise-dsh:scenes')({ senderFrame: mainFrame }).erpnextStatus, false)
+    assert.equal(await ipc.handlers.get('enterprise-dsh:open-erpnext-status')({ senderFrame: mainFrame }), false)
+    assert.equal(await ipc.handlers.get('enterprise-dsh:workflow-placement')({ senderFrame: mainFrame }, 'open'), null)
+    assert.equal(ipc.handlers.get('enterprise-dsh:personal-connection')({ senderFrame: mainFrame }), false)
+    ipc.emit('enterprise-dsh:theme', { senderFrame: mainFrame }, light)
+    for (const id of ['console', 'login-security', 'credentials']) {
+      ipc.emit('enterprise-dsh:place', { senderFrame: mainFrame }, [id, [0, 0, 600, 600]])
+    }
+    await new Promise(resolve => setImmediate(resolve))
+    const [overview, security, credentials] = server.views.map(view => view.webContents)
+    assert.match(overview.scripts.at(-1), /dataset\.colorScheme = "light"/)
+    assert.match(security.scripts.at(-1), /dataset\.colorScheme = "light"/)
+    ipc.emit('enterprise-dsh:theme', { senderFrame: mainFrame }, dark)
+    await overview.loadURL(security.getURL())
+    assert.match(overview.scripts.at(-1), /dataset\.colorScheme = "dark"/)
+    assert.deepEqual(credentials.scripts, [])
+  } finally {
+    server.destroy()
+  }
+})
+
+
+test('enterprise surfaces yield to shell overlays and resume with current bounds', () => {
+  function element(classes, left = 0, right = 300) {
+    return { classList: new Set(classes), display: 'block', zIndex: '0', hidden: false,
+      getBoundingClientRect: () => ({ left, right, top: 0, bottom: 200, width: right - left, height: 200 }) }
+  }
+  const panel = element([])
+  const content = element([])
+  const sibling = element(['panel-expanded'], 300, 600)
+  const menu = element([], 250, 450)
+  const modal = element([])
+  modal.hidden = true
+  const state = { drag: false, menus: [], expanded: [] }
+  const context = {
+    window: {}, getComputedStyle: node => node,
+    document: {
+      body: element([]),
+      getElementById: id => id === 'modal-mask' ? modal : null,
+      querySelector: selector => selector === '#grid .panel.dragging' && state.drag,
+      querySelectorAll: selector => selector === 'body > .theme-menu, .pi-menu' ? state.menus : state.expanded,
+    },
+  }
+  for (const node of [panel, sibling, context.document.body]) node.classList.contains = node.classList.has
+  runInNewContext(readFileSync(require.resolve('../enterprise-dsh/panel-renderers.js'), 'utf8'), context)
+  const bounds = () => JSON.stringify(context.enterpriseSurfaceBounds(panel, content))
+  assert.equal(bounds(), '[0,0,300,200]')
+  state.drag = true
+  assert.equal(bounds(), 'null')
+  state.drag = false
+  state.menus = [menu]
+  assert.equal(bounds(), 'null')
+  state.menus = [sibling]
+  assert.equal(bounds(), '[0,0,300,200]')
+  state.menus = []
+  modal.hidden = false
+  assert.equal(bounds(), 'null')
+  modal.hidden = true
+  state.expanded = [sibling]
+  assert.equal(bounds(), '[0,0,300,200]')
+  sibling.classList.add('pi-maximized')
+  assert.equal(bounds(), 'null')
+  state.expanded = [panel]
+  assert.equal(bounds(), '[0,0,300,200]')
+  panel.classList.add('pi-tab-inactive')
+  assert.equal(bounds(), 'null')
+})

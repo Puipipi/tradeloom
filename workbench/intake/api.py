@@ -559,7 +559,7 @@ def create_evidence(request: HttpRequest, candidate_id: str) -> JsonResponse:
         key = _key(request)
         body = _json_object(request)
         with transaction.atomic():
-            candidate = IntakeCandidate.objects.select_for_update().filter(pk=candidate_id).first()
+            candidate = IntakeCandidate.objects.select_for_update().exclude(candidate_type=IntakeCandidate.ENTERPRISE_CUSTOMER_SOURCE).filter(pk=candidate_id).first()
             if candidate is None:
                 return _error("candidate_not_found")
             request_fingerprint = fingerprint({"action": "evidence", "candidate_id": candidate.pk, "body": body})
@@ -743,7 +743,7 @@ def preview(request: HttpRequest, snapshot_id: str) -> JsonResponse:
                        "col_start": col_start, "col_count": col_count},
             "rows": rows, "images": image_rows,
             "mapping_revisions": [{"candidate_type": item.candidate_type, "revision": item.revision,
-                                   "id": item.pk} for item in snapshot.mapping_revisions.all()],
+                                   "id": item.pk} for item in snapshot.mapping_revisions.exclude(candidate_type=IntakeCandidate.ENTERPRISE_CUSTOMER_SOURCE)],
         })
     if query_keys - {"offset", "limit"}:
         return _error("invalid_arguments")
@@ -786,7 +786,7 @@ def preview(request: HttpRequest, snapshot_id: str) -> JsonResponse:
                     if not image.warning_code and image.mime_type in {"image/png", "image/jpeg"} else None}
                    for image in snapshot.image_references.all()],
         "mapping_revisions": [{"candidate_type": item.candidate_type, "revision": item.revision,
-                               "id": item.pk} for item in snapshot.mapping_revisions.all()]})
+                               "id": item.pk} for item in snapshot.mapping_revisions.exclude(candidate_type=IntakeCandidate.ENTERPRISE_CUSTOMER_SOURCE)]})
 
 
 @require_GET
@@ -865,14 +865,14 @@ def create_candidate(request: HttpRequest, mapping_id: str) -> JsonResponse:
         key = _key(request)
         if _json_object(request) != {}:
             return _error("invalid_arguments")
-        mapping = IntakeMappingRevision.objects.select_related("snapshot__source").get(pk=mapping_id)
+        mapping = IntakeMappingRevision.objects.select_related("snapshot__source").exclude(candidate_type=IntakeCandidate.ENTERPRISE_CUSTOMER_SOURCE).get(pk=mapping_id)
         request_fingerprint = fingerprint({"action": "candidate", "mapping_id": mapping.pk, "mapping_sha256": mapping.mapping_sha256})
         typed_payload, provenance = build_mapping(mapping.snapshot, mapping.mapping)
         with transaction.atomic():
             receipt, created = _reserve(key, "candidate", request_fingerprint)
             if not created:
                 return _receipt_replay(receipt, "candidate")
-            mapping = IntakeMappingRevision.objects.select_for_update().select_related("snapshot__source").get(pk=mapping_id)
+            mapping = IntakeMappingRevision.objects.select_for_update().select_related("snapshot__source").exclude(candidate_type=IntakeCandidate.ENTERPRISE_CUSTOMER_SOURCE).get(pk=mapping_id)
             existing = IntakeCandidate.objects.filter(mapping_revision=mapping).first()
             if existing is not None:
                 _complete(receipt, "candidate", existing.pk)
@@ -913,7 +913,7 @@ def create_candidate_link(request: HttpRequest, candidate_id: str) -> JsonRespon
                 return _error("invalid_arguments")
         except ValueError:
             return _error("invalid_arguments")
-        row = IntakeCandidate.objects.filter(pk=candidate_id).first()
+        row = IntakeCandidate.objects.exclude(candidate_type=IntakeCandidate.ENTERPRISE_CUSTOMER_SOURCE).filter(pk=candidate_id).first()
         if row is None:
             return _error("candidate_not_found")
         links = (IntakeCandidateLink.objects.filter(left_candidate=row) |
@@ -935,8 +935,9 @@ def create_candidate_link(request: HttpRequest, candidate_id: str) -> JsonRespon
         pair = sorted([candidate_id, body["other_candidate_id"]])
         if pair[0] == pair[1]:
             return _error("invalid_arguments")
-        left = IntakeCandidate.objects.get(pk=pair[0])
-        right = IntakeCandidate.objects.get(pk=pair[1])
+        legacy_candidates = IntakeCandidate.objects.exclude(candidate_type=IntakeCandidate.ENTERPRISE_CUSTOMER_SOURCE)
+        left = legacy_candidates.get(pk=pair[0])
+        right = legacy_candidates.get(pk=pair[1])
         fingerprint_body = {"action": "candidate_link", "pair": pair, "decision": body["decision"]}
         # Keep the pre-reason request fingerprint byte-for-byte compatible with saved receipts.
         if "reason" in body:
@@ -983,7 +984,7 @@ def candidates(request: HttpRequest) -> JsonResponse:
             return _error("invalid_arguments")
     except ValueError:
         return _error("invalid_arguments")
-    rows = IntakeCandidate.objects.all()
+    rows = IntakeCandidate.objects.exclude(candidate_type=IntakeCandidate.ENTERPRISE_CUSTOMER_SOURCE)
     if candidate_type:
         rows = rows.filter(candidate_type=candidate_type)
     if source_id:
@@ -1006,7 +1007,7 @@ def candidate(request: HttpRequest, candidate_id: str) -> JsonResponse:
             return _error("invalid_arguments")
     except ValueError:
         return _error("invalid_arguments")
-    row = IntakeCandidate.objects.filter(pk=candidate_id).first()
+    row = IntakeCandidate.objects.exclude(candidate_type=IntakeCandidate.ENTERPRISE_CUSTOMER_SOURCE).filter(pk=candidate_id).first()
     if row is None:
         return _error("candidate_not_found")
     links = (IntakeCandidateLink.objects.filter(left_candidate=row) |
@@ -1060,7 +1061,7 @@ def evidence_records(request: HttpRequest, candidate_id: str) -> JsonResponse:
     if page is None:
         return _error("invalid_arguments")
     offset, limit = page
-    candidate_row = IntakeCandidate.objects.filter(pk=candidate_id).first()
+    candidate_row = IntakeCandidate.objects.exclude(candidate_type=IntakeCandidate.ENTERPRISE_CUSTOMER_SOURCE).filter(pk=candidate_id).first()
     if candidate_row is None:
         return _error("candidate_not_found")
     rows = list(candidate_row.evidence_records.select_related("source_sheet", "narrative_source")

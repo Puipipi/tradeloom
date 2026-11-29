@@ -1,23 +1,37 @@
 Option Explicit
-Dim args, i, name, command, shell, fso, root, ps, exitCode
+Dim args, i, name, command, shell, fso, root, ps, exitCode, nativeCommand, workbench, first, forceLegacy, useElectron
 Set args = WScript.Arguments
 Set shell = CreateObject("WScript.Shell")
 Set fso = CreateObject("Scripting.FileSystemObject")
 root = fso.GetParentFolderName(WScript.ScriptFullName)
 ps = shell.ExpandEnvironmentStrings("%WINDIR%") & "\System32\WindowsPowerShell\v1.0\powershell.exe"
-command = Q(ps) & " -NoLogo -NoProfile -STA -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File " & Q(root & "\scripts\ServerWindow.ps1")
+nativeCommand = Q(ps) & " -NoLogo -NoProfile -STA -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File " & Q(root & "\scripts\ServerWindow.ps1")
 If args.Count = 1 Then
-  If LCase(args(0)) = "-probe" Then WScript.Quit shell.Run(command & " -Probe", 0, True)
-  If LCase(args(0)) = "-visibilityprobe" Then WScript.Quit shell.Run(command & " -VisibilityProbe", 1, True)
+  If LCase(args(0)) = "-probe" Then WScript.Quit shell.Run(nativeCommand & " -Probe", 0, True)
+  If LCase(args(0)) = "-visibilityprobe" Then WScript.Quit shell.Run(nativeCommand & " -VisibilityProbe", 1, True)
 End If
-If args.Count Mod 2 <> 0 Then
+first = 0: forceLegacy = False
+If args.Count > 0 Then
+  If LCase(args(0)) = "-winforms" Then first = 1: forceLegacy = True
+End If
+workbench = root & "\server-workbench\TradeLoom Enterprise Server.exe"
+command = nativeCommand
+useElectron = (Not forceLegacy) And fso.FileExists(workbench)
+If useElectron Then command = Q(workbench)
+If (args.Count - first) Mod 2 <> 0 Then
   MsgBox "Invalid arguments: each option requires a value.", 16, "TradeLoom Enterprise Server"
   WScript.Quit 1
 End If
-For i = 0 To args.Count - 1 Step 2
+For i = first To args.Count - 1 Step 2
   name = LCase(args(i))
   Select Case name
     Case "-dataroot", "-runtimesource", "-port", "-postgresport"
+      command = command & " " & args(i) & " " & Q(args(i+1))
+    Case "-profileroot"
+      If Not useElectron Then
+        MsgBox "-ProfileRoot requires the Electron server window.", 16, "TradeLoom Enterprise Server"
+        WScript.Quit 1
+      End If
       command = command & " " & args(i) & " " & Q(args(i+1))
     Case Else
       MsgBox "Unknown option: " & args(i), 16, "TradeLoom Enterprise Server"

@@ -4,8 +4,92 @@ const password = document.querySelector('#password')
 const code = document.querySelector('#email-code')
 const status = document.querySelector('#status')
 const button = document.querySelector('#login-button')
+const heading = document.querySelector('h1')
+const intro = document.querySelector('#login-intro')
+const form = document.querySelector('#connect-form')
+const actions = document.querySelector('#connection-actions')
+const cancelChange = document.querySelector('#cancel-change')
+const account = document.querySelector('#account-fields')
+const companyInfo = document.querySelector('#company-info')
+const checkButton = document.querySelector('#check-company')
+const confirmButton = document.querySelector('#confirm-company')
+const deepSeekSettings = document.querySelector('#deepseek-settings')
+const deepSeekKey = document.querySelector('#deepseek-api-key')
+const deepSeekStatus = document.querySelector('#deepseek-key-status')
+const saveDeepSeek = document.querySelector('#save-deepseek-key')
+const removeDeepSeek = document.querySelector('#remove-deepseek-key')
+let deepSeekEditor
+
+function showDeepSeekState(editor) {
+  deepSeekStatus.textContent = editor.configured ? '已在本机保存。' : '本机尚未保存。'
+  deepSeekKey.placeholder = editor.configured ? '输入新密钥可替换' : ''
+  deepSeekKey.disabled = saveDeepSeek.disabled = editor.saving === true
+  removeDeepSeek.disabled = editor.saving === true || !editor.configured
+}
+
+async function showDeepSeekSettings(visible) {
+  deepSeekSettings.hidden = true
+  deepSeekKey.value = ''
+  const editor = {}
+  deepSeekEditor = editor
+  if (!visible) return
+  const metadata = await window.tradeloomEnterprise.describeDeepSeekKey().catch(() => null)
+  if (!metadata || deepSeekEditor !== editor) return
+  Object.assign(editor, metadata)
+  showDeepSeekState(editor)
+  deepSeekSettings.hidden = false
+}
+
+async function updateDeepSeekKey(write) {
+  const editor = deepSeekEditor
+  if (!editor?.token || busy || editor.saving) return
+  editor.saving = true
+  saveDeepSeek.disabled = removeDeepSeek.disabled = deepSeekKey.disabled = true
+  try {
+    const result = await write(editor.token)
+    if (deepSeekEditor === editor) {
+      Object.assign(editor, result)
+      showDeepSeekState(editor)
+      deepSeekStatus.textContent = result.configured ? '已保存。重开工作台后生效。' : '已移除。重开工作台后生效。'
+    }
+  } catch {
+    if (deepSeekEditor === editor) deepSeekStatus.textContent = '无法更新本机密钥。请重新打开服务器与账号设置。'
+  } finally {
+    editor.saving = false
+    if (deepSeekEditor === editor) {
+      deepSeekKey.disabled = saveDeepSeek.disabled = false
+      removeDeepSeek.disabled = !editor.configured
+    }
+  }
+}
+
+deepSeekSettings.addEventListener('submit', event => {
+  event.preventDefault()
+  const value = deepSeekKey.value.trim()
+  deepSeekKey.value = ''
+  if (value) void updateDeepSeekKey(token => window.tradeloomEnterprise.saveDeepSeekKey(token, value))
+})
+removeDeepSeek.addEventListener('click', () => {
+  deepSeekKey.value = ''
+  void updateDeepSeekKey(token => window.tradeloomEnterprise.removeDeepSeekKey(token))
+})
+
+let checked = false
+let confirmed = false
+function resetCompany() {
+  checked = false
+  confirmed = false
+  account.hidden = true
+  account.disabled = true
+  companyInfo.hidden = true
+  confirmButton.hidden = true
+  username.value = ''
+  password.value = ''
+  button.disabled = true
+}
 let busy = false
 let emailStep = false
+let connection
 function setStep(value) {
   emailStep = value
   document.querySelector('#password-step').hidden = value
@@ -15,22 +99,90 @@ function setStep(value) {
   code.disabled = !value
   code.value = ''
   password.value = ''
+  button.disabled = !value && !confirmed
   button.textContent = value ? '验证并登录' : '登录'
 }
 setStep(false)
-window.tradeloomEnterprise.getConfig().then(({ serverOrigin, edition }) => {
-  input.value = serverOrigin || ''
-  document.querySelector('h1').textContent = `登录织贸 · ${{ owner: '老板版', factory: '工厂版' }[edition] || '个人端'}`
+function showConnection(changing = false) {
+  const { connected, serverOrigin, edition } = connection
+  const title = connected ? '服务器与账号' : '登录织贸'
+  heading.textContent = `${title} · ${{ owner: '老板版', factory: '工厂版' }[edition] || '个人端'}`
+  intro.textContent = changing
+    ? '粘贴企业管理员提供的新连接地址，检查并确认后再登录。'
+    : '请从企业管理员处取得连接地址。确认企业名称和地址后，再输入织贸账号。'
+  intro.hidden = connected && !changing
+  actions.hidden = !connected || changing
+  void showDeepSeekSettings(connected && !changing && edition !== 'factory')
+  document.querySelector('#current-server').textContent = serverOrigin
+  form.hidden = connected && !changing
+  cancelChange.hidden = !changing
+  resetCompany()
+  setStep(false)
+  input.value = changing ? '' : serverOrigin
+  username.value = ''
+  status.textContent = ''
+}
+window.tradeloomEnterprise.getConfig().then(config => {
+  connection = config
+  const recent = document.querySelector('#recent-connections')
+  for (const origin of config.recentOrigins) {
+    const option = document.createElement('option')
+    option.value = origin
+    recent.append(option)
+  }
+  showConnection()
 })
 async function perform(operation) {
   if (busy) return
   busy = true
-  for (const item of document.querySelectorAll('button')) item.disabled = true
+  for (const item of document.querySelectorAll('button:not(#save-deepseek-key, #remove-deepseek-key)')) item.disabled = true
+  input.disabled = true
   status.textContent = '正在验证…'
-  try { await operation() } catch (error) { status.textContent = error?.message || '无法登录，请重试。' }
-  finally { busy = false; for (const item of document.querySelectorAll('button')) item.disabled = false }
+  try { return await operation() } catch (error) { status.textContent = error?.message || '操作失败，请重试。' }
+  finally { input.disabled = emailStep; busy = false; for (const item of document.querySelectorAll('button:not(#save-deepseek-key, #remove-deepseek-key)')) item.disabled = false; button.disabled = !emailStep && !confirmed }
 }
-document.querySelector('#connect-form').addEventListener('submit', async event => {
+input.addEventListener('input', () => {
+  resetCompany()
+  status.textContent = ''
+  void window.tradeloomEnterprise.restartLogin().catch(() => {})
+})
+checkButton.addEventListener('click', () => perform(async () => {
+  resetCompany()
+  const address = input.value
+  let company
+  try {
+    company = await window.tradeloomEnterprise.checkCompany(address)
+  } catch (error) {
+    if (connection.connected) {
+      const config = await window.tradeloomEnterprise.getConfig()
+      if (!config.connected) {
+        connection = config
+        cancelChange.hidden = true
+        heading.textContent = heading.textContent.replace('服务器与账号', '登录织贸')
+      }
+    }
+    throw error
+  }
+  if (address !== input.value) return
+  checked = true
+  companyInfo.textContent = company.companyName + ' · ' + company.serverOrigin
+  companyInfo.hidden = false
+  confirmButton.hidden = false
+  status.textContent = '请核对企业名称与连接地址。'
+}))
+confirmButton.addEventListener('click', () => perform(async () => {
+  if (!checked) return
+  const address = input.value
+  await window.tradeloomEnterprise.confirmCompany(address)
+  if (address !== input.value) return
+  confirmed = true
+  account.hidden = false
+  account.disabled = false
+  confirmButton.hidden = true
+  status.textContent = ''
+  username.focus()
+}))
+form.addEventListener('submit', async event => {
   event.preventDefault()
   await perform(async () => {
     if (emailStep) {
@@ -38,6 +190,7 @@ document.querySelector('#connect-form').addEventListener('submit', async event =
       await window.tradeloomEnterprise.verifyCode(value)
       status.textContent = '登录成功。'
     } else {
+      if (!confirmed) return
       const credentials = { serverOrigin: input.value, username: username.value, password: password.value }
       password.value = ''
       try {
@@ -47,11 +200,35 @@ document.querySelector('#connect-form').addEventListener('submit', async event =
     }
   })
 })
+document.querySelector('#change-server').addEventListener('click', () => {
+  showConnection(true)
+  input.focus()
+})
+cancelChange.addEventListener('click', async () => {
+  const canceled = await perform(async () => {
+    await window.tradeloomEnterprise.restartLogin()
+    showConnection()
+    return true
+  })
+  if (canceled) document.querySelector('#change-server').focus()
+})
+for (const [id, reason] of [['switch-account', 'switch'], ['sign-out', 'logout']]) {
+  document.querySelector('#' + id).addEventListener('click', () => perform(async () => {
+    if (!await window.tradeloomEnterprise.signOut(reason)) {
+      status.textContent = ''
+      return
+    }
+    connection.connected = false
+    showConnection()
+    status.textContent = '已退出登录。'
+    username.focus()
+  }))
+}
 document.querySelector('#resend-code').addEventListener('click', () => perform(async () => {
   await window.tradeloomEnterprise.resendCode()
   status.textContent = '验证码已重新发送，旧验证码已失效。'
 }))
 document.querySelector('#restart-login').addEventListener('click', () => perform(async () => {
   await window.tradeloomEnterprise.restartLogin()
-  setStep(false); username.value = ''; status.textContent = ''; username.focus()
+  resetCompany(); setStep(false); status.textContent = ''; input.focus()
 }))

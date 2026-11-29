@@ -1,0 +1,110 @@
+{% load static l10n %}<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>工作流画布 · 织贸工作台</title>
+  <link rel="stylesheet" href="{% static 'enterprise_portal/dsh-workflow.css' %}">
+  <link rel="stylesheet" href="{% static 'enterprise_portal/workbench-workflow-canvas.css' %}">
+  <script type="module" src="{% static 'enterprise_portal/workbench-workflow-canvas.js' %}"></script>
+  {% include "enterprise_portal/live_permissions.html" %}
+</head>
+<body class="workbench-workflow">
+  <main class="tl-wf" aria-label="工作流画布"{% if canvas %} data-canvas-id="{{ canvas.pk }}" data-edit-url="{% url 'enterprise-workbench-workflow-canvas' %}?canvas={{ canvas.pk }}" data-revision="{{ canvas.revision|unlocalize }}" data-max-nodes="{{ max_nodes|unlocalize }}"{% endif %}>
+    <div class="tl-wf-head" role="toolbar" aria-label="工作流">
+      <strong>工作流</strong>
+      <button type="button" class="tl-wf-start" data-workflow-start hidden>▶ 开始</button>
+      <button type="button" data-reload>刷新画布</button>
+    </div>
+    <div class="tl-wf-tabs-row">
+      <nav class="tl-wf-tabs" aria-label="已保存的工作流">
+        {% for tab in tabs %}
+          <a href="?canvas={{ tab.pk }}"{% if tab.pk == canvas.pk %} aria-current="page" aria-keyshortcuts="F2" aria-describedby="workbench-workflow-rename-hint" data-rename-tab{% endif %} title="{{ tab.title }}">{{ tab.title }}</a>
+          {% if tab.pk == canvas.pk %}
+            <form class="tl-wf-tab-rename" data-tab-rename hidden>
+              <input name="title" aria-label="工作流名称" aria-describedby="workbench-workflow-rename-hint" required maxlength="100">
+            </form>
+          {% endif %}
+        {% empty %}
+          <span class="workbench-draft-tab" aria-current="page" title="未命名工作流">未命名工作流（未保存）</span>
+        {% endfor %}
+      </nav>
+      {% if canvas %}<span id="workbench-workflow-rename-hint" hidden>双击当前标签或按 F2 改名，按 Enter 或离开输入框保存，按 Esc 取消。</span>{% endif %}
+      <form method="post" action="{% url 'enterprise-workbench-workflow-canvas' %}">
+        {% csrf_token %}
+        <button class="tl-wf-new-workflow" type="submit" name="operation" value="create" aria-label="新建工作流草稿" title="新建工作流草稿">＋</button>
+      </form>
+    </div>
+    <div class="tl-wf-toolbar" role="toolbar" aria-label="画布与视图">
+      {% if canvas %}
+        <div class="tl-wf-categories" role="group" aria-label="添加节点">
+      {% else %}
+        <form class="tl-wf-categories" aria-label="添加节点" method="post" action="{% url 'enterprise-workbench-workflow-canvas' %}" data-create-with-node>
+          {% csrf_token %}
+          <input type="hidden" name="operation" value="create">
+      {% endif %}
+          <details class="tl-wf-category" style="--tl-wf-group-color:#4f8cff">
+            <summary aria-label="添加内容节点">＋ 内容节点 ▾</summary>
+            <div class="tl-wf-kind-menu">
+              <button {% if canvas %}type="button" data-add-node="input"{% else %}type="submit" name="kind" value="input"{% endif %}>⇥ 输入</button>
+              <button {% if canvas %}type="button" data-add-node="output"{% else %}type="submit" name="kind" value="output"{% endif %}>⇲ 输出</button>
+            </div>
+          </details>
+          <details class="tl-wf-category" style="--tl-wf-group-color:#c084fc">
+            <summary aria-label="添加方式节点">＋ 方式节点 ▾</summary>
+            <div class="tl-wf-kind-menu">
+              <button {% if canvas %}type="button" data-add-node="review"{% else %}type="submit" name="kind" value="review"{% endif %}>✋ 人工确认</button>
+            </div>
+          </details>
+          {% if canvas %}
+          <details class="tl-wf-category" data-project-folder-menu style="--tl-wf-group-color:#eab308" hidden>
+            <summary aria-label="添加位置节点">＋ 位置节点 ▾</summary>
+            <div class="tl-wf-kind-menu">
+              <button type="button" data-project-folder-pick>📁 项目文件夹</button>
+            </div>
+          </details>
+          {% endif %}
+      {% if canvas %}</div>{% else %}</form>{% endif %}
+      {% if canvas %}
+      <div class="tl-wf-project-folder" data-project-folder-group role="group" aria-label="项目文件夹" hidden>
+        <button type="button" data-project-folder-card title="双击打开已授权的项目文件夹" aria-label="打开项目文件夹">
+          <span aria-hidden="true">📁</span><span data-project-folder-name></span>
+        </button>
+        <button type="button" data-project-folder-open>打开</button>
+        <button type="button" data-project-folder-change>更改</button>
+      </div>
+      {% endif %}
+      <div class="tl-wf-view-tools" role="group" aria-label="画布视图与操作">
+        <button type="button" class="tl-wf-view-action" data-fit aria-label="适应全部节点">⤢ 适应</button>
+        {% if canvas %}
+          <button type="button" class="tl-wf-view-action" data-arrange aria-label="整理节点">⇥ 整理</button>
+        {% endif %}
+        <button type="button" class="tl-wf-view-action" data-copy-markdown aria-label="复制工作流 Markdown" title="复制当前工作流名称、节点和连线为 Markdown。">⧉ Markdown</button>
+      </div>
+      {% if canvas %}<a href="{% url 'enterprise-portable-canvas-detail' canvas.pk %}">编辑草稿</a>{% endif %}
+      <a href="{% url 'enterprise-portable-canvas' %}">导入或查看草稿</a>
+      <div class="tl-wf-primary">
+        <button type="button" data-zoom="out" aria-label="缩小画布">−</button>
+        <button type="button" data-zoom="reset" aria-label="重置缩放">100%</button>
+        <button type="button" data-zoom="in" aria-label="放大画布">＋</button>
+      </div>
+    </div>
+    <div class="tl-wf-body">
+      <div class="tl-wf-surface" role="group" aria-label="节点和连线" aria-describedby="workbench-workflow-hint" tabindex="0">
+        <div class="tl-wf-layer">
+          <svg class="tl-wf-edges"{% if canvas %} role="group" aria-label="工作流连线"{% else %} aria-hidden="true"{% endif %}></svg>
+        </div>
+        <span class="tl-wf-canvas-hint" id="workbench-workflow-hint">拖动空白处平移 · 滚轮缩放{% if canvas %} · 拖动端口连线 · 双击连线删除{% endif %}</span>
+        <span class="tl-wf-counts" role="status"></span>
+      </div>
+    </div>
+    <p class="tl-wf-message" data-node-message role="status" hidden></p>
+    {% if canvas %}
+      <dialog class="workbench-node-editor" aria-label="节点设置">
+        {% include "enterprise_portal/workflow_node_editor_form.html" %}
+      </dialog>
+    {% endif %}
+    {{ graph|json_script:"workbench-workflow-data" }}
+  </main>
+</body>
+</html>

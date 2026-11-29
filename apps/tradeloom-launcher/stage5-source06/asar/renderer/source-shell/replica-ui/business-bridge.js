@@ -1282,7 +1282,7 @@
       if (grid) state.roleObserver.observe(grid)
     }
     if (state.roleObserver) state.roleObserver.observe(content)
-    return () => {
+    const dispose = () => {
       record.disposed = true
       record.syncRevision++
       disposeAssistantTabs(record)
@@ -1299,6 +1299,18 @@
       }
       content.replaceChildren()
     }
+    dispose.refresh = () => {
+      const target = record.target
+      if (!target || !isCurrentRole(record) || typeof app?.harnessSurface?.status !== 'function') return
+      const revision = record.assistantTabs?.switchGeneration
+      void app.harnessSurface.status(target.sceneId, target.panelId).then(status => {
+        if (!status?.status || !isCurrentRole(record) || record.target !== target
+            || record.assistantTabs?.switchGeneration !== revision) return
+        onRoleStatus({ ...status, sceneId: target.sceneId, panelId: target.panelId })
+        if (record.status === 'context-mounted') void syncRole(record)
+      }).catch(() => {})
+    }
+    return dispose
   }
 
   function onWorkflowStatus(value) {

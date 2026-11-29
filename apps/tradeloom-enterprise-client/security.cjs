@@ -1,4 +1,5 @@
 const ENTERPRISE_PATH = '/enterprise/'
+const PERSONAL_OVERVIEW_PATH = '/enterprise/workbench/panes/overview/'
 
 function normalizeServerOrigin(raw) {
   if (typeof raw !== 'string' || raw.length > 2048) throw new Error('服务器地址无效')
@@ -15,6 +16,63 @@ function normalizeServerOrigin(raw) {
   return url.origin
 }
 
+const companyIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
+
+function parseCompanyAddress(raw) {
+  if (typeof raw !== 'string') throw new Error('请输入企业连接地址。')
+  const [address, fragment, ...extra] = raw.trim().split('#')
+  if (extra.length || (fragment !== undefined && (!fragment.startsWith('company=') || !companyIdPattern.test(fragment.slice(8))))) {
+    throw new Error('企业连接地址中的公司标识无效。')
+  }
+  return { serverOrigin: normalizeServerOrigin(address), companyId: fragment?.slice(8).toLowerCase() || '' }
+}
+
+class CompanyMismatchError extends Error {
+  constructor() {
+    super('服务器的公司标识与已确认的信息不一致。')
+  }
+}
+
+class CompanyChallengeError extends Error {
+  constructor() {
+    super('公司地址被 Cloudflare 网页验证拦截，请联系公司管理员检查个人端连接地址。')
+  }
+}
+
+class CompanyRoutingError extends Error {
+  constructor() {
+    super('已连接到该地址，但未找到织贸企业服务。请联系公司管理员核对端口和服务分流。')
+  }
+}
+
+async function checkCompany(fetch, serverOrigin, expected = '') {
+  const url = serverOrigin + '/api/connection-info/'
+  let data
+  try {
+    const result = await fetch(url, { method: 'GET', credentials: 'omit', redirect: 'error', cache: 'no-store',
+      signal: AbortSignal.timeout(15000) })
+    if (result.redirected || (result.url && result.url !== url) || (result.status >= 300 && result.status < 400)) {
+      throw new Error()
+    }
+    // Electron can leave response.url empty for a direct response. The request rejects redirects.
+    if (result.headers?.get('cf-mitigated') === 'challenge') throw new CompanyChallengeError()
+    const html = /^text\/html(?:\s*;|$)/i.test(result.headers?.get('content-type') || '')
+    if (result.status === 404 && html) throw new CompanyRoutingError()
+    if (!result.ok || html) throw new Error()
+    data = await result.json()
+    if (data?.product !== 'tradeloom-enterprise') throw new CompanyRoutingError()
+    if (data.protocol !== 1 || typeof data.companyId !== 'string'
+        || !companyIdPattern.test(data.companyId) || typeof data.companyName !== 'string'
+        || !data.companyName.trim() || data.companyName.length > 200) throw new Error()
+  } catch (error) {
+    if (error instanceof CompanyChallengeError || error instanceof CompanyRoutingError) throw error
+    throw new Error('无法确认织贸企业服务，请检查地址、网络和 HTTPS 证书。')
+  }
+  const companyId = data.companyId.toLowerCase()
+  if (expected && companyId !== expected) throw new CompanyMismatchError()
+  return { serverOrigin, companyId, companyName: data.companyName.trim() }
+}
+
 function enterpriseUrl(origin) {
   return new URL(ENTERPRISE_PATH, normalizeServerOrigin(origin)).href
 }
@@ -28,4 +86,33 @@ function isSameOriginRequest(requestUrl, serverOrigin) {
   }
 }
 
-module.exports = { ENTERPRISE_PATH, normalizeServerOrigin, enterpriseUrl, isSameOriginRequest }
+const workbenchSurfaces = Object.freeze([
+  ['records', '业务记录', PERSONAL_OVERVIEW_PATH, 'personal'],
+  ['products', '商品', '/enterprise/business/products/', 'personal'],
+  ['customers', '客户', '/enterprise/business/customers/', 'personal'],
+  ['quotations', '报价', '/enterprise/business/quotations/', 'personal'],
+  ['orders', '订单与生产', '/enterprise/business/orders/', 'personal'],
+  ['workflows', '业务工作流', '/enterprise/workflows/', 'personal'],
+  ['deliveries', '交付版本', '/enterprise/deliveries/', 'personal'],
+].map(Object.freeze))
+
+function availableWorkbenchSurfaces(policy) {
+  if (policy?.authentication?.email_verified !== true || policy.configuration_conflict !== false) return []
+  return workbenchSurfaces.filter(([id, , , group]) => {
+    if (policy.role === 'registrar' && id !== 'records') return false
+    return Array.isArray(policy.workbench?.[group]) && policy.workbench[group].includes(id)
+  })
+}
+
+function isPersonalNavigation(target, origin) {
+  try {
+    const url = new URL(target)
+    if (url.origin !== origin || url.username || url.password) return false
+    const pathname = decodeURIComponent(url.pathname)
+    return !/^\/(?:admin|enterprise\/(?:console|local-console)|api\/enterprise\/operations)(?:\/|$)/.test(pathname)
+  } catch {
+    return false
+  }
+}
+
+module.exports = { CompanyMismatchError, parseCompanyAddress, checkCompany, ENTERPRISE_PATH, PERSONAL_OVERVIEW_PATH, isPersonalNavigation, normalizeServerOrigin, enterpriseUrl, isSameOriginRequest, workbenchSurfaces, availableWorkbenchSurfaces }

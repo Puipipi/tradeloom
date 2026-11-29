@@ -1,0 +1,210 @@
+'use strict'
+
+const { spawn } = require('node:child_process')
+const path = require('node:path')
+const { httpsOrigin, companyInfo, validCompanyName } = require('./connection-protocol.cjs')
+
+const simple = new Set(['status', 'start', 'open', 'manage-status', 'manage-start', 'manage-stop', 'manage-restart', 'company-read'])
+const emailStates = new Set(['missing', 'inactive', 'unbound', 'pending', 'ready'])
+const boolFields = ['installed', 'running', 'database_running', 'healthy', 'has_admin', 'smtp_configured', 'admin_binding_pending', 'admin_email_verified', 'binding_confirmation_required']
+const primitive = (value, size) => typeof value === 'string' && value.length > 0 && value.length <= size && !/[\0\r\n]/.test(value)
+const keys = (value, expected) => value && typeof value === 'object' && !Array.isArray(value)
+  && Object.keys(value).length === expected.length && expected.every((key) => Object.hasOwn(value, key))
+const email = (value) => primitive(value, 254) && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)
+
+function payloadFor(action, value) {
+  if (action === 'company-save' && keys(value, ['companyName', 'sessionKey'])
+    && validCompanyName(value.companyName) && typeof value.sessionKey === 'string'
+    && /^[a-z0-9]{32}$/.test(value.sessionKey)) return value
+  if (action === 'manage-activate-https' && (keys(value, ['origin', 'current'])
+    || (keys(value, ['origin', 'current', 'cloudflare']) && value.cloudflare === true))
+    && primitive(value.origin, 254) && primitive(value.current, 254)
+    && httpsOrigin(value.origin) === value.origin
+    && localConsoleOrigin(value.current + '/enterprise/console/') === value.current) return value
+  if (simple.has(action)) {
+    if (value !== undefined && value !== null) throw new Error('该操作不接受参数。')
+    return ['manage-stop', 'manage-restart'].includes(action) ? { confirmed: true } : null
+  }
+  if (action === 'create' && primitive(value?.username, 150) && email(value.email)) {
+    if (keys(value, ['username', 'email'])) return value
+    if (keys(value, ['username', 'email', 'password', 'code'])
+      && primitive(value.password, 4096) && /^[0-9]{8}$/.test(value.code) && typeof value.code === 'string') return value
+  }
+  if (action === 'mail' && value && typeof value === 'object') {
+    const operation = value.operation
+    if (['smtp', 'smtp-replace'].includes(operation) && keys(value, ['operation', 'smtp'])) {
+      const data = value.smtp
+      if (keys(data, ['host', 'port', 'security', 'username', 'password', 'from_email'])
+        && primitive(data.host, 253) && /^[a-z0-9.-]+$/i.test(data.host)
+        && Number.isInteger(data.port) && data.port >= 1 && data.port <= 65535
+        && ['ssl', 'starttls'].includes(data.security)
+        && typeof data.username === 'string' && data.username.length <= 254 && !/[\0\r\n]/.test(data.username)
+        && typeof data.password === 'string' && data.password.length <= 4096 && !/[\0\r\n]/.test(data.password)
+        && email(data.from_email)) return value
+    }
+    if (operation === 'bind-email-start' && keys(value, ['operation', 'username', 'email'])
+      && primitive(value.username, 150) && email(value.email)) return value
+    if (operation === 'bind-email-resend' && keys(value, ['operation', 'username'])
+      && primitive(value.username, 150)) return value
+    if (operation === 'bind-email-verify' && keys(value, ['operation', 'username', 'code'])
+      && primitive(value.username, 150) && typeof value.code === 'string' && /^[0-9]{8}$/.test(value.code)) return value
+  }
+  throw new Error('操作或输入不符合服务器工作台要求。')
+}
+
+function publicResult(raw) {
+  if (!raw || typeof raw !== 'object' || typeof raw.ok !== 'boolean') throw new Error('服务器后端未返回有效状态。')
+  const result = { ok: raw.ok }
+  const company = companyInfo(raw.company)
+  if (company) result.company = company
+  for (const field of boolFields) if (typeof raw[field] === 'boolean') result[field] = raw[field]
+  if (emailStates.has(raw.admin_email_state)) result.admin_email_state = raw.admin_email_state
+  if (email(raw.smtp_from_email)) result.smtp_from_email = raw.smtp_from_email
+  if (primitive(raw.message, 900)) result.message = raw.message
+  return result
+}
+
+function backendConfig(args, root) {
+  const names = new Map([['-dataroot', 'DataRoot'], ['-runtimesource', 'RuntimeSource'], ['-profileroot', 'ProfileRoot'], ['-port', 'Port'], ['-postgresport', 'PostgresPort']])
+  const options = { RuntimeSource: path.join(root, 'enterprise-runtime-bundle') }
+  const seen = new Set()
+  for (let i = 0; i < args.length; i += 2) {
+    const option = names.get(args[i].toLowerCase())
+    const value = args[i + 1]
+    if (!option || seen.has(option) || !primitive(value, 1000)) throw new Error('启动参数无效。')
+    seen.add(option)
+    if (option.endsWith('Port')) {
+      if (!/^[0-9]{4,5}$/.test(value) || Number(value) < 1024 || Number(value) > 65535) throw new Error('启动端口无效。')
+    } else if (!/^[a-z]:[\\/]/i.test(value) || /["<>|?*]/.test(value)) {
+      throw new Error('数据与运行库目录须为本机绝对路径。')
+    }
+    options[option] = value
+  }
+  return options
+}
+
+function makeBackend(root, { ProfileRoot: _profileRoot, ...options }) {
+  const system = process.env.SystemRoot
+  if (!system || !path.isAbsolute(system)) throw new Error('找不到本机 PowerShell。')
+  const executable = path.join(system, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  function invoke(scriptName, args, payload, read, signal) {
+    const script = path.join(root, 'scripts', scriptName)
+    return new Promise((resolve, reject) => {
+      const argv = ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File', script, ...args]
+      const child = spawn(executable, argv, { cwd: root, windowsHide: true, shell: false, stdio: ['pipe', 'pipe', 'ignore'], signal })
+      let output = ''
+      let done = false
+      const timer = setTimeout(() => finish(null), 10 * 60 * 1000)
+      function finish(line) {
+        if (done) return
+        done = true
+        clearTimeout(timer)
+        child.stdout.destroy()
+        try {
+          if (!line) throw new Error()
+          resolve(read(line.trim()))
+        } catch { reject(new Error('未取得有效结果，请刷新确认服务器状态。')) }
+      }
+      child.stdout.setEncoding('utf8')
+      child.stdout.on('data', (chunk) => {
+        output += chunk
+        const nextLine = output.indexOf('\n')
+        // PostgreSQL may retain the inherited pipe after the backend exits.
+        if (nextLine >= 0) finish(nextLine <= 16384 ? output.slice(0, nextLine) : null)
+        else if (output.length > 16384) finish(null)
+      })
+      child.on('error', () => finish(null))
+      child.on('close', () => finish(output))
+      child.stdin.on('error', () => {})
+      child.stdin.end(payload ? JSON.stringify(payload) + '\n' : undefined)
+    })
+  }
+  const backend = (action, input) => {
+    const args = ['-Action', action]
+    for (const [key, value] of Object.entries(options)) args.push('-' + key, value)
+    return invoke('ServerGuiBackend.ps1', args, payloadFor(action, input), (line) => publicResult(JSON.parse(line)))
+  }
+  backend.databaseBackup = (action, sessionKey) => {
+    if (!['status', 'start', 'verify'].includes(action) || typeof sessionKey !== 'string' || !/^[a-z0-9]{32}$/u.test(sessionKey)) {
+      return { ok: false, code: 'denied' }
+    }
+    const dataRoot = options.DataRoot ?? path.join(process.env.LOCALAPPDATA, 'TradeLoomEnterpriseServer')
+    const directory = path.resolve(dataRoot, 'backups', 'database')
+    return invoke('ServerGuiBackend.ps1', ['-Action', 'backup-' + action, '-DataRoot', dataRoot],
+      { sessionKey }, line => publicBackupResult(JSON.parse(line), directory, action),
+      AbortSignal.timeout({ status: 50000, start: 210000, verify: 295000 }[action]))
+  }
+  backend.consoleTarget = () => {
+    const args = ['-PrintUrlOnly']
+    if (options.DataRoot) args.push('-DataRoot', options.DataRoot)
+    return invoke('Open-ServerConsole.ps1', args, null, (line) => line)
+  }
+  backend.readNativeAccountScope = (origin, sessionKey, signal, identity = '') => {
+    if (httpsOrigin(origin) !== origin || !/^[a-z0-9]{32}$/u.test(sessionKey) || signal.aborted
+        || (identity && !/^\d{4,5}:\d+:\d+$/u.test(identity))) return null
+    const args = ['-Action', 'native-account-scope']
+    if (options.DataRoot) args.push('-DataRoot', options.DataRoot)
+    return invoke('ServerGuiBackend.ps1', args, { origin, sessionKey, identity }, JSON.parse,
+      AbortSignal.any([signal, AbortSignal.timeout(identity ? 4500 : 12000)]))
+  }
+  return backend
+}
+
+function publicBackupResult(result, directory, action) {
+  if (result?.ok !== true) {
+    return { ok: false, code: ['denied', 'busy'].includes(result?.code)
+      || (action === 'verify' && ['unverified', 'cleanup'].includes(result?.code)) ? result.code : 'failed' }
+  }
+  if (typeof result.directory !== 'string' || path.resolve(result.directory).toLowerCase() !== directory.toLowerCase()) {
+    return { ok: false, code: 'failed' }
+  }
+  const archive = result.latest
+  if (archive === null && action === 'status') return { ok: true, directory, latest: null }
+  if ((action === 'verify' && (result.verified !== true || archive?.verifiable !== true))
+      || typeof archive?.name !== 'string' || !/^tradeloom-\d{8}T\d{12}Z-[a-f0-9]{32}\.dump$/u.test(archive.name)
+      || !Number.isSafeInteger(archive.bytes) || archive.bytes < 1
+      || typeof archive.createdAt !== 'string'
+      || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{6})?\+00:00$/u.test(archive.createdAt)
+      || !Number.isFinite(Date.parse(archive.createdAt))) {
+    return { ok: false, code: 'failed' }
+  }
+  return { ok: true, directory, latest: { name: archive.name, bytes: archive.bytes,
+    createdAt: archive.createdAt, verifiable: archive.verifiable === true },
+    ...(action === 'verify' ? { verified: true } : {}) }
+}
+
+function localConsoleOrigin(value) {
+  if (typeof value !== 'string' || !/^http:\/\/127\.0\.0\.1:[0-9]{4,5}\/enterprise\/console\/$/.test(value)) return null
+  try {
+    const url = new URL(value)
+    return url.protocol === 'http:' && url.hostname === '127.0.0.1' && Number(url.port) >= 1024
+      && url.pathname === '/enterprise/console/' && !url.search && !url.hash && !url.username && !url.password
+      ? url.origin : null
+  } catch { return null }
+}
+
+function configuredConsoleOrigin(value) {
+  const loopback = localConsoleOrigin(value)
+  if (loopback) return loopback
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' && !url.username && !url.password
+      && value === url.origin + '/enterprise/console/' ? url.origin : null
+  } catch { return null }
+}
+
+function permitsConsoleRequest(origin, value) {
+  try {
+    const url = new URL(value)
+    if (url.origin !== origin || url.username || url.password) return false
+    if (url.pathname.startsWith('/enterprise/local-console')) return false
+    if (url.pathname === '/enterprise/capabilities/') return url.search === '?ui=1' && !url.hash
+    return ['/accounts/login/', '/accounts/logout/', '/enterprise/console', '/api/enterprise/records'].includes(url.pathname)
+      || ['/enterprise/', '/api/enterprise/operations/', '/static/', '/admin/'].some((base) => url.pathname.startsWith(base))
+  } catch { return false }
+}
+
+const isReady = (status) => status.ok === true && status.running === true && status.has_admin === true
+  && status.smtp_configured === true && email(status.smtp_from_email) && status.admin_email_state === 'ready'
+
+module.exports = { publicBackupResult, backendConfig, isReady, makeBackend, payloadFor, publicResult, localConsoleOrigin, configuredConsoleOrigin, permitsConsoleRequest }

@@ -103,6 +103,26 @@ class EmailLoginTests(TestCase):
         self.user.email = "again@example.invalid"; self.user.save()
         self.assertEqual(self.client.get("/enterprise/capabilities/").status_code, 302)
 
+    def test_consumed_code_does_not_adopt_generation_after_status_transition(self):
+        from django.db import transaction
+        from . import email_login
+        from .registrar_sessions import change_registrar_status
+
+        self.assertEqual(self.password().status_code, 202)
+        code = self.code()
+        original_login = email_login.login
+
+        def login_after_transition(request, user, **kwargs):
+            for active in (False, True):
+                with transaction.atomic():
+                    locked = get_user_model().objects.select_for_update().get(pk=user.pk)
+                    change_registrar_status(locked, active)
+            return original_login(request, user, **kwargs)
+
+        with patch.object(email_login, "login", side_effect=login_after_transition):
+            self.assertEqual(self.verify(code).status_code, 302)
+        self.assertEqual(self.client.get("/enterprise/capabilities/").status_code, 302)
+
     def test_failed_new_password_keeps_existing_verified_session(self):
         self.password(); self.verify()
         self.client.post("/accounts/login/", {"username": self.user.username, "password": "wrong"}, HTTP_ACCEPT="application/json")
@@ -115,7 +135,12 @@ class EmailLoginTests(TestCase):
         self.verified_session(admin)
         before = (self.user.password, self.user.is_staff, self.user.is_superuser, self.user.is_active)
         response = self.client.post("/enterprise/console/login-security/", {"action": "email", "username": self.user.username, "email": "new@example.invalid"})
-        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.status_code, 200)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.email, "synthetic@example.invalid")
+        code = re.search(r"：([0-9]{8})", mail.outbox[-1].body).group(1)
+        verified = self.client.post("/enterprise/console/login-security/", {"action": "email-verify", "username": self.user.username, "code": code})
+        self.assertEqual(verified.status_code, 302)
         self.user.refresh_from_db()
         self.assertEqual(self.user.email, "new@example.invalid")
         self.assertEqual(before, (self.user.password, self.user.is_staff, self.user.is_superuser, self.user.is_active))
@@ -129,6 +154,56 @@ class EmailLoginTests(TestCase):
             response = self.client.post("/enterprise/console/login-security/", payload)
         self.assertEqual(response.status_code, 200)
         self.assertNotContains(response, secret)
+
+
+    def test_smtp_locked_view_and_replacement_flow(self):
+        admin = get_user_model().objects.create_superuser(
+            "smtp-reset-admin", "admin@example.invalid", "Synthetic-admin-password-918!",
+        )
+        self.verified_session(admin)
+        url = "/enterprise/console/login-security/"
+        old = {"smtp_configured": True, "smtp_from_email": "first@example.invalid"}
+        new = {"smtp_configured": True, "smtp_from_email": "second@example.invalid"}
+        state = dict(old)
+        fields = {"host": "smtp.example.invalid", "port": 465, "security": "ssl",
+                  "username": "synthetic-user", "password": "synthetic-secret",
+                  "from_email": new["smtp_from_email"]}
+
+        def save(config, *, replace=False):
+            if not replace:
+                raise ValueError("explicit replacement required")
+            state["smtp_from_email"] = config["from_email"]
+
+        with patch("enterprise_portal.login_mail.configuration_status", side_effect=lambda: dict(state)), \
+                patch("enterprise_portal.login_mail.configure", side_effect=save):
+            response = self.client.get(url)
+            self.assertContains(response, "<fieldset disabled>")
+            self.assertContains(response, old["smtp_from_email"])
+            self.assertContains(response, "已填写", count=5)
+            self.assertNotContains(response, 'name="password"')
+
+            response = self.client.get(url, {"smtp": "reset"})
+            self.assertContains(response, 'value="smtp-replace"')
+            self.assertNotContains(response, old["smtp_from_email"])
+            self.assertEqual(state, old)
+
+            response = self.client.post(url, {"action": "smtp", **fields})
+            self.assertContains(response, old["smtp_from_email"])
+            self.assertNotContains(response, fields["username"])
+            self.assertNotContains(response, fields["password"])
+            self.assertEqual(state, old)
+
+            response = self.client.post(url, {"action": "smtp-replace", **fields, "port": 0})
+            self.assertContains(response, 'value="smtp-replace"')
+            self.assertNotContains(response, fields["host"])
+            self.assertNotContains(response, fields["username"])
+            self.assertNotContains(response, fields["password"])
+            self.assertEqual(state, old)
+
+            response = self.client.post(url, {"action": "smtp-replace", **fields}, follow=True)
+            self.assertContains(response, new["smtp_from_email"])
+            self.assertContains(response, "<fieldset disabled>")
+            self.assertEqual(state, new)
 
 
 @override_settings(ENTERPRISE_LOGIN_MAIL_TEST_BACKEND="django.core.mail.backends.locmem.EmailBackend")

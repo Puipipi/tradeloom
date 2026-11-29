@@ -90,7 +90,10 @@ class CredentialStore:
 
     def _read_for_provider(self, slot):
         """Internal use only. Never exposed by an HTTP view or diagnostics."""
-        raw = self._path(slot).read_bytes()
+        return self._unprotect(self._path(slot).read_bytes())
+
+    @staticmethod
+    def _unprotect(raw):
         if not raw or len(raw) > 65536:
             raise StoreUnavailable("Invalid protected credential")
         class Blob(ctypes.Structure):
@@ -110,13 +113,15 @@ class CredentialStore:
             kernel.LocalFree.argtypes = [ctypes.c_void_p]
             kernel.LocalFree(ctypes.cast(result.data, ctypes.c_void_p))
 
-    def set(self, slot, secret):
+    def set(self, slot, secret, *, verify=False):
         path = self._path(slot)
         if slot == "cloudflare_zone_id" and (not isinstance(secret, str) or not re.fullmatch(r"[0-9a-fA-F]{32}", secret)):
             raise ValueError("Zone ID must contain exactly 32 hexadecimal characters")
         if not isinstance(secret, str) or not 1 <= len(secret.encode("utf-8")) <= 16384:
             raise ValueError("Secret must contain 1 to 16384 UTF-8 bytes")
         protected = _protect(secret)
+        if verify and self._unprotect(protected) != secret:
+            raise StoreUnavailable("Protected credential verification failed")
         fd, temporary = tempfile.mkstemp(prefix=".vault-", dir=self.root)
         try:
             with os.fdopen(fd, "wb") as stream:

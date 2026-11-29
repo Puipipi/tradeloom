@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>织贸企业服务器</title>
+  <link rel="stylesheet" href="workbench.css">
+</head>
+<body>
+  <main>
+    <header>
+      <h1>织贸企业服务器</h1>
+      <p>管理本机服务、验证码发信和管理员登录。</p>
+    </header>
+    <p id="notice" role="status" aria-live="polite"></p>
+    <section id="overview" aria-labelledby="overview-title">
+      <h2 id="overview-title">服务状态</h2>
+      <dl class="state">
+        <div><dt>网页服务</dt><dd id="server-state">检查中</dd></div>
+        <div><dt>数据库</dt><dd id="database-state">检查中</dd></div>
+        <div><dt>健康检查</dt><dd id="health-state">检查中</dd></div>
+      </dl>
+      <p id="install-note" hidden>首次启动会准备本机服务和数据库。</p>
+      <div class="actions">
+        <button id="start" class="primary" type="button" hidden>启动服务</button>
+        <button id="open-console" class="primary" type="button" hidden>打开登录</button>
+      </div>
+    </section>
+    <section id="mail" aria-labelledby="smtp-title" hidden>
+      <h2 id="smtp-title">配置验证码发信</h2>
+      <details class="smtp-guide">
+        <summary>如何获取 SMTP 配置</summary>
+        <h3>阿里企业邮箱</h3>
+        <ol>
+          <li>请邮箱管理员确认发件账号允许第三方客户端登录，并已开通 SMTP 服务。</li>
+          <li>在阿里邮箱网页版打开「设置 → 查看更多设置 → 账户与安全 → 账户安全」。开启「三方客户端安全密码」，点击「生成新密码」并完成身份验证。密码只显示一次。</li>
+          <li>SMTP 主机填 <code>smtp.qiye.aliyun.com</code>，端口填 <strong>465</strong>，加密方式选 <strong>SSL/TLS</strong>。SMTP 账号填完整企业邮箱地址，授权密码填生成的专用密码，发件邮箱填同一邮箱。代发须经邮箱服务商授权。</li>
+          <li>保存发信配置。首次设置时，按页面提示进入首位管理员设置，再发送验证码。</li>
+        </ol>
+        <p>其他服务商请查官方发件服务器、端口、加密方式和授权码说明。服务商明确支持时，可用端口 587 和 STARTTLS。</p>
+      </details>
+      <fieldset id="smtp-saved" disabled hidden>
+        <legend>SMTP 已配置</legend>
+        <div class="fields">
+          <label>发件邮箱<input id="sender-address"></label>
+          <label>SMTP 主机<input value="••••••••"></label>
+          <label>端口<input value="••••••••"></label>
+          <label>加密方式<input value="••••••••"></label>
+          <label>SMTP 账号<input value="••••••••"></label>
+          <label>SMTP 授权密码<input value="••••••••"></label>
+        </div>
+      </fieldset>
+      <p id="smtp-unreadable" hidden>已保存的配置无法读取，请重新配置 SMTP。</p>
+      <p id="smtp-first-admin-next" hidden>SMTP 已保存。点击「继续设置首位管理员」，填写你想使用的织贸账号和能收信的邮箱，再点击「发送验证码」。保存发信配置时不会发送邮件。请用收到的八位验证码创建管理员。</p>
+      <div class="secondary-actions">
+        <button id="smtp-edit" type="button" hidden>重置 SMTP</button>
+        <button id="smtp-back" type="button" hidden>返回管理员设置</button>
+      </div>
+      <form id="smtp-form" hidden>
+        <div class="fields">
+          <label>SMTP 主机<input name="host" maxlength="253" autocomplete="off" placeholder="smtp.qiye.aliyun.com" required></label>
+          <label>端口<input name="port" type="number" min="1" max="65535" value="465" required></label>
+          <label>加密方式<select name="security"><option value="ssl">SSL/TLS</option><option value="starttls">STARTTLS</option></select></label>
+          <label>发件邮箱<input name="from_email" type="email" maxlength="254" autocomplete="off" required></label>
+          <label>SMTP 账号<input name="username" maxlength="254" autocomplete="off" required></label>
+          <label>SMTP 授权密码<input name="password" type="password" maxlength="4096" autocomplete="off" required></label>
+        </div>
+        <div class="actions smtp-actions">
+          <button class="primary" type="submit">保存发信配置</button>
+          <button id="smtp-cancel" type="button" hidden>取消重置</button>
+        </div>
+      </form>
+    </section>
+    <section id="admin" aria-labelledby="admin-title" hidden>
+      <h2 id="admin-title">创建首个管理员</h2>
+      <p>SMTP 已保存。填写你想使用的织贸账号和能收信的邮箱，点击「发送验证码」。收到八位验证码后，填写验证码和密码，再点击「验证并创建管理员」。收不到邮件时请检查垃圾邮件，或点击「SMTP 已配置 · 查看或重置」核对发件配置。</p>
+      <form id="admin-form">
+        <div class="fields">
+          <label>管理员账号<input name="username" maxlength="150" autocomplete="off" required></label>
+          <label>管理员邮箱<input name="email" type="email" maxlength="254" autocomplete="off" required></label>
+          <button id="send-admin-code" type="button">发送验证码</button>
+          <label>邮箱验证码<input name="code" inputmode="numeric" maxlength="8" pattern="[0-9]{8}" autocomplete="one-time-code" required></label>
+          <label>管理员密码<input name="password" type="password" maxlength="4096" autocomplete="new-password" required></label>
+          <label>确认密码<input name="password_confirm" type="password" maxlength="4096" autocomplete="new-password" required></label>
+        </div>
+        <div class="actions"><button class="primary" type="submit">验证并创建管理员</button></div>
+      </form>
+    </section>
+    <section id="binding" aria-labelledby="binding-title" hidden>
+      <h2 id="binding-title">恢复管理员登录</h2>
+      <p id="inactive-note" hidden>已有管理员账号，但没有已启用的密码管理员。请由维护人员恢复已有账号。</p>
+      <form id="binding-form">
+        <div class="fields">
+          <label>管理员账号<input name="username" maxlength="150" autocomplete="off" required></label>
+          <label>管理员邮箱<input name="email" type="email" maxlength="254" autocomplete="off"></label>
+        </div>
+        <div class="actions"><button class="primary" type="submit">发送绑定码</button></div>
+        <div class="secondary-actions"><button id="resend-binding" type="button" hidden>重发原绑定码</button></div>
+      </form>
+      <form id="code-form">
+        <label>邮箱绑定码<input name="code" inputmode="numeric" maxlength="8" pattern="[0-9]{8}" autocomplete="one-time-code" required></label>
+        <div class="actions"><button class="primary" type="submit">验证绑定码</button></div>
+      </form>
+    </section>
+    <footer>
+      <p id="admin-status" hidden></p>
+      <div class="secondary-actions">
+        <button id="mail-tab" type="button" hidden>SMTP 已配置 · 查看或重置</button>
+        <button id="refresh" type="button">刷新状态</button>
+      </div>
+    </footer>
+  </main>
+  <script src="renderer.js"></script>
+</body>
+</html>

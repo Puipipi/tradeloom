@@ -1,0 +1,17 @@
+{% load static l10n %}<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>节点设置 · 织贸工作台</title>
+  <link rel="stylesheet" href="{% static 'enterprise_portal/dsh-workflow.css' %}">
+  <link rel="stylesheet" href="{% static 'enterprise_portal/workbench-workflow-canvas.css' %}">
+  <script type="module" src="{% static 'enterprise_portal/workbench-workflow-node-editor.js' %}"></script>
+  {% include "enterprise_portal/live_permissions.html" %}
+</head>
+<body class="workbench-workflow workflow-node-window">
+  <main class="tl-wf workbench-node-editor" data-node="{{ index|unlocalize }}" data-revision="{{ revision }}">
+    {% include "enterprise_portal/workflow_node_editor_form.html" with standalone=True %}
+  </main>
+</body>
+</html>

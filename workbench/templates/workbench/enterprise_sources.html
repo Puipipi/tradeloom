@@ -1,0 +1,28 @@
+{% extends "workbench/base.html" %}
+{% load static %}
+{% block stylesheets %}<link rel="stylesheet" href="{% static 'workbench/styles.css' %}?v=deliverables-split-scroll1">{% endblock %}
+{% block content %}
+<div class="page-stack">
+  <section class="panel intake-workbench" id="source-intake" data-testid="intake-workbench">
+    <div class="panel-heading">
+      <h2 id="intake-task-tab-sources">来源资料</h2>
+      {% if show_field_link and not field_mode %}
+      <div class="button-row">
+      <a class="button secondary small" href="{% url source_detail_route record.pk %}?tab=requirements" data-testid="intake-open-production-requirements">生产要求</a>
+      <a class="button secondary small" href="{% url source_detail_route record.pk %}?tab=fields&amp;sheet={{ sheet.sheet_index }}" data-testid="intake-open-field-review">字段核对</a>
+      <a class="button secondary small" href="{% url source_detail_route record.pk %}?tab=links">核对与关联</a>
+      </div>
+      {% endif %}
+    </div>
+    {% include "workbench/intake_sources.html" %}
+  </section>
+  {% include "workbench/enterprise_source_fields.html" %}
+  {% block source_additional_content %}{% endblock %}
+</div>
+{% endblock %}
+{% block scripts %}
+  {% if field_mode %}
+  <script src="{% static 'workbench/enterprise-source-fields.js' %}" defer></script>
+  {% include "enterprise_portal/live_permissions.html" %}
+  {% endif %}
+{% endblock %}

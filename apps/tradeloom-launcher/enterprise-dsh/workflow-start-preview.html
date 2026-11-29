@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+  <title>开始工作流</title>
+  <style>
+    :root { color-scheme:light dark; font:15px system-ui,sans-serif }
+    body { display:grid; grid-template-rows:auto minmax(0,1fr) auto; gap:12px; height:100vh; margin:0; padding:16px; box-sizing:border-box }
+    p { margin:0 }
+    textarea { box-sizing:border-box; width:100%; padding:8px; font:inherit; resize:none }
+    footer { display:flex; justify-content:flex-end; gap:8px }
+    button { padding:5px 12px; font:inherit }
+  </style>
+</head>
+<body>
+  <p>将以下工单发送给本场景的内置助手。</p>
+  <textarea aria-label="将发送的工作流工单" readonly></textarea>
+  <footer>
+    <button type="button" data-cancel autofocus>取消</button>
+    <button type="button" data-send disabled>发送工单</button>
+  </footer>
+</body>
+</html>

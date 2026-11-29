@@ -78,26 +78,7 @@
     {% else %}<div class="empty-state"><h3>当前没有行动建议</h3><p>样本不足或沉默时间未超过规则阈值时，不会生成建议。</p></div>{% endif %}
   </section>
 
-  <div class="customer-analysis-grid">
-    <section class="panel">
-      <div class="panel-heading"><div><h2>事件构成</h2><p>只统计已确认归属的事件，不推算报价转化。</p></div></div>
-      <dl class="status-list">
-      {% for item in event_breakdown %}<div><dt>{{ item.label }}</dt><dd class="count-badge">{{ item.count }}</dd></div>{% endfor %}
-      </dl>
-    </section>
-    <section class="panel">
-      <div class="panel-heading"><div><h2>近 12 个月活动</h2><p>柱高为全部事件数，标签同时标出订单数。</p></div></div>
-      <div class="customer-activity-chart" data-testid="monthly-activity">
-      {% for row in analysis.monthly_activity %}
-        <div class="activity-column" title="{{ row.month }}：{{ row.event_count }} 个事件，{{ row.order_count }} 笔订单">
-          <span class="activity-count">{{ row.event_count }}</span>
-          <div class="activity-bar-track"><div class="activity-bar" style="height: {{ row.bar_height }}%"></div></div>
-          <span class="activity-month">{{ row.month|slice:"2:" }}</span><span class="activity-orders">单 {{ row.order_count }}</span>
-        </div>
-      {% endfor %}
-      </div>
-    </section>
-  </div>
+  {% include "workbench/customer_event_charts.html" with event_breakdown=event_breakdown monthly_activity=monthly_activity only %}
 
   <section class="panel">
     <div class="panel-heading"><div><h2>来源覆盖与处理状态</h2><p>覆盖率描述资料完整度，不代表业务事实已经外部核验。</p></div></div>
@@ -137,7 +118,7 @@
   <section class="panel">
     <div class="panel-heading"><div><h2>事件与来源</h2><p>每条事件保留原候选单据和工作簿定位；事件类型与日期来源单独标明。</p></div></div>
     {% if events %}<div class="timeline">
-    {% for event in events %}<article class="timeline-item" data-testid="event-{{ event.id }}"><span class="timeline-dot" aria-hidden="true"></span><div><strong>{{ event.type_label }} · {{ event.occurred_on|date:"Y-m-d" }}</strong><p>{{ event.source_summary }}</p><details><summary>查看来源与补录标记</summary><dl class="status-list"><div><dt>候选单据</dt><dd class="mono">{{ event.source_candidate_id }}</dd></div><div><dt>事件类型来源</dt><dd>{{ event.source_refs.event_type_source }}</dd></div><div><dt>日期来源</dt><dd>{{ event.source_refs.occurred_on_source }}</dd></div></dl></details></div></article>{% endfor %}
+    {% for event in events %}<article class="timeline-item" data-testid="event-{{ event.id }}"><span class="timeline-dot" aria-hidden="true"></span><div><strong>{{ event.type_label }} · {{ event.occurred_on|date:"Y-m-d" }}</strong>{% if not event.private_source %}<p>{{ event.source_summary }}</p><details><summary>查看来源与补录标记</summary><dl class="status-list"><div><dt>候选单据</dt><dd class="mono">{{ event.source_candidate_id }}</dd></div><div><dt>事件类型来源</dt><dd>{{ event.source_refs.event_type_source }}</dd></div><div><dt>日期来源</dt><dd>{{ event.source_refs.occurred_on_source }}</dd></div></dl></details>{% endif %}</div></article>{% endfor %}
     </div>{% else %}<div class="empty-state"><h3>还没有客户事件</h3><p>先在客户列表完成候选单据入账与身份确认。</p></div>{% endif %}
   </section>
   <p id="customer-page-error" class="inline-alert error" role="alert" hidden></p>

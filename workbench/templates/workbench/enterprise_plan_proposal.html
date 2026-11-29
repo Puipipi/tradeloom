@@ -1,0 +1,37 @@
+<div class="execution-plan-item" data-plan-row>
+  {% if kind == "material" %}
+  <label>物料描述 <input name="m_description" maxlength="500" value="{{ row.proposal.description|default_if_none:'' }}"></label>
+  <label>数量 <input name="m_quantity" inputmode="decimal" value="{{ row.proposal.quantity|default_if_none:'' }}"></label>
+  <label>单位 <input name="m_unit" maxlength="64" value="{{ row.proposal.unit|default_if_none:'' }}"></label>
+  <label>预计日期 <input name="m_date" type="date" value="{{ row.proposal.expected_date|default_if_none:'' }}"></label>
+  {% else %}
+  <label>工序描述 <input name="o_description" maxlength="500" value="{{ row.proposal.description|default_if_none:'' }}"></label>
+  <label>顺序 <input name="o_sequence" type="number" min="1" value="{{ row.proposal.sequence|default_if_none:'' }}"></label>
+  {% endif %}
+  <label data-plan-keys>引用字段键（逗号分隔）
+    <input name="{% if kind == 'material' %}m_refs{% else %}o_refs{% endif %}" value="{{ row.ref_text }}" data-plan-ref-keys>
+  </label>
+  <label hidden data-plan-picker>引用需求字段
+    <select multiple data-plan-ref-picker>
+      {% for key, label, selected in evidence_choices %}
+      <option value="{{ key }}"{% if key in row.field_keys %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <details class="execution-plan-source-picker" data-plan-source-editor hidden>
+    <summary>关联采购/报价或工时来源</summary>
+    <label>参考类型 <select data-plan-source-type>
+      <option value="">选择参考类型</option>
+      <option value="commercial_source">采购/报价参考</option>
+      <option value="labor_analysis">工时/产能估算参考</option>
+    </select></label>
+    <label>候选工作簿 <select data-plan-source-candidate></select></label>
+    <label>字段 <select data-plan-source-field></select></label>
+    <label>来源单元格 <select data-plan-source-cell></select></label>
+    <button class="button secondary small" type="button" data-plan-source-add disabled>添加未核实来源</button>
+    <div data-plan-source-linked aria-live="polite"></div>
+    <p data-plan-source-status role="status"></p>
+  </details>
+  <input type="hidden" name="{% if kind == 'material' %}m_sources{% else %}o_sources{% endif %}" value="{{ row.source_text }}" data-plan-source-tokens>
+  <button class="button secondary small" type="button" data-plan-remove hidden>移除</button>
+</div>

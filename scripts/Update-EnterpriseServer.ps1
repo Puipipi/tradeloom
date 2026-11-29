@@ -52,6 +52,26 @@ try {
   $staged = Join-Path $recovery 'staged-app'
   New-Item -ItemType Directory -Path $staged | Out-Null
   foreach ($entry in @('config','workbench','enterprise_portal','manage.py')) { Copy-Item -LiteralPath (Join-Path $source $entry) -Destination $staged -Recurse }
+  # The new dependencies travel with the app while the installed runtime and
+  # cold rollback pair retain their original contents.
+  $bundle = Join-Path $source 'enterprise-runtime-bundle\python-packages'
+  foreach ($library in @('waitress','whitenoise','markdown_it','mdurl')) {
+    $libraryRoot = Join-Path $bundle $library
+    if (-not (Test-Path -LiteralPath (Join-Path $libraryRoot '__init__.py') -PathType Leaf)) { throw "New package is missing the enterprise application dependency: $library" }
+    foreach ($item in @((Get-Item -LiteralPath $libraryRoot)) + @(Get-ChildItem -LiteralPath $libraryRoot -Recurse -Force)) {
+      if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Linked application dependency contents are not supported.' }
+    }
+    Copy-Item -LiteralPath $libraryRoot -Destination $staged -Recurse
+  }
+  $runtimeData = Join-Path $app 'data\runtime'
+  foreach ($directory in @('uploads', 'artifacts')) {
+    $existingData = Join-Path $runtimeData $directory
+    if (Test-Path -LiteralPath $existingData -PathType Container) {
+      $stagedData = Join-Path $staged 'data\runtime'
+      New-Item -ItemType Directory -Path $stagedData -Force | Out-Null
+      Copy-Item -LiteralPath $existingData -Destination $stagedData -Recurse
+    }
+  }
   # Cold snapshot pairs the old code with its pre-migration database.
   Copy-Item -LiteralPath $config.postgres_data -Destination (Join-Path $recovery 'postgres-data') -Recurse
   Copy-Item -LiteralPath (Join-Path $root 'server-config.json') -Destination $recovery

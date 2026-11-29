@@ -7,18 +7,56 @@
 <div class="page-stack agent-center-page">
   <nav class="workflow-page-navigation" aria-label="工作流导航">
     <a class="button secondary small" href="#workflow-list-heading">已保存计划</a>
-    <a class="button secondary small" href="#workflow-create-form">创建计划</a>
-    <a class="button secondary small" href="{% business_path '/runs' %}">运行记录</a>
+    <a class="button secondary small" href="{% if enterprise_business_pane %}?batches=1#enterprise-workflow-batches{% else %}#workflow-create-form{% endif %}">创建计划</a>
+    <a class="button secondary small" href="{% if enterprise_business_pane %}{% url 'enterprise-workbench-runs' %}{% else %}{% business_path '/runs' %}{% endif %}">运行记录</a>
   </nav>
   <p class="muted-text">选择已保存计划查看节点图、当前步骤与人工确认；文件和助手保留在独立面板中。</p>
   <section class="panel workflow-create-panel">
-    <details class="workflow-create-disclosure" id="workflow-create-disclosure">
+    <details class="workflow-create-disclosure" id="workflow-create-disclosure"{% if enterprise_business_pane and request.GET.batches %} open{% endif %}>
       <summary class="workflow-create-summary">
         <span><strong>创建业务计划</strong><small>解析并确认后保存计划；不会立即运行子任务。</small></span>
         <span class="button secondary small" aria-hidden="true">展开表单</span>
       </summary>
       <div class="workflow-create-body">
-        {% if batch_options %}
+        {% if enterprise_business_pane %}
+        <div id="enterprise-workflow-batches">
+          {% if batch_options %}
+          <form class="workflow-form" method="post" action="{% url 'enterprise-workbench-workflow-plan' %}"
+                data-testid="enterprise-workflow-goal-form">
+            {% csrf_token %}
+            <div class="workflow-form-grid">
+              <div class="field">
+                <label for="enterprise-workflow-batch">产品批次</label>
+                <select id="enterprise-workflow-batch" name="batch_id" required>
+                  <option value="">请选择批次</option>
+                  {% for batch in batch_options %}<option value="{{ batch.id }}">{{ batch.title }}</option>{% endfor %}
+                </select>
+              </div>
+              <div class="field">
+                <label for="enterprise-workflow-goal">工作流目标</label>
+                <textarea id="enterprise-workflow-goal" name="goal" rows="3" maxlength="4000"
+                          placeholder="例如：整理本批产品资料" required></textarea>
+              </div>
+            </div>
+            <div class="workflow-form-actions">
+              <button class="button primary" type="submit">解析目标</button>
+            </div>
+          </form>
+          <div class="compact-list">
+            {% for batch in batch_options %}
+            <article class="compact-row"><strong><a href="{% url 'enterprise-create-from-batch' batch.id %}">{{ batch.title }}</a></strong></article>
+            {% endfor %}
+          </div>
+          {% if batch_options.has_other_pages %}
+          <nav aria-label="产品批次分页">
+            {% if batch_options.has_previous %}<a class="button secondary small" href="?batches={{ batch_options.previous_page_number }}#enterprise-workflow-batches">上一页</a>{% endif %}
+            <span class="muted-text">第 {{ batch_options.number }} / {{ batch_options.paginator.num_pages }} 页</span>
+            {% if batch_options.has_next %}<a class="button secondary small" href="?batches={{ batch_options.next_page_number }}#enterprise-workflow-batches">下一页</a>{% endif %}
+          </nav>
+          {% endif %}
+          {% else %}<p class="empty-state compact">还没有可选产品批次。</p>{% endif %}
+        </div>
+        {% elif batch_options %}
         <p class="muted-text workflow-create-explainer">先解析目标与只读资料来源，再确认保存计划和执行模式。确认后只保存计划并排队，尚未运行子任务。</p>
         <form id="workflow-create-form" class="workflow-form" data-workflow-create-endpoint="{% business_path '/api/workflow-tasks' %}" data-intent-preview-endpoint="{% business_path '/api/workflow-intent/preview' %}">
       <div class="workflow-form-grid">
@@ -75,7 +113,7 @@
         <h2>工作流概览</h2>
         <p>这里查看已保存的业务任务、角色分工和人审状态；不会触发任务执行。</p>
       </div>
-      <span class="tag demo-tag mono">{{ planning_mode }}</span>
+      {% if not enterprise_business_pane %}<span class="tag demo-tag mono">{{ planning_mode }}</span>{% endif %}
     </div>
     <div class="stat-grid stat-grid-three">
       <article class="stat-card">
@@ -106,7 +144,7 @@
       <div class="compact-list">
         {% for workflow in workflow_tasks %}
         <article class="compact-row">
-          <strong><a href="{{ workflow.detail_url|business_url }}#workflow-plan">{{ workflow.batch.title }}</a></strong>
+          <strong><a href="{{ workflow.detail_url|business_url }}{% if not enterprise_business_pane %}#workflow-plan{% endif %}">{{ workflow.batch.title }}</a></strong>
           <span>{{ workflow.task_type_label }} · <span class="status-pill {{ workflow.status }}">{{ workflow.status_label }}</span></span>
           <span class="muted-text">{{ workflow.current_step_label }}</span>
           {% if workflow.execution_summary %}<span class="muted-text">{{ workflow.execution_summary }}</span>{% endif %}
@@ -115,6 +153,9 @@
         {% endfor %}
       </div>
       {% if workflow_count > agent_list_limit %}<p class="list-limit-note">仅显示最近 {{ agent_list_limit }} 条，共 {{ workflow_count }} 条。</p>{% endif %}
+      {% if enterprise_business_pane and workflow_count > agent_list_limit %}
+      <a class="button secondary small" href="{% url 'enterprise-workflows' %}">查看所有计划</a>
+      {% endif %}
       {% else %}
       <div class="empty-state compact"><h3>尚无业务任务</h3><p>业务任务创建并纳入编排后将出现在这里。</p></div>
       {% endif %}
@@ -131,9 +172,13 @@
         <article class="compact-row">
           <strong><a href="{{ subtask.detail_url|business_url }}">{{ subtask.agent_role_label }}</a></strong>
           <span><span class="status-pill {{ subtask.status }}">{{ subtask.status_label }}</span> · 已用错误重试 {{ subtask.retry_count }}</span>
+          {% if enterprise_business_pane %}
+          <span class="muted-text">{{ subtask.batch_title }}</span>
+          {% else %}
           <span class="muted-text">{{ subtask.task.batch.title }} · {{ subtask.source_summary }}</span>
           <span class="muted-text">{{ subtask.result_summary }}</span>
           {% if subtask.error_summary %}<span class="muted-text">错误：{{ subtask.error_summary }}</span>{% endif %}
+          {% endif %}
         </article>
         {% endfor %}
       </div>
@@ -152,9 +197,9 @@
       <div class="compact-list">
         {% for review in workflow_reviews %}
         <article class="compact-row">
-          <strong class="mono"><a href="{{ review.workflow_url|business_url }}">{{ review.item_ref }}</a></strong>
+          <strong class="mono"><a href="{{ review.workflow_url|business_url }}">{% if enterprise_business_pane %}查看人工确认{% else %}{{ review.item_ref }}{% endif %}</a></strong>
           <span class="status-pill {% if review.status == 'pending' %}waiting_human{% else %}needs_review{% endif %}">{% if review.status == "pending" %}待填写{% else %}已提交待核验{% endif %}</span>
-          <span class="muted-text">{{ review.task.batch.title }}</span>
+          <span class="muted-text">{% if enterprise_business_pane %}{{ review.batch_title }}{% else %}{{ review.task.batch.title }}{% endif %}</span>
         </article>
         {% endfor %}
       </div>
@@ -165,6 +210,7 @@
     </section>
   </div>
 
+  {% if not enterprise_business_pane %}
   <section class="panel capability-panel" data-testid="agent-center-capabilities">
     <div>
       <h2>能力入口</h2>
@@ -172,9 +218,11 @@
     </div>
     <a class="button secondary" href="{% business_path '/agents' %}">查看 Agent 能力</a>
   </section>
+  {% endif %}
 </div>
 {% endblock %}
 {% block scripts %}
+{% if not enterprise_business_pane %}
 <script>
   (() => {
     const disclosure = document.getElementById("workflow-create-disclosure");
@@ -189,4 +237,5 @@
     window.addEventListener("hashchange", openForAnchor);
   })();
 </script>
+{% endif %}
 {% endblock %}

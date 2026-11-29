@@ -122,39 +122,43 @@ def _page_payload(page: ErpNextPage) -> dict[str, Any]:
 
 @require_GET
 def status(_request: HttpRequest) -> JsonResponse:
+    return JsonResponse(connection_status())
+
+
+def connection_status() -> dict[str, Any]:
     if getattr(settings, "TRADELOOM_PACKAGED_ERPNEXT_CONFIG_STATUS", "") == "invalid_configuration":
-        return JsonResponse({
+        return {
             "configured": False, "connected": False,
             "status": "invalid_configuration", "error_code": "invalid_configuration", "site_url": "",
-        })
+        }
     try:
         client = _client_from_settings()
     except ErpNextError as exc:
-        return JsonResponse({
+        return {
             "configured": False, "connected": False,
             "status": "invalid_configuration", "error_code": exc.code, "site_url": "",
-        })
+        }
     if client is None:
-        return JsonResponse({
+        return {
             "configured": False, "connected": False,
             "status": "not_configured", "error_code": "", "site_url": "",
-        })
+        }
     try:
         connected = client.check_connection()
     except ErpNextError as exc:
-        return JsonResponse({
+        return {
             "configured": True, "connected": False,
             "status": "unavailable", "error_code": exc.code, "site_url": client.site_url,
-        })
+        }
     if not connected:
-        return JsonResponse({
+        return {
             "configured": True, "connected": False,
             "status": "unavailable", "error_code": "unavailable", "site_url": client.site_url,
-        })
-    return JsonResponse({
+        }
+    return {
         "configured": True, "connected": True,
         "status": "connected", "error_code": "", "site_url": client.site_url,
-    })
+    }
 
 
 @require_GET

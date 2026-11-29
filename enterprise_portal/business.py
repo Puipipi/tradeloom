@@ -1,20 +1,60 @@
-"""Fixed, read-only projections of this enterprise database; no external clients."""
+"""Fixed enterprise business projections and authorized batch confirmation."""
+from collections import defaultdict
+from hashlib import sha256
+import json
+import logging
 from decimal import Decimal
 import re
+from urllib.parse import urlencode
 
+from django.contrib import messages
 from django.contrib.auth.decorators import login_required
+from django.contrib.auth.views import redirect_to_login
 from django.core.exceptions import PermissionDenied
-from django.db.models import F, OuterRef, Subquery
-from django.http import JsonResponse
-from django.shortcuts import render
-from django.views.decorators.http import require_GET
+from django.core.paginator import Paginator
+from django.db import transaction
+from django.db.models import Exists, F, OuterRef, Q, Subquery
+from django.db.models.fields.json import KeyTextTransform
+from django.http import Http404, HttpResponse, JsonResponse, QueryDict
+from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
+from django.views.decorators.csrf import csrf_protect
+from django.views.decorators.http import require_GET, require_POST, require_http_methods
 from django.views.decorators.cache import never_cache
 from workbench.customers.service import normalize_party_text, CustomerError
 
-from workbench.models import Customer, CustomerEvent, IntakeMappingRevision, Product, Task
-from .policy import capability_policy
+from workbench.delivery.storage import DeliveryStorageError, read_task_image, task_file_path
+from workbench.models import Customer, CustomerEvent, IntakeMappingRevision, Product, ProductRevision, Task, TaskFile
+from workbench.products.query import PRODUCT_LIBRARY_STATUSES
+from workbench.services import FIELD_LABELS, UploadValidationError, WorkbenchService, confirm_task_record
+from workbench.views import SOURCE_LABELS, STATUS_LABELS
+from .email_login import is_verified_enterprise_session
+from .policy import can_view_business_workflows, capability_policy
+from .product_import import new_import_token, validate_import
+
+audit = logging.getLogger("tradeloom.operations.audit")
+BATCH_PENDING = "awaiting_confirmation"
 
 LIMIT = 100
+PRODUCT_PAGE_SIZE = 25
+BATCH_ID = re.compile(r"[A-Za-z0-9_-]{1,32}")
+PRODUCT_ID = BATCH_ID
+BATCH_PRODUCT_FIELDS = ("sku", "name", "category", "material", "size", "color", "missing_fields")
+BATCH_EDIT_FIELDS = {
+    name: Product._meta.get_field(name).max_length for name in FIELD_LABELS
+}
+BATCH_MISSING_LABELS = frozenset((*FIELD_LABELS.values(), "图片"))
+PRODUCT_FACT_LABELS = {
+    "sku": "SKU", "name": "商品名称", "category": "分类",
+    "material": "材质", "size": "尺寸", "color": "颜色",
+}
+PRODUCT_SOURCE_LABELS = {
+    **SOURCE_LABELS,
+    "csv_import": "CSV 导入",
+    "intake": "来源资料导入",
+    "product_facts_restore_backup": "恢复前备份",
+    "product_facts_restore": "资料恢复",
+}
 COLUMNS = {
     "products": [("sku", "SKU"), ("name", "商品名称"), ("category", "分类"), ("material", "材料"), ("size", "尺寸"), ("color", "颜色"), ("task__title", "批次")],
     "customers": [("display_name", "客户名称"), ("created_at", "创建时间"), ("updated_at", "更新时间")],
@@ -22,6 +62,321 @@ COLUMNS = {
 }
 TITLES = {"products": "服务端批次与商品资料", "customers": "服务端客户名录", "quotations": "来源报价记录数值"}
 CAPS = {"products": "business_data", "customers": "customer_data", "quotations": "quotation_data"}
+
+
+def product_rows():
+    latest = ProductRevision.objects.filter(product_id=OuterRef("pk")).order_by("-version")
+    return Product.objects.annotate(
+        version=Subquery(latest.values("version")[:1]),
+        revision_status_raw=Subquery(latest.values("status")[:1]),
+        source=Subquery(latest.annotate(source_key=KeyTextTransform("source", "source_refs")).values("source_key")[:1]),
+        revision_updated_at=Subquery(latest.values("updated_at")[:1]),
+        batch_id=F("task_id"),
+        batch_title=F("task__title"),
+        batch_status=F("task__status"),
+    ).values(
+        "id", *PRODUCT_FACT_LABELS, "missing_fields", "version", "revision_status_raw",
+        "source", "revision_updated_at", "batch_id", "batch_title", "batch_status",
+    )
+
+
+def revision_status(raw):
+    return (raw, STATUS_LABELS[raw]) if raw in PRODUCT_LIBRARY_STATUSES else ("", "未知状态")
+
+
+def product_display(product, *, can_view_batch):
+    product["revision_status_raw"], product["revision_status"] = revision_status(product["revision_status_raw"])
+    product["batch_status"] = STATUS_LABELS.get(product["batch_status"], "未知状态")
+    product["batch_url"] = (
+        reverse("enterprise-batch-detail", args=[product["batch_id"]])
+        if can_view_batch and BATCH_ID.fullmatch(product["batch_id"]) else ""
+    )
+    product["source"] = PRODUCT_SOURCE_LABELS.get(product["source"], "来源未记录")
+    if product["version"] is None:
+        product["revision_status"], product["source"] = "无版本", "—"
+    missing = product["missing_fields"]
+    product["missing_fields"] = [
+        label for label in missing if isinstance(label, str) and label in BATCH_MISSING_LABELS
+    ] if isinstance(missing, list) else []
+    return product
+
+
+def product_filters(params):
+    if any(key not in {"q", "page", "state", "batch"} or len(values) != 1 for key, values in params.lists()):
+        raise ValueError("商品查询参数无效。")
+    q = params.get("q", "").strip()
+    page = params.get("page", "1")
+    state, batch = params.get("state", ""), params.get("batch", "")
+    if len(q) > 120 or not re.fullmatch(r"[1-9][0-9]{0,8}", page) or any(ord(char) < 32 for char in q):
+        raise ValueError("请输入 120 字以内的 SKU 或商品名称，页码须为正整数。")
+    if (state and state not in PRODUCT_LIBRARY_STATUSES) or (batch and not BATCH_ID.fullmatch(batch)):
+        raise ValueError("商品状态或批次筛选无效。")
+    return {"q": q, "state": state, "batch": batch}, page
+
+
+def product_filter_query(filters):
+    return urlencode({key: value for key, value in filters.items() if value or key == "q"})
+
+
+def product_revision_history(product_ids):
+    history = ProductRevision.objects.filter(product_id__in=product_ids).order_by("product_id", "-version").annotate(
+        source_key=KeyTextTransform("source", "source_refs"),
+        **{f"fact_{field}": F(f"snapshot__{field}") for field in PRODUCT_FACT_LABELS},
+    ).values("product_id", "version", "status", "updated_at", "source_key",
+             *(f"fact_{field}" for field in PRODUCT_FACT_LABELS))
+    revisions = defaultdict(list)
+    for row in history:
+        status_raw, status_label = revision_status(row["status"])
+        revisions[row["product_id"]].append({
+            "version": row["version"], "updated_at": row["updated_at"],
+            "status_raw": status_raw, "status_label": status_label,
+            "source_label": PRODUCT_SOURCE_LABELS.get(row["source_key"], "来源未记录"),
+            "facts": [(label, row[f"fact_{field}"] if isinstance(row[f"fact_{field}"], str) else "")
+                      for field, label in PRODUCT_FACT_LABELS.items()],
+        })
+    return revisions
+
+
+@require_GET
+@never_cache
+def product_detail(request, product_id):
+    if not is_verified_enterprise_session(request):
+        return redirect_to_login(request.get_full_path(), reverse("login"))
+    caps = capability_policy(request.user)
+    if not caps["business_data"]:
+        raise PermissionDenied
+    if not PRODUCT_ID.fullmatch(product_id):
+        raise Http404
+    try:
+        filters, page_number = product_filters(request.GET)
+    except ValueError as exc:
+        return JsonResponse({"detail": str(exc)}, status=400)
+    product = product_display(get_object_or_404(product_rows(), pk=product_id),
+                              can_view_batch=can_view_business_workflows(request.user))
+    return render(request, "workbench/enterprise_product_detail.html", {
+        "business_embed": True, "enterprise_business_pane": True, "caps": caps,
+        "product": product, "facts": [(label, product[field]) for field, label in PRODUCT_FACT_LABELS.items()],
+        "revisions": product_revision_history([product_id])[product_id],
+        "product_list_url": reverse("enterprise-workbench-products") + (
+            "?" + product_filter_query({**filters, "page": page_number}) if request.GET else ""
+        ),
+    })
+
+
+def _batch_products(batch_id):
+    return Product.objects.filter(task_id=batch_id).order_by("position", "pk")
+
+
+def _batch_photo_files(products):
+    attachments = TaskFile.objects.filter(
+        task_id=OuterRef("task_id"), kind="image",
+        stored_name=OuterRef("image_stored_name"), original_name=OuterRef("image_filename"),
+    ).exclude(stored_name="")
+    return products.annotate(photo_name=Subquery(attachments.values("stored_name")[:1]))
+
+
+def _batch_confirmation_rows(products):
+    latest = ProductRevision.objects.filter(product_id=OuterRef("pk")).order_by("-version")
+    return products.annotate(
+        version=Subquery(latest.values("version")[:1]),
+        revision_updated_at=Subquery(latest.values("updated_at")[:1]),
+    )
+
+
+def _batch_marker(batch, products):
+    rows = [
+        [row["id"], row["updated_at"], row["version"], row["revision_updated_at"],
+         *(row[field] for field in BATCH_PRODUCT_FIELDS)]
+        for row in sorted(products, key=lambda row: row["id"])
+    ]
+    state = [batch["id"], batch["status"], batch["updated_at"], rows]
+    return sha256(json.dumps(state, default=str, separators=(",", ":")).encode()).hexdigest()
+
+
+def _batch_pending_error(products):
+    if not products:
+        return "批次中没有产品，无法确认。"
+    if any(row["missing_fields"] != [] for row in products):
+        return "仍有产品资料待补，无法确认。"
+    return ""
+
+
+@require_GET
+@never_cache
+def batch_detail(request, batch_id):
+    if not is_verified_enterprise_session(request):
+        return redirect_to_login(request.get_full_path(), reverse("login"))
+    caps = capability_policy(request.user)
+    if not caps["batch_detail"]:
+        raise PermissionDenied
+    if not BATCH_ID.fullmatch(batch_id) or request.GET:
+        raise Http404
+    batch = get_object_or_404(Task.objects.values("id", "title", "status", "updated_at"), pk=batch_id)
+    can_review = caps["batch_confirm"] and batch["status"] == BATCH_PENDING
+    can_edit = caps["batch_product_edit"]
+    products = _batch_photo_files(_batch_products(batch_id))
+    fields = ("id", "photo_name", *BATCH_PRODUCT_FIELDS)
+    if can_review or can_edit:
+        products = _batch_confirmation_rows(products)
+        fields += ("updated_at", "version", "revision_updated_at")
+    products = list(products.values(*fields))
+    pending_error = _batch_pending_error(products) if can_review else ""
+    marker = _batch_marker(batch, products) if can_review and not pending_error else ""
+    for product in products:
+        photo_name = product.pop("photo_name")
+        if photo_name and PRODUCT_ID.fullmatch(product["id"]):
+            try:
+                task_file_path(photo_name)
+            except (DeliveryStorageError, OSError):
+                pass
+            else:
+                product["photo_url"] = reverse("enterprise-batch-product-photo", args=[batch_id, product["id"]])
+        if can_edit and PRODUCT_ID.fullmatch(product["id"]):
+            product["edit_marker"] = _batch_marker(batch, [product])
+            product["edit_fields"] = [
+                (name, FIELD_LABELS[name], product[name], limit) for name, limit in BATCH_EDIT_FIELDS.items()
+            ]
+        missing = product.pop("missing_fields")
+        product["has_missing"] = bool(missing)
+        product["missing_labels"] = [
+            label for label in missing if isinstance(label, str) and label in BATCH_MISSING_LABELS
+        ] if isinstance(missing, list) else []
+    return render(request, "workbench/enterprise_batch_detail.html", {
+        "business_embed": True, "enterprise_business_pane": True,
+        "batch": batch, "batch_status_label": STATUS_LABELS.get(batch["status"], "未知状态"),
+        "products": products, "missing_count": sum(product["has_missing"] for product in products),
+        "batch_confirmation_marker": marker,
+        "batch_confirmation_error": pending_error,
+        "batch_csv_available": batch["status"] == "confirmed",
+    })
+
+
+@require_POST
+@never_cache
+@csrf_protect
+def batch_confirm(request, batch_id):
+    if not is_verified_enterprise_session(request):
+        raise PermissionDenied
+    if not BATCH_ID.fullmatch(batch_id) or request.GET:
+        raise Http404
+    with transaction.atomic():
+        caps = capability_policy(request.user)
+        if not caps["batch_confirm"]:
+            raise PermissionDenied
+        marker = request.POST.get("marker", "")
+        if (set(request.POST) - {"marker", "csrfmiddlewaretoken"} or request.FILES
+                or len(request.POST.getlist("marker")) != 1 or not re.fullmatch(r"[0-9a-f]{64}", marker)):
+            return HttpResponse("提交参数无效。", status=400)
+        batch = get_object_or_404(
+            Task.objects.select_for_update().values("id", "status", "updated_at"), pk=batch_id,
+        )
+        if batch["status"] == "confirmed":
+            messages.info(request, "该批次已确认。")
+        elif batch["status"] != BATCH_PENDING:
+            messages.error(request, "该批次当前不能确认。")
+        else:
+            # All confirmation/update paths acquire the task before the product rows.
+            batch_products = _batch_products(batch_id)
+            list(batch_products.select_for_update().order_by("pk").values_list("pk", flat=True))
+            products = list(_batch_confirmation_rows(batch_products).values(
+                "id", "updated_at", "version", "revision_updated_at", *BATCH_PRODUCT_FIELDS,
+            ))
+            error = _batch_pending_error(products)
+            if not error and marker != _batch_marker(batch, products):
+                error = "批次资料已更新，请重新核对后确认。"
+            if error:
+                messages.error(request, error)
+            else:
+                confirm_task_record(batch_id, reviewer=f"enterprise_user:{request.user.pk}")
+                transaction.on_commit(lambda: audit.info(
+                    "batch_confirmation actor_id=%s target_id=%s decision=confirm", request.user.pk, batch_id,
+                ))
+                messages.success(request, "已确认全部资料。")
+    return redirect("enterprise-batch-detail", batch_id=batch_id)
+
+
+@require_POST
+@never_cache
+@csrf_protect
+def batch_product_edit(request, batch_id, product_id):
+    if not is_verified_enterprise_session(request):
+        raise PermissionDenied
+    if not BATCH_ID.fullmatch(batch_id) or not PRODUCT_ID.fullmatch(product_id) or request.GET:
+        raise Http404
+    with transaction.atomic():
+        if not capability_policy(request.user)["batch_product_edit"]:
+            raise PermissionDenied
+        expected = {"marker", *BATCH_EDIT_FIELDS}
+        marker = request.POST.get("marker", "")
+        if (
+            set(request.POST) - {"csrfmiddlewaretoken"} != expected or request.FILES
+            or any(len(request.POST.getlist(field)) != 1 for field in expected)
+            or not re.fullmatch(r"[0-9a-f]{64}", marker)
+        ):
+            return HttpResponse("提交参数无效。", status=400)
+        changes = {field: request.POST[field].strip() for field in BATCH_EDIT_FIELDS}
+        if any(
+            len(value) > BATCH_EDIT_FIELDS[field] or "\x00" in value or (not value and field != "material")
+            for field, value in changes.items()
+        ):
+            messages.error(request, "请填写货号、名称、品类、尺寸和颜色，并检查字段长度。")
+            return redirect("enterprise-batch-detail", batch_id=batch_id)
+        batch = get_object_or_404(
+            Task.objects.select_for_update().values("id", "status", "updated_at"), pk=batch_id,
+        )
+        products = _batch_products(batch_id).filter(pk=product_id)
+        get_object_or_404(products.select_for_update().only("pk"))
+        product = _batch_confirmation_rows(products).values(
+            "id", "updated_at", "version", "revision_updated_at", *BATCH_PRODUCT_FIELDS,
+        ).get()
+        if marker != _batch_marker(batch, [product]):
+            messages.error(request, "批次或商品资料已更新，请重新核对后保存。")
+        else:
+            WorkbenchService().update_product(product_id, changes, actor=f"enterprise_user:{request.user.pk}")
+            transaction.on_commit(lambda: audit.info(
+                "batch_product_edit actor_id=%s target_id=%s batch_id=%s", request.user.pk, product_id, batch_id,
+            ))
+            messages.success(request, "商品资料已保存，请重新核对并确认批次。")
+    return redirect("enterprise-batch-detail", batch_id=batch_id)
+
+
+@require_GET
+@never_cache
+def batch_product_photo(request, batch_id, product_id):
+    if not is_verified_enterprise_session(request) or not capability_policy(request.user)["batch_detail"]:
+        raise PermissionDenied
+    if not BATCH_ID.fullmatch(batch_id) or not PRODUCT_ID.fullmatch(product_id) or request.GET:
+        raise Http404
+    product = get_object_or_404(
+        _batch_photo_files(_batch_products(batch_id)).values("photo_name", "image_filename"), pk=product_id,
+    )
+    if not product["photo_name"]:
+        raise Http404
+    try:
+        content, mime_type, _ = read_task_image(product["photo_name"], product["image_filename"])
+    except (DeliveryStorageError, OSError):
+        raise Http404 from None
+    return HttpResponse(content, content_type=mime_type, headers={
+        "Content-Security-Policy": "sandbox; default-src 'none'",
+        "X-Content-Type-Options": "nosniff",
+    })
+
+
+@require_GET
+@never_cache
+def batch_csv(request, batch_id):
+    if not is_verified_enterprise_session(request) or not capability_policy(request.user)["batch_detail"]:
+        raise PermissionDenied
+    if not BATCH_ID.fullmatch(batch_id) or request.GET:
+        raise Http404
+    with transaction.atomic():
+        batch = get_object_or_404(Task.objects.select_for_update().only("status"), pk=batch_id)
+        if batch.status != "confirmed":
+            return HttpResponse("请先确认全部产品资料，再导出 CSV。", status=409)
+        body = WorkbenchService().export_csv(batch_id)
+    response = HttpResponse(body.encode("utf-8"), content_type="text/csv; charset=utf-8")
+    response["Content-Disposition"] = 'attachment; filename="products.csv"'
+    return response
 
 
 def single_value(values, value_type):
@@ -81,15 +436,88 @@ def quotation_rows():
 @login_required
 @require_GET
 @never_cache
-def read(request, kind):
+def read(request, kind, *, embedded=False):
+    return _read_business(request, kind, embedded=embedded)
+
+
+@require_http_methods(["GET", "POST"])
+@csrf_protect
+@never_cache
+def products_pane(request):
+    if request.method == "GET":
+        return read(request, "products", embedded=True)
+    if not is_verified_enterprise_session(request) or not capability_policy(request.user)["batch_detail"]:
+        raise PermissionDenied
+    service = WorkbenchService()
+    try:
+        if request.GET or request.content_type != "multipart/form-data":
+            raise UploadValidationError("请从产品资料页面上传商品表和图片。")
+        task = service.create_task_from_csv(**validate_import(request, service))
+    except UploadValidationError as exc:
+        return _read_business(request, "products", embedded=True, import_error=str(exc))
+    return redirect("enterprise-batch-detail", batch_id=task["id"])
+
+
+def _read_business(request, kind, *, embedded, import_error=""):
+    if (embedded or kind == "products") and not is_verified_enterprise_session(request):
+        return redirect_to_login(request.get_full_path(), reverse("login"))
     caps = capability_policy(request.user)
     if not caps[CAPS[kind]]:
         raise PermissionDenied
-    if request.GET:
-        return JsonResponse({"detail": "此入口只接受固定只读查询。"}, status=400)
+    page, query = None, ""
     if kind == "products":
-        rows = list(Product.objects.order_by("-updated_at", "id").values("id", *[key for key, _ in COLUMNS[kind]])[:LIMIT])
-        batches = list(Task.objects.order_by("-created_at", "id").values("id", "title", "mode", "status", "created_at")[:LIMIT])
+        try:
+            filters, page_number = product_filters(request.GET if not import_error else QueryDict())
+        except ValueError as exc:
+            return JsonResponse({"detail": str(exc)}, status=400)
+        query, state, batch_id = filters["q"], filters["state"], filters["batch"]
+        products = product_rows().order_by("-updated_at", "id")
+        if query:
+            products = products.filter(Q(sku__icontains=query) | Q(name__icontains=query))
+        if state:
+            products = products.filter(revision_status_raw=state)
+        if batch_id:
+            products = products.filter(task_id=batch_id)
+        if not embedded:
+            products = products.values(*[key for key, _ in COLUMNS[kind]])
+        page = Paginator(products, PRODUCT_PAGE_SIZE).get_page(page_number)
+        rows = page.object_list
+        if embedded:
+            can_view_batch = can_view_business_workflows(request.user)
+            batch_choices = Task.objects.filter(Exists(Product.objects.filter(task_id=OuterRef("pk")))).values(
+                "id", "title",
+            ).order_by("title", "id")
+            detail_query = product_filter_query({**filters, "page": page.number})
+            histories = product_revision_history([product["id"] for product in rows])
+            for product in rows:
+                product_display(product, can_view_batch=can_view_batch)
+                product["revisions"] = histories.get(product["id"], [])
+                if PRODUCT_ID.fullmatch(product["id"]):
+                    product["detail_url"] = (
+                        reverse("enterprise-workbench-product-detail", args=[product["id"]]) + "?" + detail_query
+                    )
+            return render(request, "workbench/products.html", {
+                "business_embed": True,
+                "enterprise_business_pane": True,
+                "product_pane_url": reverse("enterprise-workbench-products"),
+                "product_import_token": new_import_token(request.user) if caps["batch_detail"] else "",
+                "product_import_error": import_error,
+                "caps": caps,
+                "products": rows,
+                "product_page": page,
+                "result_count": page.paginator.count,
+                "filters": filters,
+                "page_query": product_filter_query(filters),
+                "status_options": [{"value": status, "label": STATUS_LABELS[status]} for status in PRODUCT_LIBRARY_STATUSES],
+                "batch_options": [{"id": batch["id"], "label": f'{batch["title"]} · {batch["id"][:8]}'} for batch in batch_choices
+                                  if BATCH_ID.fullmatch(batch["id"])],
+                "empty_library": not any(filters.values()) and not page.paginator.count,
+            }, status=400 if import_error else 200)
+        batches = [] if query else list(Task.objects.order_by("-created_at", "id").values(
+            "id", "title", "mode", "status", "created_at"
+        )[:LIMIT])
+    elif request.GET:
+        return JsonResponse({"detail": "此入口只接受固定只读查询。"}, status=400)
     elif kind == "customers":
         rows = list(Customer.objects.filter(merged_into__isnull=True).order_by("display_name", "id").values("id", *[key for key, _ in COLUMNS[kind]])[:LIMIT])
         batches = []
@@ -97,4 +525,5 @@ def read(request, kind):
         rows, batches = quotation_rows(), []
     return render(request, "enterprise_portal/business.html", {"title": TITLES[kind], "kind": kind, "caps": caps,
         "columns": [label for _, label in COLUMNS[kind]], "rows": [[row.get(key) for key, _ in COLUMNS[kind]] for row in rows],
-        "batches": batches, "limit": LIMIT})
+        "batches": batches, "limit": LIMIT, "page": page, "query": query,
+        "can_create_workflow": bool(batches) and is_verified_enterprise_session(request) and can_view_business_workflows(request.user)})

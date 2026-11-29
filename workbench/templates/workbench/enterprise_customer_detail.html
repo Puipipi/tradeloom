@@ -1,0 +1,171 @@
+{% extends "workbench/base.html" %}
+{% block page_title %}{{ customer.display_name }} · {{ customer_title }}{% endblock %}
+{% block content %}
+<div class="page-stack">
+  {% include "workbench/enterprise_product_navigation.html" with current="customers" %}
+  <section class="panel">
+    <div class="panel-heading">
+      <h2>{{ customer.display_name }}</h2>
+      <a class="button secondary" href="{{ directory_url }}">返回{{ customer_title }}</a>
+    </div>
+    {% for message in messages %}<p role="status">{{ message }}</p>{% endfor %}
+    {% if not caps.customer_alias_reassign %}
+    <h3>已确认别名</h3>
+    {% if aliases %}
+    <ul>{% for alias in aliases %}<li>{{ alias }}</li>{% endfor %}</ul>
+    {% else %}<p>暂无已确认别名。</p>{% endif %}
+    {% endif %}
+  </section>
+  {% if caps.customer_alias_reassign or caps.customer_merge %}
+  <section class="panel" aria-labelledby="customer-identity-heading">
+    <div class="panel-heading"><div><h2 id="customer-identity-heading">身份与客户合并</h2>
+      <p>别名改派只影响新登记的事件。客户合并保留原始记录，并在目标客户下汇总历史。</p></div></div>
+    <div class="customer-analysis-grid">
+      {% if caps.customer_alias_reassign %}
+      <div>
+        <h3>已确认别名</h3>
+        {% for alias in identity_aliases %}
+        <article class="alias-resolve-card">
+          <strong>{{ alias.name }}</strong>
+          <form class="identity-operation-form" method="post" action="{% url 'enterprise-workbench-customer-detail' customer.id %}{% if followup_query %}?{{ followup_query }}{% endif %}">
+            {% csrf_token %}
+            <input type="hidden" name="operation" value="reassign_alias">
+            <input type="hidden" name="alias_id" value="{{ alias.id }}">
+            <input type="hidden" name="expected_customer_id" value="{{ alias.customer_id }}">
+            <input type="hidden" name="expected_version" value="{{ alias.version }}">
+            <div class="field"><label for="reassign-{{ alias.id }}">改派到</label><select id="reassign-{{ alias.id }}" name="target_customer_id" required>
+              <option value="">选择目标客户</option>{% for option in identity_customers %}<option value="{{ option.id }}">{{ option.display_name }}</option>{% endfor %}
+            </select></div>
+            <div class="field"><label for="reassign-note-{{ alias.id }}">改派依据（选填）</label><input id="reassign-note-{{ alias.id }}" name="note" maxlength="500"></div>
+            <label><input type="checkbox" name="confirm" value="yes" required> 确认改派此别名</label>
+            <button class="button secondary small" type="submit" {% if not identity_customers %}disabled{% endif %}>改派别名</button>
+          </form>
+        </article>
+        {% empty %}<p>暂无已确认别名。</p>{% endfor %}
+      </div>
+      {% endif %}
+      {% if caps.customer_merge %}
+      <div>
+        <h3>把另一个客户合并到当前客户</h3>
+        <form class="identity-operation-form" method="post" action="{% url 'enterprise-workbench-customer-detail' customer.id %}{% if followup_query %}?{{ followup_query }}{% endif %}">
+          {% csrf_token %}
+          <input type="hidden" name="operation" value="merge_customer">
+          <div class="field"><label for="merge-source">源客户</label><select id="merge-source" name="source_customer_id" required>
+            <option value="">选择要合并的客户</option>{% for option in identity_customers %}<option value="{{ option.id }}">{{ option.display_name }}</option>{% endfor %}
+          </select></div>
+          <div class="field"><label for="merge-note">合并依据（选填）</label><input id="merge-note" name="note" maxlength="500"></div>
+          <label><input type="checkbox" name="confirm" value="yes" required> 确认把所选客户合并到 {{ customer.display_name }}</label>
+          <button class="button primary" type="submit" {% if not identity_customers %}disabled{% endif %}>确认合并</button>
+        </form>
+        {% if merge_history %}<dl class="status-list">{% for merge in merge_history %}
+          <div><dt>{{ merge.created_at|date:"Y-m-d H:i" }}</dt><dd>{{ merge.source_customer__display_name }} 已合并到当前客户。{{ merge.note }}</dd></div>
+        {% endfor %}</dl>{% endif %}
+      </div>
+      {% endif %}
+    </div>
+    {% if not identity_customers %}<p>暂无其他可选客户。</p>{% endif %}
+  </section>
+  {% endif %}
+  {% if caps.customer_insights %}
+  {% include "workbench/customer_event_charts.html" with event_breakdown=event_breakdown monthly_activity=monthly_activity only %}
+  <section class="panel" aria-labelledby="customer-events-heading">
+    <div class="panel-heading"><h2 id="customer-events-heading">事件时间线</h2></div>
+    <div class="stat-grid">
+      <article class="stat-card"><span class="stat-label">已登记事件</span><strong class="stat-value mono">{{ event_page.paginator.count }}</strong></article>
+      <article class="stat-card"><span class="stat-label">最近已登记订单</span><strong class="stat-value mono">{{ last_order|date:"Y-m-d"|default:"—" }}</strong></article>
+    </div>
+    <div class="table-wrap">
+      <table><thead><tr><th scope="col">事件类型</th><th scope="col">发生日期</th></tr></thead>
+        <tbody>{% for event in events %}
+          <tr><td>{{ event.label }}</td><td class="mono">{{ event.occurred_on|date:"Y-m-d" }}</td></tr>
+        {% empty %}<tr><td colspan="2">暂无已登记事件。</td></tr>{% endfor %}</tbody>
+      </table>
+    </div>
+    {% if event_page.has_other_pages %}
+    <nav class="pagination" aria-label="事件时间线分页">
+      {% if event_page.has_previous %}<a class="button secondary" href="{% url 'enterprise-workbench-customer-detail' customer.id %}?{% if return_query %}{{ return_query }}&amp;{% endif %}events={{ event_page.previous_page_number }}">上一页</a>{% endif %}
+      <span>第 {{ event_page.number }} / {{ event_page.paginator.num_pages }} 页</span>
+      {% if event_page.has_next %}<a class="button secondary" href="{% url 'enterprise-workbench-customer-detail' customer.id %}?{% if return_query %}{{ return_query }}&amp;{% endif %}events={{ event_page.next_page_number }}">下一页</a>{% endif %}
+    </nav>
+    {% endif %}
+  </section>
+  <section class="panel" aria-labelledby="customer-follow-up-heading">
+    <div class="panel-heading"><h2 id="customer-follow-up-heading">跟进建议</h2><p>最近 30 条</p></div>
+    {% if caps.customer_action_decide %}
+    <form class="button-row" method="post" action="{% url 'enterprise-workbench-customer-detail' customer.id %}{% if followup_query %}?{{ followup_query }}{% endif %}">
+      {% csrf_token %}
+      <label for="customer-evaluation-date">评估日期</label>
+      <input id="customer-evaluation-date" type="date" name="as_of" value="{{ evaluation_today }}" max="{{ evaluation_today }}" required>
+      <button class="button primary" type="submit">生成 / 刷新建议</button>
+    </form>
+    {% endif %}
+    <div class="table-wrap">
+      <table><thead><tr><th scope="col">建议</th><th scope="col">状态</th><th scope="col">到期日</th>{% if caps.customer_action_decide %}<th scope="col">操作</th>{% endif %}</tr></thead>
+        <tbody>{% for action in actions %}
+          <tr><td>{{ action.suggestion }}</td><td>{{ action.label }}</td><td class="mono">{{ action.due_on|date:"Y-m-d"|default:"—" }}</td>
+          {% if caps.customer_action_decide %}
+          <td>
+            {% if action.status == "suggested" or action.status == "accepted" %}
+            <form method="post" action="{% url 'enterprise-workbench-customer-update-followup' customer.id action.id %}{% if followup_query %}?{{ followup_query }}{% endif %}">
+              {% csrf_token %}
+              <input type="hidden" name="expected_status" value="{{ action.status }}">
+              {% if action.status == "suggested" %}
+              <button class="button primary" type="submit" name="decision" value="accept">采纳</button>
+              {% else %}
+              <button class="button primary" type="submit" name="decision" value="complete">完成</button>
+              {% endif %}
+              <button class="button secondary" type="submit" name="decision" value="dismiss">放弃</button>
+            </form>
+            {% endif %}
+          </td>
+          {% endif %}
+          </tr>
+        {% empty %}<tr><td colspan="{% if caps.customer_action_decide %}4{% else %}3{% endif %}">暂无已存跟进建议。</td></tr>{% endfor %}</tbody>
+      </table>
+    </div>
+  </section>
+  <section class="panel" aria-labelledby="customer-backtest-heading">
+    <div class="panel-heading"><div><h2 id="customer-backtest-heading">历史回测</h2><p>逐点截断历史输入。观察不足单独计数，回测结果不证明跟进与下单之间有因果关系。</p></div></div>
+    <form class="filter-form" method="post" action="{% url 'enterprise-workbench-customer-detail' customer.id %}{% if followup_query %}?{{ followup_query }}{% endif %}">
+      {% csrf_token %}
+      <input type="hidden" name="operation" value="backtest">
+      <div class="filter-field"><label for="backtest-start">开始日期</label><input id="backtest-start" name="start" type="date" value="{{ backtest_fields.start }}" max="{{ evaluation_today }}" required></div>
+      <div class="filter-field"><label for="backtest-end">结束日期</label><input id="backtest-end" name="end" type="date" value="{{ backtest_fields.end }}" max="{{ evaluation_today }}" required></div>
+      <div class="filter-field"><label for="backtest-step">间隔（天）</label><input id="backtest-step" name="step_days" type="number" min="1" max="366" value="{{ backtest_fields.step_days }}" required></div>
+      <div class="filter-actions"><button class="button primary" type="submit">运行回测</button></div>
+    </form>
+    {% if backtest %}
+    <p class="count-note" role="status">评估 {{ backtest.summary.evaluation_count }} 次 · 建议跟进 {{ backtest.summary.recommended_count }} 次 · 可判定建议 {{ backtest.summary.resolved_recommendation_count }} 次 · 命中率 {{ backtest.hit_rate }} · 观察不足 {{ backtest.summary.censored_count }} 次</p>
+    <div class="table-wrap">
+      <table><thead><tr><th scope="col">评估日</th><th scope="col">当时结论</th><th scope="col">订单数</th><th scope="col">沉默 / 阈值</th><th scope="col">观察结果</th></tr></thead>
+        <tbody>{% for row in backtest.rows %}
+          <tr><td class="mono">{{ row.as_of }}</td><td>{{ row.result }}</td><td>{{ row.order_count }}</td><td class="mono">{{ row.silence_days|default_if_none:"—" }} / {{ row.threshold_days|default_if_none:"—" }}</td><td>{{ row.outcome }}</td></tr>
+        {% empty %}<tr><td colspan="5">暂无可显示的评估结果。</td></tr>{% endfor %}</tbody>
+      </table>
+    </div>
+    {% endif %}
+  </section>
+  <section class="panel" aria-labelledby="customer-outcome-heading">
+    <div class="panel-heading"><div><h2 id="customer-outcome-heading">推测与结果回填</h2><p>观察期内已有订单，或观察期已结束时，才回填结果。</p></div></div>
+    {% if caps.customer_action_decide %}
+    <form class="button-row" method="post" action="{% url 'enterprise-workbench-customer-detail' customer.id %}{% if followup_query %}?{{ followup_query }}{% endif %}">
+      {% csrf_token %}
+      <input type="hidden" name="operation" value="reconcile">
+      <label for="customer-outcome-date">观察截止日期</label>
+      <input id="customer-outcome-date" name="as_of" type="date" value="{{ evaluation_today }}" max="{{ evaluation_today }}" required>
+      <label><input type="checkbox" name="confirm" value="yes" required> 确认回填已有推测</label>
+      <button class="button secondary" type="submit">回填结果</button>
+    </form>
+    {% endif %}
+    <div class="table-wrap">
+      <table><thead><tr><th scope="col">推测日</th><th scope="col">当时结论</th><th scope="col">沉默 / 阈值</th><th scope="col">观察结果</th><th scope="col">规则</th></tr></thead>
+        <tbody>{% for row in predictions %}
+          <tr><td class="mono">{{ row.predicted_on|date:"Y-m-d" }}</td><td>{{ row.result_label }}</td><td class="mono">{{ row.silence_days|default_if_none:"—" }} / {{ row.threshold_days|default_if_none:"—" }}</td><td>{{ row.outcome_label }}</td><td class="mono">{{ row.rule }}</td></tr>
+        {% empty %}<tr><td colspan="5">暂无已保存推测。</td></tr>{% endfor %}</tbody>
+      </table>
+    </div>
+  </section>
+  {% endif %}
+</div>
+{% endblock %}
+{% block scripts %}{% include "enterprise_portal/live_permissions.html" %}{% endblock %}

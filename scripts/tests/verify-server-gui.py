@@ -1,13 +1,9 @@
 import argparse
-import concurrent.futures
 import hashlib
 import http.cookiejar
 import json
-import re
-import secrets
 import subprocess
 import tempfile
-import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -39,30 +35,28 @@ def record(name, condition, details=None):
     print(name+': '+str(bool(condition)),flush=True)
     if not condition: raise RuntimeError(name)
 
-record('Fresh install without interactive administrator',run('start')['ok'])
-record('PS5.1 service status and pending administrator',run('status').get('has_admin') is False)
-weak=run('create',{'username':'验收管理员','password':'12345678'})
-record('Django weak password rejected',not weak['ok'],weak['message'])
-password='验证!'+secrets.token_urlsafe(24)
-payload={'username':'验收管理员','email':'synthetic-admin@example.invalid','password':password}
-with concurrent.futures.ThreadPoolExecutor(2) as pool:
-    attempts=list(pool.map(lambda _:run('create',payload),range(2)))
-record('Concurrent first creation exactly once',sum(bool(r['ok']) for r in attempts)==1,[r['message'] for r in attempts])
-record('Repeated creation refused',not run('create',payload)['ok'])
+started=run('start')
+record('Fresh install without interactive administrator',started['ok'])
+fresh_status=run('status')
+record('PS5.1 detects a fresh installation with no administrator',fresh_status.get('admin_email_state')=='missing')
+record('Fresh start and status guide SMTP configuration before administrator verification',all(
+    state.get('smtp_configured') is False
+    and '请先填写并保存可访问的 SMTP 发信配置' in state['message']
+    and '再继续管理员邮箱验证' in state['message']
+    for state in (started,fresh_status)
+))
+identity={'username':'验收管理员','email':'synthetic-admin@example.invalid'}
+result=run('create',identity)
+record('SMTP is required before sending the first code',not result['ok'] and '配置 SMTP' in result['message'])
+record('Old password-only request cannot create an account',not run('create',{**identity,'password':'fixture-only'})['ok'])
+record('No administrator has been persisted',run('status').get('has_admin') is False)
 jar=http.cookiejar.CookieJar()
 opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),urllib.request.HTTPCookieProcessor(jar))
-url=f'http://127.0.0.1:{options.port}/accounts/login/'
-page=opener.open(url).read().decode()
-csrf=re.search(r'name="csrfmiddlewaretoken" value="([^"]+)"',page).group(1)
-data=urllib.parse.urlencode({'username':payload['username'],'password':password,'csrfmiddlewaretoken':csrf,'next':'/enterprise/console/'}).encode()
-response=opener.open(urllib.request.Request(url,data=data,headers={'Referer':url}))
-body=response.read().decode()
-record('Chinese username and Unicode password cannot bypass missing SMTP verification',response.status==200 and '/accounts/login/' in response.url and '验证码暂时无法发送' in body,{'status':response.status,'url':response.url})
-record('Password stage has no authenticated session','/accounts/login/' in opener.open(f'http://127.0.0.1:{options.port}/enterprise/console/').url)
+record('Unauthenticated console redirects to real sign-in','/accounts/login/' in opener.open(f'http://127.0.0.1:{options.port}/enterprise/console/').url)
 config=(ROOT/'server-config.json').read_bytes()
 pid=(ROOT/'django.pid').read_bytes()
 app_hash=hashlib.sha256((ROOT/'app/manage.py').read_bytes()).hexdigest()
-record('Reuse existing running service',run('start')['has_admin'] is True)
+record('Reuse existing running service',run('start')['running'] is True)
 record('Reuse preserves PID configuration and installed app',config==(ROOT/'server-config.json').read_bytes() and pid==(ROOT/'django.pid').read_bytes() and app_hash==hashlib.sha256((ROOT/'app/manage.py').read_bytes()).hexdigest())
 partial=QA/'partial';partial.mkdir(exist_ok=True);(partial/'retain.txt').write_text('preserve',encoding='utf8')
 r=run('start',root=partial)

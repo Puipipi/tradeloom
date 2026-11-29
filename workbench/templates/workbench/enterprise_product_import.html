@@ -1,0 +1,26 @@
+<details class="version-history" data-testid="import-products-link"{% if product_import_error %} open{% endif %}>
+  <summary class="button secondary">新建任务 / 导入产品</summary>
+  <form class="upload-form" method="post" action="{% url 'enterprise-workbench-products' %}"
+        enctype="multipart/form-data" data-testid="enterprise-product-import">
+    {% csrf_token %}
+    <input type="hidden" name="import_token" value="{{ product_import_token }}">
+    <div class="form-grid">
+      <div class="field">
+        <label for="task-title">任务标题</label>
+        <input id="task-title" name="title" type="text" maxlength="120" required>
+      </div>
+      <div class="field">
+        <label for="products-csv">商品表 CSV</label>
+        <input id="products-csv" name="products_csv" type="file" accept=".csv,text/csv" required>
+        <small>UTF-8，最多 1 MB、1,000 行。表头 sku,name,category,material,size,color,image_filename</small>
+      </div>
+      <div class="field field-wide">
+        <label for="product-images">产品图片（可选）</label>
+        <input id="product-images" name="images" type="file" accept=".png,.jpg,.jpeg,.gif,.webp,.svg" multiple>
+        <small>文件名去掉扩展名后须与 SKU 完全一致。最多 100 张，每张不超过 5 MB，文件合计不超过 32 MB。</small>
+      </div>
+    </div>
+    {% if product_import_error %}<p class="inline-alert error" role="alert" data-testid="product-import-error">{{ product_import_error }}</p>{% endif %}
+    <button class="button primary" type="submit">上传并检查资料</button>
+  </form>
+</details>

@@ -1,0 +1,391 @@
+const { appendFileSync, copyFileSync, cpSync, mkdirSync, readFileSync, writeFileSync } = require('node:fs')
+const path = require('node:path')
+const { paletteKeys } = require('./panel-theme.cjs')
+
+const original = path.join(__dirname, '../stage5-source06/asar/renderer/source-shell')
+
+// Stage 6.17 source-entry shell scale presets. Keep the renderer's existing
+// preference key and slot order when substituting these at staging time.
+const stage617ShellScales = {
+  0.9: ['12px', '12px', '10.5px', '36px', '45px', '36px', '30px', '4px', '4px', '26px', '18px', '243px'],
+  1: ['13px', '13px', '11.5px', '38px', '48px', '40px', '34px', '5px', '5px', '28px', '20px', '270px'],
+  1.1: ['14px', '14px', '12.5px', '42px', '54px', '44px', '38px', '6px', '6px', '31px', '22px', '297px'],
+}
+
+function replace(source, search, replacement) {
+  if (!source.includes(search)) throw new Error('Enterprise renderer source changed: ' + search)
+  return source.replace(search, replacement)
+}
+
+function stageRenderer(destination) {
+  mkdirSync(destination, { recursive: true })
+  cpSync(path.join(original, 'replica-ui'), path.join(destination, 'replica-ui'), { recursive: true })
+  copyFileSync(path.join(__dirname, 'panel-renderers.js'), path.join(destination, 'replica-ui/panel-renderers.js'))
+  copyFileSync(path.join(__dirname, 'assistant-tabs.js'), path.join(destination, 'replica-ui/assistant-tabs.js'))
+  for (const asset of ['local-files-ui.js', 'local-files-ui.css']) {
+    copyFileSync(path.join(__dirname, asset), path.join(destination, 'replica-ui', asset))
+  }
+  let entry = readFileSync(path.join(original, 'source-entry.html'), 'utf8')
+  entry = replace(entry, '</head>', '<link rel="stylesheet" href="replica-ui/local-files-ui.css"></head>')
+  entry = replace(entry, '<script src="replica-ui/renderer.js">', `<script src="replica-ui/panel-renderers.js"></script>
+  <script src="replica-ui/assistant-tabs.js"></script>
+  <script src="replica-ui/local-files-ui.js"></script>
+  <script src="replica-ui/renderer.js">`)
+  entry = replace(entry, '<div class="titlebar-drag">', '<div class="titlebar-drag"><button class="tb-btn" id="enterprise-return-workbench" type="button" hidden>返回工作台</button>')
+  writeFileSync(path.join(destination, 'source-entry.html'), entry)
+  const styleFile = path.join(destination, 'replica-ui/style.css')
+  let style = readFileSync(styleFile, 'utf8')
+  const [, , , titlebar, titlebarLeading, scenebar, , , , panelHeader, control] = stage617ShellScales[1]
+  style = replace(style, '--ui-titlebar-height:36px; --ui-titlebar-leading:46px; --ui-scenebar-height:32px;',
+    `--ui-titlebar-height:${titlebar}; --ui-titlebar-leading:${titlebarLeading}; --ui-scenebar-height:${scenebar};`)
+  style = replace(style, '--ui-panel-header-height:25px; --ui-control-size:18px;',
+    `--ui-panel-header-height:${panelHeader}; --ui-control-size:${control};`)
+  writeFileSync(styleFile, style)
+  appendFileSync(styleFile, `
+#enterprise-return-workbench[hidden], body.enterprise-account-visible #ui-sidebar-toggle,
+body.enterprise-account-visible .titlebar-drag .brand, body.enterprise-account-visible .titlebar-ai,
+body.enterprise-account-visible #titlebar-action-controls > :not(#btn-theme),
+body.enterprise-account-visible #btn-toolbar-overflow {
+  display:none;
+}
+.enterprise-backup { display:grid; gap:6px; padding:10px 12px; border-bottom:1px solid var(--border); }
+.enterprise-backup p { margin:0; overflow-wrap:anywhere; }
+.enterprise-backup .tb-btn { width:max-content; padding:0 10px; }
+.enterprise-backup-content { flex:1; min-height:0; }
+#enterprise-return-workbench { -webkit-app-region:no-drag; width:auto; padding:0 10px; white-space:nowrap; }
+`)
+
+  const interactionsFile = path.join(destination, 'replica-ui/panel-interactions.js')
+  let interactions = readFileSync(interactionsFile, 'utf8')
+  interactions = replace(interactions, 'const openChooser = window.businessBridge?.openAssistantTabChooser',
+    'const openChooser = window.enterpriseWorkbench ? window.enterpriseAssistantTabs.open : window.businessBridge?.openAssistantTabChooser')
+  interactions = replace(interactions, "if (panel?.classList.contains('panel-chat')) entries.unshift", `if (panel?.classList.contains('panel-chat')
+        && (!window.enterpriseWorkbench || window.enterpriseAssistantTabs.has(panel))) entries.unshift`)
+  writeFileSync(interactionsFile, interactions)
+
+  const file = path.join(destination, 'replica-ui/renderer.js')
+  let source = readFileSync(file, 'utf8').replaceAll('\r\n', '\n')
+  source = replace(source, `  const presets = {
+    0.9: ['12px', '12px', '10.5px', '34px', '43px', '30px', '28px', '4px', '4px', '24px', '17px', '243px'],
+    1: ['13px', '13px', '11.5px', '36px', '46px', '32px', '31px', '4px', '4px', '25px', '18px', '270px'],
+    1.1: ['14px', '14px', '12.5px', '38px', '50px', '34px', '34px', '5px', '5px', '27px', '19px', '297px'],
+  }`, '  const presets = ' + JSON.stringify(stage617ShellScales, null, 2))
+  source = replace(source, 'function openWebAiWindow(provider, previewUrl) {', `function openWebAiWindow(provider, previewUrl) {
+  if (window.enterpriseWorkbench) {
+    const unavailable = () => setStatus('网页 AI 窗口暂不可用。', true)
+    void window.enterpriseWorkbench.openProvider(provider).then(opened => {
+      if (!opened) unavailable()
+    }, unavailable)
+    return
+  }`)
+  source = source.replaceAll('rendererRegistry[meta.type]', '(window.enterprisePanelRenderers?.[meta.enterpriseType] || rendererRegistry[meta.type])')
+  source = replace(source, 'function currentThemeMode() {', `let enterpriseAccountTheme, enterpriseAccountThemeManaged = false, enterpriseAccountThemeOwner = false
+function currentThemeMode() {
+  if (enterpriseAccountTheme) return enterpriseAccountTheme.preference`)
+  source = replace(source, "  const onSys = () => { if (!native && currentThemeMode() === 'system') applyTheme('system') }", `
+  const onSys = () => {
+    if (!native && !enterpriseAccountTheme?.colorScheme && currentThemeMode() === 'system') applyTheme('system')
+  }`)
+  source = replace(source, '    if (native) {\n      if (themeWritePending) return', `    if (enterpriseAccountThemeManaged || native) {
+      if (themeWritePending || (enterpriseAccountThemeManaged && !enterpriseAccountThemeOwner)) return`)
+  source = replace(source, "          const ok = await window.businessBridge.setThemePreference(next)\n          setStatus(ok === true ? '主题已保存。' : '主题切换未完成。', ok !== true)", `
+          const ok = await (enterpriseAccountThemeManaged
+            ? window.enterpriseWorkbench.setAccountTheme(next)
+            : window.businessBridge.setThemePreference(next))
+          const queued = ok === 'queued'
+          setStatus(queued ? '打开原生工作区后应用主题偏好。'
+            : ok === true ? '主题已保存。' : '主题切换未完成。', !queued && ok !== true)`)
+  source = replace(source, '  } else applyTheme(preference)\n}', `  } else applyTheme(preference)
+  if (enterpriseAccountThemeManaged) {
+    if (!enterpriseAccountThemeOwner) btn.disabled = true
+    let received = false
+    const applyAccountTheme = snapshot => {
+      if (!snapshot) return
+      received = true
+      enterpriseAccountTheme = snapshot
+      const style = document.documentElement.style
+      for (const [key, token] of Object.entries({ titlebar: 'header', border: 'border', text: 'text', 'text-dim': 'muted' })) {
+        if (snapshot.palette) style.setProperty('--' + key, snapshot.palette[token])
+        else style.removeProperty('--' + key)
+      }
+      applyTheme(snapshot.preference, snapshot.colorScheme)
+    }
+    if (enterpriseAccountTheme) applyAccountTheme(enterpriseAccountTheme)
+    received = false
+    const off = window.enterpriseWorkbench.onAccountTheme(applyAccountTheme)
+    window.addEventListener('unload', off, { once: true })
+    void window.enterpriseWorkbench.getAccountTheme().then(snapshot => {
+      if (!received) applyAccountTheme(snapshot)
+    }).catch(() => {})
+  }
+}`)
+  source = replace(source, '  document.documentElement.dataset.theme = resolved', `  document.documentElement.dataset.theme = resolved
+  publishEnterprisePaneTheme(resolved, readUiScale())`)
+  source = replace(source, 'function applyUiScale(value) {', `function publishEnterprisePaneTheme(colorScheme, scale) {
+  if (!window.enterpriseWorkbench || !['light', 'dark'].includes(colorScheme)) return
+  const style = getComputedStyle(document.documentElement)
+  const canvas = document.createElement('canvas')
+  canvas.width = canvas.height = 1
+  const pixel = canvas.getContext('2d', { willReadFrequently: true })
+  if (!pixel) return
+  const palette = {}
+  for (const key of ${JSON.stringify(paletteKeys)}) {
+    const value = style.getPropertyValue('--tl-workbench-' + colorScheme + '-' + key).trim()
+    if (!CSS.supports('color', value)) return
+    pixel.clearRect(0, 0, 1, 1)
+    pixel.fillStyle = value
+    pixel.fillRect(0, 0, 1, 1)
+    const [red, green, blue, alpha] = pixel.getImageData(0, 0, 1, 1).data
+    if (alpha !== 255) return
+    palette[key] = '#' + [red, green, blue].map(channel => channel.toString(16).padStart(2, '0')).join('')
+  }
+  window.enterpriseWorkbench.setPanelTheme({ colorScheme, palette, scale })
+}
+
+function applyUiScale(value) {`)
+  source = replace(source, '  try { localStorage.setItem(UI_SCALE_KEY, String(scale)) }', `
+  publishEnterprisePaneTheme(document.documentElement.dataset.theme, scale)
+  try { localStorage.setItem(UI_SCALE_KEY, String(scale)) }`)
+  source = replace(source, '  currentTab = scene.id', `  currentTab = scene.id
+  window.enterpriseWorkbench?.activateLocalScene(scene.id)`)
+  source = replace(source, "    for (const item of [...overflowed()].reverse()) restoreAction(item)\n    for (const separator", `
+    for (const item of [...overflowed()].reverse()) restoreAction(item)
+    if (document.body.classList.contains('enterprise-account-visible')) {
+      trigger.hidden = true
+      actionGroup.dataset.overflowing = 'false'
+      return
+    }
+    for (const separator`)
+  source = replace(source, "  window.addEventListener('resize', () => { if (opened) closeMenu(); syncOverflow() })", `
+  window.addEventListener('enterprise-account-presentation', syncOverflow)
+  window.addEventListener('resize', () => { if (opened) closeMenu(); syncOverflow() })`)
+  source = replace(source, 'function initSidebarOverlay() {', `let enterpriseNativeAccount = false
+let enterprisePersonalConnection = false
+let enterpriseServerConnection = false
+let enterpriseErpNextStatus = false
+let enterprisePluginNavigation = false
+let enterpriseWorkbenchMemory = false
+let enterpriseApplicationMenus = false
+let enterpriseSourceEditor
+function initSidebarOverlay() {
+  if (enterpriseNativeAccount) {
+    const bridge = window.enterpriseWorkbench
+    const toggle = document.getElementById('ui-sidebar-toggle')
+    const back = document.getElementById('enterprise-return-workbench')
+    const label = '打开原生侧栏'
+    let busy = false
+    const titleBar = document.getElementById('titlebar')
+    const placeTitle = () => bridge.placeAccountTitle(titleBar.getBoundingClientRect().bottom)
+    new ResizeObserver(placeTitle).observe(titleBar)
+    placeTitle()
+    toggle.setAttribute('aria-label', label)
+    toggle.title = label
+    bridge.onAccountState(open => {
+      document.body.classList.toggle('enterprise-account-visible', open)
+      window.dispatchEvent(new Event('enterprise-account-presentation'))
+      toggle.setAttribute('aria-expanded', String(open))
+      back.hidden = !open
+      if (!open) toggle.focus()
+    })
+    const switchAccount = async () => {
+      if (busy) return
+      busy = true
+      toggle.disabled = true
+      toggle.title = '正在加载原生工作区…'
+      setStatus('正在加载原生工作区…', false)
+      try {
+        if (!await bridge.toggleAccount()) setStatus('原生工作区暂不可用。', true)
+        else setStatus('企业工作区', false)
+      } catch { setStatus('原生工作区暂不可用。', true) }
+      finally { toggle.disabled = false; toggle.title = label; busy = false }
+    }
+    toggle.addEventListener('click', switchAccount)
+    back.addEventListener('click', switchAccount)
+    return
+  }`)
+  source = replace(source, 'function openDetachedScene(id) {', `function openDetachedScene(id) {
+  if (window.enterpriseWorkbench) {
+    void window.enterpriseWorkbench.detachScene(id).then(opened => {
+      if (!opened) setStatus('此场景暂时无法在独立窗口打开。', true)
+    })
+    return
+  }`)
+  source = replace(source, 'const native = () => window.businessBridge?.isDesktop?.() === true\n  const winAction = action => window.businessBridge?.windowAction?.(action)', `const native = () => Boolean(window.enterpriseWorkbench) || window.businessBridge?.isDesktop?.() === true
+  const winAction = action => (window.enterpriseWorkbench || window.businessBridge)?.windowAction?.(action)`)
+  source = replace(source, 'function showAppearanceSettings() {', `function enterpriseConnectionLabel() {
+  return enterpriseServerConnection ? '个人端连接地址' : '服务器与账号'
+}
+
+function openEnterpriseConnection() {
+  closeModal()
+  const unavailable = () => setStatus(enterpriseServerConnection ? '暂时无法打开个人端连接地址，请确认以本机管理员登录。' : '暂时无法打开服务器与账号。', true)
+  const openConnection = enterpriseServerConnection
+    ? window.enterpriseWorkbench.openServerConnection : window.enterpriseWorkbench.openPersonalConnection
+  void openConnection().then(opened => {
+    if (!opened) unavailable()
+  }, unavailable)
+}
+
+function showAppearanceSettings(includeConnection = false, notice = '') {`)
+  source = replace(source, "  openModal('界面大小与动效', body => {", `  openModal(includeConnection ? '设置' : '界面大小与动效', body => {
+    if (notice) body.append(el('div', 'modal-note', notice))
+    if (includeConnection) {
+      const connection = make('button', 'preview-action-open', enterpriseConnectionLabel())
+      connection.type = 'button'
+      connection.addEventListener('click', openEnterpriseConnection)
+      body.append(connection)
+    }`)
+  source = replace(source, "    ['界面大小与动效', '调整字号、组件尺寸与界面动效。', showAppearanceSettings],", `    ['界面大小与动效', '调整字号、组件尺寸与界面动效。', showAppearanceSettings],
+    ...((enterprisePersonalConnection || enterpriseServerConnection) ? [
+      [enterpriseConnectionLabel(), enterpriseServerConnection ? '查看和配置个人端连接地址。' : '管理服务器连接和登录账号。', openEnterpriseConnection],
+    ] : []),
+    ...(enterpriseWorkbenchMemory ? [
+      ['工作台记忆', '查看当前场景交接、项目记忆和共享事项。', openEnterpriseMemory],
+    ] : []),
+    ...(enterprisePluginNavigation ? [
+      ['DSH 插件管理', '打开当前账号原生工作区中的插件列表。', openEnterprisePluginManager],
+    ] : []),
+    ...(enterpriseApplicationMenus ? [
+      ['应用 / 编辑', '打开桌面应用和编辑菜单。', showAppsEditor],
+    ] : []),
+    ...(enterpriseErpNextStatus ? [
+      ['ERPNext 服务', '检查服务端 ERPNext 连接状态。', openEnterpriseErpNextStatus],
+    ] : []),`)
+  source = replace(source, 'function showAppsEditor() {', `function showAppsEditor() {
+  if (enterpriseApplicationMenus) {
+    openModal('应用 / 编辑', body => {
+      for (const [label, name] of [['应用', 'application'], ['编辑', 'edit']]) {
+        const button = make('button', 'preview-action-open', '打开' + label + '菜单')
+        button.type = 'button'
+        button.addEventListener('click', async () => {
+          const rect = button.getBoundingClientRect()
+          const editor = name === 'edit' && enterpriseSourceEditor?.getClientRects().length
+            ? enterpriseSourceEditor : undefined
+          closeModal()
+          editor?.focus({ preventScroll: true })
+          try {
+            if (await window.enterpriseWorkbench.openApplicationMenu(name, rect.left, rect.bottom, Boolean(editor))) return
+          } catch { /* Report unavailable. */ }
+          setStatus(label + '菜单暂不可用。', true)
+        })
+        body.append(button)
+      }
+    })
+    return
+  }`)
+  source = replace(source, 'function showERPNextService() {', `function openEnterpriseMemory() {
+  closeModal()
+  const unavailable = () => setStatus('工作台记忆暂不可用。', true)
+  void window.enterpriseWorkbench.openMemory().then(opened => {
+    if (!opened) unavailable()
+  }, unavailable)
+}
+
+function openEnterprisePluginManager() {
+  closeModal()
+  const unavailable = () => setStatus('DSH 插件管理暂不可用。', true)
+  void window.enterpriseWorkbench.openPluginManager().then(opened => {
+    if (!opened) unavailable()
+  }, unavailable)
+}
+
+function openEnterpriseErpNextStatus() {
+  closeModal()
+  const unavailable = () => setStatus('ERPNext 状态窗口暂不可用。', true)
+  void window.enterpriseWorkbench.openErpNextStatus().then(opened => {
+    if (!opened) unavailable()
+  }, unavailable)
+}
+
+function showERPNextService() {`)
+  source = replace(source, 'function showSettings() {', `let openingEnterpriseSettings = false
+async function showSettings() {
+  if (window.enterpriseWorkbench) {
+    const includeConnection = enterprisePersonalConnection || enterpriseServerConnection
+    if (!(enterpriseNativeAccount && enterprisePersonalConnection)) return showAppearanceSettings(includeConnection)
+    if (openingEnterpriseSettings) return
+    openingEnterpriseSettings = true
+    try {
+      if (await window.enterpriseWorkbench.openAccountSettings()) return
+    } catch { /* Fall back to local workbench settings. */ }
+    finally { openingEnterpriseSettings = false }
+    showAppearanceSettings(includeConnection, 'DSH 原生设置暂不可用。')
+    return
+  }`)
+  source = replace(source, "  if (typeof window.app?.sourceConfig === 'function') {", `  if (window.enterpriseWorkbench) {
+    const config = await window.enterpriseWorkbench.scenes()
+    enterpriseNativeAccount = config.nativeAccount === true
+    enterpriseAccountThemeManaged = config.accountTheme === true
+    enterpriseAccountThemeOwner = config.accountThemeOwner === true
+    enterpriseAccountTheme = config.initialAccountTheme
+    enterprisePersonalConnection = config.personalConnection === true
+    enterpriseServerConnection = config.serverConnection === true
+    enterpriseErpNextStatus = config.erpnextStatus === true
+    enterprisePluginNavigation = config.pluginNavigation === true
+    enterpriseWorkbenchMemory = config.workbenchMemory === true
+    enterpriseApplicationMenus = config.applicationMenus === true
+    if (enterpriseApplicationMenus) {
+      function trackLocalEditFocus(event) {
+        const target = event.target
+        if (target.closest?.('#btn-tools, #btn-toolbar-overflow')) return
+        if (target.closest?.('#modal-mask')
+            && ['工作台工具', '应用 / 编辑'].includes(document.getElementById('modal-title')?.textContent)) return
+        enterpriseSourceEditor = target.closest?.('.panel-content')
+          ? target.closest('input,textarea,[contenteditable]:not([contenteditable="false"])') : undefined
+        window.enterpriseWorkbench.resetNativeEditTarget()
+      }
+      document.addEventListener('pointerdown', trackLocalEditFocus, true)
+      document.addEventListener('focusin', trackLocalEditFocus, true)
+      window.addEventListener('blur', () => { enterpriseSourceEditor = undefined })
+      window.addEventListener('unload', window.enterpriseWorkbench.onNativeEditFocus(() => {
+        enterpriseSourceEditor = undefined
+      }), { once: true })
+    }
+    if (config.mode === 'personal') {
+      const routes = new Set(config.routes)
+      const localFileScenes = new Set(config.localFileScenes)
+      const assistantSeats = config.assistantSeats || []
+      const profile = config.scenes.find(scene => scene.id === 'user-profile')
+      if (profile && !configurationTemplates.some(scene => scene.id === profile.id)) {
+        configurationTemplates.push({
+          id: profile.id, name: profile.label, cols: 4, rows: 4,
+          panels: profile.panels.filter(panel => !panel.optional).map(panel => ({
+            ...panel,
+            hostPanelId: panel.id,
+            type: panel.type === 'native-chat' ? 'chat' : 'doc',
+          })),
+        })
+      }
+      data.scenes = visibleConfiguredScenes(config).map(projectTrustedScene).map(scene => ({
+        ...scene,
+        panels: scene.panels.map(panel => {
+          const surfaceId = scene.id + '/' + panel.hostPanelId
+          const fixedAssistant = assistantSeats.find(seat => seat.fixed && seat.id === surfaceId)
+          if (fixedAssistant) return { ...panel, surfaceId, fixedAssistant, enterpriseType: 'enterprise-assistant-tabs',
+            optionalAssistants: assistantSeats.filter(seat => !seat.fixed && seat.sceneId === scene.id) }
+          if (localFileScenes.has(scene.id) && ['files', 'preview'].includes(panel.hostPanelId)) {
+            const enterpriseFileRoute = routes.has(surfaceId) && (panel.hostPanelId === 'preview' ? '交付预览'
+              : config.businessFilePanels.includes(surfaceId) ? '业务资料' : '工作簿')
+            return { ...panel, surfaceId, enterpriseFileRoute, enterpriseType: 'enterprise-local-files' }
+          }
+          return { ...panel, surfaceId,
+            workflowPopout: config.workflowPopout && surfaceId === 'agent-center/business-main',
+            enterpriseType: routes.has(surfaceId) ? 'enterprise-surface' : 'enterprise-unavailable' }
+        }),
+      }))
+    } else {
+      data.scenes = config.scenes.map(scene => scene.id !== 'database' || !config.databaseBackup ? scene : ({
+        ...scene, panels: scene.panels.map(panel => panel.surfaceId === 'database' ? { ...panel, databaseBackup: true } : panel),
+      }))
+    }
+    document.getElementById('brand-tip').textContent = '织贸工作台 · 企业工作区'
+    document.querySelector('.ui-sidebar-note').textContent = '当前场景由企业账户权限提供'
+    document.querySelector('.ui-sidebar-foot').textContent = ''
+    for (const button of document.querySelectorAll('[data-sidebar-action]:not([data-sidebar-action="settings"])')) button.disabled = true
+  } else if (typeof window.app?.sourceConfig === 'function') {`)
+  source = replace(source, "  } else {\n    setStatus('界面预览 · 不连接业务服务', false)", "  } else if (window.enterpriseWorkbench) {\n    setStatus('企业工作区', false)\n  } else {\n    setStatus('界面预览 · 不连接业务服务', false)")
+  writeFileSync(file, source)
+}
+
+module.exports = { stageRenderer }
+if (require.main === module) stageRenderer(process.argv[2])

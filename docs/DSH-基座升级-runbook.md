@@ -37,6 +37,16 @@ recover 只处理中断；完成更新需明确 rollback。两者仍检查占用
 
 ## 官方获取到完整候选的一条命令（本批待集中验证）
 
+先用只读检查查询 Windows x64 nightly。传入当前发行包记录的 DSH 基座版本，使用稳定版号或带编号的 RC 版号。
+
+```text
+python -B scripts/update-dsh-candidate.py --check --current-version 0.2.2-rc.2
+```
+
+标准输出是单条 JSON。 `supported-update` 表示上游版号较新且 feed 与已登记完整配方一致，`up-to-date` 表示已匹配的 feed 版号等于或早于当前版号。 `unsupported-upstream` 表示上游版本缺少已登记的完整配方。这三类结果的进程退出码为 0。网络、解析或配方身份不一致等错误返回 `error` 和退出码 1。命令参数错误退出码为 2。
+
+JSON 中的 `expectedPublisherSubject` 来自本地配方，`authenticodeVerified` 为 false。检查只读取官方 feed 和本地配方，不下载 EXE、不写工作区/安装目录/数据、不运行构建。实际构建时重新获取 feed，继续核对安装包摘要、Authenticode、完整树和程序集成。此命令和下方同路径工具面向独立候选流程。企业个人端和服务端已安装程序的一键更新入口仍待接入各自的程序与运行时交付流程。
+
 ```text
 python -B scripts/update-dsh-candidate.py --cache-root <官方原件缓存目录> --work-root <不存在的新获取收据目录> --python-packages <已钉程序python-packages> --postgresql <已钉程序postgresql> --plugin-seed <已封存程序seed> --data-root D:/TradeLoom-private-data --output-root <不存在的新完整输出目录> --resource-editor <已核rcedit-x64.exe>
 ```
@@ -125,7 +135,7 @@ PY
 ```bash
 APP="D:/TL-S5-A76532/TradeLoom-stage5-acceptance-76532-r1"
 cp "D:/TL-S5-A20261111/asar-out/app-022d.asar" "$APP/app/resources/app.asar"
-robocopy "C:/Users/23825/AppData/Local/Programs/DeepSeek Harness/resources/app.asar.unpacked/dsh" \
+robocopy "$(cygpath -am "$LOCALAPPDATA")/Programs/DeepSeek Harness/resources/app.asar.unpacked/dsh" \
          "$APP/app/resources/app.asar.unpacked/dsh" /E /NFL /NDL /NJH /NJS /NP
 ```
 

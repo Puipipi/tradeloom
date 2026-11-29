@@ -89,6 +89,7 @@
     "workflow-native-graph.js",
     "workflow-native-binding.js",
     "workflow-files.js",
+    "local-directory.cjs",
     "workflow-native-executor.js",
     "workflow-native-service.js",
     "workflow-native-tools.js",

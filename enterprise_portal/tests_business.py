@@ -5,9 +5,11 @@ from datetime import date
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group, Permission
 from django.core.management import call_command
+from django.test import Client
 from .testing import EmailVerifiedTestCase as TestCase
 from django.utils import timezone
 
+from .models import EnterpriseEntry
 from workbench.models import (Task, Product, Customer, CustomerAlias, CustomerEvent,
     IntakeSourceVersion, WorkbookSnapshot, IntakeMappingRevision, IntakeCandidate)
 
@@ -84,6 +86,77 @@ class EnterpriseBusinessTests(TestCase):
         self.client.force_login(self.owner)
         for kind in ("products", "customers", "quotations"):
             self.assertEqual(self.client.get(f"/enterprise/business/{kind}/").status_code, 403)
+
+    def test_personal_overview_hides_server_actions_and_keeps_registrar_entry_scope(self):
+        path = "/enterprise/workbench/panes/overview/"
+        unverified = Client()
+        unverified.force_login(self.owner)
+        self.assertEqual(unverified.get(path).status_code, 302)
+        self.assertEqual(unverified.post(path, {"body": "unverified"}).status_code, 302)
+
+        self.owner.is_staff = True
+        self.owner.save(update_fields=["is_staff"])
+        self.task.status = "awaiting_confirmation"
+        self.task.save(update_fields=["status"])
+        now = timezone.now()
+        missing = Task.objects.create(
+            title="合成待补批次", mode="qa", status="awaiting_confirmation", created_at=now, updated_at=now,
+        )
+        product_fields = {
+            "task": missing, "sku": "MISSING", "category": "QA", "material": "测试", "size": "小",
+            "color": "蓝", "created_at": now, "updated_at": now, "missing_fields": ["图片", "规格"],
+        }
+        Product.objects.create(position=1, name="合成待补一", **product_fields)
+        Product.objects.create(position=2, name="合成待补二", **product_fields)
+        self.client.force_login(self.owner)
+        regular = self.client.get("/enterprise/")
+        self.assertContains(regular, 'href="/admin/"')
+        self.assertContains(regular, 'href="/enterprise/console/"')
+        overview = self.client.get(path)
+        self.assertTemplateUsed(overview, "workbench/home.html")
+        self.assertContains(overview, 'data-business-iframe="true"')
+        self.assertContains(overview, 'src="/static/workbench/app.js?')
+        self.assertContains(overview, "合成敏感批次")
+        self.assertContains(overview, "合成待补批次")
+        self.assertContains(overview, "待补 2 项")
+        self.assertEqual(overview.context["batch_count"], 2)
+        self.assertEqual(overview.context["product_count"], 3)
+        self.assertEqual(overview.context["pending_count"], 2)
+        self.assertEqual(overview.context["actionable_count"], 1)
+        self.assertEqual([row["id"] for row in overview.context["pending_batches"]], [missing.id, self.task.id])
+        for target in (
+            "/enterprise/workbench/panes/sources/", "/enterprise/workbench/panes/workflow-plan/",
+            "/enterprise/workbench/panes/deliverables/",
+        ):
+            self.assertContains(overview, f'href="{target}"')
+            self.assertEqual(self.client.get(target).status_code, 200)
+        self.assertContains(overview, "去确认", count=1)
+        self.assertContains(overview, f'/enterprise/business/batches/{self.task.pk}/')
+        self.assertNotContains(overview, 'href="/tasks/')
+        self.assertContains(overview, f'action="{path}"')
+        self.assertNotContains(overview, 'href="/admin/"')
+        self.assertNotContains(overview, 'href="/enterprise/console/')
+        self.assertIn("no-store", overview["Cache-Control"])
+
+        self.owner.groups.add(Group.objects.get(name="服务运维员"))
+        self.assertTemplateNotUsed(self.client.get(path), "workbench/home.html")
+        self.owner.groups.remove(Group.objects.get(name="服务运维员"))
+
+        EnterpriseEntry.objects.create(created_by=self.owner, body="仅老板登记可见")
+        self.client.force_login(self.registrar)
+        self.client.handler.enforce_csrf_checks = True
+        overview = self.client.get(path)
+        self.assertContains(overview, f'action="{path}"')
+        self.assertNotContains(overview, "仅老板登记可见")
+        self.assertNotContains(overview, "合成敏感批次")
+        self.assertNotContains(overview, "合成待补批次")
+        self.assertTemplateNotUsed(overview, "workbench/home.html")
+        self.assertEqual(self.client.post(path, {"body": "缺少 CSRF"}).status_code, 403)
+        csrf = self.client.cookies["csrftoken"].value
+        result = self.client.post(path, {"body": "登记员合成记录", "csrfmiddlewaretoken": csrf})
+        self.assertRedirects(result, path)
+        self.assertContains(self.client.get(path), "登记员合成记录")
+        self.assertEqual(EnterpriseEntry.objects.count(), 2)
 
     def test_explicit_read_grants_are_separate_and_revocable(self):
         reader = get_user_model().objects.create_user("synthetic-business-reader")

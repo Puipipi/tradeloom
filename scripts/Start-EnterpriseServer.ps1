@@ -2,13 +2,20 @@ param(
   [string]$DataRoot = (Join-Path $env:LOCALAPPDATA 'TradeLoomEnterpriseServer'),
   [switch]$EnableHttps,
   [switch]$DisableHttps,
-  [string]$ExternalHttpsUrl = ''
+  [string]$ExternalHttpsUrl = '',
+  [switch]$VerifyExternalHttps,
+  [string]$ExpectedCompanyId
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'EnterpriseServerHttps.ps1')
+. (Join-Path $PSScriptRoot 'EnterpriseWebProcess.ps1')
 
 if ($EnableHttps -and $DisableHttps) { throw 'Choose either -EnableHttps or -DisableHttps.' }
 if ($ExternalHttpsUrl -and -not $EnableHttps) { throw 'Pass -ExternalHttpsUrl only together with -EnableHttps.' }
+if ($VerifyExternalHttps -and -not $EnableHttps) { throw 'External verification requires -EnableHttps.' }
+if ($ExpectedCompanyId -and (-not $VerifyExternalHttps -or $ExpectedCompanyId -cnotmatch $script:EnterpriseCompanyIdPattern)) {
+  throw 'Cloudflare publishing requires an expected company identity and external verification.'
+}
 
 $root = [IO.Path]::GetFullPath($DataRoot)
 $configFile = Join-Path $root 'server-config.json'
@@ -16,7 +23,8 @@ $secretsFile = Join-Path $root 'secrets\service-secrets.json'
 if (-not (Test-Path -LiteralPath $configFile) -or -not (Test-Path -LiteralPath $secretsFile)) {
   throw 'Enterprise server is not installed. Run Install-EnterpriseServer.ps1 first.'
 }
-$config = Get-Content -LiteralPath $configFile -Raw | ConvertFrom-Json
+$originalConfiguration = Get-Content -LiteralPath $configFile -Raw
+$config = $originalConfiguration | ConvertFrom-Json
 $secrets = Get-Content -LiteralPath $secretsFile -Raw | ConvertFrom-Json
 $pidFile = Join-Path $root 'django.pid'
 
@@ -44,6 +52,7 @@ if ($nextHttpsEnabled -and -not $httpsConfiguration.Enabled) {
 }
 
 $httpsSettingsChanged = ($previousHttpsEnabled -ne $nextHttpsEnabled) -or ($previousHttpsUrl -cne $nextHttpsUrl)
+if ($VerifyExternalHttps -and -not $httpsSettingsChanged) { throw 'The HTTPS address is already configured.' }
 if ($httpsSettingsChanged) {
   if (Test-Path -LiteralPath $pidFile) {
     $savedPid = 0
@@ -63,18 +72,9 @@ if ($httpsSettingsChanged) {
   } else {
     Set-EnterpriseHttpsMode -Configuration $config -Enabled $false
   }
-  Write-EnterpriseServerConfiguration -Path $configFile -Configuration $config
 }
 
-$httpsEnabled = Get-EnterpriseHttpsEnabled -Configuration $config
-$httpsConfiguration = if ($httpsEnabled) {
-  Get-EnterpriseHttpsConfiguration -ExternalHttpsUrl ([string]$config.external_https_url)
-} else {
-  Get-EnterpriseHttpsConfiguration -ExternalHttpsUrl ''
-}
-if ($httpsEnabled -and -not $httpsConfiguration.Enabled) {
-  throw 'The saved HTTPS mode requires a valid ExternalHttpsUrl. Use -DisableHttps to return to local HTTP mode.'
-}
+$httpsEnabled = $nextHttpsEnabled
 
 $python = Join-Path $config.runtime_root 'python\python.exe'
 $pgBin = Join-Path $config.runtime_root 'postgresql\bin'
@@ -95,6 +95,8 @@ $env:PYTHONDONTWRITEBYTECODE = '1'
 $env:PYTHONPATH = Join-Path $config.runtime_root 'python-packages'
 $env:DJANGO_SETTINGS_MODULE = 'config.enterprise_settings'
 $env:TRADELOOM_ENTERPRISE_DATA_ROOT = $root
+$env:TRADELOOM_DATA_ROOT = $root
+$env:TRADELOOM_INTAKE_ROOT = Join-Path $root 'private\intake'
 $env:TRADELOOM_OPERATIONS_VAULT_DIR = Join-Path $root 'operations-vault'
 $env:TRADELOOM_ENTERPRISE_SECRET_KEY = [string]$secrets.django_secret_key
 $env:TRADELOOM_ENTERPRISE_ALLOWED_HOSTS = ($allowedHosts | Select-Object -Unique) -join ','
@@ -113,13 +115,13 @@ if (Test-Path -LiteralPath $pidFile) {
   if ([int]::TryParse((Get-Content -LiteralPath $pidFile -Raw).Trim(), [ref]$savedPid)) {
     $existing = Get-CimInstance Win32_Process -Filter "ProcessId=$savedPid" -ErrorAction SilentlyContinue
     if ($existing) {
-      $scriptArg = $existing.CommandLine.Contains((Join-Path $appRoot 'manage.py')) -or
-        $existing.CommandLine.Contains(' -B manage.py ')
-      $owned = $existing.ExecutablePath -eq $python -and
-        $scriptArg -and
-        $existing.CommandLine.Contains("runserver 127.0.0.1:$httpPort")
-      if (-not $owned) { throw 'Saved server PID belongs to another process; it was left untouched.' }
+      $kind = Get-EnterpriseWebProcessKind $existing $python $appRoot $httpPort
+      if (-not $kind) { throw 'Saved server PID belongs to another process; it was left untouched.' }
+      if ($kind -eq 'legacy') { throw 'Stop the previous enterprise web service before starting the updated Waitress service.' }
       if (Test-EnterpriseServerHealthMode -Port $httpPort -HttpsEnabled $httpsEnabled -PublicAuthority $httpsConfiguration.Authority) {
+        if ($httpsEnabled) {
+          & (Join-Path $PSScriptRoot 'CloudflareConnector.ps1') -Action start -DataRoot $root -Target $httpsConfiguration.Origin | Out-Null
+        }
         if ($httpsEnabled) { Write-Host "Enterprise server is already running for HTTPS origin $($httpsConfiguration.Origin)" }
         else { Write-Host "Enterprise server is already running at http://127.0.0.1:$httpPort/enterprise/" }
         return
@@ -153,29 +155,113 @@ if ($ownedPgPid -le 0 -or $pgListeners.Count -ne 1 -or $pgListeners[0].OwningPro
 
 Push-Location $appRoot
 try {
+  & $python -B -c 'import waitress, whitenoise'
+  if ($LASTEXITCODE -ne 0) { throw 'Enterprise Waitress or WhiteNoise runtime dependency is missing.' }
+  & $python -B manage.py prepare_enterprise_intake
+  if ($LASTEXITCODE -ne 0) { throw 'Enterprise private workbook storage initialization failed.' }
   & $python -B manage.py migrate --noinput
   if ($LASTEXITCODE -ne 0) { throw 'Enterprise database migration failed.' }
+  & $python -B manage.py collectstatic --noinput
+  if ($LASTEXITCODE -ne 0) { throw 'Enterprise static asset collection failed.' }
   & $python -B manage.py configure_enterprise_groups
   if ($LASTEXITCODE -ne 0) { throw 'Enterprise group setup failed.' }
 } finally { Pop-Location }
 
 $manageScript = '"' + (Join-Path $appRoot 'manage.py') + '"'
-$arguments = @('-B', $manageScript, 'runserver', "127.0.0.1:$httpPort", '--noreload', '--insecure')
-$server = Start-Process -FilePath $python -ArgumentList $arguments -WorkingDirectory $appRoot -WindowStyle Hidden -PassThru `
-  -RedirectStandardOutput (Join-Path $logRoot 'django-server.log') `
-  -RedirectStandardError (Join-Path $logRoot 'django-server-error.log')
-$server.Id | Set-Content -LiteralPath $pidFile -Encoding ASCII
-
-$healthy = $false
-for ($attempt = 0; $attempt -lt 40; $attempt++) {
-  if (Test-EnterpriseServerHealthMode -Port $httpPort -HttpsEnabled $httpsEnabled -PublicAuthority $httpsConfiguration.Authority) {
-    $healthy = $true
-    break
+$arguments = @('-B', $manageScript, 'serve_enterprise', "127.0.0.1:$httpPort")
+$server = $null
+$activationKey = ''
+$managedCloudflare = $false
+try {
+  if ($VerifyExternalHttps) {
+    $keyBytes = [byte[]]::new(32)
+    $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng.GetBytes($keyBytes) } finally { $rng.Dispose() }
+    $activationKey = [BitConverter]::ToString($keyBytes).Replace('-', '').ToLowerInvariant()
+    [Array]::Clear($keyBytes, 0, $keyBytes.Length)
   }
-  if ($server.HasExited) { break }
-  Start-Sleep -Milliseconds 250
+  $savedActivationKey = $env:TRADELOOM_HTTPS_ACTIVATION_KEY
+  $savedActivationDeadline = $env:TRADELOOM_HTTPS_ACTIVATION_DEADLINE
+  try {
+    $env:TRADELOOM_HTTPS_ACTIVATION_KEY = $activationKey
+    $env:TRADELOOM_HTTPS_ACTIVATION_DEADLINE = if ($activationKey) { [string][DateTimeOffset]::UtcNow.AddMinutes(2).ToUnixTimeSeconds() }
+    $server = Start-Process -FilePath $python -ArgumentList $arguments -WorkingDirectory $appRoot -WindowStyle Hidden -PassThru `
+      -RedirectStandardOutput (Join-Path $logRoot 'django-server.log') `
+      -RedirectStandardError (Join-Path $logRoot 'django-server-error.log')
+  } finally {
+    $env:TRADELOOM_HTTPS_ACTIVATION_KEY = $savedActivationKey
+    $env:TRADELOOM_HTTPS_ACTIVATION_DEADLINE = $savedActivationDeadline
+  }
+  $server.Id | Set-Content -LiteralPath $pidFile -Encoding ASCII
+
+  $healthy = $false
+  for ($attempt = 0; $attempt -lt 40; $attempt++) {
+    if ($server.HasExited) { break }
+    if (Test-EnterpriseServerHealthMode -Port $httpPort -HttpsEnabled $httpsEnabled -PublicAuthority $httpsConfiguration.Authority) {
+      $healthy = $true
+      break
+    }
+    Start-Sleep -Milliseconds 250
+  }
+  if (-not $healthy) { throw 'The enterprise web service did not become healthy in the configured HTTP/HTTPS mode; inspect the private logs folder.' }
+  if ($httpsEnabled) {
+    $managedCloudflare = & (Join-Path $PSScriptRoot 'CloudflareConnector.ps1') -Action start -DataRoot $root -Target $httpsConfiguration.Origin
+  }
+  if ($ExpectedCompanyId -and -not $managedCloudflare) { throw 'The expected Cloudflare connector is not ready for this origin.' }
+  if ($VerifyExternalHttps -and $managedCloudflare -and -not $ExpectedCompanyId) {
+    throw 'Use the Cloudflare publishing workflow to verify this staged Cloudflare address.'
+  }
+  # Keep the existing console target until the new mode is healthy and owned by this process.
+  if ($httpsSettingsChanged) {
+    if ($VerifyExternalHttps) {
+      $attempts = if ($managedCloudflare) { 4 } else { 1 }
+      $confirmed = $false
+      for ($attempt = 0; $attempt -lt $attempts; $attempt++) {
+        if ($attempt) { Start-Sleep -Seconds 2 }
+        if (Confirm-EnterpriseHttpsActivation -Origin $httpsConfiguration.Origin -Key $activationKey -ExpectedCompanyId $ExpectedCompanyId) {
+          $confirmed = $true
+          break
+        }
+      }
+      if (-not $confirmed) { throw 'The external HTTPS address did not prove it reaches this installation over trusted TLS.' }
+    }
+    $listeners = @(Get-NetTCPConnection -State Listen -LocalPort $httpPort -ErrorAction SilentlyContinue)
+    if ($server.HasExited -or $listeners.Count -ne 1 -or $listeners[0].LocalAddress -ne '127.0.0.1' -or
+        $listeners[0].OwningProcess -ne $server.Id) {
+      throw 'The tested HTTP listener does not belong to this startup; the saved connection settings were left unchanged.'
+    }
+    if ((Get-Content -LiteralPath $configFile -Raw) -cne $originalConfiguration) {
+      throw 'Server configuration changed during startup; the saved connection settings were left unchanged.'
+    }
+    $pendingConfiguration = "$configFile." + [guid]::NewGuid().ToString('N') + '.tmp'
+    try {
+      $config | ConvertTo-Json -Depth 100 | Set-Content -LiteralPath $pendingConfiguration -Encoding UTF8
+      [IO.File]::Replace($pendingConfiguration, $configFile, [NullString]::Value)
+    } finally {
+      Remove-Item -LiteralPath $pendingConfiguration -Force -ErrorAction SilentlyContinue
+    }
+  }
+} catch {
+  if ($httpsSettingsChanged -and $null -ne $server) {
+    if ($managedCloudflare) {
+      try {
+        & (Join-Path $PSScriptRoot 'CloudflareConnector.ps1') -Action stop -DataRoot $root
+      } catch { Write-Warning 'Could not stop the attempted private connector.' }
+    }
+    try {
+      if (-not $server.HasExited) {
+        $server.Kill()
+        if (-not $server.WaitForExit(5000)) { throw 'The attempted web startup did not exit.' }
+      }
+      if ((Test-Path -LiteralPath $pidFile) -and (Get-Content -LiteralPath $pidFile -Raw).Trim() -eq [string]$server.Id) {
+        Remove-Item -LiteralPath $pidFile -Force
+      }
+    } catch {
+      Write-Warning 'Could not clean up the attempted web startup. Verify the saved PID and stop the installation before retrying.'
+    }
+  }
+  throw
 }
-if (-not $healthy) { throw 'The enterprise web service did not become healthy in the configured HTTP/HTTPS mode; inspect the private logs folder.' }
 if ($httpsEnabled) {
   Write-Host "Enterprise server is ready for HTTPS reverse proxy at http://127.0.0.1:$httpPort/ (PID $($server.Id))."
   Write-Host "HTTPS origin: $($httpsConfiguration.Origin)"

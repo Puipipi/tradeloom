@@ -1,6 +1,6 @@
 {% load static business_urls %}
 <!doctype html>
-<html lang="zh-CN" data-business-embed="{{ business_embed|yesno:'true,false' }}" data-color-scheme="light">
+<html lang="zh-CN" data-business-embed="{{ business_embed|yesno:'true,false' }}" data-color-scheme="light"{% if enterprise_business_pane %} data-business-iframe="true"{% endif %}>
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">

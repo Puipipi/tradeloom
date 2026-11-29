@@ -35,7 +35,7 @@
     if (body) {
       options.method = "POST";
       options.headers["Content-Type"] = "application/json";
-      options.headers["X-CSRFToken"] = assistantForm.querySelector('[name="csrfmiddlewaretoken"]').value;
+      options.headers["X-CSRFToken"] = (assistantForm || credentialForm).querySelector('[name="csrfmiddlewaretoken"]').value;
       options.body = JSON.stringify(body);
     }
     const response = await fetch(`/api/enterprise/operations/${endpoint}/${query}`, options);
@@ -48,25 +48,33 @@
     return data;
   }
   async function refresh() {
-    const button = byId("refresh-status"); button.disabled = true;
+    const button = byId("refresh-status");
+    const status = byId("service-status");
+    if (button) button.disabled = true;
     try {
       const data = await request("status");
-      byId("service-status").textContent = "已读取服务配置状态。";
-      show(byId("credential-status"), data);
-      credentialForm.hidden = credentialForm.dataset.canManage !== "true" || data.credential_storage !== "ready";
+      if (credentialForm) {
+        status.textContent = "已读取服务配置状态。";
+        show(byId("credential-status"), assistantForm ? data : {credential_storage:data.credential_storage, credentials:data.credentials});
+        credentialForm.hidden = credentialForm.dataset.canManage !== "true" || data.credential_storage !== "ready";
+      }
+      if (!assistantForm) return;
       assistantForm.querySelector("button").disabled = false;
       const modelConfigured = data.model === "configured";
       byId("model-status").textContent = modelConfigured ? `DeepSeek 已配置（${data.model_name || "服务器配置模型"}）。非固定公告命令的问题文本将发送到 DeepSeek；请勿填写客户信息或凭据。` : "DeepSeek 未配置；老板仍可输入固定公告命令本地准备变更提案，或使用下方手动检查。其它自然语言问题暂不可用。";
       messageForm.querySelector("button").disabled = !modelConfigured && messageForm.dataset.canDraft !== "true";
     } catch (error) {
-      byId("service-status").textContent = error.message;
-      credentialForm.hidden = true;
+      if (credentialForm) {
+        status.textContent = error.message;
+        credentialForm.hidden = true;
+      }
+      if (!assistantForm) return;
       assistantForm.querySelector("button").disabled = true;
       messageForm.querySelector("button").disabled = true;
       byId("model-status").textContent = "无法读取模型状态；可刷新重试。";
-    } finally { button.disabled = false; }
+    } finally { if (button) button.disabled = false; }
   }
-  byId("refresh-status").addEventListener("click", refresh);
+  byId("refresh-status")?.addEventListener("click", refresh);
   function setWithdrawal(notice) {
     withdrawal = notice?.text ? {...notice} : null;
     byId("withdraw-proposal").hidden = !withdrawal;
@@ -74,7 +82,7 @@
     byId("withdraw-revision").textContent = withdrawal ? `准备撤下的版本：${withdrawal.revision}` : "";
     byId("clear-notice").textContent = withdrawal ? "确认撤下此公告" : "撤下公告";
   }
-  byId("cancel-withdraw-proposal").addEventListener("click", () => {
+  byId("cancel-withdraw-proposal")?.addEventListener("click", () => {
     setWithdrawal(null); byId("notice-feedback").textContent = "已取消撤下提案；网站未修改。";
     byId("assistant-message").focus();
   });
@@ -117,9 +125,9 @@
       } else byId("notice-feedback").textContent = error.message;
     } finally { buttons.forEach(button => button.disabled = false); }
   }
-  websiteForm.addEventListener("submit", event => { event.preventDefault(); saveNotice(false); });
-  byId("clear-notice").addEventListener("click", () => saveNotice(true));
-  byId("refresh-notice").addEventListener("click", refreshNotice);
+  websiteForm?.addEventListener("submit", event => { event.preventDefault(); saveNotice(false); });
+  byId("clear-notice")?.addEventListener("click", () => saveNotice(true));
+  byId("refresh-notice")?.addEventListener("click", refreshNotice);
   const cloudflareForm = byId("cloudflare-form");
   let cloudflareDomain = null;
   let cloudflareCanPurge = false;
@@ -137,10 +145,10 @@
       return target.href;
     } catch { return null; }
   }
-  cloudflareForm.elements.path.addEventListener("input", () => {
+  cloudflareForm?.elements.path.addEventListener("input", () => {
     byId("cloudflare-target").textContent = resourceTarget() || "请输入本站一个有效资源路径。";
   });
-  byId("refresh-cloudflare").addEventListener("click", async () => {
+  byId("refresh-cloudflare")?.addEventListener("click", async () => {
     const button = byId("refresh-cloudflare"); button.disabled = true;
     clearCloudflare(); byId("cloudflare-feedback").textContent = "";
     byId("cloudflare-status").textContent = "正在向 Cloudflare 查询…";
@@ -157,7 +165,7 @@
     } catch (error) { byId("cloudflare-status").textContent = error.message; }
     finally { button.disabled = false; }
   });
-  cloudflareForm.addEventListener("submit", async event => {
+  cloudflareForm?.addEventListener("submit", async event => {
     event.preventDefault();
     const target = resourceTarget();
     if (!cloudflareCanPurge || !target) { byId("cloudflare-feedback").textContent = "请先查询网站状态并填写本站一个有效资源路径。"; return; }
@@ -186,7 +194,7 @@
       list.append(dt, dd);
     }); target.append(list);
   }
-  byId("check-ssh-policy").addEventListener("click", async () => {
+  byId("check-ssh-policy")?.addEventListener("click", async () => {
     const button = byId("check-ssh-policy"); button.disabled = true;
     byId("ssh-policy-result").replaceChildren();
     byId("ssh-policy-status").textContent = "正在读取 OpenSSH 状态…";
@@ -241,7 +249,7 @@
   }
   byId("registrar-confirm")?.addEventListener("click", () => resolveRegistrar("confirm"));
   byId("registrar-cancel")?.addEventListener("click", () => resolveRegistrar("cancel"));
-  messageForm.addEventListener("submit", async event => {
+  messageForm?.addEventListener("submit", async event => {
     event.preventDefault();
     const message = messageForm.elements.message.value.trim();
     if (!message) return;
@@ -284,7 +292,7 @@
     } catch (error) { chatLine("运营助手", error.message); }
     finally { button.disabled = false; }
   });
-  assistantForm.addEventListener("submit", async event => {
+  assistantForm?.addEventListener("submit", async event => {
     event.preventDefault(); const button = assistantForm.querySelector("button"); button.disabled = true;
     byId("assistant-result").textContent = "正在检查…";
     try { const data = await request("assistant", {command:assistantForm.elements.command.value}); show(byId("assistant-result"), data.result); }
@@ -299,13 +307,21 @@
     } else if (!window.confirm("删除所选凭据后，依赖它的服务将无法连接。确认删除？")) return;
     const buttons = credentialForm.querySelectorAll("button"); buttons.forEach(button => button.disabled = true);
     credentialForm.elements.secret.value = "";
-    try { await request("credentials", body); clearCloudflare(); byId("cloudflare-status").textContent = "凭据已变更，请重新查询网站状态。"; byId("credential-feedback").textContent = action === "set" ? "凭据已保存。" : "凭据已删除。"; await refresh(); }
+    try {
+      await request("credentials", body);
+      if (cloudflareForm) {
+        clearCloudflare();
+        byId("cloudflare-status").textContent = "凭据已变更，请重新查询网站状态。";
+      }
+      byId("credential-feedback").textContent = action === "set" ? "凭据已保存。" : "凭据已删除。";
+      await refresh();
+    }
     catch (error) { byId("credential-feedback").textContent = error.message; }
     finally { delete body.secret; buttons.forEach(button => button.disabled = false); }
   }
-  credentialForm.addEventListener("submit", event => { event.preventDefault(); credentialAction("set"); });
-  byId("delete-credential").addEventListener("click", () => credentialAction("delete"));
+  credentialForm?.addEventListener("submit", event => { event.preventDefault(); credentialAction("set"); });
+  byId("delete-credential")?.addEventListener("click", () => credentialAction("delete"));
   window.addEventListener('enterprise-policy-ready', refresh);
   refresh();
-  refreshNotice();
+  if (websiteForm) refreshNotice();
 })();

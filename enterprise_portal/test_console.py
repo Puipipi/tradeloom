@@ -27,6 +27,84 @@ class EnterpriseConsoleTests(TestCase):
         self.client.force_login(self.owner)
         self.assertEqual(self.client.post("/enterprise/console/").status_code, 405)
 
+    def test_component_routes_render_only_relevant_controls(self):
+        base = "/enterprise/console/panes/"
+        components = {
+            "accounts": 'id="accounts"', "groups": 'id="group-permissions"',
+            "permissions": 'id="permissions"', "database": 'id="database"',
+            "credentials": 'id="credential-form"', "assistant": 'id="assistant"',
+        }
+        self.assertEqual(self.client.get(f"{base}accounts/").status_code, 302)
+        self.client.force_login(self.owner)
+        for component, section in components.items():
+            with self.subTest(component=component):
+                response = self.client.get(f"{base}{component}/")
+                self.assertContains(response, section)
+                self.assertNotContains(response, 'class="sidebar"')
+                self.assertNotContains(response, 'id="ssh-policy"')
+                self.assertNotContains(response, 'id="personal-client-address-title"')
+                for other_section in set(components.values()) - {section}:
+                    self.assertNotContains(response, other_section)
+        self.assertEqual(self.client.get(f"{base}website/").status_code, 404)
+        self.assertEqual(self.client.post(f"{base}assistant/").status_code, 405)
+
+    @override_settings(ALLOWED_HOSTS=["127.0.0.1", "trade.fixture.test"])
+    def test_personal_client_address_uses_current_origin_and_connection_guidance(self):
+        self.client.force_login(self.owner)
+        http_response = self.client.get("/enterprise/console/?ignored=yes", HTTP_HOST="127.0.0.1:27849")
+        https_response = self.client.get(
+            "/enterprise/console/?ignored=yes", secure=True, HTTP_HOST="trade.fixture.test",
+        )
+        self.assertContains(http_response, 'value="http://127.0.0.1:27849" readonly')
+        self.assertContains(https_response, 'value="https://trade.fixture.test" readonly')
+
+        for response in (http_response, https_response):
+            self.assertContains(response, "工作台工具 → 个人端连接地址")
+            self.assertContains(response, "复制公司连接")
+            self.assertContains(response, "包含公司标识的完整链接")
+            self.assertNotContains(response, "将下列地址填入")
+
+        for http_text in (
+            "<p>其他设备无法通过当前 HTTP 地址连接。</p>",
+            "填入公司已配置的 HTTPS 地址",
+            "验证并启用 HTTPS",
+            "本机 HTTP 地址（仅限同一台电脑）",
+            "如果织贸个人端和服务端在同一台电脑上",
+        ):
+            self.assertContains(http_response, http_text)
+            self.assertNotContains(https_response, http_text)
+        self.assertContains(https_response, "当前控制台的 HTTPS 地址")
+        self.assertContains(https_response, "如果公司已启用 HTTPS")
+        self.assertNotContains(http_response, "当前控制台的 HTTPS 地址")
+        self.assertNotContains(http_response, "如果公司已启用 HTTPS")
+
+    def test_pane_navigation_preserves_account_selection_and_group_controls(self):
+        base = "/enterprise/console/panes/"
+        factory = Group.objects.create(name="工厂:组件合成")
+        self.client.force_login(self.owner)
+        self.assertContains(self.client.get(f"{base}accounts/"), f'href="{base}permissions/?user={self.registrar.pk}#permissions"')
+        self.assertContains(self.client.get(f"{base}permissions/", {"user": self.registrar.pk}), self.registrar.username)
+        self.assertEqual(self.client.get(f"{base}permissions/", {"user": "invalid"}).status_code, 404)
+        self.assertContains(self.client.get(f"{base}groups/", {"group": factory.pk}), factory.name)
+        database = self.client.get(f"{base}database/")
+        self.assertContains(database, "数据库类型")
+        self.assertContains(database, "正常")
+        self.assertContains(database, f'href="{base}database/"')
+
+    def test_component_permissions_follow_account_and_operations_policy(self):
+        base = "/enterprise/console/panes/"
+        technician = get_user_model().objects.create_user("synthetic-pane-tech")
+        technician.user_permissions.add(Permission.objects.get(codename="use_server_operations"))
+        staff = get_user_model().objects.create_user("synthetic-pane-staff", is_staff=True)
+        staff.user_permissions.add(Permission.objects.get(codename="view_user"))
+        self.registrar.groups.add(Group.objects.get(name="企业老板"))
+        all_components = {"accounts", "groups", "permissions", "database", "credentials", "assistant"}
+        for user, allowed in ((technician, {"database", "assistant"}), (staff, {"accounts", "permissions"}), (self.registrar, set())):
+            self.client.force_login(user)
+            for component in all_components:
+                with self.subTest(user=user.username, component=component):
+                    self.assertEqual(self.client.get(f"{base}{component}/").status_code, 200 if component in allowed else 403)
+
     def test_owner_can_inspect_user_and_group_permissions_without_management_link(self):
         self.client.force_login(self.owner)
         response = self.client.get("/enterprise/console/", {"user": self.registrar.pk})

@@ -1,8 +1,18 @@
-﻿param([string]$DataRoot = (Join-Path $env:LOCALAPPDATA 'TradeLoomEnterpriseServer'))
+﻿param(
+  [string]$DataRoot = (Join-Path $env:LOCALAPPDATA 'TradeLoomEnterpriseServer'),
+  [ref]$ConnectorStopped
+)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'EnterpriseWebProcess.ps1')
 $root = [IO.Path]::GetFullPath($DataRoot)
 $configFile = Join-Path $root 'server-config.json'
 if (-not (Test-Path -LiteralPath $configFile)) { Write-Host 'Enterprise server is not installed here.'; exit 0 }
+try {
+  & (Join-Path $PSScriptRoot 'CloudflareConnector.ps1') -Action stop -DataRoot $root
+} catch {
+  if ($ConnectorStopped) { $ConnectorStopped.Value = $false }
+  Write-Warning 'Could not verify that this installation''s Cloudflare connector stopped. Continuing with the web and database shutdown.'
+}
 $config = Get-Content -LiteralPath $configFile -Raw | ConvertFrom-Json
 $python = Join-Path $config.runtime_root 'python\python.exe'
 $appRoot = [string]$config.app_root
@@ -13,11 +23,7 @@ if (Test-Path -LiteralPath $pidFile) {
   if ([int]::TryParse((Get-Content -LiteralPath $pidFile -Raw).Trim(), [ref]$serverPid)) {
     $process = Get-CimInstance Win32_Process -Filter "ProcessId=$serverPid" -ErrorAction SilentlyContinue
     if ($process) {
-      $scriptArg = $process.CommandLine.Contains((Join-Path $appRoot 'manage.py')) -or
-        $process.CommandLine.Contains(' -B manage.py ')
-      $owned = $process.ExecutablePath -eq $python -and
-        $scriptArg -and
-        $process.CommandLine.Contains("runserver 127.0.0.1:$httpPort")
+      $owned = Get-EnterpriseWebProcessKind $process $python $appRoot $httpPort
       if (-not $owned) { throw 'Saved server PID belongs to another process; it was left untouched.' }
       Stop-Process -Id $serverPid -Force
       Wait-Process -Id $serverPid -Timeout 15 -ErrorAction SilentlyContinue

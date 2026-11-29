@@ -8,7 +8,7 @@
 
 ## Windows 独立企业服务器包
 
-本节适用于团队交付的完整 `TradeLoomEnterpriseServer-Windows-x64.zip`。先将整个压缩包解压到 Windows 服务器上的新文件夹，再用运行服务器的 Windows 账号打开 PowerShell，切换到解压后的文件夹。
+本节适用于当前成对交付的完整 Windows Server ZIP。先将整个压缩包解压到 Windows 服务器上的新文件夹，再用运行服务的 Windows 账号双击 `Start-ServerGui.vbs`。若需使用命令行安装，以同一账号打开 PowerShell 并切换到解压后的文件夹。
 
 首次安装运行：
 
@@ -18,9 +18,9 @@
 
 完整服务器包自带 Python、Django 和 PostgreSQL 运行环境，安装器会自动找到它们，不需要选择文件夹。仅在从源码目录运行且没有随包运行环境时，安装器才会询问位置。此时选择已验证 TradeLoom 程序的 `app\resources` 文件夹，或用 `-RuntimeSource` 指定运行环境目录。
 
-安装器会创建独立数据库和随机服务密钥，将服务器文件、数据库及账号数据放在当前 Windows 账号的 `%LOCALAPPDATA%\TradeLoomEnterpriseServer` 下，并启动仅供本机访问的服务。过程中会提示创建首个 Django 超级管理员用户名和密码。密码不会由安装器保存，请妥善保管。该账号用于服务器管理，不要把它作为日常企业业务账号分发。
+安装器会创建独立数据库和随机服务密钥，将服务器文件、数据库及账号数据放在当前 Windows 账号的 `%LOCALAPPDATA%\TradeLoomEnterpriseServer` 下，并启动仅供本机访问的服务。按提示配置 SMTP，用邮箱收到的 8 位验证码验证首个 Django 超级管理员的邮箱后，服务器才会创建该账号。该账号用于服务器管理。
 
-服务启动后，本机 Electron 客户端使用 `http://127.0.0.1:27417` 连接服务器。在客户端的“服务器地址”栏输入该地址并选择“连接”，然后在打开的登录页使用管理员账号。如需使用服务器上的 HTTPS 反向代理，客户端地址应使用该站点的安全来源，例如 `https://trade.example.com`。此处只填写协议、主机名和可选端口，不要附加 `/enterprise/` 路径。服务器包不会创建或修改网站、DNS、代理或隧道。没有已部署且获准使用的 HTTPS 入口时，只能在服务器本机使用 loopback 地址，不要将本地 HTTP 或数据库端口开放给其他设备。
+在服务端登录工作台后，打开「工作台工具 → 个人端连接地址」。本机 Personal 使用这里显示的回环地址。为其他电脑配置可信 HTTPS 后，重新登录并点击「复制公司连接」，把包含公司标识的完整链接交给同事。个人端输入取得的地址或链接，点击「检查连接」，核对公司后点击「确认连接」，再使用账号、密码和绑定邮箱收到的 6 位验证码登录。服务器包不会创建或修改网站、DNS、代理或隧道。没有已部署且获准使用的 HTTPS 入口时，只能在服务器本机使用 loopback 地址，不要将本地 HTTP 或数据库端口开放给其他设备。
 
 ### 启用受信任 HTTPS 反向代理
 
@@ -66,6 +66,8 @@
 .\scripts\start-enterprise.ps1 -CreateAdmin -Python .\.venv\Scripts\python.exe -Port 27417
 ```
 
+首次引导时按提示配置 SMTP，并验证管理员邮箱后创建账号。
+
 外接非 loopback PostgreSQL 必须显式设置 `TRADELOOM_ENTERPRISE_DATABASE_ALLOW_REMOTE=1` 及 TLS `TRADELOOM_ENTERPRISE_DATABASE_SSLMODE=verify-full`（或经审查的模式）。本机模式默认禁用外接数据库。管理员可在 `/admin/` 新建用户、设密码、分配“企业老板”/“工厂登记员”或按 `工厂:` 前缀创建派工范围组、停用账号。
 
 ## 远端 HTTPS 部署
@@ -88,13 +90,13 @@ export TRADELOOM_ENTERPRISE_DATABASE_ALLOW_REMOTE=1
 export TRADELOOM_ENTERPRISE_DATABASE_SSLMODE=verify-full
 python manage.py migrate --noinput
 python manage.py configure_enterprise_groups
-python manage.py createsuperuser
+python manage.py bootstrap_enterprise_admin
 python -m pip install gunicorn
 python manage.py collectstatic --noinput
 gunicorn config.wsgi:application --bind 127.0.0.1:8000
 ```
 
-`secret-tool-read` 是部署方秘密管理器的示意命令，不能把实际密钥替换进版本库或命令记录。若 PostgreSQL 不在 loopback，必须启用 TLS；推荐 `verify-full`，其它 SSL mode 需要单独审查。Django 进程固定绑定 loopback，由 HTTPS 反向代理转发，并设置正确的代理 HTTPS 头。远端部署还需配置静态资源收集与备份恢复。本仓库 PowerShell 脚本使用 Django `runserver`，只适用于 loopback 开发验证，不是生产 WSGI 管理器。
+`secret-tool-read` 是部署方秘密管理器的示意命令，不能把实际密钥替换进版本库或命令记录。若 PostgreSQL 不在 loopback，必须启用 TLS；推荐 `verify-full`，其它 SSL mode 需要单独审查。Django 进程固定绑定 loopback，由 HTTPS 反向代理转发，并设置正确的代理 HTTPS 头。远端部署还需配置静态资源收集与备份恢复。随附的 Windows Server 启动脚本使用 Waitress 提供回环 HTTP 服务，并通过 WhiteNoise 提供静态资源。Windows 包的远程入口同样需要可信 HTTPS 反向代理。
 
 可由已获授权的 HTTPS 反向代理提供外部入口；该部署步骤需单独审核源站隔离、TLS 和访问策略。本安装器不修改 Cloudflare、隧道、DNS 或现有网站目录。
 

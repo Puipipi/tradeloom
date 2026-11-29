@@ -47,6 +47,64 @@ class LivePolicyTests(EmailVerifiedTestCase):
         restored = self.client.get("/enterprise/capabilities/?ui=1").json()
         self.assertEqual(original["ui_revision"], restored["ui_revision"])
 
+    def test_assistant_scope_is_separate_and_requires_verified_owner(self):
+        from .email_login import VERIFIED
+
+        url = "/enterprise/workbench/assistant-scope/"
+        initial = self.client.get(url)
+        self.assertEqual(initial.status_code, 200)
+        self.assertIn("no-store", initial["Cache-Control"])
+        scope = initial.json()["scope"]
+        self.assertRegex(scope, r"^[a-f0-9]{64}$")
+        policy = self.client.get("/enterprise/capabilities/?ui=1").json()
+        self.assertNotIn("scope", policy)
+        self.assertEqual(initial.json()["revision"], policy["ui_revision"])
+        self.user.groups.add(Group.objects.create(name="工厂:Assistant-Scope"))
+        updated = self.client.get(url).json()
+        self.assertEqual(updated["scope"], scope)
+        self.assertNotEqual(updated["revision"], initial.json()["revision"])
+
+        other = get_user_model().objects.create_user("other-owner", email="other@example.invalid")
+        other.groups.add(Group.objects.get(name="企业老板"))
+        self.client.force_login(other)
+        self.assertNotEqual(self.client.get(url).json()["scope"], scope)
+        other.groups.add(Group.objects.get(name="工厂登记员"))
+        self.assertEqual(self.client.get(url).status_code, 403)
+        other.groups.remove(Group.objects.get(name="工厂登记员"))
+        session = self.client.session
+        del session[VERIFIED]
+        session.save()
+        self.assertEqual(self.client.get(url).status_code, 403)
+        self.client.logout()
+        self.assertEqual(self.client.get(url).status_code, 403)
+
+    def test_workbench_surfaces_follow_role_and_route_authorization(self):
+        url = "/enterprise/capabilities/?ui=1"
+        owner = self.client.get(url).json()["workbench"]
+        self.assertEqual(owner, {
+            "personal": ["records", "products", "customers", "quotations", "orders", "workflows", "deliveries"],
+            "server": ["console", "accounts", "groups", "permissions", "database", "credentials"],
+            "agents": ["server-operations"],
+        })
+        registrar_group = Group.objects.get(name="工厂登记员")
+        self.user.groups.add(registrar_group)
+        self.assertEqual(self.client.get(url).json()["workbench"], {
+            "personal": [], "server": [], "agents": [],
+        })
+        self.user.groups.remove(Group.objects.get(name="企业老板"))
+        self.assertEqual(self.client.get(url).json()["workbench"], {
+            "personal": ["records"], "server": [], "agents": [],
+        })
+        for blocked in ("/enterprise/business/products/", "/enterprise/business/customers/",
+                        "/enterprise/console/", "/api/enterprise/operations/assistant/"):
+            response = (
+                self.client.post(blocked, {"command": "health"}, content_type="application/json")
+                if blocked.endswith("/assistant/") else self.client.get(blocked)
+            )
+            self.assertEqual(response.status_code, 403, blocked)
+        self.client.logout()
+        self.assertEqual(self.client.get(url).status_code, 302)
+
     def test_server_pages_embed_current_snapshot_and_local_scope_is_not_expanded(self):
         revision = self.client.get("/enterprise/capabilities/?ui=1").json()["ui_revision"]
         for url in ["/enterprise/", "/enterprise/console/", "/enterprise/business/products/"]:

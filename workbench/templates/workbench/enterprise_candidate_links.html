@@ -1,0 +1,55 @@
+{% extends "workbench/base.html" %}
+{% load l10n %}
+{% block page_title %}核对与关联{% endblock %}
+{% block content %}
+<div class="page-stack">
+  <section class="panel" aria-labelledby="candidate-links-title">
+    <div class="panel-heading">
+      <h2 id="candidate-links-title">资料候选关联</h2>
+      <a class="button secondary small" href="?">返回来源预览</a>
+    </div>
+    <p>{{ record.display_name }} · 关联判断保留历史，不会自动合并候选或修改订单。</p>
+    {% if sources %}
+    <form method="post" class="form-grid">
+      {% csrf_token %}
+      <input type="hidden" name="request_id" value="{{ request_id }}">
+      <label>来源候选
+        <select name="left" required>
+          <option value="">请选择</option>
+          {% for row, label in sources %}<option value="{{ row.pk|unlocalize }}">{{ label }} · 映射 v{{ row.revision }}</option>{% endfor %}
+        </select>
+      </label>
+      <label>目标候选
+        <select name="right" required>
+          <option value="">请选择另一条候选</option>
+          {% for row, label in targets %}<option value="{{ row.pk|unlocalize }}">{{ row.workbook.display_name }} · {{ label }} · 映射 v{{ row.revision }}</option>{% endfor %}
+        </select>
+      </label>
+      <label>关联判断
+        <select name="decision" required>{% for code, label in decisions %}<option value="{{ code }}">{{ label }}</option>{% endfor %}</select>
+      </label>
+      <label>判断理由<textarea name="reason" required maxlength="1000" rows="3"></textarea></label>
+      <button class="button primary small" type="submit">保存关联判断</button>
+    </form>
+    {% else %}<p>请先在<a href="?tab=fields">字段核对</a>生成来源候选。</p>{% endif %}
+    {% for label, page, links in navigation %}
+    <nav class="button-row" aria-label="{{ label }}分页">
+      <span>{{ label }} · {{ page.number }} / {{ page.paginator.num_pages }}</span>
+      {% for direction, url in links %}<a href="{{ url }}">{{ direction }}</a>{% endfor %}
+    </nav>
+    {% endfor %}
+  </section>
+  <section class="panel" aria-labelledby="candidate-links-history">
+    <h2 id="candidate-links-history">判断历史</h2>
+    <ul>
+      {% for link, left_label, right_label in history %}
+      <li>{{ link.left.workbook.display_name }} · {{ left_label }}（映射 v{{ link.left.revision }}）↔
+        {{ link.right.workbook.display_name }} · {{ right_label }}（映射 v{{ link.right.revision }}）<br>
+        <strong>{{ link.get_decision_display }}</strong> · {{ link.created_at }}<br>{{ link.reason }}
+      </li>
+      {% empty %}<li>暂无关联判断。</li>{% endfor %}
+    </ul>
+  </section>
+</div>
+{% include "enterprise_portal/live_permissions.html" %}
+{% endblock %}

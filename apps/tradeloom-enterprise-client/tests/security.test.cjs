@@ -1,6 +1,6 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { normalizeServerOrigin, enterpriseUrl, isSameOriginRequest } = require('../security.cjs')
+const { checkCompany, CompanyMismatchError, normalizeServerOrigin, enterpriseUrl, isSameOriginRequest } = require('../security.cjs')
 
 test('requires HTTPS for enterprise hosts and allows explicit loopback HTTP for local development', () => {
   assert.equal(normalizeServerOrigin('https://trade.example.com/'), 'https://trade.example.com')
@@ -16,4 +16,80 @@ test('targets the enterprise entry and permits only the exact same origin', () =
   assert.equal(isSameOriginRequest('https://trade.example.com/static/app.css', 'https://trade.example.com'), true)
   assert.equal(isSameOriginRequest('https://other.example.com/static/app.css', 'https://trade.example.com'), false)
   assert.equal(isSameOriginRequest('file:///C:/secret.txt', 'https://trade.example.com'), false)
+})
+
+
+test('reports Cloudflare challenges only from the requested company identity URL', async () => {
+  const origin = 'https://trade.example.com'
+  const endpoint = origin + '/api/connection-info/'
+  const message = '公司地址被 Cloudflare 网页验证拦截，请联系公司管理员检查个人端连接地址。'
+  const generic = /无法确认织贸企业服务/
+  for (const status of [403, 200]) {
+    let calls = 0
+    await assert.rejects(checkCompany(async (url, options) => {
+      calls++
+      assert.equal(url, endpoint)
+      assert.equal(options.method, 'GET')
+      assert.equal(options.credentials, 'omit')
+      assert.equal(options.redirect, 'error')
+      assert.equal(options.headers, undefined)
+      assert.equal(options.body, undefined)
+      return { url, status, ok: status === 200, redirected: false,
+        headers: new Headers({ 'content-type': 'text/html', 'cf-mitigated': 'challenge' }),
+        json: () => assert.fail('challenge body must not be parsed'),
+      }
+    }, origin), { message })
+    assert.equal(calls, 1)
+  }
+  const challenge = { url: endpoint, ok: false, headers: new Headers({ 'cf-mitigated': 'challenge' }) }
+  await assert.rejects(checkCompany(async () => ({ ...challenge, url: '', redirected: false }), origin), { message })
+  for (const untrusted of [
+    { ...challenge, url: 'https://elsewhere.example/api/connection-info/' },
+    { ...challenge, url: origin + '/another-path/' },
+    { ...challenge, redirected: true },
+    { ...challenge, status: 302 },
+    { ...challenge, headers: new Headers() },
+  ]) {
+    await assert.rejects(checkCompany(async () => untrusted, origin), generic)
+  }
+  await assert.rejects(checkCompany(async () => { throw new Error('certificate failure') }, origin), generic)
+})
+
+test('reports a missing Enterprise route without reading a 404 HTML body', async () => {
+  const origin = 'https://trade.example.com'
+  const endpoint = origin + '/api/connection-info/'
+  const routing = '已连接到该地址，但未找到织贸企业服务。请联系公司管理员核对端口和服务分流。'
+  const generic = /无法确认织贸企业服务/
+  const html404 = {
+    url: '', status: 404, ok: false, redirected: false,
+    headers: new Headers({ 'content-type': 'text/html; charset=utf-8' }),
+    json: () => assert.fail('routing error body must not be parsed'),
+  }
+  await assert.rejects(checkCompany(async () => html404, origin), { message: routing })
+  const foreignJson = { url: endpoint, status: 200, ok: true,
+    json: async () => ({ product: 'other-service', error: 'fixture-private-body' }) }
+  await assert.rejects(checkCompany(async () => foreignJson, origin), { message: routing })
+  for (const response of [
+    { ...html404, url: origin + '/wrong/' },
+    { ...html404, redirected: true },
+    { ...html404, status: 403 },
+    { ...html404, status: 503 },
+    { ...html404, headers: new Headers({ 'content-type': 'application/json' }) },
+    { ...html404, status: 200, ok: true, json: () => assert.fail('HTML must not be parsed') },
+    { ...foreignJson, status: 200, headers: new Headers({ 'content-type': 'application/json' }),
+      json: async () => { throw new SyntaxError('fixture-private-body') } },
+    { ...foreignJson, redirected: true },
+    { ...foreignJson, json: async () => ({ product: 'tradeloom-enterprise', protocol: 2 }) },
+  ]) await assert.rejects(checkCompany(async () => response, origin), generic)
+})
+
+test('keeps normal company identity and company mismatch checks', async () => {
+  const companyId = '12345678-1234-4321-9876-123456789abc'
+  const origin = 'https://trade.example.com'
+  const fetch = async url => ({
+    url, ok: true, headers: new Headers(),
+    json: async () => ({ product: 'tradeloom-enterprise', protocol: 1, companyId, companyName: 'Synthetic' }),
+  })
+  assert.deepEqual(await checkCompany(fetch, origin, companyId), { serverOrigin: origin, companyId, companyName: 'Synthetic' })
+  await assert.rejects(checkCompany(fetch, origin, '12345678-1234-4321-9876-123456789def'), CompanyMismatchError)
 })
