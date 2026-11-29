@@ -5,9 +5,11 @@
 2. 按邮箱服务商提供的信息填写 SMTP，点击「保存发信配置」。保存后点击「继续设置首位管理员」。保存配置时不会发送邮件。
 3. 填写你想使用的织贸账号和能收信的邮箱，点击「发送验证码」。输入收到的八位验证码和设置的密码，点击「验证并创建管理员」。收不到邮件时，检查垃圾邮件或点击「SMTP 已配置 · 查看或重置」核对发件配置。
 4. 创建首位管理员后自动打开服务端登录窗口。输入刚创建的账号和密码，再输入绑定邮箱收到的六位登录验证码，即可进入企业工作台。
-5. 首次登录后，在服务端打开「工作台工具 → 个人端连接地址」，在「公司名称」中填写可识别的正式名称并点击「保存公司名称」，公司连接仍绑定稳定的公司标识。同一台电脑上的个人端可填入页面显示的本机 HTTP 地址。其他设备需使用公司的可信 HTTPS 地址。由维护人员事先准备域名、可信证书和反向代理，再由已验证邮箱的超级管理员在此填写地址并点击「验证并启用 HTTPS」。验证通过并重新登录后，点击「复制公司连接」，将整条链接发给个人端用户。
-   有 Cloudflare 区域时，也可在本机工作台选「通过 Cloudflare 发布」，填入区域、未使用的一级子域名及受限的 API 令牌。经专用隧道和本安装身份验证启用 HTTPS 后，按上述步骤重新登录及复制连接。详见 docs/windows-two-role-quickstart.md。
-6. 在个人端粘贴管理员提供的整条公司连接（同机可填写本机地址），点击「检查连接」，核对显示的公司名称和服务器地址是否与管理员提供的信息一致，如有不符请停止；一致时点击「确认连接」，用织贸账号、密码和绑定邮箱收到的六位登录验证码登录，直接进入同一企业工作台，场景和功能按账号权限显示。
+5. 首次登录后，在服务端打开「工作台工具 → 个人端连接地址」，填写「公司名称」并点击「保存公司名称」，公司连接仍绑定稳定的公司标识。按使用场景选择连接方式。
+   通过 Cloudflare 发布公网 HTTPS：在服务器电脑上，以已验证邮箱的超级管理员登录本机工作台，选「通过 Cloudflare 发布」，填入已启用的区域、未使用的一级子域名和受限的 API 令牌，点击「发布并验证 HTTPS」并确认。令牌需有该区域的 Zone Read、DNS Write 和该账户的 Cloudflare Tunnel Write（也可能显示为 Cloudflare One Connector: cloudflared Write）权限。发布会创建本安装专用隧道和代理 CNAME，验证 HTTPS 并短暂重启服务。
+   启用已配置的 HTTPS 反向代理：请维护人员先准备域名、可信证书和反向代理。已验证邮箱的超级管理员在同一页面填写维护人员提供的 HTTPS 地址，点击「验证并启用 HTTPS」。
+   仅在同一台电脑使用时，个人端可填入页面显示的本机 HTTP 地址。公网发布和反向代理步骤详见 docs/windows-two-role-quickstart.md 第 3 节。
+6. 公网 HTTPS 验证通过后，管理员通过新地址重新登录，在「个人端连接地址」点击「复制公司连接」，将包含公司标识的整条 HTTPS 链接发给个人端用户。个人端粘贴整条链接（同机也可填写本机 HTTP 地址），点击「检查连接」，核对公司名称和服务器地址。一致时点击「确认连接」，用织贸账号、密码和绑定邮箱收到的六位登录验证码进入同一企业工作台，场景和功能按账号权限显示。如有不符请停止。
 
 管理账号和用户组
 首位管理员在服务端工作台的「用户与用户组」区域点击「管理账号」或「管理用户组」，在工作台内新增账号并设置角色分组。然后在「登录安全」的「内部账号绑定邮箱」中发起验证，使用新人邮箱收到的八位验证码完成绑定。绑定后，新人使用账号、密码和六位邮箱验证码登录。
@@ -46,4 +48,4 @@ Run .\Stop-EnterpriseServer.ps1 first, then .\Start-EnterpriseServer.ps1 -Disabl
 Later start/stop:
 Run .\Start-EnterpriseServer.ps1 or .\Stop-EnterpriseServer.ps1 from this folder. Start reuses a healthy process only when its HTTP/HTTPS behavior matches the saved configuration.
 
-Use the same Windows account for service start/stop. The package does not deploy production TLS infrastructure or change DNS, firewall, proxy, or certificate trust settings.
+Use the same Windows account for service start/stop. The manual PowerShell path leaves TLS and DNS deployment to the maintainer and does not change firewall, proxy, or certificate trust settings. The Cloudflare publisher in the GUI provisions the dedicated tunnel and its proxied CNAME.
