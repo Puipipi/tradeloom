@@ -83,6 +83,28 @@ test('reports a missing Enterprise route without reading a 404 HTML body', async
   ]) await assert.rejects(checkCompany(async () => response, origin), generic)
 })
 
+test('reports a temporary public connection outage for a direct HTTP 530 without reading the body', async () => {
+  const origin = 'https://trade.example.com'
+  const endpoint = origin + '/api/connection-info/'
+  const headers = { 'content-type': 'text/plain', 'cf-ray': 'fixture-ray' }
+  let bodyReads = 0
+  const readBody = () => { bodyReads++ }
+  const response = {
+    url: endpoint, status: 530, ok: false, redirected: false,
+    headers: new Headers(headers), json: readBody, text: readBody,
+  }
+  const message = '公司服务器的公网连接暂不可用。请联系公司管理员检查发布状态，稍后重试。'
+  await assert.rejects(checkCompany(async () => response, origin), { message })
+  await assert.rejects(checkCompany(async () => ({
+    ...response, headers: new Headers({ ...headers, 'cf-mitigated': 'challenge' }),
+  }), origin), { message: '公司地址被 Cloudflare 网页验证拦截，请联系公司管理员检查个人端连接地址。' })
+  for (const untrusted of [
+    { ...response, redirected: true },
+    { ...response, url: 'https://elsewhere.example/api/connection-info/' },
+  ]) await assert.rejects(checkCompany(async () => untrusted, origin), /无法确认织贸企业服务/)
+  assert.equal(bodyReads, 0)
+})
+
 test('keeps normal company identity and company mismatch checks', async () => {
   const companyId = '12345678-1234-4321-9876-123456789abc'
   const origin = 'https://trade.example.com'

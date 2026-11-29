@@ -45,6 +45,12 @@ class CompanyRoutingError extends Error {
   }
 }
 
+class CompanyPublicConnectionError extends Error {
+  constructor() {
+    super('公司服务器的公网连接暂不可用。请联系公司管理员检查发布状态，稍后重试。')
+  }
+}
+
 async function checkCompany(fetch, serverOrigin, expected = '') {
   const url = serverOrigin + '/api/connection-info/'
   let data
@@ -56,6 +62,7 @@ async function checkCompany(fetch, serverOrigin, expected = '') {
     }
     // Electron can leave response.url empty for a direct response. The request rejects redirects.
     if (result.headers?.get('cf-mitigated') === 'challenge') throw new CompanyChallengeError()
+    if (result.status === 530) throw new CompanyPublicConnectionError()
     const html = /^text\/html(?:\s*;|$)/i.test(result.headers?.get('content-type') || '')
     if (result.status === 404 && html) throw new CompanyRoutingError()
     if (!result.ok || html) throw new Error()
@@ -65,7 +72,8 @@ async function checkCompany(fetch, serverOrigin, expected = '') {
         || !companyIdPattern.test(data.companyId) || typeof data.companyName !== 'string'
         || !data.companyName.trim() || data.companyName.length > 200) throw new Error()
   } catch (error) {
-    if (error instanceof CompanyChallengeError || error instanceof CompanyRoutingError) throw error
+    if (error instanceof CompanyChallengeError || error instanceof CompanyRoutingError
+        || error instanceof CompanyPublicConnectionError) throw error
     throw new Error('无法确认织贸企业服务，请检查地址、网络和 HTTPS 证书。')
   }
   const companyId = data.companyId.toLowerCase()
