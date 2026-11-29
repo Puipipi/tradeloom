@@ -277,7 +277,8 @@ try {
     if (Get-EnterpriseHttpsEnabled -Configuration $state.config) { throw 'HTTPS 已启用。请使用服务器维护脚本更换或关闭当前地址。' }
     $current = "http://127.0.0.1:$($state.config.http_port)"
     if ($activation.current -ine $current) { throw '当前连接地址已经变化，请重新登录后再试。' }
-    $verifyOptions = @{}
+    $externalVerificationDiagnostic = $null
+    $verifyOptions = @{ ExternalVerificationDiagnostic = [ref]$externalVerificationDiagnostic }
     if ($activation.cloudflare) {
       $identity = Invoke-AdminHelper $state 'company-read' ''
       if (-not $identity.ok -or $identity.company.companyId -cnotmatch $script:EnterpriseCompanyIdPattern) {
@@ -304,7 +305,10 @@ try {
         $recovery = Get-OwnedState
         if (-not ($recovery.running -and $recovery.healthy)) { throw '服务未恢复。' }
       } catch { throw '无法启用 HTTPS，原连接设置仍保留。请在服务器启动页面重新启动服务。' }
-      @{ok=$false; message='HTTPS 地址未通过本安装身份及连通检查，原连接已恢复。'} | ConvertTo-Json -Compress
+      $message = 'HTTPS 地址未通过本安装身份及连通检查，原连接已恢复。'
+      $detail = Get-EnterpriseHttpsActivationFailureMessage -Diagnostic $externalVerificationDiagnostic
+      if ($detail) { $message += $detail }
+      @{ok=$false; message=$message} | ConvertTo-Json -Compress
       exit 1
     }
     $message = if ($activation.cloudflare) { '已发布并验证公司身份与数据库健康。请使用发布地址重新登录，再复制公司连接。' } else { '已确认 HTTPS 地址连接到本安装。请使用新地址重新登录。' }

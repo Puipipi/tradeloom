@@ -1,4 +1,4 @@
-function Get-EnterpriseHttpsConfiguration {
+﻿function Get-EnterpriseHttpsConfiguration {
   param([AllowEmptyString()][string]$ExternalHttpsUrl = '')
 
   if ([string]::IsNullOrEmpty($ExternalHttpsUrl)) {
@@ -321,4 +321,34 @@ function Confirm-EnterpriseHttpsActivation {
   } finally {
     if ($trace -and $elapsed) { $trace.ElapsedMilliseconds = $elapsed.ElapsedMilliseconds }
   }
+}
+
+
+function Get-EnterpriseHttpsActivationFailureMessage {
+  param($Diagnostic)
+
+  if ($null -eq $Diagnostic) { return }
+  switch -CaseSensitive ($Diagnostic.Stage) {
+    { $_ -in @('health-request', 'health-validation') } {
+      $step = '公网健康与安装身份验证'
+      $response = $Diagnostic.Health
+    }
+    { $_ -in @('login-request', 'login-validation') } {
+      $step = '公网登录页验证'
+      $response = $Diagnostic.Login
+    }
+    { $_ -in @('company-request', 'company-validation') } {
+      $step = '公网公司身份验证'
+      $response = $Diagnostic.Company
+    }
+    default { return }
+  }
+
+  if ($response.Mitigated -eq $true) {
+    return "${step}遇到 Cloudflare 挑战。请在该请求可正常通过后重试。"
+  }
+  if ($response.StatusCode -eq 530) {
+    return "${step}收到 HTTP 530，公网路径暂不可用。请检查隧道或反向代理，恢复公网访问后重试。"
+  }
+  return "${step}失败。请检查公网地址与对应服务后重试。"
 }

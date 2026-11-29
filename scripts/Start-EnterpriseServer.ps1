@@ -4,9 +4,11 @@ param(
   [switch]$DisableHttps,
   [string]$ExternalHttpsUrl = '',
   [switch]$VerifyExternalHttps,
-  [string]$ExpectedCompanyId
+  [string]$ExpectedCompanyId,
+  [ref]$ExternalVerificationDiagnostic
 )
 $ErrorActionPreference = 'Stop'
+if ($null -ne $ExternalVerificationDiagnostic) { $ExternalVerificationDiagnostic.Value = $null }
 . (Join-Path $PSScriptRoot 'EnterpriseServerHttps.ps1')
 . (Join-Path $PSScriptRoot 'EnterpriseWebProcess.ps1')
 
@@ -216,14 +218,23 @@ try {
     if ($VerifyExternalHttps) {
       $attempts = if ($managedCloudflare) { 4 } else { 1 }
       $confirmed = $false
+      $attemptDiagnostic = $null
+      $diagnosticOptions = @{}
+      if ($null -ne $ExternalVerificationDiagnostic) {
+        $ExternalVerificationDiagnostic.Value = $null
+        $diagnosticOptions.Diagnostic = [ref]$attemptDiagnostic
+      }
       for ($attempt = 0; $attempt -lt $attempts; $attempt++) {
         if ($attempt) { Start-Sleep -Seconds 2 }
-        if (Confirm-EnterpriseHttpsActivation -Origin $httpsConfiguration.Origin -Key $activationKey -ExpectedCompanyId $ExpectedCompanyId) {
+        if (Confirm-EnterpriseHttpsActivation -Origin $httpsConfiguration.Origin -Key $activationKey -ExpectedCompanyId $ExpectedCompanyId @diagnosticOptions) {
           $confirmed = $true
           break
         }
       }
-      if (-not $confirmed) { throw 'The external HTTPS address did not prove it reaches this installation over trusted TLS.' }
+      if (-not $confirmed) {
+        if ($null -ne $ExternalVerificationDiagnostic) { $ExternalVerificationDiagnostic.Value = $attemptDiagnostic }
+        throw 'The external HTTPS address did not prove it reaches this installation over trusted TLS.'
+      }
     }
     $listeners = @(Get-NetTCPConnection -State Listen -LocalPort $httpPort -ErrorAction SilentlyContinue)
     if ($server.HasExited -or $listeners.Count -ne 1 -or $listeners[0].LocalAddress -ne '127.0.0.1' -or

@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 . (Join-Path (Split-Path $PSScriptRoot -Parent) 'EnterpriseServerHttps.ps1')
 
 function Assert-True([bool]$Condition, [string]$Message) {
@@ -56,11 +56,13 @@ try {
     $config | ConvertTo-Json | Set-Content -LiteralPath $configFile -Encoding UTF8
     $originalHash = (Get-FileHash -LiteralPath $configFile).Hash
     $startupError = ''
+    $externalDiagnostic = [pscustomobject]@{ Stage = 'health-validation' }
     $switchArguments = $case.arguments
     try {
-      & (Join-Path $scriptsRoot 'Start-EnterpriseServer.ps1') -DataRoot $fixture @switchArguments
+      & (Join-Path $scriptsRoot 'Start-EnterpriseServer.ps1') -DataRoot $fixture -ExternalVerificationDiagnostic ([ref]$externalDiagnostic) @switchArguments
     } catch { $startupError = $_.Exception.Message }
     Assert-True ($startupError -like 'Enterprise installation file is missing:*') "Expected the original runtime error, got: $startupError"
+    Assert-True ($null -eq $externalDiagnostic) 'A local startup failure must not report a public verification failure.'
     Assert-True ((Get-FileHash -LiteralPath $configFile).Hash -eq $originalHash) 'A failed startup changed the active server configuration.'
     $console = & (Join-Path $scriptsRoot 'Open-ServerConsole.ps1') -DataRoot $fixture -PrintUrlOnly
     Assert-True ($console -ceq "$($case.origin)/enterprise/console/") "A failed startup redirected the console to $console"
@@ -159,10 +161,25 @@ foreach ($size in @(4096, 4097, 8192)) {
     return $result
   }
 
+  $expectedFailureMessages = @{
+    'wrong-proof' = '公网健康与安装身份验证失败。请检查公网地址与对应服务后重试。'
+    'wrong-database' = '公网健康与安装身份验证失败。请检查公网地址与对应服务后重试。'
+    'tunnel-unavailable' = '公网健康与安装身份验证收到 HTTP 530，公网路径暂不可用。请检查隧道或反向代理，恢复公网访问后重试。'
+    'mitigated-health' = '公网健康与安装身份验证遇到 Cloudflare 挑战。请在该请求可正常通过后重试。'
+    'oversized-health' = '公网健康与安装身份验证失败。请检查公网地址与对应服务后重试。'
+    'mitigated-login' = '公网登录页验证遇到 Cloudflare 挑战。请在该请求可正常通过后重试。'
+    'redirected-login' = '公网登录页验证失败。请检查公网地址与对应服务后重试。'
+    'wrong-company' = '公网公司身份验证失败。请检查公网地址与对应服务后重试。'
+    'mitigated-company' = '公网公司身份验证遇到 Cloudflare 挑战。请在该请求可正常通过后重试。'
+  }
+
   foreach ($case in @('ok', 'wrong-proof', 'wrong-database', 'tunnel-unavailable', 'mitigated-health', 'oversized-health',
       'mitigated-login', 'redirected-login', 'wrong-company', 'mitigated-company')) {
     $requests = [Collections.Generic.List[string]]::new()
-    $confirmed = Confirm-EnterpriseHttpsActivation -Origin $origin -Key $activationKey -ExpectedCompanyId $companyId
+    $diagnostic = $null
+    $confirmed = Confirm-EnterpriseHttpsActivation -Origin $origin -Key $activationKey -ExpectedCompanyId $companyId -Diagnostic ([ref]$diagnostic)
+    $message = Get-EnterpriseHttpsActivationFailureMessage -Diagnostic $diagnostic
+    Assert-True ($message -ceq $expectedFailureMessages[$case]) "Expected fixed, stage-specific failure text for $case."
     Assert-True ($confirmed -eq ($case -eq 'ok')) "Unexpected activation result for $case."
     $expectedPaths = switch ($case) {
       { $_ -in @('ok', 'wrong-company', 'mitigated-company') } { '/api/health,/accounts/login/,/api/connection-info/' }
@@ -172,4 +189,8 @@ foreach ($size in @(4096, 4097, 8192)) {
     Assert-True (($requests -join ',') -ceq $expectedPaths) "Unexpected activation requests for $case."
   }
 }
+$unrelatedDiagnostic = [pscustomobject]@{ Stage = 'client-setup'; ErrorType = 'Synthetic private exception' }
+Assert-True ($null -eq (Get-EnterpriseHttpsActivationFailureMessage -Diagnostic $unrelatedDiagnostic)) 'An unrelated failure must keep the existing generic message.'
+Assert-True ($null -eq (Get-EnterpriseHttpsActivationFailureMessage -Diagnostic $null)) 'Missing public verification detail must keep the existing generic message.'
+
 Write-Host 'HTTPS activation response bounds, live proof, mitigation, redirect, and company identity checks passed.'
