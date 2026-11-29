@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
+import { projectWorkbench } from '../enterprise-dsh/projection.cjs'
 
 const rendererPath = new URL('../stage5-source06/asar/renderer/source-shell/replica-ui/renderer.js', import.meta.url)
 const bridgePath = new URL('../stage5-source06/asar/renderer/source-shell/replica-ui/business-bridge.js', import.meta.url)
@@ -140,7 +141,18 @@ test('overview assistant defaults closed while saved trees and explicit reopen s
   const interactions = await readFile(interactionsPath, 'utf8')
   const scenes = { window: {} }
   runInNewContext(sceneData, scenes)
-  const center = scenes.window.__SCENES__.scenes.find(scene => scene.id === 'center')
+  const renderer = await readFile(rendererPath, 'utf8')
+  const project = runInNewContext(functionSource(renderer,
+    'const hostPanelFor =', 'function applyTrustedSceneConfiguration') + '\nprojectTrustedScene', {
+    configurationTemplates: scenes.window.__SCENES__.scenes,
+  })
+  const policy = { ui_revision: 'current', configuration_conflict: false, authentication: { email_verified: true },
+    role: 'owner', workbench: { personal: ['records', 'deliveries', 'workflows'] } }
+  const personal = projectWorkbench(policy, 'personal')
+  const center = project(personal.scenes.find(scene => scene.id === 'center'))
+  assert.deepEqual(Array.from(center.panels, ({ id, col, row, w, h }) => [id, col, row, w, h]), [
+    ['overview', 1, 1, 3, 3], ['files', 4, 1, 1, 2], ['preview', 4, 3, 1, 2], ['center-chat', 1, 4, 3, 1],
+  ])
   assert.equal(center.panels.find(panel => panel.id === 'center-chat').closedByDefault, true)
 
   const info = {
@@ -191,7 +203,7 @@ test('overview assistant defaults closed while saved trees and explicit reopen s
   const centerTree = tree(info, new Set(['overview', 'files', 'preview']))
   assert.equal(centerTree.axis, 'x')
   assert.equal(centerTree.ratio, .75, 'the overview business panel gets three quarters of the canvas')
-  const workflow = scenes.window.__SCENES__.scenes.find(scene => scene.id === 'agent-center')
+  const workflow = project(personal.scenes.find(scene => scene.id === 'agent-center'))
   const workflowInfo = {
     sceneId: 'agent-center',
     geometry: workflow.panels.map(({ id, col, row, w, h }) => ({ id, col, row, w, h })),

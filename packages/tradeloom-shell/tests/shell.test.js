@@ -825,7 +825,7 @@ test('protected scene layout API persists allowlisted panel state without changi
   assert.equal(initial.statusCode, 200)
   assert.equal(defaults.version, 1)
   assert.equal(defaults.activeSceneId, 'center')
-  assert.deepEqual(defaults.layouts.center.panels['native-chat'], { col: 2, row: 3, w: 3, h: 2, visible: true })
+  assert.deepEqual(defaults.layouts.center.panels['native-chat'], { col: 1, row: 4, w: 3, h: 1, visible: true })
 
   const next = structuredClone(defaults)
   next.activeSceneId = 'user-profile'
@@ -833,6 +833,9 @@ test('protected scene layout API persists allowlisted panel state without changi
   next.businessPath = '/artifacts'
   next.layouts.center.expandedPanel = 'native-chat'
   next.layouts.center.panels['business-main'].visible = false
+  next.layouts.center.panels['business-main'].h = 2
+  next.layouts.center.panels.preview.col = 1
+  next.layouts.center.panels['native-chat'] = { col: 2, row: 3, w: 3, h: 2, visible: true }
   const saved = response()
   await handler(request('PUT', next), saved)
   assert.equal(saved.statusCode, 200)
@@ -841,7 +844,7 @@ test('protected scene layout API persists allowlisted panel state without changi
   const reopened = await createStateStore({ env })
   const persisted = await reopened.read()
   assert.equal(persisted.sceneWorkbench.activeSceneId, 'user-profile')
-  assert.equal(persisted.sceneWorkbench.layouts.center.panels['business-main'].visible, false)
+  assert.deepEqual(persisted.sceneWorkbench.layouts.center, next.layouts.center)
   assert.equal(persisted.roles.center.sessionId, 'stable-center-session')
   assert.deepEqual(persisted.userProfile, { displayName: 'synthetic demo', notes: 'keep this value' })
 

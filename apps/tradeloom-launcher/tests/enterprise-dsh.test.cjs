@@ -512,7 +512,10 @@ test('conflict, unverified session and registrar restrictions fail closed', () =
   const orders = projectWorkbench(workflowsOnly, 'personal')
   assert.equal(orders.routes.get('order-production/files'), '/enterprise/workbooks/')
   assert.equal(orders.routes.has('order-production/preview'), false)
-  assert.deepEqual([...projectWorkbench(registrar, 'personal').routes.keys()], ['center/business-main'])
+  const registrarWorkbench = projectWorkbench(registrar, 'personal')
+  assert.deepEqual(registrarWorkbench.scenes.map(scene => scene.id), ['center'])
+  assert.deepEqual([...registrarWorkbench.routes.keys()], ['center/business-main'])
+  assert.equal(registrarWorkbench.assistantSeats.size, 0)
 })
 
 test('only granted Personal roles appear as optional assistant seats alongside each fixed assistant', () => {
