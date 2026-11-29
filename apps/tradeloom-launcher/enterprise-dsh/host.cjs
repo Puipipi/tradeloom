@@ -842,7 +842,7 @@ async function openEnterpriseWorkbench({
   function broadcastAccountTheme() {
     for (const send of panelThemeState.accountListeners) send()
     const snapshot = panelThemeState.accountDisplay
-    if (snapshot?.palette) updatePanelTheme(snapshot.colorScheme, snapshot.palette, panelThemeState.scale || 1)
+    if (snapshot?.palette) updatePanelTheme(snapshot.colorScheme, snapshot.palette, panelThemeState.scale || 1, snapshot.preference)
   }
   function saveAccountPreference(preference, pending) {
     if (preference === themePreference.preference && pending === themePreference.pending) return true
@@ -927,20 +927,26 @@ async function openEnterpriseWorkbench({
     }
   }
   panelThemeState.listeners.add(refreshPanelThemes)
-  function updatePanelTheme(colorScheme, palette, scale) {
+  function updatePanelTheme(colorScheme, palette, scale, preference) {
     const variables = panelThemeVariables({ colorScheme, palette, scale })
     if (!variables) return
     panelThemeState.colorScheme = colorScheme
     panelThemeState.variables = variables
+    panelThemeState.assistantTheme = {
+      colorScheme, palette, preference,
+    }
     for (const refresh of panelThemeState.listeners) refresh()
   }
   contents.ipc.on('enterprise-dsh:theme', (event, theme) => {
-    if (!localSender(event) || (panelThemeState.accountManaged && sceneId !== undefined)
-        || !panelThemeVariables(theme)) return
-    panelThemeState.scale = theme.scale
+    if (!localSender(event) || (panelThemeState.accountManaged && sceneId !== undefined)) return
+    const { preference, ...presentation } = theme ?? {}
+    if (!panelThemeVariables(presentation)
+        || (preference !== undefined && preference !== 'system' && preference !== presentation.colorScheme)) return
+    const { colorScheme, palette, scale } = presentation
+    panelThemeState.scale = scale
     const snapshot = panelThemeState.accountDisplay
-    if (snapshot?.palette) updatePanelTheme(snapshot.colorScheme, snapshot.palette, theme.scale)
-    else updatePanelTheme(theme.colorScheme, theme.palette, theme.scale)
+    if (snapshot?.palette) updatePanelTheme(snapshot.colorScheme, snapshot.palette, scale, snapshot.preference)
+    else updatePanelTheme(colorScheme, palette, scale, preference ?? colorScheme)
   })
 
   function closeNodeEditor(panel) {
@@ -1349,6 +1355,13 @@ async function openEnterpriseWorkbench({
         },
         bounds: () => panel.assistantWindow?.getContentBounds() ?? panel.bounds,
         embedded: () => !panel.assistantWindow,
+        assistantTheme: {
+          getSnapshot: () => panelThemeState.assistantTheme,
+          subscribe(listener) {
+            panelThemeState.listeners.add(listener)
+            return () => panelThemeState.listeners.delete(listener)
+          },
+        },
         mounted(_settings, startWorkflow) {
           if (id === workflowAssistant) panel.startWorkflow = startWorkflow
           panel.ready = true

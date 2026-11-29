@@ -117,6 +117,7 @@ test('staged Workbench uses the original Stage 6.17 metrics at each saved scale'
     window: {}, document: { documentElement: { style: { setProperty: (key, value) => properties.set(key, value) },
       dataset: { theme: 'light' } } },
     publishEnterprisePaneTheme: (...theme) => uploadedThemes.push(theme),
+    currentThemeMode: () => 'system',
     localStorage: { setItem: (key, value) => saved.set(key, value) },
     requestAnimationFrame() {}, UI_SCALE_KEY: 'existing-scale-key',
   })
@@ -130,7 +131,7 @@ test('staged Workbench uses the original Stage 6.17 metrics at each saved scale'
     apply(scale)
     assert.deepEqual(keys.map(key => properties.get('--ui-' + key)), expected.map(value => value + 'px'))
     assert.equal(saved.get('existing-scale-key'), String(scale))
-    assert.deepEqual(uploadedThemes.at(-1), ['light', scale])
+    assert.deepEqual(uploadedThemes.at(-1), ['light', scale, 'system'])
   }
 })
 
@@ -711,7 +712,7 @@ test('the isolated host themes fixed panes and opens authenticated previews in t
   class Contents extends EventEmitter {
     ipc = Object.assign(new EventEmitter(), { handlers: new Map(), handle(name, handler) { this.handlers.set(name, handler) } })
     scripts = []
-    mainFrame = {}
+    mainFrame = { send: (...args) => this.send(...args) }
     setWindowOpenHandler(handler) { this.openHandler = handler }
     isDestroyed() { return this.closed === true }
     getURL() { return this.mainFrame.url }
@@ -761,6 +762,15 @@ test('the isolated host themes fixed panes and opens authenticated previews in t
   const win = await openEnterpriseWorkbench({
     BrowserWindow: Window, WebContentsView: View, origin: 'https://example.test', session, mode: 'personal',
     openPersonalConnection,
+    nativeAssistant: { async open({ signal }) {
+      return { sessionId: 'role-session', bindingRevision: '1', transport: { signal },
+        isCurrent: () => !signal.aborted, frontendRoot: __dirname, preloadPath: path.join(__dirname, 'fixture-preload.cjs') }
+    } },
+    sessionFromPartition: () => Object.assign(new EventEmitter(), {
+      protocol: { handle() {}, unhandle() {} },
+      webRequest: { onBeforeRequest() {}, onBeforeSendHeaders() {} },
+      setPermissionRequestHandler() {}, setPermissionCheckHandler() {},
+    }),
   })
   try {
     const { ipc, mainFrame } = win.webContents
@@ -866,7 +876,7 @@ test('the isolated host themes fixed panes and opens authenticated previews in t
     assert.match(guest.scripts[0], /"--wb-theme-panel":"#fafafa"/)
     assert.match(guest.scripts[0], /"--wb-font-body":"14px"/)
     ipc.emit('enterprise-dsh:theme', { senderFrame: { url: mainFrame.url } }, dark)
-    for (const invalid of [{ ...dark, scale: 2 }, { ...dark, colorScheme: 'system' },
+    for (const invalid of [{ ...dark, scale: 2 }, { ...dark, colorScheme: 'system' }, { ...dark, preference: 'light' },
       { ...dark, palette: { ...dark.palette, panel: 'url(https://other.test/)' } },
       { ...dark, palette: { ...dark.palette, arbitrary: '#000000' } }]) {
       ipc.emit('enterprise-dsh:theme', { senderFrame: mainFrame }, invalid)
@@ -946,7 +956,7 @@ test('the isolated host themes fixed panes and opens authenticated previews in t
     assert.equal(canvas.webContents.getURL(), 'https://example.test/enterprise/workbench/panes/workflow-canvas/')
     assert.equal(plan.webContents.getURL(), 'https://example.test/enterprise/workbench/panes/workflow-plan/')
     assert.equal(canvas.options.webPreferences.session, session)
-    assert.equal(canvas.options.webPreferences.preload, undefined)
+    assert.equal(canvas.options.webPreferences.preload, path.resolve(__dirname, '../enterprise-dsh/workflow-start-preload.cjs'))
     assert.match(canvas.webContents.scripts[0], /dataset\.colorScheme = "light"/)
     await canvas.webContents.loadURL(canvas.webContents.getURL() + '?canvas=example')
     assert.match(canvas.webContents.scripts.at(-1), /dataset\.colorScheme = "light"/)
@@ -1162,7 +1172,39 @@ test('the isolated host themes fixed panes and opens authenticated previews in t
     assert.match(overview.scripts.at(-1), /"--wb-theme-panel":"#12141c"/)
     await detachedGuest.loadURL(enterpriseFiles)
     assert.match(detachedGuest.scripts.at(-1), /"--wb-font-body":"15px"/)
+    const chatSeat = 'center/native-chat'
+    const detachedIpc = detachedOverview.webContents.ipc
+    detachedIpc.emit('enterprise-dsh:active-local-scene', detachedFrame, 'center')
+    detachedIpc.emit('enterprise-dsh:place', detachedFrame, [chatSeat, rect])
+    await new Promise(resolve => setImmediate(resolve))
+    const chat = detachedOverview.views.at(-1)
+    const role = chat.webContents
+    const roleEvent = { sender: role, senderFrame: role.mainFrame }
+    const roleCall = (channel, ...args) => role.ipc.handlers.get(channel)(roleEvent, ...args)
+    const descriptor = await roleCall('dsh-desktop:native-surface-descriptor')
+    assert.equal(descriptor.kind, 'role')
+    await roleCall('dsh-desktop:native-surface-mounted', descriptor)
+    assert.deepEqual(await roleCall('source-shell:themeSnapshot'), {
+      colorScheme: 'dark', preference: 'dark', palette: dark.palette,
+    })
+    const chatThemes = []
+    role.on('source-shell:theme-event', value => chatThemes.push(value))
+    const chatPlacement = detachedIpc.handlers.get('enterprise-dsh:assistant-placement')
+    assert.equal(await chatPlacement(detachedFrame, chatSeat, 'open'), 'popped-out')
+    const popup = windows.at(-1)
+    assert.deepEqual(popup.views, [chat])
+    ipc.emit('enterprise-dsh:theme', event, { ...light, preference: 'system' })
+    ipc.emit('enterprise-dsh:theme', event, { ...dark, preference: 'system' })
+    assert.deepEqual(chatThemes, [
+      { colorScheme: 'light', preference: 'system', palette: light.palette },
+      { colorScheme: 'dark', preference: 'system', palette: dark.palette },
+    ])
+    assert.equal(await chatPlacement(detachedFrame, chatSeat, 'return'), 'docked')
+    assert.equal(popup.isDestroyed(), true)
+    assert.ok(detachedOverview.views.includes(chat))
     detachedOverview.destroy()
+    ipc.emit('enterprise-dsh:theme', event, light)
+    assert.equal(chatThemes.length, 2)
     assert.equal(await menu(event, 'edit', 12, 24, false), true)
     const beforeRevocation = menuRequests.at(-1).items.find(item => item.accelerator === 'CmdOrCtrl+C')
     const priorLocalCopies = localCopies

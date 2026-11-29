@@ -25,12 +25,12 @@ function staticFile(pathname) {
 async function attachAssistantGuest({
   WebContentsView, sessionFromPartition, nativeAssistant, binding, current, authorize, addView,
   bounds, embedded = () => true, mounted, failed, signal, account = false, accountOverlay, closeOverlay,
-  accountSettings = false, accountPluginNavigation = false, publishAccountTheme,
+  accountSettings = false, accountPluginNavigation = false, publishAccountTheme, assistantTheme,
 }) {
   const lifetime = new AbortController()
   const guestSignal = AbortSignal.any([signal, lifetime.signal])
   let guest, partition, resolved, seat, checkOwner, checkScope, mountDeadline
-  let protocolInstalled = false
+  let protocolInstalled = false, unsubscribeTheme
   let settingsSequence = 0, settingsPending, settingsOpen = false
   let pluginPending
   function finishPluginNavigation(opened) {
@@ -115,6 +115,7 @@ async function attachAssistantGuest({
   function close() {
     if (lifetime.signal.aborted) return
     lifetime.abort()
+    unsubscribeTheme?.()
     accountTheme?.close()
     finishSettings(false)
     finishPluginNavigation(false)
@@ -238,6 +239,15 @@ async function attachAssistantGuest({
     if (accountTheme) {
       handleGuest('source-shell:themePublish', (_event, value) => accountTheme.snapshot(value))
       handleGuest('source-shell:themePreferenceResult', (_event, request, ok) => accountTheme.complete(request, ok))
+    }
+    if (!account && assistantTheme) {
+      handleGuest('source-shell:themeSnapshot', () => assistantTheme.getSnapshot())
+      unsubscribeTheme = assistantTheme.subscribe(() => {
+        const frame = guest.mainFrame
+        if (!active() || !exactFrame(frame)) return
+        try { frame.send('source-shell:theme-event', assistantTheme.getSnapshot()) }
+        catch { /* The next document reads the current snapshot on startup. */ }
+      })
     }
     handle('boot', event => resolved.transport.boot(event))
     handle('boot-failed', expire)

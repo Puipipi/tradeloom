@@ -120,8 +120,8 @@ function currentThemeMode() {
   }
 }`)
   source = replace(source, '  document.documentElement.dataset.theme = resolved', `  document.documentElement.dataset.theme = resolved
-  publishEnterprisePaneTheme(resolved, readUiScale())`)
-  source = replace(source, 'function applyUiScale(value) {', `function publishEnterprisePaneTheme(colorScheme, scale) {
+  publishEnterprisePaneTheme(resolved, readUiScale(), mode)`)
+  source = replace(source, 'function applyUiScale(value) {', `function publishEnterprisePaneTheme(colorScheme, scale, preference) {
   if (!window.enterpriseWorkbench || !['light', 'dark'].includes(colorScheme)) return
   const style = getComputedStyle(document.documentElement)
   const canvas = document.createElement('canvas')
@@ -139,12 +139,12 @@ function currentThemeMode() {
     if (alpha !== 255) return
     palette[key] = '#' + [red, green, blue].map(channel => channel.toString(16).padStart(2, '0')).join('')
   }
-  window.enterpriseWorkbench.setPanelTheme({ colorScheme, palette, scale })
+  window.enterpriseWorkbench.setPanelTheme({ colorScheme, palette, scale, preference })
 }
 
 function applyUiScale(value) {`)
   source = replace(source, '  try { localStorage.setItem(UI_SCALE_KEY, String(scale)) }', `
-  publishEnterprisePaneTheme(document.documentElement.dataset.theme, scale)
+  publishEnterprisePaneTheme(document.documentElement.dataset.theme, scale, currentThemeMode())
   try { localStorage.setItem(UI_SCALE_KEY, String(scale)) }`)
   source = replace(source, '  currentTab = scene.id', `  currentTab = scene.id
   window.enterpriseWorkbench?.activateLocalScene(scene.id)`)
