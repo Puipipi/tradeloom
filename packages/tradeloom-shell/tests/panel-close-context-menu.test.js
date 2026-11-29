@@ -106,7 +106,7 @@ async function loadHarness(scene, closedPanelIds = [], storage = {}, { dragPanel
     vm.runInContext(await readFile(tabsPath, 'utf8'), context, { filename: tabsPath })
     const bridgePath = join(sourceDirectory, 'business-bridge.js')
     const bridge = await readFile(bridgePath, 'utf8')
-    const nativeVisibility = bridge.slice(bridge.indexOf('  function nativePaneVisible('), bridge.indexOf('  function waitForRoleGeometryResponse('))
+    const nativeVisibility = bridge.slice(bridge.indexOf('  function panelExpansionCovers('), bridge.indexOf('  function waitForRoleGeometryResponse('))
     vm.runInContext(`const state = { globalPanelOpen: false }
       const byId = id => document.getElementById(id)
       ${nativeVisibility}
