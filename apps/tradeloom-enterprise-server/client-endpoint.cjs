@@ -9,11 +9,18 @@ const { cloudflareConnector, cloudflarePublishLock } = require('./cloudflare-con
 
 const { httpsOrigin, companyInfo, validCompanyName } = require('./connection-protocol.cjs')
 
+class PublicEndpointUnavailable extends Error {}
+
 async function endpointJson(url, fetch) {
   const response = await fetch(url, {
     credentials: 'omit', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(6000),
   })
-  if ((response.url && response.url !== url) || response.redirected || response.status !== 200 || response.headers.has('cf-mitigated') || !response.body
+  if ((response.url && response.url !== url) || response.redirected || response.headers.has('cf-mitigated')) return null
+  if (response.status === 530) {
+    const step = url.endsWith('/api/health') ? '公网健康检查' : '公网公司身份检查'
+    throw new PublicEndpointUnavailable(`${step}收到 HTTP 530，公网连接暂不可用。请在公网访问恢复后重试。`)
+  }
+  if (response.status !== 200 || !response.body
       || !/^application\/json(?:;|$)/i.test(response.headers.get('content-type') || '')) return null
   const reader = response.body.getReader()
   const chunks = []
@@ -30,26 +37,38 @@ async function endpointJson(url, fetch) {
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { return null }
 }
 
+async function hasHealthyDatabase(origin, fetch) {
+  const health = await endpointJson(origin + '/api/health', fetch)
+  return health?.status === 'ok' && health.database === 'postgresql' && health.database_ok === true
+}
+
 async function checkEndpoint(origin, fetch) {
   try {
-    const health = await endpointJson(origin + '/api/health', fetch)
-    if (health?.status === 'ok' && health.database === 'postgresql' && health.database_ok === true) {
+    if (await hasHealthyDatabase(origin, fetch)) {
       return { ok: true, message: '本机可通过受信 HTTPS 访问织贸健康接口，服务报告数据库正常。尚无法确认它就是本机这套安装，也未验证其他电脑能否访问。' }
     }
     return { ok: false, message: 'HTTPS 已响应，但织贸健康接口没有通过检查。请核对转发地址和服务状态。' }
-  } catch {
+  } catch (error) {
+    if (error instanceof PublicEndpointUnavailable) return { ok: false, message: error.message }
     return { ok: false, message: '连通检查失败。请核对域名、端口、证书和反向代理设置。检查未改动当前连接。' }
   }
 }
 
-async function verifiedCompanyLink(origin, expected, fetch) {
+async function readVerifiedCompanyLink(origin, expected, fetch) {
   if (!expected || httpsOrigin(origin) !== origin) return null
-  if (!(await checkEndpoint(origin, fetch)).ok) return null
   try {
+    if (!await hasHealthyDatabase(origin, fetch)) return null
     const actual = companyInfo(await endpointJson(origin + '/api/connection-info/', fetch))
     return actual?.companyId === expected.companyId && actual?.companyName === expected.companyName
       ? origin + '#company=' + expected.companyId : null
-  } catch { return null }
+  } catch (error) {
+    if (error instanceof PublicEndpointUnavailable) throw error
+    return null
+  }
+}
+
+async function verifiedCompanyLink(origin, expected, fetch) {
+  try { return await readVerifiedCompanyLink(origin, expected, fetch) } catch { return null }
 }
 
 function createClientEndpoint({ BrowserWindow, clipboard, dialog, session, backend, dataRoot, configuredConsoleOrigin, preparePublish = prepareCloudflare, connector = cloudflareConnector, acquirePublishLock = cloudflarePublishLock }) {
@@ -128,7 +147,7 @@ function createClientEndpoint({ BrowserWindow, clipboard, dialog, session, backe
         if (action === 'copy') {
           if (httpsOrigin(origin) !== origin) return { ok: false, message: '请先验证并启用 HTTPS。' }
           const local = await backend('company-read')
-          const link = await verifiedCompanyLink(origin, companyInfo(local.ok && local.company), probeSession.fetch.bind(probeSession))
+          const link = await readVerifiedCompanyLink(origin, companyInfo(local.ok && local.company), probeSession.fetch.bind(probeSession))
           if (!link) return { ok: false, message: '当前 HTTPS 未能验证为本安装，请检查连接后再复制。' }
           if (reusePublished && !await hasCompletedCloudflarePublish(dataRoot, origin)) {
             return { ok: false, message: '本机发布记录已变化，请重新打开此窗口核对。' }
@@ -215,7 +234,8 @@ function createClientEndpoint({ BrowserWindow, clipboard, dialog, session, backe
         } finally { await fs.rm(temporary, { force: true }).catch(() => {}) }
         return { ok: true, draft: target, message: '草稿已保存，尚未启用。个人端继续使用当前地址。' }
       } catch (error) {
-        return { ok: false, message: error instanceof PublishError ? error.message : '未能完成操作。请检查本机安装和草稿文件后重试。' }
+        return { ok: false, message: error instanceof PublishError || error instanceof PublicEndpointUnavailable
+          ? error.message : '未能完成操作。请检查本机安装和草稿文件后重试。' }
       } finally { busy = false }
     })
     try {

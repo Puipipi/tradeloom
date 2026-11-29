@@ -2,7 +2,7 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const { backendConfig, configuredConsoleOrigin, isReady, localConsoleOrigin, payloadFor, permitsConsoleRequest, publicBackupResult, publicResult } = require('../backend.cjs')
-const { createClientEndpoint, verifiedCompanyLink } = require('../client-endpoint.cjs')
+const { checkEndpoint, createClientEndpoint, verifiedCompanyLink } = require('../client-endpoint.cjs')
 const { localAccountAuthority } = require('../local-account.cjs')
 
 test('completed Cloudflare reuse verifies the existing company and leaves publishing untouched', async t => {
@@ -25,6 +25,7 @@ test('completed Cloudflare reuse verifies the existing company and leaves publis
   let contents
   let invoke
   let publicCompany = company
+  let unavailableUrl
   const copies = []
   class TestWindow {
     constructor() {
@@ -53,6 +54,10 @@ test('completed Cloudflare reuse verifies the existing company and leaves publis
     dialog: { showMessageBox: unexpected }, backend, dataRoot, configuredConsoleOrigin,
     preparePublish: unexpected, connector: unexpected, acquirePublishLock: unexpected,
     session: { fromPartition: () => ({ fetch: async url => {
+      if (url === unavailableUrl) return {
+        url, status: 530, headers: new Headers(),
+        get body() { assert.fail('an HTTP 530 body must never be read') },
+      }
       if (url === origin + '/api/health') return Response.json({ status: 'ok', database: 'postgresql', database_ok: true })
       assert.equal(url, origin + '/api/connection-info/')
       return Response.json(publicCompany)
@@ -62,6 +67,11 @@ test('completed Cloudflare reuse verifies the existing company and leaves publis
   const event = { sender: contents, senderFrame: contents.mainFrame }
   assert.equal((await invoke(event, 'read')).reusePublished, false)
   assert.match((await invoke(event, 'copy')).message, /已复制公司连接/)
+  unavailableUrl = origin + '/api/health'
+  assert.match((await invoke(event, 'probe', origin)).message, /公网健康检查收到 HTTP 530/)
+  assert.match((await invoke(event, 'copy')).message, /公网健康检查收到 HTTP 530/)
+  assert.equal(copies.length, 1)
+  unavailableUrl = undefined
   await fs.writeFile(journalPath, JSON.stringify({ ...journal, hostname: 'other.fixture.test' }))
   assert.equal((await invoke(event, 'read')).reusePublished, false)
   await fs.writeFile(journalPath, JSON.stringify({ ...journal, configVerified: false }))
@@ -70,12 +80,34 @@ test('completed Cloudflare reuse verifies the existing company and leaves publis
   assert.equal((await invoke(event, 'read')).reusePublished, true)
   assert.match((await invoke(event, 'copy')).message, /已验证当前 HTTPS 服务和公司身份/)
   assert.deepEqual(copies, Array(2).fill(origin + '#company=' + company.companyId))
+  const savedJournal = await fs.readFile(journalPath)
+  unavailableUrl = origin + '/api/connection-info/'
+  const outage = await invoke(event, 'copy')
+  assert.equal(outage.ok, false)
+  assert.match(outage.message, /公网公司身份检查收到 HTTP 530/)
+  assert.equal(copies.length, 2)
+  assert.deepEqual(await fs.readFile(journalPath), savedJournal)
+  unavailableUrl = undefined
   publicCompany = { ...company, companyName: '其他公司' }
   assert.equal((await invoke(event, 'copy')).ok, false)
   publicCompany = company
   await fs.unlink(journalPath)
   assert.equal((await invoke(event, 'copy')).ok, false)
   assert.equal(copies.length, 2)
+})
+
+test('Server endpoint checks do not classify redirected or challenged HTTP 530 as a direct outage', async () => {
+  const origin = 'https://workbench.fixture.test'
+  const endpoint = origin + '/api/health'
+  for (const response of [
+    { status: 530, url: endpoint, redirected: true, headers: new Headers() },
+    { status: 530, url: 'https://other.fixture.test/api/health', headers: new Headers() },
+    { status: 530, url: endpoint, headers: new Headers({ 'cf-mitigated': 'challenge' }) },
+  ]) {
+    const result = await checkEndpoint(origin, async () => response)
+    assert.equal(result.ok, false)
+    assert.doesNotMatch(result.message, /530/)
+  }
 })
 
 test('setup distinguishes login failure stages and allows a later manual open', async () => {
