@@ -48,6 +48,8 @@ If Err.Number <> 0 Then
   WScript.Quit 1
 End If
 On Error GoTo 0
+' Electron has already shown the argument error for exit code 64.
+If useElectron And exitCode = 64 Then WScript.Quit exitCode
 If exitCode <> 0 Then
   MsgBox "The server window closed unexpectedly. Please contact server support with this Server package version.", 16, "TradeLoom Enterprise Server"
   WScript.Quit exitCode

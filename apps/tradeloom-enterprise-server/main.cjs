@@ -214,7 +214,15 @@ async function start() {
   app.setName('TradeLoom Enterprise Server Workbench')
   try {
     const packageRoot = app.isPackaged ? path.resolve(path.dirname(app.getPath('exe')), '..') : path.resolve(__dirname, '..', '..')
-    const options = backendConfig(process.argv.slice(app.isPackaged ? 1 : 2), packageRoot)
+    let options
+    try {
+      options = backendConfig(process.argv.slice(app.isPackaged ? 1 : 2), packageRoot)
+    } catch {
+      dialog.showErrorBox('无法打开织贸企业服务器', '启动参数无效。请先完整解压服务器包，再双击包内的 Start-ServerGui.vbs。如果使用自定义快捷方式，请检查启动参数。')
+      // Start-ServerGui.vbs recognizes this already-reported argument error.
+      app.exit(64)
+      return
+    }
     if (options.ProfileRoot) {
       fs.mkdirSync(options.ProfileRoot, { recursive: true })
       app.setPath('userData', options.ProfileRoot)

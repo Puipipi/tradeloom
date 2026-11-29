@@ -67,6 +67,64 @@ test('setup distinguishes login failure stages and allows a later manual open', 
   }
 })
 
+test('packaged startup reports invalid arguments separately from other startup failures', async () => {
+  const path = require('node:path')
+  const { readFileSync } = require('node:fs')
+  const { createRequire } = require('node:module')
+  const { compileFunction } = require('node:vm')
+  const entry = require.resolve('../main.cjs')
+  const load = createRequire(entry)
+  const evaluate = compileFunction(readFileSync(entry, 'utf8'), ['require', 'module', '__dirname', 'process'])
+  const root = 'D:/fixture/server'
+  const exe = path.join(root, 'server-workbench', 'TradeLoom Enterprise Server.exe')
+  const valid = ['-DataRoot', 'D:/isolated', '-Port', '27824', '-PostgresPort', '56824']
+  const invalid = ['--inspect=0', '--remote-debugging-port=0', ...valid]
+
+  async function start(args, failReady = false) {
+    const events = []
+    const electron = {
+      app: {
+        isPackaged: true, getPath: () => exe, setName() {}, setPath() {}, on() {},
+        whenReady: async () => {
+          events.push('ready')
+          if (failReady) throw new Error('private runtime detail')
+        },
+        exit: code => events.push(['exit', code]),
+      },
+      protocol: { registerSchemesAsPrivileged() {} },
+      Menu: { setApplicationMenu() {} },
+      BrowserWindow: class {
+        webContents = {
+          setWindowOpenHandler() {}, on() {},
+          session: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} },
+        }
+        on() {}
+        async loadFile() { events.push('setup') }
+      },
+      ipcMain: { handle() {} },
+      dialog: { showErrorBox: (title, message) => events.push([title, message]) },
+    }
+    const backend = { ...load('./backend.cjs'), makeBackend: (_root, options) => {
+      events.push(['backend', options.DataRoot, options.Port, options.PostgresPort])
+      return async () => ({ ok: true, installed: false, running: false })
+    } }
+    const instance = { exports: {} }
+    evaluate(name => name === 'electron' ? electron : name === './backend.cjs' ? backend : load(name),
+      instance, path.dirname(entry), { argv: [exe, ...args] })
+    await instance.exports.start()
+    return events
+  }
+
+  assert.deepEqual(await start(invalid), [
+    ['无法打开织贸企业服务器', '启动参数无效。请先完整解压服务器包，再双击包内的 Start-ServerGui.vbs。如果使用自定义快捷方式，请检查启动参数。'],
+    ['exit', 64],
+  ])
+  assert.deepEqual(await start(valid), ['ready', ['backend', 'D:/isolated', '27824', '56824'], 'setup'])
+  assert.deepEqual(await start(valid, true), [
+    'ready', ['无法打开织贸企业服务器', '请确认启动参数和服务器包完整，或使用 WinForms 恢复入口。'], ['exit', 1],
+  ])
+})
+
 test('only exact local action schemas cross IPC', () => {
   assert.deepEqual(payloadFor('manage-stop'), { confirmed: true })
   const activation = { origin: 'https://server.fixture.test', current: 'http://127.0.0.1:27417' }
