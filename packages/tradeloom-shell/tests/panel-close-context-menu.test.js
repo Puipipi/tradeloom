@@ -116,8 +116,8 @@ async function loadHarness(scene, closedPanelIds = [], storage = {}, { dragPanel
   return dom
 }
 
-function resizeSceneRows(window, delta, finish = 'pointerup') {
-  const handle = window.document.querySelector('.pi-resize-layer:not([hidden]) [data-resize-key="ty:r"]')
+function resizeSceneRows(window, delta, finish = 'pointerup', handleKey = 'ty:r') {
+  const handle = window.document.querySelector('.pi-resize-layer:not([hidden]) [data-resize-key="' + handleKey + '"]')
   assert.ok(handle, 'the regular scene divider remains available')
   const pointer = (target, type, clientY) => target.dispatchEvent(new window.MouseEvent(type, {
     bubbles: true, cancelable: true, button: 0, clientY,
@@ -340,12 +340,12 @@ test('desktop workflow defaults to four visible zones and keeps independently sa
     assert.equal(planClosed(fresh), true)
     assert.equal(width(fresh, 'workflow-main'), '750px')
     assert.equal(width(fresh, 'preview'), '500px')
-    assert.equal(panel(fresh, 'workflow-main').style.getPropertyValue('--pi-reflow-height'), '360px')
+    assert.equal(panel(fresh, 'workflow-main').style.getPropertyValue('--pi-reflow-height'), '390px')
     chooseSceneLayout(fresh, '恢复面板：业务计划')
     assert.equal(planClosed(fresh), false)
     assert.deepEqual(JSON.parse(fresh.localStorage.getItem(closedKey))[scene.id], [])
     savedOpen = fresh.localStorage.getItem(closedKey)
-    resizeSceneRows(fresh, 24)
+    resizeSceneRows(fresh, 24, 'pointerup', 'ty:r0')
     savedTree = fresh.localStorage.getItem(treeKey)
     assert.ok(JSON.parse(savedTree).scenes[scene.id].geometry.some(panel => panel.id === 'workflow-plan'))
     chooseSceneLayout(fresh, '保存当前为预设')

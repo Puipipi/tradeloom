@@ -108,7 +108,7 @@ test('adding and removing an instance preserves other Dockview groups and the sa
   prior.preset = { dockview: structuredClone(prior.dockview), closedPanelIds: [...prior.closedPanelIds] }
   const initial = { version: 2, scenes: { [custom.id]: prior } }
   const instance = { id: 'component-product-catalog', type: 'business-iframe', title: '商品', path: '/products',
-    col: 4, row: 4, w: 1, h: 1, category: 'business', componentId: 'product-catalog' }
+    col: 3, row: 4, w: 1, h: 1, category: 'business', componentId: 'product-catalog' }
   const updated = { ...custom, panels: [...custom.panels, instance] }
   const added = normalizeDockLayouts(withScene(updated), initial).scenes[custom.id]
   assert.equal(added.dockview.panels[instance.id]?.id, instance.id)
