@@ -24,6 +24,7 @@ from .workbook_customer_sources import COMMERCIAL, can_send, send_to_customers
 from .workbooks import UNAVAILABLE, own_imports, render_workbooks, workbook_cells, workbook_detail
 
 TYPE = "production_instruction"
+PRODUCT_IDENTITY = "product_identity"
 FIELD_LABELS = {
     "source_order_reference": "来源订单编号", "description": "品名描述", "specification": "规格",
     "color": "颜色", "quantity": "数量", "unit": "单位", "packing": "包装说明", "carton_count": "箱数",
@@ -31,10 +32,16 @@ FIELD_LABELS = {
     "pack_quantity": "每包装数量", "pack_unit": "包装单位",
 }
 TYPE_LABELS = {
-    TYPE: "生产指令候选", "commercial_source": "采购/报价参考", "labor_analysis": "工时/产能估算参考",
+    TYPE: "生产指令候选", PRODUCT_IDENTITY: "产品身份候选",
+    "commercial_source": "采购/报价参考", "labor_analysis": "工时/产能估算参考",
 }
 TYPE_FIELDS = {
     TYPE: FIELD_LABELS,
+    PRODUCT_IDENTITY: {
+        "style_number": "款号", "description": "品名描述", "customer_item_code": "客户货号",
+        "width": "幅宽", "width_unit": "幅宽单位", "color": "颜色",
+        "roll_length": "卷长", "roll_length_unit": "卷长单位", "packing": "包装说明", "barcode": "条码",
+    },
     "commercial_source": {
         "document_reference": "单据编号", "party_text": "往来方文本", "item_description": "品名文本",
         "quantity": "数量", "unit": "单位", "unit_price": "单价", "amount": "金额", "currency": "币种文本", "notes": "备注",
@@ -224,6 +231,8 @@ def source_detail(request, import_id):
         return HttpResponseBadRequest("候选类型无效。")
     can_handoff = candidate_type == COMMERCIAL and capability_policy(request.user)["customer_event_create"]
     schema = FIELD_SCHEMAS[candidate_type]
+    # Private source records also hold product identity staging. Plan and
+    # customer consumers separately restrict which candidate types they accept.
     model = WorkbookProductionCandidate if candidate_type == TYPE else WorkbookPlanSourceCandidate
     error, values, status = "", None, 200
     if request.method == "POST":

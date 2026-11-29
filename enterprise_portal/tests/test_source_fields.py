@@ -12,19 +12,26 @@ from django.test import Client, TransactionTestCase, override_settings
 from django.urls import reverse
 from openpyxl import Workbook
 
-from enterprise_portal.models import WorkbookCandidateLink, WorkbookFieldMapping, WorkbookImport, WorkbookProductionCandidate
+from enterprise_portal.models import (
+    WorkbookCandidateLink, WorkbookCustomerCandidate, WorkbookFieldMapping, WorkbookImport,
+    WorkbookPlanSourceCandidate, WorkbookProductionCandidate,
+)
 from enterprise_portal.testing import EmailVerifiedClient, EmailVerifiedTestCase
+from enterprise_portal.workbook_plan_sources import plan_source_choices
 from workbench.intake.schemas import FIELD_SCHEMAS
-from workbench.models import IntakeCandidate, IntakeMappingRevision, IntakeSourceVersion, WorkbookSnapshot
+from workbench.models import (
+    ErpNextDraftOperation, IntakeCandidate, IntakeMappingRevision, IntakeSourceVersion, Product, ProductRevision,
+    ProductionRequirementDraft, PurchasePlan, WorkbookSnapshot,
+)
 
 from .test_workbooks import initialize_test_store, uploaded
 
 
-def source_book():
+def source_book(order_reference="合成来源单号"):
     book = Workbook()
     sheet = book.active
     sheet.title = "生产订单"
-    sheet["A1"] = "合成来源单号"
+    sheet["A1"] = order_reference
     sheet["B1"] = 12.5
     sheet["C1"] = date(2026, 11, 30)
     sheet["D1"] = "=2+3"
@@ -114,10 +121,10 @@ class EnterpriseSourceFieldTests(EmailVerifiedTestCase):
             "workbook": uploaded(name, self.content), "csrfmiddlewaretoken": listing.cookies["csrftoken"].value,
         }).url
 
-    def mapping_form(self, revision=0, **fields):
+    def mapping_form(self, revision=0, *, candidate_type="production_instruction", **fields):
         return {
             "action": "save", "revision": str(revision),
-            **{f"field_{name}": fields.get(name, "") for name in FIELD_SCHEMAS["production_instruction"]},
+            **{f"field_{name}": fields.get(name, "") for name in FIELD_SCHEMAS[candidate_type]},
         }
 
     def test_link_saved_workbook_candidates_privately_with_append_only_history(self):
@@ -237,6 +244,74 @@ class EnterpriseSourceFieldTests(EmailVerifiedTestCase):
         self.assertEqual(WorkbookProductionCandidate.objects.count(), 1)
         self.assertEqual(IntakeMappingRevision.objects.count(), 0)
         self.assertEqual(IntakeCandidate.objects.count(), 0)
+
+    def test_product_identity_stays_in_private_workbook_staging(self):
+        path = self.upload(name="合成产品.xlsx")
+        self.assertContains(self.client.get(path + "?tab=fields"), 'data-testid="intake-type-product_identity"')
+        url = path + "?tab=fields&type=product_identity"
+        staged = self.client.get(url)
+        for field, label in {
+            "style_number": "款号", "description": "品名描述", "customer_item_code": "客户货号",
+            "width": "幅宽", "width_unit": "幅宽单位", "color": "颜色", "roll_length": "卷长",
+            "roll_length_unit": "卷长单位", "packing": "包装说明", "barcode": "条码",
+        }.items():
+            self.assertContains(staged, f'name="field_{field}"')
+            self.assertContains(staged, f"<span>{label}（")
+
+        form = self.mapping_form(candidate_type="product_identity", style_number="1:A1", width="1:B1", color="2:A1")
+        saved = path + "?tab=fields&mapping=1&type=product_identity"
+        self.assertRedirects(self.client.post(url, form), saved)
+        self.assertRedirects(self.client.post(url, form), saved)
+        generate = {"action": "candidate", "revision": "1"}
+        self.assertRedirects(self.client.post(saved, generate), saved)
+        self.assertRedirects(self.client.post(saved, generate), saved)
+        product = WorkbookPlanSourceCandidate.objects.get()
+        self.assertEqual(product.mapping.candidate_type, "product_identity")
+        self.assertEqual(product.typed_payload["candidate_type"], "product_identity")
+        self.assertEqual(product.typed_payload["fields"]["width"], [
+            {"state": "present", "type": "decimal", "value": "12.5"},
+        ])
+        source = product.provenance["color"][0]
+        self.assertEqual((source["sheet_index"], source["sheet_title"], source["coordinate"]), (2, "规格", "A1"))
+        self.assertEqual(source["snapshot_id"], product.mapping.snapshot_id)
+        self.assertEqual(source["source_sha256"], product.mapping.workbook.source.sha256)
+        reopened = self.client.get(saved)
+        self.assertContains(reopened, "产品身份候选")
+        self.assertContains(reopened, "蓝色样件")
+        self.assertNotContains(reopened, "送往客户候选")
+        self.assertEqual(self.client.post(saved, {
+            "action": "send_customer", "revision": "1", "confirm_customer": "yes",
+        }).status_code, 403)
+
+        self.assertEqual(plan_source_choices(self.owner.pk), [])
+        self.content = source_book(order_reference="第二份合成单号")
+        target = self.upload(name="合成生产参考.xlsx") + "?tab=fields"
+        self.assertEqual(self.client.post(target, self.mapping_form(description="2:A1")).status_code, 302)
+        self.assertEqual(self.client.post(target, generate).status_code, 302)
+        production = WorkbookProductionCandidate.objects.get()
+        links = path + "?tab=links"
+        self.assertContains(self.client.get(links), "产品身份候选")
+        self.assertContains(self.client.get(links), "合成生产参考.xlsx")
+        link = {"left": product.mapping_id, "right": production.mapping_id, "decision": "suggested",
+                "reason": "合成核对记录", "request_id": uuid4()}
+        self.assertFalse(WorkbookCandidateLink.objects.exists())
+        self.assertRedirects(self.client.post(links, link), links)
+        self.assertContains(self.client.get(links), "合成核对记录")
+        self.assertEqual(WorkbookCandidateLink.objects.get().owner, self.owner)
+        for user, status in ((self.peer, 404), (self.registrar, 403)):
+            client = EmailVerifiedClient()
+            client.force_login(user)
+            self.assertEqual(client.get(saved).status_code, status)
+            self.assertEqual(client.post(saved, generate).status_code, status)
+            self.assertEqual(client.get(links).status_code, status)
+            self.assertEqual(client.post(links, link).status_code, status)
+
+        self.assertEqual(WorkbookFieldMapping.objects.count(), 2)
+        for model in (
+            WorkbookCustomerCandidate, IntakeMappingRevision, IntakeCandidate, Product, ProductRevision,
+            ProductionRequirementDraft, PurchasePlan, ErpNextDraftOperation,
+        ):
+            self.assertFalse(model.objects.exists(), model.__name__)
 
     def test_uploads_with_identical_bytes_do_not_share_owner_mapping_or_candidate(self):
         owner_path = self.upload()
