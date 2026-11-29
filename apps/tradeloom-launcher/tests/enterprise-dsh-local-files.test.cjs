@@ -1,8 +1,9 @@
 const assert = require('node:assert/strict')
-const { mkdtemp, mkdir, readFile, rm, writeFile } = require('node:fs/promises')
+const { mkdtemp, mkdir, readFile, rename, rm, writeFile } = require('node:fs/promises')
 const { tmpdir } = require('node:os')
 const path = require('node:path')
 const { test } = require('node:test')
+const { runInNewContext } = require('node:vm')
 const { createLocalFiles } = require('../enterprise-dsh/local-files.cjs')
 
 test('Personal file bridge uses the picker grant and isolates scene, sender, and session', async t => {
@@ -130,4 +131,124 @@ test('a saved project folder reuses the active grant and survives restart withou
   await assert.rejects(project('open', canvasA))
   await file('pick')
   assert.deepEqual(await project('open', canvasA), { status: 'opened', name: 'project-a' })
+})
+
+
+test('Workbench refocus revalidates the directory once for File and Preview', async t => {
+  const scratch = await mkdtemp(path.join(tmpdir(), 'tl-local-refocus-'))
+  t.after(() => rm(scratch, { recursive: true, force: true }))
+  const directory = path.join(scratch, 'selected')
+  await mkdir(directory)
+  await writeFile(path.join(directory, 'hello.txt'), 'Synthetic preview')
+  const bridge = createLocalFiles({
+    platform: { dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [directory] }) } },
+    win: { isFocused: () => true },
+    authorize: async () => true,
+    localSender: () => true,
+    scenes: [{ id: 'products' }],
+  })
+  bridge.activate('products')
+
+  class Element extends EventTarget {
+    children = []
+    classList = { add() {}, remove() {} }
+    dataset = {}
+    isConnected = true
+    textContent = ''
+    get childElementCount() { return this.children.length }
+    append(...nodes) { this.children.push(...nodes) }
+    prepend(node) { this.children.unshift(node) }
+    replaceChildren(...nodes) { this.children = nodes }
+    closest() { return null }
+    setAttribute() {}
+    remove() { this.isConnected = false }
+    find(predicate) {
+      if (predicate(this)) return this
+      for (const child of this.children) {
+        const match = child.find(predicate)
+        if (match) return match
+      }
+    }
+  }
+
+  const operations = []
+  const window = new EventTarget()
+  const addListener = t.mock.method(window, 'addEventListener')
+  const removeListener = t.mock.method(window, 'removeEventListener')
+  let pending
+  let waitForCurrent
+  window.enterprisePanelRenderers = {}
+  window.enterpriseWorkbench = {
+    onWorkflowFolderChanged: () => () => {},
+    localFiles(sceneId, request) {
+      operations.push(request.operation)
+      pending = (async () => {
+        if (request.operation === 'current') await waitForCurrent
+        return bridge.request({}, sceneId, request)
+      })()
+      return pending
+    },
+  }
+  const source = await readFile(path.join(__dirname, '../enterprise-dsh/local-files-ui.js'), 'utf8')
+  runInNewContext(source, { window, document: { createElement: () => new Element() }, setTimeout, clearTimeout })
+  const mount = (hostPanelId, content) =>
+    window.enterprisePanelRenderers['enterprise-local-files']({ sceneId: 'products', hostPanelId }, content)
+  const focus = () => window.dispatchEvent(new Event('focus'))
+  const settle = async () => { await pending.catch(() => {}); await new Promise(setImmediate) }
+  const files = new Element()
+  const preview = new Element()
+  const disposeFiles = mount('files', files)
+  let disposePreview = mount('preview', preview)
+  await settle()
+  assert.deepEqual(operations.splice(0), ['current'])
+  const click = (root, predicate) => root.find(predicate).dispatchEvent(new Event('click'))
+  const previewBody = () => preview.find(node => node.dataset.listView)
+  const showsSelection = () => preview.find(node => node.textContent === 'Synthetic preview')
+  click(files, node => node.textContent === '打开')
+  await settle()
+  click(files, node => node.className === 'tl-workflow-directory-row')
+  await settle()
+  assert.ok(showsSelection())
+  assert.deepEqual(operations.splice(0), ['pick', 'preview'])
+
+  focus()
+  await settle()
+  assert.deepEqual(operations.splice(0), ['current'])
+  assert.ok(showsSelection())
+
+  let releaseCurrent
+  waitForCurrent = new Promise(resolve => { releaseCurrent = resolve })
+  focus()
+  disposeFiles()
+  assert.equal(removeListener.mock.calls.length, 0)
+  await rename(directory, path.join(scratch, 'former-directory'))
+  await mkdir(directory)
+  releaseCurrent()
+  await settle()
+  assert.deepEqual(operations.splice(0), ['current'])
+  assert.equal(previewBody().dataset.listView, 'preview-empty')
+  assert.equal(showsSelection(), undefined)
+
+  await bridge.request({}, 'products', { operation: 'pick' })
+  focus()
+  await settle()
+  assert.deepEqual(operations.splice(0), ['current'])
+  assert.equal(previewBody().dataset.listView, 'cards')
+  await rm(directory, { recursive: true })
+  focus()
+  await settle()
+  assert.deepEqual(operations.splice(0), ['current'])
+  assert.equal(previewBody().dataset.listView, 'preview-empty')
+
+  disposePreview()
+  assert.equal(addListener.mock.calls.filter(call => call.arguments[0] === 'focus').length, 1)
+  assert.equal(removeListener.mock.calls.filter(call => call.arguments[0] === 'focus').length, 1)
+  focus()
+  assert.deepEqual(operations, [])
+  disposePreview = mount('preview', new Element())
+  await settle()
+  focus()
+  await settle()
+  assert.deepEqual(operations, ['current', 'current'])
+  disposePreview()
 })

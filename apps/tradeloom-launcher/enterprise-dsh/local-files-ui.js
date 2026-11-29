@@ -1,3 +1,9 @@
+function currentDirectoryReader(workflow) {
+  for (const [isCurrent, read] of workflow.currentReaders) {
+    if (isCurrent()) return read
+  }
+}
+
 function mountWorkflowFiles(app, workflow, content, view, isCurrent) {
   // File and directory presentation is adapted from luanyujia-workbench
   // (MIT, Copyright (c) 2026 淋雨家); see WORKFLOW_FILES_UI_LICENSE.txt.
@@ -114,7 +120,10 @@ function mountWorkflowFiles(app, workflow, content, view, isCurrent) {
   }
   const refresh = () => { for (const render of workflow.panes) render() }
   async function request(operation, id) {
-    if (!isCurrent()) return
+    const canApply = operation === 'current'
+      ? () => Boolean(currentDirectoryReader(workflow))
+      : isCurrent
+    if (!canApply()) return
     if (workflow.busy) {
       if (operation === 'current') workflow.dirty = true
       return
@@ -124,7 +133,7 @@ function mountWorkflowFiles(app, workflow, content, view, isCurrent) {
     refresh()
     try {
       const value = await app.workflowFiles(id ? { operation, id } : { operation })
-      if (!isCurrent() || !workflow.panes.size || (operation === 'pick' && value === null)) return
+      if (!canApply() || !workflow.panes.size || (operation === 'pick' && value === null)) return
       if (operation === 'download') download(value)
       else if (operation === 'preview') { workflow.selected = { ...value, id }; workflow.previewOpen = true }
       else if (operation === 'open') announce('已请求系统打开所选文件。')
@@ -136,7 +145,7 @@ function mountWorkflowFiles(app, workflow, content, view, isCurrent) {
         if (!value?.entries.some(item => item.id === workflow.selected?.id)) workflow.selected = null
       }
     } catch {
-      if (!isCurrent()) return
+      if (!canApply()) return
       if (operation === 'current') {
         if (!workflow.directory) return
         workflow.directory = null
@@ -154,12 +163,10 @@ function mountWorkflowFiles(app, workflow, content, view, isCurrent) {
       }
     } finally {
       workflow.busy = false
-      if (isCurrent()) {
-        refresh()
-        if (workflow.dirty && workflow.panes.size) {
-          workflow.dirty = false
-          void request('current')
-        }
+      refresh()
+      if (workflow.dirty) {
+        workflow.dirty = false
+        void currentDirectoryReader(workflow)?.()
       }
     }
   }
@@ -333,6 +340,7 @@ function mountWorkflowFiles(app, workflow, content, view, isCurrent) {
     workflow.previewOpen = true
     void request('current')
   }
+  workflow.currentReaders.set(isCurrent, () => request('current'))
   workflow.folderReaders.add(readProjectFolder)
   workflow.panes.add(render)
   render()
@@ -340,6 +348,7 @@ function mountWorkflowFiles(app, workflow, content, view, isCurrent) {
     void request('current')
   }
   return () => {
+    workflow.currentReaders.delete(isCurrent)
     workflow.folderReaders.delete(readProjectFolder)
     workflow.panes.delete(render)
     disposePdfMount()
@@ -358,6 +367,9 @@ function mountWorkflowFiles(app, workflow, content, view, isCurrent) {
   const workflows = new Map()
   const renderers = window.enterprisePanelRenderers
   const bridge = window.enterpriseWorkbench
+  const revalidateDirectories = () => {
+    for (const workflow of workflows.values()) void currentDirectoryReader(workflow)?.()
+  }
   const stopFolder = bridge.onWorkflowFolderChanged(sceneId => {
     workflows.get(sceneId)?.folderReaders.values().next().value?.()
   })
@@ -368,7 +380,8 @@ function mountWorkflowFiles(app, workflow, content, view, isCurrent) {
     const view = panel.hostPanelId
     let workflow = workflows.get(sceneId)
     if (!workflow) {
-      workflow = { panes: new Set(), folderReaders: new Set(), previewOpen: true }
+      if (!workflows.size) window.addEventListener('focus', revalidateDirectories)
+      workflow = { panes: new Set(), currentReaders: new Map(), folderReaders: new Set(), previewOpen: true }
       workflows.set(sceneId, workflow)
     }
     let live = true
@@ -415,7 +428,10 @@ function mountWorkflowFiles(app, workflow, content, view, isCurrent) {
       live = false
       cleanup()
       local.remove()
-      if (!workflow.panes.size) workflows.delete(sceneId)
+      if (!workflow.panes.size) {
+        workflows.delete(sceneId)
+        if (!workflows.size) window.removeEventListener('focus', revalidateDirectories)
+      }
     }
 
     return () => {
