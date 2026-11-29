@@ -4,7 +4,7 @@ const fs = require('node:fs/promises')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 const { randomUUID } = require('node:crypto')
-const { prepareCloudflare, validatePublish, PublishError } = require('./cloudflare-publish.cjs')
+const { prepareCloudflare, validatePublish, PublishError, hasCompletedCloudflarePublish } = require('./cloudflare-publish.cjs')
 const { cloudflareConnector, cloudflarePublishLock } = require('./cloudflare-connector.cjs')
 
 const { httpsOrigin, companyInfo, validCompanyName } = require('./connection-protocol.cjs')
@@ -94,6 +94,7 @@ function createClientEndpoint({ BrowserWindow, clipboard, dialog, session, backe
       && event.senderFrame === contents.mainFrame && event.senderFrame?.url === pageUrl
 
     let busy = false
+    let reusePublished = false
     contents.ipc.handle('tl-server:client-endpoint', async (event, action, input) => {
       if (!exact(event) || busy || !['read', 'save', 'probe', 'copy', 'activate', 'publish', 'company-save'].includes(action)) return { ok: false, message: '当前不能执行此操作。' }
       busy = true
@@ -106,8 +107,9 @@ function createClientEndpoint({ BrowserWindow, clipboard, dialog, session, backe
           })
           const local = await backend('company-read')
           const company = companyInfo(local.ok && local.company)
+          reusePublished = await hasCompletedCloudflarePublish(dataRoot, origin)
           if (!company || !await authorize() || !exact(event)) return { ok: false, message: '暂时无法读取公司信息。' }
-          return { ok: true, origin, draft: httpsOrigin(JSON.parse(raw).url) || '', canActivate, company }
+          return { ok: true, origin, draft: httpsOrigin(JSON.parse(raw).url) || '', canActivate, reusePublished, company }
         }
         if (action === 'company-save') {
           const companyName = typeof input === 'string' ? input.trim() : ''
@@ -128,9 +130,14 @@ function createClientEndpoint({ BrowserWindow, clipboard, dialog, session, backe
           const local = await backend('company-read')
           const link = await verifiedCompanyLink(origin, companyInfo(local.ok && local.company), probeSession.fetch.bind(probeSession))
           if (!link) return { ok: false, message: '当前 HTTPS 未能验证为本安装，请检查连接后再复制。' }
+          if (reusePublished && !await hasCompletedCloudflarePublish(dataRoot, origin)) {
+            return { ok: false, message: '本机发布记录已变化，请重新打开此窗口核对。' }
+          }
           if (!await allowed() || !exact(event)) return { ok: false, message: '请重新登录后复制连接。' }
           clipboard.writeText(link)
-          return { ok: true, message: '已复制公司连接，请将整条链接发给使用个人端的同事。' }
+          return { ok: true, message: reusePublished
+            ? '已验证当前 HTTPS 服务和公司身份，已复制原公司连接。'
+            : '已复制公司连接，请将整条链接发给使用个人端的同事。' }
         }
         const publishing = action === 'publish'
         if (publishing && !canActivate) return { ok: false, message: '请从本机 HTTP 管理页面发布。' }

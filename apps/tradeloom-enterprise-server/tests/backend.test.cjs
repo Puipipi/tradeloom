@@ -2,8 +2,81 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const { backendConfig, configuredConsoleOrigin, isReady, localConsoleOrigin, payloadFor, permitsConsoleRequest, publicBackupResult, publicResult } = require('../backend.cjs')
-const { verifiedCompanyLink } = require('../client-endpoint.cjs')
+const { createClientEndpoint, verifiedCompanyLink } = require('../client-endpoint.cjs')
 const { localAccountAuthority } = require('../local-account.cjs')
+
+test('completed Cloudflare reuse verifies the existing company and leaves publishing untouched', async t => {
+  const fs = require('node:fs/promises')
+  const { EventEmitter } = require('node:events')
+  const { tmpdir } = require('node:os')
+  const { join } = require('node:path')
+  const { pathToFileURL } = require('node:url')
+  const dataRoot = await fs.mkdtemp(join(tmpdir(), 'tl-completed-publish-'))
+  t.after(() => fs.rm(dataRoot, { recursive: true, force: true }))
+  const journalPath = join(dataRoot, 'cloudflare-publish.json')
+  const origin = 'https://workbench.fixture.test'
+  const company = { product: 'tradeloom-enterprise', protocol: 1, companyId: 'df42f2af-06ed-4d13-85fd-d447e39116e1', companyName: '合成公司' }
+  const journal = {
+    hostname: 'workbench.fixture.test', zoneId: 'a'.repeat(32), accountId: 'b'.repeat(32),
+    origin: 'http://127.0.0.1:27417', name: 'tradeloom-' + 'c'.repeat(32),
+    tunnelAttempted: true, tunnelId: 'df42f2af-06ed-4d13-85fd-d447e39116e1', configVerified: true,
+    dnsAttempted: true, dnsId: 'd'.repeat(32),
+  }
+  let contents
+  let invoke
+  let publicCompany = company
+  const copies = []
+  class TestWindow {
+    constructor() {
+      contents = Object.assign(new EventEmitter(), {
+        mainFrame: {}, setWindowOpenHandler() {},
+        session: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} },
+        ipc: { handle: (_channel, handler) => { invoke = handler } },
+      })
+      this.webContents = contents
+    }
+    async loadFile(file) { contents.mainFrame.url = pathToFileURL(file).href }
+    isDestroyed() { return false }
+    removeMenu() {}
+    show() {}
+    on() {}
+  }
+  const backend = async action => {
+    if (action === 'company-read') return { ok: true, company }
+    assert.equal(action, 'manage-status')
+    return { ok: true, running: true, healthy: true }
+  }
+  backend.consoleTarget = () => origin + '/enterprise/console/'
+  const unexpected = () => assert.fail('completed reuse must not prepare, lock, or activate publishing')
+  const open = createClientEndpoint({
+    BrowserWindow: TestWindow, clipboard: { writeText: link => copies.push(link) },
+    dialog: { showMessageBox: unexpected }, backend, dataRoot, configuredConsoleOrigin,
+    preparePublish: unexpected, connector: unexpected, acquirePublishLock: unexpected,
+    session: { fromPartition: () => ({ fetch: async url => {
+      if (url === origin + '/api/health') return Response.json({ status: 'ok', database: 'postgresql', database_ok: true })
+      assert.equal(url, origin + '/api/connection-info/')
+      return Response.json(publicCompany)
+    } }) },
+  })
+  assert.equal(await open({ origin, authorize: async () => true, onActivationResult: unexpected }), true)
+  const event = { sender: contents, senderFrame: contents.mainFrame }
+  assert.equal((await invoke(event, 'read')).reusePublished, false)
+  assert.match((await invoke(event, 'copy')).message, /已复制公司连接/)
+  await fs.writeFile(journalPath, JSON.stringify({ ...journal, hostname: 'other.fixture.test' }))
+  assert.equal((await invoke(event, 'read')).reusePublished, false)
+  await fs.writeFile(journalPath, JSON.stringify({ ...journal, configVerified: false }))
+  assert.equal((await invoke(event, 'read')).reusePublished, false)
+  await fs.writeFile(journalPath, JSON.stringify({ ...journal, futureMetadata: true }))
+  assert.equal((await invoke(event, 'read')).reusePublished, true)
+  assert.match((await invoke(event, 'copy')).message, /已验证当前 HTTPS 服务和公司身份/)
+  assert.deepEqual(copies, Array(2).fill(origin + '#company=' + company.companyId))
+  publicCompany = { ...company, companyName: '其他公司' }
+  assert.equal((await invoke(event, 'copy')).ok, false)
+  publicCompany = company
+  await fs.unlink(journalPath)
+  assert.equal((await invoke(event, 'copy')).ok, false)
+  assert.equal(copies.length, 2)
+})
 
 test('setup distinguishes login failure stages and allows a later manual open', async () => {
   const { EventEmitter } = require('node:events')

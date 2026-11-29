@@ -41,6 +41,8 @@
 
 Cloudflare 官方资料见 [Cloudflare Tunnel 快速开始](https://developers.cloudflare.com/tunnel/get-started/)、[创建隧道 API](https://developers.cloudflare.com/api/resources/zero_trust/subresources/tunnels/subresources/cloudflared/methods/create/)、[HTTP 请求头](https://developers.cloudflare.com/fundamentals/reference/http-headers/)和 [Windows 连接器发布页](https://github.com/cloudflare/cloudflared/releases/tag/2026.11.2)。
 
+完成发布后，以同一安装重新登录，在「个人端连接地址」点击「验证并复用已发布连接」。工作台会通过当前 HTTPS 地址核对服务和公司身份，然后复制原公司连接。此操作无须再次输入令牌。
+
 自托管交付流程参照 [Bitwarden 组织自托管](https://bitwarden.com/help/self-host-an-organization/)、[个人客户端连接自托管环境](https://bitwarden.com/help/change-client-environment/)和 [组织成员角色](https://bitwarden.com/help/user-types-access-control/)。织贸使用自身的服务地址、公司标识和角色。
 
 ### 启用已配置的 HTTPS 反向代理
@@ -49,7 +51,7 @@ Cloudflare 官方资料见 [Cloudflare Tunnel 快速开始](https://developers.c
 
 ## 4. 发送公司连接并从个人电脑登录
 
-1. 管理员通过已启用的 HTTPS 地址登录工作台，打开「工作台工具 → 个人端连接地址」，点击「复制公司连接」，把包含公司标识的整条 HTTPS 链接发给员工。
+1. 管理员通过已启用的 HTTPS 地址登录工作台，打开「工作台工具 → 个人端连接地址」，点击「验证并复用已发布连接」或「复制公司连接」，把包含公司标识的整条 HTTPS 链接发给员工。
 2. 员工在个人电脑完整解压 Personal ZIP，双击 `TradeLoom 企业服务器客户端.exe`，粘贴管理员发来的整条 HTTPS 公司链接，再点击「检查连接」。
 3. 核对显示的公司名称和服务器地址是否与管理员提供的信息一致。如有不符，请停止并联系管理员。核对无误后，点击「确认连接」，输入织贸账号和密码，再填写绑定邮箱收到的 6 位登录验证码，即可进入企业工作台。
 

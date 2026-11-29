@@ -75,6 +75,23 @@ async function writeJournal(file, value) {
   } finally { await fs.rm(temporary, { force: true }).catch(() => {}) }
 }
 
+async function hasCompletedCloudflarePublish(dataRoot, origin) {
+  if (!origin.startsWith('https://')) return false
+  try {
+    const journal = JSON.parse(await fs.readFile(path.join(dataRoot, 'cloudflare-publish.json'), 'utf8'))
+    // The configured HTTPS origin and completed local preparation identify the
+    // publish record. The caller separately verifies the public company link.
+    return !!journal && typeof journal === 'object' && !Array.isArray(journal)
+      && typeof journal.hostname === 'string' && journal.hostname.length <= 253
+      && dnsName.test(journal.hostname) && origin === 'https://' + journal.hostname
+      && [journal.accountId, journal.zoneId, journal.dnsId].every(value => typeof value === 'string' && id.test(value))
+      && typeof journal.name === 'string' && /^tradeloom-[a-f0-9]{32}$/u.test(journal.name)
+      && typeof journal.tunnelId === 'string' && tunnelId.test(journal.tunnelId)
+      && typeof journal.origin === 'string' && /^http:\/\/127\.0\.0\.1:[1-9]\d{3,4}$/u.test(journal.origin)
+      && journal.tunnelAttempted === true && journal.configVerified === true && journal.dnsAttempted === true
+  } catch { return false }
+}
+
 async function prepareCloudflare({ dataRoot, fetch, connector, authorize, origin }, input) {
   const { hostname, zone, token } = validatePublish(input)
   if (!/^http:\/\/127\.0\.0\.1:[1-9]\d{3,4}$/u.test(origin)) throw new PublishError('请从本机 HTTP 管理页面发布。')
@@ -215,4 +232,4 @@ async function prepareCloudflare({ dataRoot, fetch, connector, authorize, origin
   return target
 }
 
-module.exports = { prepareCloudflare, validatePublish, PublishError }
+module.exports = { prepareCloudflare, validatePublish, PublishError, hasCompletedCloudflarePublish }

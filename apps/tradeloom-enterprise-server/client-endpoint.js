@@ -43,6 +43,7 @@ publish.addEventListener('click', () => {
 })
 void run(endpoint.read, response => {
   canCopy = response.origin.startsWith('https:')
+  copy.textContent = response.reusePublished ? '验证并复用已发布连接' : '复制公司连接'
   company.value = response.company.companyName
   activate.hidden = !response.canActivate
   document.getElementById('publish-controls').hidden = !response.canActivate
