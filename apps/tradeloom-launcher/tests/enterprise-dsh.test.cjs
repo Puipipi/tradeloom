@@ -450,7 +450,11 @@ test('Personal and Server synchronize their own lazy Account and detached Workbe
         assert.equal(await unavailable, false)
         const limited = await open(otherPath, { ...verified, role: 'registrar' })
         assert.ok(limited)
-        assert.equal((await limited.webContents.invoke('enterprise-dsh:scenes')).pluginNavigation, false)
+        const limitedConfig = await limited.webContents.invoke('enterprise-dsh:scenes')
+        assert.equal(limitedConfig.registrar, true)
+        assert.equal(limitedConfig.pluginNavigation, false)
+        assert.deepEqual(limitedConfig.assistantSeats, [])
+        assert.equal(await limited.webContents.invoke('enterprise-dsh:assistant-placement', 'center/native-chat', 'open'), null)
         assert.equal(await limited.webContents.invoke('enterprise-dsh:account-plugins'), false)
       } else {
         assert.equal(await root.invoke('enterprise-dsh:account-plugins'), false)

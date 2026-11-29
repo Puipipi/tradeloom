@@ -358,7 +358,11 @@ async function showSettings() {
       }
       data.scenes = visibleConfiguredScenes(config).map(projectTrustedScene).map(scene => ({
         ...scene,
-        panels: scene.panels.map(panel => {
+        panels: scene.panels.filter(panel => !config.registrar || panel.type !== 'chat').map(panel => {
+          // The records-only overview fills the column vacated by the assistant.
+          if (config.registrar && scene.id === 'center' && panel.hostPanelId === 'business-main') {
+            panel = { ...panel, h: scene.rows }
+          }
           const surfaceId = scene.id + '/' + panel.hostPanelId
           const fixedAssistant = assistantSeats.find(seat => seat.fixed && seat.id === surfaceId)
           if (fixedAssistant) return { ...panel, surfaceId, fixedAssistant, enterpriseType: 'enterprise-assistant-tabs',

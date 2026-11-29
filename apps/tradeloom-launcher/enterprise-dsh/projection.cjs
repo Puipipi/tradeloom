@@ -48,11 +48,12 @@ function projectWorkbench(policy, mode) {
       || !policy.ui_revision || policy.configuration_conflict !== false
       || policy.authentication?.email_verified !== true) return null
   const allowed = policy.workbench?.[mode]
-  if (!Array.isArray(allowed) || (policy.role === 'registrar' && mode === 'server')) return null
+  const registrar = policy.role === 'registrar'
+  if (!Array.isArray(allowed) || (registrar && mode === 'server')) return null
   const routes = new Map()
   let scenes
   if (mode === 'personal') {
-    const keys = policy.role === 'registrar' ? allowed.filter(key => key === 'records') : allowed
+    const keys = registrar ? allowed.filter(key => key === 'records') : allowed
     scenes = personalCatalog.scenes.filter(scene => PERSONAL[scene.id]?.keys.some(key => keys.includes(key)))
     for (const scene of scenes) {
       const id = scene.id
@@ -116,7 +117,7 @@ function projectWorkbench(policy, mode) {
   }
   const owner = policy.role === 'owner'
   const erpnextStatus = mode === 'personal' && owner && policy.capabilities?.erpnext_status === true
-  return scenes.length ? { mode, revision: policy.ui_revision, scenes, routes, assistantSeats, owner, erpnextStatus } : null
+  return scenes.length ? { mode, revision: policy.ui_revision, scenes, routes, assistantSeats, owner, registrar, erpnextStatus } : null
 }
 
 module.exports = { projectWorkbench, originalPaneRoutes }

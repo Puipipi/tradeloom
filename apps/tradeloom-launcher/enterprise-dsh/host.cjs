@@ -246,6 +246,7 @@ async function openEnterpriseWorkbench({
       policyCheck = readPolicy(session, base, mode, lifecycle.signal)
         .then(next => next?.revision === projection.revision
           && next.owner === projection.owner
+          && next.registrar === projection.registrar
           && next.erpnextStatus === projection.erpnextStatus
           && JSON.stringify([...next.routes]) === JSON.stringify([...projection.routes])
           && JSON.stringify(next.scenes) === JSON.stringify(projection.scenes)
@@ -361,6 +362,7 @@ async function openEnterpriseWorkbench({
   })
   contents.ipc.handle('enterprise-dsh:scenes', event => localSender(event) ? {
     mode, scenes: projection.scenes, routes: [...projection.routes.keys()], assistantSeats: [...assistants.values()],
+    registrar: projection.registrar,
     nativeAccount: accountAvailable(),
     workbenchMemory: Boolean(memory && memoryAvailable()),
     pluginNavigation: accountPluginNavigation(),
