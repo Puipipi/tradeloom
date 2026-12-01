@@ -170,10 +170,10 @@ checkButton.addEventListener('click', () => perform(async () => {
   }
   if (address !== input.value) return
   checked = true
-  companyInfo.textContent = company.companyName + ' · ' + company.serverOrigin
+  companyInfo.textContent = `企业名称：${company.companyName} · 企业标识：${company.companyId} · 连接地址：${company.serverOrigin}`
   companyInfo.hidden = false
   confirmButton.hidden = false
-  status.textContent = '请核对企业名称与连接地址。'
+  status.textContent = '请核对企业名称、企业标识和连接地址。'
 }))
 confirmButton.addEventListener('click', () => perform(async () => {
   if (!checked) return
