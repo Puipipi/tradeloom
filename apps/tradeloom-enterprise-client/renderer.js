@@ -152,16 +152,21 @@ checkButton.addEventListener('click', () => perform(async () => {
   let company
   try {
     company = await window.tradeloomEnterprise.checkCompany(address)
-  } catch (error) {
+  } catch {
+    if (address === input.value) status.textContent = '无法检查企业连接，请重试。'
+    return
+  }
+  if (company.ok === false) {
     if (connection.connected) {
-      const config = await window.tradeloomEnterprise.getConfig()
-      if (!config.connected) {
+      const config = await window.tradeloomEnterprise.getConfig().catch(() => null)
+      if (config && !config.connected) {
         connection = config
         cancelChange.hidden = true
         heading.textContent = heading.textContent.replace('服务器与账号', '登录织贸')
       }
     }
-    throw error
+    if (address === input.value) status.textContent = company.message
+    return
   }
   if (address !== input.value) return
   checked = true

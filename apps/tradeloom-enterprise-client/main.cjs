@@ -3,7 +3,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { createHash, randomUUID } = require('node:crypto')
 const { pathToFileURL } = require('node:url')
-const { CompanyMismatchError, parseCompanyAddress, checkCompany, PERSONAL_OVERVIEW_PATH, isPersonalNavigation, enterpriseUrl, isSameOriginRequest, workbenchSurfaces, availableWorkbenchSurfaces } = require('./security.cjs')
+const { COMPANY_CHECK_FALLBACK, CompanyCheckError, CompanyMismatchError, parseCompanyAddress, checkCompany, PERSONAL_OVERVIEW_PATH, isPersonalNavigation, enterpriseUrl, isSameOriginRequest, workbenchSurfaces, availableWorkbenchSurfaces } = require('./security.cjs')
 const { createLocalProviderStore } = require('./local-provider-store.cjs')
 const { signIn, signOut, verifyCode, resendCode, sessionPolicy } = require('./login.cjs')
 
@@ -684,19 +684,22 @@ ipcMain.handle('enterprise:sign-out', async (event, reason) => {
 })
 ipcMain.handle('enterprise:check-company', async (event, raw) => {
   requireSettingsSender(event)
-  if (pendingSignIns.has(event.sender)) throw new Error('正在登录，请稍候。')
+  if (pendingSignIns.has(event.sender)) return { ok: false, message: '正在登录，请稍候。' }
   emailChallenges.delete(event.sender)
   const state = {}
   companyChecks.set(event.sender, state)
-  const { serverOrigin, companyId } = parseCompanyAddress(raw)
-  const saved = readConfig()
-  const pinned = saved.companyBindings.get(serverOrigin)
-  if (pinned && companyId && pinned !== companyId) throw new Error('地址中的公司标识与已确认的信息不一致。')
-  const activeWindow = serverOrigin === connectedOrigin ? productWindow : null
-  const activeCompany = activeWindow ? connectedCompanyId : ''
-  let company
+  let activeWindow
+  let activeCompany
   try {
-    company = await checkCompany(net.fetch, serverOrigin, activeCompany || pinned || companyId)
+    const { serverOrigin, companyId } = parseCompanyAddress(raw)
+    const pinned = readConfig().companyBindings.get(serverOrigin)
+    if (pinned && companyId && pinned !== companyId) return { ok: false, message: '地址中的公司标识与已确认的信息不一致。' }
+    activeWindow = serverOrigin === connectedOrigin ? productWindow : null
+    activeCompany = activeWindow ? connectedCompanyId : ''
+    const company = await checkCompany(net.fetch, serverOrigin, activeCompany || pinned || companyId)
+    if (companyChecks.get(event.sender) !== state) return { ok: false, message: '连接地址已更改，请重新检查。' }
+    state.company = company
+    return company
   } catch (error) {
     if (error instanceof CompanyMismatchError && activeCompany && activeWindow === productWindow
         && connectedCompanyId === activeCompany && !activeWindow.isDestroyed()) {
@@ -704,11 +707,8 @@ ipcMain.handle('enterprise:check-company', async (event, raw) => {
       closeProductWindow(activeWindow)
       await clearCompanySession(ses)
     }
-    throw error
+    return { ok: false, message: error instanceof CompanyCheckError ? error.message : COMPANY_CHECK_FALLBACK }
   }
-  if (companyChecks.get(event.sender) !== state) throw new Error('连接地址已更改，请重新检查。')
-  state.company = company
-  return company
 })
 
 function matchesCompanyAddress(company, address) {
