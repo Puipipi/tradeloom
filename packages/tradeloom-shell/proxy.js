@@ -1,4 +1,5 @@
 import http from 'node:http'
+import { createHmac } from 'node:crypto'
 
 export const name = '@tradeloom/dsh-business-shell/proxy'
 export const inject = ['connection', 'webServer']
@@ -40,6 +41,7 @@ function forwardedHeaders(req) {
   const headers = {}
   for (const [name, value] of Object.entries(req.headers ?? {})) {
     const lower = name.toLowerCase()
+    if (lower === 'x-tradeloom-commercial-ui' || lower === 'x-tradeloom-native-bridge') continue
     if (HOP_BY_HOP.has(lower) || lower === 'cookie' || lower === 'authorization' || lower === 'host' || lower.startsWith('x-forwarded-')) continue
     if (value !== undefined) headers[lower] = value
   }
@@ -116,6 +118,11 @@ export function createBusinessProxyHandler(ctx, alias, dependencies = {}) {
     }
 
     const headers = forwardedHeaders(req)
+    const commercialKey = dependencies.nativeBridgeKey ?? process.env.TRADELOOM_NATIVE_BRIDGE_KEY
+    if (route.alias === 'business' && /^\/business\/(?:quotes|market-assistant)(?:\/|$)/.test(String(req.url).split('?')[0])
+      && /^[0-9a-f]{64}$/.test(commercialKey ?? '')) {
+      headers['x-tradeloom-commercial-ui'] = createHmac('sha256', commercialKey).update('commercial-workspace-ui-v1').digest('hex')
+    }
     const hasContentLength = req.headers?.['content-length'] !== undefined
     const method = String(req.method).toUpperCase()
     const pathname = String(req.url ?? '/').split('?', 1)[0]
