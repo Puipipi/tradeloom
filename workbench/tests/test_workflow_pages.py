@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import json
 from unittest.mock import Mock, patch
@@ -263,8 +263,10 @@ class WorkflowPagesTests(TestCase):
         response = self.client.get("/agent-center")
         self.assertContains(response, 'data-workflow-create-endpoint="/api/workflow-tasks"')
         self.assertNotContains(response, "data-default-task-type")
-        self.assertContains(response, "本地规则模拟")
+        self.assertContains(response, "本地规则演示")
         self.assertContains(response, "先解析目标")
+        self.assertContains(response, "先解析目标与只读资料来源")
+        self.assertContains(response, "解析并确认后保存计划；不会立即运行子任务。")
         self.assertContains(response, 'data-intent-preview-endpoint="/api/workflow-intent/preview"')
         self.assertContains(response, 'name="execution_mode"')
         self.assertContains(response, 'data-intent-confirm disabled')

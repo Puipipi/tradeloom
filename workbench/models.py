@@ -444,10 +444,11 @@ class ProductionRequirementRevision(AppendOnlyModel):
 
 
 class ProductionRequirementLine(models.Model):
-    """生产要求的明细行（物料×数量×单位），来自 production_instruction_line 打表候选。
+    """生产要求的明细行（物料/机型 × 数量 × 单位），来自 production_instruction_line 打表候选。
 
     行由候选 apply 生成并随主数据补齐重新 apply 刷新；阻断问题未清时
-    阻止生产要求确认（对应 PMC 核料闸门）。
+    阻止生产要求确认（对应 PMC 核料闸门）。行引用优先解析机型
+    （variant_ref），无机型命中时回退物料主数据（item_ref）。
     """
 
     id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
@@ -455,6 +456,8 @@ class ProductionRequirementLine(models.Model):
     source_candidate = models.ForeignKey(IntakeCandidate, on_delete=models.PROTECT, related_name="requirement_lines")
     position = models.PositiveIntegerField()
     material = models.CharField(max_length=500)
+    variant_ref = models.JSONField(null=True, blank=True)
+    variant_status = models.CharField(max_length=24, default="unresolved")
     item_ref = models.JSONField(null=True, blank=True)
     item_status = models.CharField(max_length=24, default="unresolved")
     quantity = models.CharField(max_length=40, blank=True, default="")
@@ -1102,8 +1105,8 @@ class ErpNextDraftOperation(models.Model):
                 name="uniq_erp_draft_instance_key",
             ),
             models.CheckConstraint(
-                condition=models.Q(doctype="Quotation"),
-                name="erp_draft_fixed_quotation",
+                condition=models.Q(doctype="Quotation") | models.Q(doctype="Purchase Order"),
+                name="erp_draft_doctype_allowlist",
             ),
         ]
 
@@ -1447,3 +1450,143 @@ class MaterialItem(models.Model):
 
     class Meta:
         ordering = ["item_code"]
+
+
+class ProductVariant(models.Model):
+    """机型/成品型号（P1.5）：生产单行"成品×数量"的核对基准。
+
+    与物料主数据同为人工维护的主数据（可停用，不属证据追加记录）；来源持续
+    标注在 source 字段。组件清单（BOM）由人工录入，未录入时行核对只验证
+    机型存在并给 confirm 级补录提示，不猜测组件。
+    """
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    variant_code = models.CharField(max_length=140, unique=True)
+    name = models.CharField(max_length=200)
+    disabled = models.BooleanField(default=False)
+    source = models.CharField(max_length=64, default="manual")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["variant_code"]
+
+
+class VariantComponent(models.Model):
+    """机型标准配置行（BOM）：物料 item_ref × 数量 × 角色（main/optional）。"""
+
+    class Role(models.TextChoices):
+        MAIN = "main", "标配"
+        OPTIONAL = "optional", "选配"
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    variant = models.ForeignKey(ProductVariant, on_delete=models.CASCADE, related_name="components")
+    position = models.PositiveIntegerField()
+    item_ref = models.CharField(max_length=140)
+    quantity = models.CharField(max_length=40)
+    role = models.CharField(max_length=16, choices=Role.choices, default=Role.MAIN)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["variant_id", "position", "id"]
+        constraints = [
+            models.UniqueConstraint(fields=["variant", "position"], name="uniq_variant_component_position"),
+        ]
+
+
+class AssistantConnection(models.Model):
+    """中心助手外部连接（邮箱/Cloudflare/站点地图）。
+
+    凭据经 SECRET_KEY 派生混淆后存 credentials_encrypted（见 workbench.assistant.crypto），
+    config 只存非敏感参数。status 同时承载"用户停用"（disabled）与"轮询失败"（error）；
+    state 保存各连接器的去重游标（UIDL 清单、DNS 集合哈希、站点地图快照）。
+    """
+
+    class ConnectorType(models.TextChoices):
+        EMAIL = "email", "邮箱"
+        CLOUDFLARE = "cloudflare", "Cloudflare"
+        SITEMAP = "sitemap", "站点地图"
+
+    class Status(models.TextChoices):
+        ACTIVE = "active", "正常"
+        DISABLED = "disabled", "停用"
+        ERROR = "error", "异常"
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    connector_type = models.CharField(max_length=16, choices=ConnectorType.choices)
+    name = models.CharField(max_length=120)
+    config = models.JSONField(default=dict)
+    credentials_encrypted = models.JSONField(null=True, blank=True)
+    state = models.JSONField(default=dict)
+    poll_interval_seconds = models.PositiveIntegerField(default=300)
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.DISABLED)
+    last_checked_at = models.DateTimeField(null=True, blank=True)
+    last_error = models.JSONField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["created_at", "id"]
+
+
+class AssistantEvent(models.Model):
+    """中心助手连接器产生的外部事件；幂等键保证重复轮询不产生重复事件。"""
+
+    class EventType(models.TextChoices):
+        EMAIL_NEW_MESSAGE = "email.new_message", "新邮件"
+        EMAIL_SENT = "email.sent", "邮件已发出"
+        DNS_CHANGED = "dns.changed", "DNS 变更"
+        SITEMAP_CHANGED = "sitemap.changed", "站点地图变更"
+        CONNECTION_ERROR = "connection.error", "连接异常"
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    connection = models.ForeignKey(AssistantConnection, on_delete=models.CASCADE, related_name="events")
+    event_type = models.CharField(max_length=32, choices=EventType.choices)
+    payload = models.JSONField(default=dict)
+    idempotency_key = models.CharField(max_length=200, unique=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+
+
+class AssistantSuggestion(models.Model):
+    """确定性规则引擎基于事件生成的建议；人工接受后落地为 BusinessDispatch。
+
+    accepted 状态不可逆；dispatch 指向接受时创建的派发记录。
+    """
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "待处理"
+        ACCEPTED = "accepted", "已接受"
+        IGNORED = "ignored", "已忽略"
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    event = models.ForeignKey(AssistantEvent, on_delete=models.PROTECT, related_name="suggestions")
+    rule_id = models.CharField(max_length=80)
+    title = models.CharField(max_length=200)
+    summary = models.TextField(max_length=2000)
+    subtask_proposals = models.JSONField(default=list)
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING)
+    accepted_at = models.DateTimeField(null=True, blank=True)
+    dispatch = models.ForeignKey(
+        "BusinessDispatch", null=True, blank=True, on_delete=models.SET_NULL, related_name="assistant_suggestions",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        constraints = [
+            models.UniqueConstraint(fields=["event", "rule_id"], name="uniq_assistant_suggestion_event_rule"),
+        ]
+
+
+class AssistantDaemonState(models.Model):
+    """中心助手轮询守护进程的单行心跳，供 overview 判断 daemon 是否存活。"""
+
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1)
+    pid = models.IntegerField()
+    started_at = models.DateTimeField(auto_now_add=True)
+    last_heartbeat_at = models.DateTimeField()

@@ -11,6 +11,7 @@ from .requirements import api as requirement_api
 from .execution_plans import api as execution_plan_api
 from .procurement import api as procurement_api
 from .materials import api as material_api
+from .assistant import api as assistant_api, views as assistant_views
 from . import canvas_workflow_api, native_artifact_api, dispatch_api, canvas_workflow_definition_api
 from . import orders_api
 
@@ -31,6 +32,18 @@ urlpatterns = [
     path("customers", customer_views.customer_list, name="customer-list"),
     path("customers/<str:customer_id>", customer_views.customer_detail, name="customer-detail"),
     path("agent-center", views.agent_center, name="agent-center"),
+    path("assistant-center", assistant_views.assistant_center, name="assistant-center"),
+    path("api/assistant/connections", assistant_api.connections_collection),
+    path("api/assistant/connections/<str:connection_id>", assistant_api.connection_detail),
+    path("api/assistant/connections/<str:connection_id>/test", assistant_api.connection_test),
+    path("api/assistant/connections/<str:connection_id>/poll", assistant_api.connection_poll),
+    path("api/assistant/connections/<str:connection_id>/send-email", assistant_api.connection_send_email),
+    path("api/assistant/connections/<str:connection_id>/events", assistant_api.connection_events),
+    path("api/assistant/overview", assistant_api.overview),
+    path("api/assistant/suggestions", assistant_api.suggestions_collection),
+    path("api/assistant/suggestions/<str:suggestion_id>/accept", assistant_api.suggestion_accept),
+    path("api/assistant/suggestions/<str:suggestion_id>/ignore", assistant_api.suggestion_ignore),
+    path("api/assistant/process", assistant_api.assistant_process),
     path("workflow-tasks/<str:workflow_id>", workflow_views.workflow_detail, name="workflow-detail"),
     path("artifacts", views.artifacts, name="artifacts"),
     path("runs", views.runs, name="runs"),
@@ -44,10 +57,14 @@ urlpatterns = [
     path("api/erpnext/record", erpnext_api.record),
     path("api/erpnext/quotation-drafts", erpnext_api.quotation_drafts),
     path("api/erpnext/quotation-drafts/<str:operation_id>", erpnext_api.quotation_draft_operation),
+    path("api/erpnext/po-drafts", erpnext_api.po_drafts),
+    path("api/erpnext/po-drafts/<str:operation_id>", erpnext_api.po_draft_operation),
     path("api/materials/status", material_api.status),
     path("api/materials/items", material_api.items),
     path("api/materials/items/<str:item_code>/update", material_api.item_update),
     path("api/materials/check", material_api.check),
+    path("api/variants", material_api.variants_collection),
+    path("api/variants/<str:variant_code>/update", material_api.variant_update),
     path("api/intake/sources", intake_api.source_collection),
     path("api/intake/narratives", intake_api.narrative_collection),
     path("api/intake/narratives/<str:narrative_id>/lines", intake_api.narrative_lines),

@@ -1,7 +1,8 @@
 param(
   [string]$Bind = "127.0.0.1",
   [int]$Port = 8000,
-  [string]$Database = "tradeloom_dev"
+  [string]$Database = "tradeloom_dev",
+  [switch]$WithAssistant
 )
 
 $ErrorActionPreference = "Stop"
@@ -24,4 +25,17 @@ $env:TRADELOOM_DB_TEST_NAME = if ($env:TRADELOOM_DB_TEST_NAME) { $env:TRADELOOM_
 $env:TRADELOOM_SECRET_KEY = if ($env:TRADELOOM_SECRET_KEY) { $env:TRADELOOM_SECRET_KEY } else { "local-development-only" }
 
 Set-Location $projectRoot
+
+if ($WithAssistant) {
+  # 中心助手轮询守护进程：独立常驻进程，先于 runserver 拉起（继承上面全部环境变量）。
+  $logDir = Join-Path $projectRoot "logs"
+  New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+  $assistantOut = Join-Path $logDir "assistant-daemon.out.log"
+  $assistantErr = Join-Path $logDir "assistant-daemon.err.log"
+  Start-Process -FilePath $python -ArgumentList "manage.py", "assistant_daemon" `
+    -WorkingDirectory $projectRoot -WindowStyle Hidden `
+    -RedirectStandardOutput $assistantOut -RedirectStandardError $assistantErr
+  Write-Output "assistant_daemon_started=true"
+}
+
 & $python manage.py runserver "$Bind`:$Port"
