@@ -22,6 +22,11 @@
         <a class="button secondary" href="{% business_path '/customers' %}">清空</a>
       </div>
     </form>
+    <details><summary>手动建立公司档案</summary>
+      <form method="post" action="{% business_path '/customers/new' %}" class="filter-form">
+        {% csrf_token %}<label>公司全称<input name="display_name" required maxlength="200"></label>
+        <button class="button secondary" type="submit">确认建立独立档案</button>
+      </form></details>
     {% if customers %}
     <div class="table-wrap">
       <table data-testid="customers-table">

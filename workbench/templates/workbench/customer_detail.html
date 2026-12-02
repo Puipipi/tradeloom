@@ -26,6 +26,8 @@
     </div>
   </section>
 
+  {% include "workbench/customer_profile.html" %}
+
   <section class="panel">
     <div class="panel-heading"><div><h2>身份与客户合并</h2><p>别名改派只影响新事件；客户合并保留原记录，并在当前客户下汇总整个客户族的历史视图。</p></div></div>
     {% if merged_sources %}<p class="inline-alert warning">当前客户已合并：{% for source in merged_sources %}{{ source.display_name }}{% if not forloop.last %}、{% endif %}{% endfor %}。原事件和推测仍保留原主键。</p>{% endif %}
@@ -143,4 +145,4 @@
   <p id="customer-page-error" class="inline-alert error" role="alert" hidden></p>
 </div>
 {% endblock %}
-{% block scripts %}<script src="{{ '/static/workbench/customers.js'|business_url }}" defer></script>{% endblock %}
+{% block scripts %}<script src="{{ '/static/workbench/customers.js'|business_url }}" defer></script><script src="{{ '/static/workbench/customer-profile.js'|business_url }}" defer></script>{% endblock %}

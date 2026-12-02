@@ -104,6 +104,7 @@ def customer_list(request):
             Q(display_name__icontains=query) | Q(aliases__raw_text__icontains=query)
         ).distinct()
     customers = list(customers[:100])
+    from .profile import auto_followup
     for customer in customers:
         auto_followup(customer.pk)
         family_ids = customer_family_ids(customer)
@@ -184,7 +185,7 @@ def customer_detail(request, customer_id: str):
     for prediction in predictions:
         prediction.result_label = PREDICTION_LABELS[prediction.result]
         prediction.outcome_label = OUTCOME_LABELS[prediction.outcome]
-    actions = list(CustomerAction.objects.filter(customer_id__in=family_ids).select_related(
+    actions = list(CustomerAction.objects.filter(customer_id__in=family_ids, prediction__isnull=False).select_related(
         "prediction"
     ).order_by("-created_at", "id")[:30])
     for action in actions:

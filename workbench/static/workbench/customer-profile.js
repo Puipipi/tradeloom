@@ -1,0 +1,191 @@
+(() => {
+  const root = document.querySelector("#customer-profile");
+  if (!root) return;
+  const $ = (sel, parent = root) => parent.querySelector(sel);
+  const control = name => $('[data-testid="profile-' + name + '"]');
+  const customer = root.dataset.customer;
+  const base = "/api/customers/" + encodeURIComponent(customer) + "/profile";
+  const url = path => globalThis.TradeLoomBusiness?.businessUrl(path) || path;
+  const kinds = {explicit:"客户明确表达", pattern:"多次互动规律", order_feedback:"单笔订单反馈", commitment:"跟进约定"};
+  const sentiments = {positive:"正面", negative:"负面", mixed:"褒贬并存", neutral:"中性"};
+  const roles = {buyer:"买方联系人", staff:"我方人员", other:"其他 / 待确认"};
+  const statuses = {suggested:"待处理", accepted:"进行中", completed:"已完成", dismissed:"已放弃"};
+  const reviews = {pending:"待核对", proposed:"待核对", verified:"已核实", rejected:"已驳回"};
+  const errors = {invalid_line_range:"请核对原文的起止行号。", speaker_review_required:"请标明发言人并选择对应买方联系人。", contradictory_speaker_label:"发言人与原文署名不符，请重新核对。", buyer_evidence_required:"此类观察需要买方本人的发言。", multiple_interactions_required:"请补充另一次互动的引用，或改为单次表达。", order_selection_required:"请为本条订单反馈选择同一笔订单。", commitment_date_required:"请填写约定日期。", mixed_contact_evidence:"请将不同联系人的观察分开核对。", invalid_buyer_attribution:"只有买方发言可以关联买方联系人。", contact_reference_conflict:"此标识已用于其他联系人。", followup_already_closed:"此任务已关闭。"};
+  let state, passage, refreshing = false;
+  let selectedSource = new URL(location.href).searchParams.get("source") || "";
+  const message = value => { $("#profile-message").textContent = value; };
+  const escape = value => String(value ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+  function options(rows, selected) {
+    return rows.map(([value,label]) => '<option value="' + escape(value) + '"' + (value === selected ? " selected" : "") + ">" + escape(label) + "</option>").join("");
+  }
+  const select = (label,key,rows,value) => '<label>' + label + '<select name="' + key + '">' + options(rows,value) + '</select></label>';
+  const input = (label,key,value,type="text",extra="") => '<label>' + label + '<input type="' + type + '" name="' + key + '" value="' + escape(value) + '" ' + extra + '></label>';
+  const text = (label,key,value) => '<label>' + label + '<textarea name="' + key + '">' + escape(value) + '</textarea></label>';
+  function button(label, attrs="") {return '<button type="button" class="button secondary small' + (attrs.includes("data-excerpt") ? " profile-excerpt" : "") + '" ' + attrs + '>' + label + '</button>';}
+  async function request(path, data, native=false) {
+    const headers = {"Accept":"application/json"};
+    const init = {credentials:"same-origin",headers};
+    if (data !== undefined) {
+      init.method = "POST";
+      headers["X-CSRFToken"] = document.querySelector('meta[name="csrf-token"]')?.content || "";
+      if (data instanceof FormData) init.body = data;
+      else { headers["Content-Type"] = "application/json"; init.body = JSON.stringify(data); }
+    }
+    const res = await fetch(native ? path : url(base + path), init);
+    const body = await res.json().catch(() => null);
+    if (!res.ok || !body) throw Error(errors[body?.error_code] || body?.error?.message || body?.error || body?.error_code || "服务不可用（HTTP " + res.status + "）");
+    return body;
+  }
+  const contactLabel = c => c.name + " · " + (c.reference || c.id.slice(-8));
+  const orderLabel = o => (o.reference || "订单 " + o.id.slice(-8)) + " · " + o.occurred_on;
+  const sourceLabel = s => s.display_name + " · " + s.line_count + " 行 · " + s.id.slice(-6);
+  function citationForm(c) {
+    return '<fieldset class="profile-citation"><legend>引用与归属</legend>' +
+      select("原文来源","source_id",state.sources.map(s=>[s.id,sourceLabel(s)]),c.source_id) +
+      input("起始行","start",c.start,"number",'min="1" required') + input("结束行","end",c.end,"number",'min="1" required') +
+      input("原文发言人","speaker",c.speaker) + select("身份","role",Object.entries(roles),c.role) +
+      select("对应联系人","contact_id",[["","待确认 / 无"] ,...state.contacts.map(v=>[v.id,contactLabel(v)])],c.contact_id) +
+      select("所属订单","order_id",[["","未指定"],...state.orders.map(v=>[v.id,orderLabel(v)])],c.order_id) +
+      input("发言日期","date",c.date,"date") + button("打开原文",'data-excerpt') +
+      button("移除此引用",'data-remove') + '</fieldset>';
+  }
+  function evidence(c) {
+    const source = state.sources.find(s=>s.id === c.source_id);
+    const who = state.contacts.find(v=>v.id === c.contact_id);
+    const order = state.orders.find(v=>v.id === c.order_id);
+    const caption = [source?.display_name, "第 " + c.start + "–" + c.end + " 行", c.speaker, who && contactLabel(who), order && orderLabel(order), c.date].filter(Boolean).join(" · ");
+    return '<button type="button" class="button secondary small profile-excerpt" data-source="' + escape(c.source_id) + '" data-start="' + escape(c.start) + '" data-end="' + escape(c.end) + '">' + escape(caption) + '</button>';
+  }
+  function observation(o) {
+    return '<article class="customer-action-card"><span class="status-pill">' + escape(reviews[o.status] || o.status) + '</span><h4>' + escape(o.aspect) + ' · ' + escape(sentiments[o.sentiment]) + '</h4><p>' + escape(kinds[o.kind]) + ' · ' + escape(o.statement) + '</p>' +
+      (o.uncertainty ? '<p>待确认事项 · ' + escape(o.uncertainty) + '</p>' : '') +
+      (o.recommendation ? '<p>下次联系建议 · ' + escape(o.recommendation) + '</p>' : '') +
+      o.citations.map(evidence).join(" ") + '<details><summary>核对、修正与确认</summary><form class="identity-operation-form" data-observation="' + escape(o.id) + '" data-testid="profile-observation-' + escape(o.id) + '">' +
+      select("依据类型","kind",Object.entries(kinds),o.kind) + input("方面","aspect",o.aspect,"text","required") + text("观察","statement",o.statement) +
+      select("反馈方向","sentiment",Object.entries(sentiments),o.sentiment) + text("下一步建议","recommendation",o.recommendation) + text("不确定或冲突之处","uncertainty",o.uncertainty) +
+      input("约定回访日期","due_on",o.due_on,"date") + '<label><input type="checkbox" name="outstanding" ' + (o.outstanding ? "checked" : "") + '>订单反馈尚待跟进</label><div data-citations>' +
+      o.citations.map(citationForm).join("") + '</div>' + button("添加其他证据",'data-add') +
+      '<div class="button-row"><button class="button primary" value="verified">确认入档</button><button class="button secondary" value="rejected" formnovalidate>驳回</button></div></form></details></article>';
+  }
+  function task(row) {
+    const id = escape(row.id);
+    return '<article class="customer-action-card" data-task-card="' + id + '"><strong>' + escape(row.suggestion) + '</strong><p>依据 · ' + escape(row.reason) + '</p>' +
+      row.citations.map(evidence).join(" ") + '<form class="identity-operation-form" data-task="' + id + '" data-testid="profile-task-' + id + '">' +
+      input("负责人","owner",row.owner) + input("截止日期","due_on",row.due_on,"date") + select("状态","status",Object.entries(statuses),row.status) +
+      text("跟进结果","outcome",row.outcome) + '<button class="button secondary small">保存任务</button></form></article>';
+  }
+  function renderTasks(rows, keepDrafts) {
+    const list = $("#profile-tasks");
+    if (!keepDrafts) list.replaceChildren();
+    for (const row of rows) {
+      const card = [...list.children].find(el=>el.dataset.taskCard === row.id);
+      if (card && (card.dataset.dirty || card.contains(document.activeElement))) continue;
+      if (card) card.outerHTML = task(row);
+      else list.insertAdjacentHTML("beforeend",task(row));
+    }
+    list.querySelector("[data-empty]")?.remove();
+    if (!rows.length) list.innerHTML = '<p data-empty>暂无回访任务。</p>';
+  }
+  function selectSource(value) {
+    selectedSource = value;
+    const loc = new URL(location.href);
+    if (value) loc.searchParams.set("source", value); else loc.searchParams.delete("source");
+    history.replaceState(history.state, "", loc);
+  }
+  async function refresh(tasksOnly=false) {
+    if (tasksOnly && refreshing) return;
+    refreshing = true;
+    try {
+      const next = await request("");
+      if (!tasksOnly || !state) {
+        state = next;
+        $("#profile-contacts").innerHTML = state.contacts.map(v=>"<li>" + escape(contactLabel(v)) + "</li>").join("") || "<li>尚无联系人</li>";
+        $("#profile-orders").innerHTML = state.orders.map(o=>"<li>" + escape(orderLabel(o)) + ' ' + (Object.keys(o.erpnext || {}).length ? escape([o.erpnext.customer?.name,o.erpnext.sales_order?.name].filter(Boolean).join(" · ")) : button("核对 ERPNext",'data-order="' + escape(o.id) + '"')) + "</li>").join("") || "<li>尚无已入账订单</li>";
+        control("source").innerHTML = options(state.sources.map(s=>[s.id,sourceLabel(s)]), selectedSource);
+        selectedSource = control("source").value;
+        $("#profile-preview").disabled = control("analyze").disabled = !selectedSource;
+        $("#profile-observations").innerHTML = state.observations.map(observation).join("") || "<p>尚无聊天观察。导入聊天并提交分析后，可在这里复核结果。</p>";
+      }
+      renderTasks(next.tasks, tasksOnly);
+    } finally { refreshing = false; }
+  }
+  async function openPassage(id,start,end) {
+    const source = state.sources.find(s=>s.id === id);
+    if (!source) throw Error("请选择聊天来源。");
+    const lines = await request("/sources/" + encodeURIComponent(id) + "/excerpt?start=" + start + "&end=" + end);
+    passage = {id,start,end,total:source.line_count};
+    $("#profile-passage-label").textContent = sourceLabel(source);
+    $("#profile-lines").textContent = lines.map(line=>line.line + "  " + line.text).join("\n");
+    $("#profile-prev").disabled = start <= 1;
+    $("#profile-next").disabled = end >= source.line_count;
+    if (!$("#profile-passage").open) $("#profile-passage").showModal();
+  }
+  const readFields = form => Object.fromEntries(new FormData(form));
+  root.addEventListener("input", ev => {
+    const card = ev.target.closest("[data-task-card]");
+    if (card) card.dataset.dirty = "true";
+  });
+  control("source").addEventListener("change", ev=>selectSource(ev.target.value));
+  root.addEventListener("submit", async ev => {
+    const form = ev.target;
+    if (form.method === "dialog") return;
+    ev.preventDefault();
+    const submit = ev.submitter;
+    if (submit) submit.disabled = true;
+    try {
+      if (form === control("contact")) {
+        await request("/contacts",readFields(form)); form.reset();
+      } else if (form === control("upload")) {
+        const result = await request("/sources",new FormData(form));
+        selectSource(result.source_id); form.reset();
+      } else if (form.dataset.task) {
+        await request("/tasks/" + form.dataset.task,readFields(form));
+        delete form.closest("[data-task-card]").dataset.dirty;
+      } else if (form.dataset.observation) {
+        const data = {status:submit.value};
+        if (data.status === "verified") {
+          for (const key of ["kind","aspect","statement","sentiment","recommendation","uncertainty","due_on"]) data[key] = form.elements.namedItem(key).value;
+          data.outstanding = form.elements.outstanding.checked;
+          data.citations = [...form.querySelectorAll(".profile-citation")].map(el=>{
+            const c = Object.fromEntries([...el.querySelectorAll("[name]")].map(f=>[f.name,f.value]));
+            c.start = Number(c.start); c.end = Number(c.end); return c;
+          });
+        }
+        await request("/observations/" + form.dataset.observation,data);
+      }
+      await refresh(); message("已保存。");
+    } catch (err) { message(err.message); }
+    finally { if (submit) submit.disabled = false; }
+  });
+  root.addEventListener("click", async ev => {
+    const b = ev.target.closest("button");
+    if (!b || b.type !== "button") return;
+    try {
+      if (b === control("refresh")) { await refresh(); message("档案已刷新。"); }
+      else if (b === control("analyze")) {
+        b.disabled = true;
+        const run = await request("/tradeloom/customer-analysis",{customer_id:customer,source_id:selectedSource},true);
+        if (!run.sessionId || run.status !== "submitted") throw Error("未收到客户助手的提交回执。");
+        $("#profile-run").textContent = "已提交给客户助手。分析完成后点击“刷新档案”核对结果。会话 " + run.sessionId;
+      } else if (b.dataset.order) {
+        await request("/orders/" + b.dataset.order + "/erpnext",{}); await refresh(); message("已核对 ERPNext 订单。");
+      } else if (b === $("#profile-preview")) {
+        const s = state.sources.find(v=>v.id === selectedSource);
+        await openPassage(s.id,1,Math.min(30,s.line_count));
+      } else if (b === $("#profile-prev")) await openPassage(passage.id,Math.max(1,passage.start-30),passage.start-1);
+      else if (b === $("#profile-next")) await openPassage(passage.id,passage.end+1,Math.min(passage.total,passage.end+30));
+      else if (b.dataset.source) await openPassage(b.dataset.source,Number(b.dataset.start),Number(b.dataset.end));
+      else if (b.hasAttribute("data-excerpt")) {
+        const c = b.closest("fieldset");
+        await openPassage($("[name=source_id]",c).value,Number($("[name=start]",c).value),Number($("[name=end]",c).value));
+      } else if (b.hasAttribute("data-remove")) b.closest("fieldset").remove();
+      else if (b.hasAttribute("data-add")) $("[data-citations]",b.form).insertAdjacentHTML("beforeend",citationForm({source_id:selectedSource,start:1,end:1,role:"other"}));
+    } catch (err) { message(err.message); }
+    finally { if (b === control("analyze")) b.disabled = !selectedSource; }
+  });
+  const tick = () => { if (!document.hidden && state) refresh(true).catch(err=>message(err.message)); };
+  document.addEventListener("visibilitychange",tick);
+  setInterval(tick,60000);
+  refresh().catch(err=>message(err.message));
+})();
