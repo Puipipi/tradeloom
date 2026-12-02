@@ -1,0 +1,377 @@
+"""Reviewed customer evidence. Every read is scoped to a canonical customer family."""
+from datetime import date
+import re
+
+from django.db import IntegrityError, transaction
+from django.utils import timezone
+
+from workbench.intake.narrative_storage import (
+    MAX_EVIDENCE_LINE_SPAN, cleanup_unreferenced_narrative, open_narrative,
+    prepare_narrative, store_narrative,
+)
+from workbench.models import (
+    Customer, CustomerAction, CustomerContact, CustomerConversation, CustomerERPBinding, CustomerERPIdentity, CustomerEvent,
+    CustomerObservation, CustomerObservationRevision, CustomerPrediction,
+)
+from workbench.orders_api import _field_value
+from workbench.erpnext.api import _client_from_settings
+from workbench.erpnext.client import ErpNextError
+
+from .service import CustomerError, _hash, action_payload, customer_family_ids, evaluate_silence_followup, resolve_customer
+
+
+def _text(value, limit, required=False):
+    if not isinstance(value, str) or len(value) > limit or (required and not value.strip()):
+        raise CustomerError("invalid_profile_text")
+    return value.strip()
+
+
+def _date(value):
+    if not value:
+        return None
+    try:
+        parsed = date.fromisoformat(value)
+        if parsed.isoformat() != value:
+            raise ValueError
+    except (ValueError, TypeError):
+        raise CustomerError("invalid_profile_date") from None
+    return parsed
+
+
+def _within(model, family, **lookup):
+    row = model.objects.filter(customer_id__in=family, **lookup).first()
+    if row is None:
+        raise CustomerError("profile_record_not_found", 404)
+    return row
+
+
+def add_contact(customer_id, name, reference=""):
+    customer = resolve_customer(customer_id)
+    name = _text(name, 200, True)
+    reference = _text(reference, 200)
+    if reference:
+        row = CustomerContact.objects.filter(customer_id__in=customer_family_ids(customer), reference=reference).first()
+        if row is None:
+            row, _ = CustomerContact.objects.get_or_create(customer=customer, reference=reference, defaults={"name": name})
+        if row.name != name:
+            raise CustomerError("contact_reference_conflict", 409)
+    else:
+        row = CustomerContact.objects.create(customer=customer, name=name)
+    return {"id": row.pk, "name": row.name, "reference": row.reference}
+
+
+def _source_dict(source):
+    return {"id": source.pk, "source_id": source.pk, "display_name": source.display_name,
+            "line_count": source.line_count, "sha256": source.sha256}
+
+
+def import_chat(customer_id, upload):
+    customer = resolve_customer(customer_id)
+    prepared = prepare_narrative(upload)
+    storage_key = None
+    try:
+        with transaction.atomic():
+            source, _, storage_key = store_narrative(prepared)
+            if not CustomerConversation.objects.filter(customer_id__in=customer_family_ids(customer), source=source).exists():
+                CustomerConversation.objects.get_or_create(customer=customer, source=source)
+    except Exception:
+        cleanup_unreferenced_narrative(storage_key)
+        raise
+    return _source_dict(source)
+
+
+def excerpt(customer_id, source_id, start, end):
+    source = _within(CustomerConversation, customer_family_ids(customer_id), source_id=source_id).source
+    if (type(start) is not int or type(end) is not int or not 1 <= start <= end <= source.line_count
+            or end - start + 1 > MAX_EVIDENCE_LINE_SPAN):
+        raise CustomerError("invalid_line_range")
+    with open_narrative(source.pk) as stream:
+        lines = stream.read().decode("utf-8").splitlines()
+    return [{"line": n, "text": lines[n-1]} for n in range(start, end + 1)]
+
+
+_STAFF_LABELS = {"sales", "salesperson", "seller", "staff", "agent", "销售", "客服", "业务员", "我方", "销售员"}
+_TIMESTAMP = re.compile(r"^\[?(\d{4}-\d{2}-\d{2})(?:[ T]\d{1,2}:\d{2}(?::\d{2})?)?\]?\s+")
+_SPEAKER = re.compile(r"^(?:\[[^\]]+\]\s*)?([^:：\n]{1,60})[:：]\s*")
+
+
+def _verify_attribution(family, lines, speaker, role, contact_id, order_id, cited_date):
+    contacts = CustomerContact.objects.filter(customer_id__in=family)
+    named = {r.pk for r in contacts if speaker.casefold() in (r.name.casefold(), r.reference.casefold())}
+    if role == "buyer" and (speaker.casefold() in _STAFF_LABELS or (named and contact_id not in named)):
+        raise CustomerError("contradictory_contact")
+    passages = []
+    for line in lines:
+        text = line["text"].strip()
+        timestamp = _TIMESTAMP.match(text)
+        if timestamp:
+            line_date = _date(timestamp[1])
+            if cited_date and cited_date != line_date:
+                raise CustomerError("contradictory_interaction_date")
+            cited_date = line_date
+            text = text[timestamp.end():]
+        label = _SPEAKER.match(text)
+        if label and label[1].strip().casefold() != speaker.casefold():
+            raise CustomerError("contradictory_speaker_label")
+        passages.append(text)
+    if order_id:
+        text = "\n".join(passages)
+        for event in CustomerEvent.objects.filter(customer_id__in=family, event_type="order").select_related("source_candidate"):
+            reference = _field_value(event.source_candidate, "document_reference")
+            if (event.pk != order_id and isinstance(reference, str) and reference and
+                    re.search(r"(?<![a-zA-Z0-9_-])" + re.escape(reference) + r"(?![a-zA-Z0-9_-])", text, re.I)):
+                raise CustomerError("contradictory_order_reference")
+    return cited_date
+
+
+def _multiple_interactions(citations):
+    for i, first in enumerate(citations):
+        for second in citations[i+1:]:
+            if first["source_id"] != second["source_id"]:
+                return True
+            if first["date"] and second["date"] and first["date"] != second["date"]:
+                if first["end"] < second["start"] or second["end"] < first["start"]:
+                    return True
+    return False
+
+
+def _citations(customer, source_id, raw, verifying):
+    if not isinstance(raw, list) or not 1 <= len(raw) <= 20:
+        raise CustomerError("invalid_profile_citations")
+    family = customer_family_ids(customer)
+    result = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise CustomerError("invalid_profile_citations")
+        sid = _text(item.get("source_id", source_id), 32, True)
+        start, end = item.get("start"), item.get("end")
+        lines = excerpt(customer.pk, sid, start, end)
+        speaker = _text(item.get("speaker", ""), 200)
+        role = item.get("role", "other")
+        if role not in ("buyer", "staff", "other"):
+            raise CustomerError("invalid_speaker_role")
+        contact_id = _text(item.get("contact_id") or "", 32)
+        order_id = _text(item.get("order_id") or "", 32)
+        if contact_id:
+            _within(CustomerContact, family, pk=contact_id)
+        if role != "buyer" and contact_id:
+            raise CustomerError("invalid_buyer_attribution")
+        if order_id:
+            _within(CustomerEvent, family, pk=order_id, event_type="order")
+        if verifying and (not speaker or (role == "buyer" and not contact_id)):
+            raise CustomerError("speaker_review_required")
+        cited_date = _date(item.get("date"))
+        if verifying:
+            cited_date = _verify_attribution(family, lines, speaker, role, contact_id, order_id, cited_date)
+        result.append({"source_id": sid, "start": start, "end": end, "speaker": speaker, "role": role,
+                       "contact_id": contact_id, "order_id": order_id, "date": cited_date.isoformat() if cited_date else ""})
+    if source_id not in {c["source_id"] for c in result}:
+        raise CustomerError("missing_selected_source")
+    return result
+
+
+def _normalize(customer, source_id, data, verifying=False):
+    if not isinstance(data, dict):
+        raise CustomerError("invalid_profile_observation")
+    kind = data.get("kind")
+    if kind not in ("explicit", "pattern", "order_feedback", "commitment"):
+        raise CustomerError("invalid_observation_kind")
+    sentiment = data.get("sentiment", "neutral")
+    if sentiment not in ("positive", "negative", "neutral", "mixed"):
+        raise CustomerError("invalid_sentiment")
+    citations = _citations(customer, source_id, data.get("citations"), verifying)
+    due = _date(data.get("due_on"))
+    outstanding = data.get("outstanding", False)
+    if type(outstanding) is not bool:
+        raise CustomerError("invalid_feedback_state")
+    if verifying:
+        if kind != "commitment" and any(c["role"] != "buyer" for c in citations):
+            raise CustomerError("buyer_evidence_required")
+        if len({c["contact_id"] for c in citations if c["contact_id"]}) > 1:
+            raise CustomerError("mixed_contact_evidence")
+        if kind == "pattern" and not _multiple_interactions(citations):
+            raise CustomerError("multiple_interactions_required")
+        if kind == "order_feedback" and (any(not c["order_id"] for c in citations)
+                                           or len({c["order_id"] for c in citations}) != 1):
+            raise CustomerError("order_selection_required")
+        if kind == "commitment" and not due:
+            raise CustomerError("commitment_date_required")
+    return {"kind": kind, "aspect": _text(data.get("aspect", ""), 120, True),
+            "statement": _text(data.get("statement", ""), 2000, True), "sentiment": sentiment,
+            "recommendation": _text(data.get("recommendation", ""), 1000),
+            "uncertainty": _text(data.get("uncertainty", ""), 1000), "due_on": due.isoformat() if due else "",
+            "outstanding": outstanding, "citations": citations}
+
+
+def _observation(row):
+    return {**row.data, "id": row.pk, "source_id": row.source_id, "status": row.status,
+            "customer_id": row.customer_id}
+
+
+@transaction.atomic
+def propose(customer_id, source_id, data):
+    customer = resolve_customer(customer_id)
+    data = _normalize(customer, source_id, data)
+    # AI wording, advice, and confidence may change on a retry. Evidence
+    # location, speaker, observation kind and aspect identify the finding.
+    fingerprint = _hash([source_id, data["kind"], data["aspect"].casefold(),
+                         sorted((c["source_id"], c["start"], c["end"], c["speaker"].casefold()) for c in data["citations"])])
+    family = customer_family_ids(customer)
+    keys = [_hash([cid, fingerprint]) for cid in family]
+    row = CustomerObservation.objects.filter(fingerprint__in=keys).first()
+    if row is None:
+        row, created = CustomerObservation.objects.get_or_create(fingerprint=_hash([customer.pk, fingerprint]),
+            defaults={"customer": customer, "source_id": source_id, "data": data})
+        if created:
+            CustomerObservationRevision.objects.create(observation=row, status=row.status, data=data)
+    return _observation(row)
+
+
+@transaction.atomic
+def review(customer_id, observation_id, data):
+    customer = resolve_customer(customer_id)
+    row = CustomerObservation.objects.select_for_update().filter(customer_id__in=customer_family_ids(customer), pk=observation_id).first()
+    if row is None:
+        raise CustomerError("profile_record_not_found", 404)
+    if not isinstance(data, dict) or data.get("status") not in ("verified", "rejected"):
+        raise CustomerError("invalid_review_status")
+    status = data["status"]
+    normalized = _normalize(customer, row.source_id, {**row.data, **data}, status == "verified")
+    if row.data != normalized or row.status != status:
+        row.data, row.status = normalized, status
+        row.save(update_fields=["data", "status", "updated_at"])
+        CustomerObservationRevision.objects.create(observation=row, status=status, data=normalized)
+        actionable = normalized["kind"] == "commitment" or (normalized["kind"] == "order_feedback" and normalized["outstanding"])
+        if status == "verified" and actionable:
+            task, created = CustomerAction.objects.get_or_create(observation=row, defaults={
+                "customer": customer, "action_type": "follow_up", "suggestion": normalized["recommendation"] or normalized["statement"],
+                "due_on": _date(normalized["due_on"]), "owner": _text(data.get("owner", ""), 200)})
+            if not created:
+                task.suggestion = normalized["recommendation"] or normalized["statement"]
+                task.due_on = _date(normalized["due_on"])
+                task.save(update_fields=["suggestion", "due_on", "updated_at"])
+        else:
+            CustomerAction.objects.filter(observation=row, status__in=["suggested", "accepted"]).update(status="dismissed", outcome="依据已由复核人员修订")
+    return _observation(row)
+
+
+def _task(row):
+    return {**action_payload(row), "owner": row.owner, "outcome": row.outcome, "observation_id": row.observation_id,
+            "reason": row.observation.data["statement"] if row.observation_id else row.suggestion,
+            "citations": row.observation.data["citations"] if row.observation_id else [],
+            "order_event_id": row.episode}
+
+
+@transaction.atomic
+def update_task(customer_id, task_id, data):
+    row = CustomerAction.objects.select_for_update().filter(customer_id__in=customer_family_ids(customer_id), pk=task_id).first()
+    if row is None:
+        raise CustomerError("profile_record_not_found", 404)
+    if not isinstance(data, dict):
+        raise CustomerError("invalid_followup_update")
+    status = data.get("status", row.status)
+    if status not in CustomerAction.Status.values:
+        raise CustomerError("invalid_followup_status")
+    if status != row.status and row.status in ("completed", "dismissed"):
+        raise CustomerError("followup_already_closed", 409)
+    row.owner = _text(data.get("owner", row.owner), 200)
+    row.outcome = _text(data.get("outcome", row.outcome), 1000)
+    if "due_on" in data:
+        row.due_on = _date(data["due_on"])
+    if row.status != status:
+        row.status, row.decided_at = status, timezone.now()
+    row.save()
+    return _task(row)
+
+
+def auto_followup(customer_id, as_of=None):
+    customer = resolve_customer(customer_id)
+    family = customer_family_ids(customer)
+    today = as_of or timezone.localdate()
+    orders = CustomerEvent.objects.filter(customer_id__in=family, event_type="order", occurred_on__lte=today)
+    count = orders.count()
+    if count < 3:
+        return
+    prior = CustomerPrediction.objects.filter(customer=customer, predicted_on=today, rule_id="customer_silence_followup")
+    if prior.filter(input_snapshot__metrics__silence_days__coverage__order_count=count).exists():
+        return
+    evaluate_silence_followup(customer.pk, today)
+
+
+def bind_erp_order(customer_id, order_id):
+    """Confirm an order against the exact ERP primary key and its Customer link."""
+    customer = resolve_customer(customer_id)
+    family = customer_family_ids(customer)
+    event = _within(CustomerEvent, family, pk=order_id, event_type="order")
+    reference = _field_value(event.source_candidate, "document_reference")
+    if not isinstance(reference, str) or not reference.strip():
+        raise CustomerError("missing_order_reference")
+    try:
+        client = _client_from_settings()
+        if client is None:
+            raise CustomerError("erpnext_not_configured", 409)
+        order = client.get_record("Sales Order", reference)
+        customer_name = order.data.get("customer")
+        if not isinstance(customer_name, str) or not customer_name:
+            raise CustomerError("missing_erp_customer")
+        party = client.get_record("Customer", customer_name)
+    except ErpNextError as exc:
+        raise CustomerError("erpnext_" + exc.code, 409) from exc
+    for record, kind, key in [(order, "Sales Order", reference), (party, "Customer", customer_name)]:
+        if (record.doctype != kind or record.data.get("name") != key or
+                record.external_ref.get("name") != key or record.external_ref.get("doctype") != kind):
+            raise CustomerError("erpnext_reference_mismatch", 409)
+    instance = party.external_ref.get("instance_id")
+    if not instance or order.external_ref.get("instance_id") != instance:
+        raise CustomerError("erpnext_instance_mismatch", 409)
+    with transaction.atomic():
+        # Lock the authoritative identity even across distinct local companies.
+        # A dedicated unique customer link serializes first-time claims.
+        Customer.objects.select_for_update().get(pk=customer.pk)
+        claim, _ = CustomerERPIdentity.objects.get_or_create(instance=instance, name=customer_name, defaults={"customer": customer})
+        if claim.customer_id not in family or CustomerERPIdentity.objects.filter(
+                instance=instance, customer_id__in=family).exclude(name=customer_name).exists():
+            raise CustomerError("erpnext_customer_conflict", 409)
+        try:
+            binding, _ = CustomerERPBinding.objects.get_or_create(event=event, defaults={
+                "instance": instance, "order_name": reference, "customer_name": customer_name,
+                "customer_ref": party.external_ref, "order_ref": order.external_ref})
+        except IntegrityError as exc:
+            raise CustomerError("erpnext_order_conflict", 409) from exc
+        if (binding.instance, binding.order_name, binding.customer_name) != (instance, reference, customer_name):
+            raise CustomerError("erpnext_order_conflict", 409)
+    return {"customer": binding.customer_ref, "sales_order": binding.order_ref}
+
+
+def _orders(family):
+    orders = []
+    bindings = {b.event_id: b for b in CustomerERPBinding.objects.filter(event__customer_id__in=family)}
+    for event in CustomerEvent.objects.filter(customer_id__in=family, event_type="order").select_related("source_candidate"):
+        reference = _field_value(event.source_candidate, "document_reference") or ""
+        binding = bindings.get(event.pk)
+        orders.append({"id": event.pk, "reference": reference, "occurred_on": event.occurred_on.isoformat(),
+                       "erpnext": {"customer": binding.customer_ref, "sales_order": binding.order_ref} if binding else event.source_refs.get("erpnext", {})})
+    return orders
+
+
+def _contacts(family):
+    return list(CustomerContact.objects.filter(customer_id__in=family).values("id", "name", "reference"))
+
+
+def analysis_context(customer_id, source_id):
+    family = customer_family_ids(customer_id)
+    source = _within(CustomerConversation, family, source_id=source_id).source
+    return {**_source_dict(source), "contacts": _contacts(family), "orders": _orders(family)}
+
+
+def profile(customer_id):
+    customer = resolve_customer(customer_id)
+    family = customer_family_ids(customer)
+    auto_followup(customer.pk)
+    sources = CustomerConversation.objects.filter(customer_id__in=family).select_related("source")
+    observations = [_observation(row) for row in CustomerObservation.objects.filter(customer_id__in=family).order_by("-updated_at")]
+    tasks = CustomerAction.objects.filter(customer_id__in=family).select_related("observation")
+    return {"customer_id": customer.pk, "contacts": _contacts(family),
+            "orders": _orders(family), "sources": [_source_dict(link.source) for link in sources],
+            "observations": observations, "tasks": [_task(row) for row in tasks]}
+

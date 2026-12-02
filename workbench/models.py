@@ -1409,7 +1409,11 @@ class CustomerAction(models.Model):
 
     id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
     customer = models.ForeignKey(Customer, on_delete=models.PROTECT, related_name="actions")
-    prediction = models.ForeignKey(CustomerPrediction, on_delete=models.PROTECT, related_name="actions")
+    prediction = models.ForeignKey(CustomerPrediction, null=True, blank=True, on_delete=models.PROTECT, related_name="actions")
+    observation = models.OneToOneField("CustomerObservation", null=True, blank=True, on_delete=models.PROTECT)
+    episode = models.CharField(max_length=64, unique=True, null=True, blank=True)
+    owner = models.CharField(max_length=200, blank=True)
+    outcome = models.TextField(blank=True)
     action_type = models.CharField(max_length=32, choices=Kind.choices)
     suggestion = models.TextField()
     due_on = models.DateField(null=True, blank=True)
@@ -1445,3 +1449,62 @@ class MaterialItem(models.Model):
 
     class Meta:
         ordering = ["item_code"]
+
+
+class CustomerContact(models.Model):
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    customer = models.ForeignKey(Customer, on_delete=models.PROTECT)
+    name = models.CharField(max_length=200)
+    reference = models.CharField(max_length=200, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["customer", "reference"], condition=~Q(reference=""), name="customer_contact_reference")]
+
+
+class CustomerConversation(models.Model):
+    customer = models.ForeignKey(Customer, on_delete=models.PROTECT)
+    source = models.ForeignKey(NarrativeSourceVersion, on_delete=models.PROTECT)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["customer", "source"], name="customer_conversation_source")]
+
+
+class CustomerObservation(models.Model):
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    customer = models.ForeignKey(Customer, on_delete=models.PROTECT)
+    source = models.ForeignKey(NarrativeSourceVersion, on_delete=models.PROTECT)
+    fingerprint = models.CharField(max_length=64, unique=True)
+    status = models.CharField(max_length=16, default="pending")
+    data = models.JSONField()
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class CustomerObservationRevision(AppendOnlyModel):
+    observation = models.ForeignKey(CustomerObservation, on_delete=models.PROTECT)
+    status = models.CharField(max_length=16)
+    data = models.JSONField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class CustomerERPBinding(models.Model):
+    event = models.OneToOneField(CustomerEvent, on_delete=models.PROTECT)
+    instance = models.CharField(max_length=128)
+    order_name = models.CharField(max_length=140)
+    customer_name = models.CharField(max_length=140)
+    customer_ref = models.JSONField()
+    order_ref = models.JSONField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["instance", "order_name"], name="unique_customer_erp_order_ref")]
+
+
+class CustomerERPIdentity(models.Model):
+    customer = models.ForeignKey(Customer, on_delete=models.PROTECT)
+    instance = models.CharField(max_length=128)
+    name = models.CharField(max_length=140)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["instance", "name"], name="unique_customer_erp_identity"),
+            models.UniqueConstraint(fields=["instance", "customer"], name="one_customer_erp_identity_per_site"),
+        ]

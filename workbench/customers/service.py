@@ -568,6 +568,7 @@ def compute_customer_metrics(customer_id: str, as_of: date) -> dict[str, Custome
 
 
 def evaluate_silence_followup(customer_id: str, as_of: date):
+    customer_id = resolve_customer(customer_id).pk
     metrics = compute_customer_metrics(customer_id, as_of)
     interval = metrics[CustomerMetricSnapshot.Kind.ORDER_INTERVAL_MEDIAN_DAYS]
     silence = metrics[CustomerMetricSnapshot.Kind.SILENCE_DAYS]
@@ -617,9 +618,10 @@ def evaluate_silence_followup(customer_id: str, as_of: date):
             f"历史下单间隔中位数 {_days_text(interval.value)} 天，覆盖 {order_count} 笔订单。"
         )
         action, _ = CustomerAction.objects.get_or_create(
-            prediction=prediction,
-            action_type=CustomerAction.Kind.FOLLOW_UP,
+            episode=silence.coverage["last_order_event_id"],
             defaults={
+                "prediction": prediction,
+                "action_type": CustomerAction.Kind.FOLLOW_UP,
                 "customer_id": customer_id,
                 "suggestion": suggestion,
                 "due_on": as_of + timedelta(days=7),
