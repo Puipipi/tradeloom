@@ -13,7 +13,7 @@ from workbench.quotation.pricing import QuoteError, normalized_reply
 
 
 RULE = {"approved": True, "currency":"CNY","cny_per_currency":{},"margin":"0.2",
-        "unit_precision":4,"sample_policy":"included"}
+        "unit_precision":4,"sample_policy":"included","erp":{"product":"缎带","company":"Example","item_code":"RIBBON"}}
 REPLY = {"supplier":"Vendor A","source":"供应商书面回复，人民币每米2元","mode":"dye","currency":"CNY",
          "unit":"m","unit_price":"2","min_quantity":"0","moq_per_color":"1000","sample_fee":"0",
          "freight":"0","tax_basis":"included","lead_time":"15天","sample_terms":"免样费"}
@@ -81,7 +81,7 @@ class QuotationTests(TestCase):
         store = ModuleType("workbench.sku.store")
         store.snapshot = Mock(return_value={"rows":[{"sku":"R","market":"US","landed_cost":200,"status":"可算","active":True}]})
         with self.settings(TRADELOOM_QUOTE_RULES={"stock":config}), patch.dict("sys.modules",{"workbench.sku.store":store}):
-            self.change("price",rule_id="stock",valid_until=str(timezone.localdate()))
+            self.change("price",rule_id="stock",valid_until=str(timezone.localdate()),reply_by_quantity={"3000":"stock_sku","10000":"stock_sku"})
         self.assertFalse(self.rev.snapshot["replies"])
         tiers = service.customer_draft(self.rev)["tiers"]
         self.assertEqual(tiers[0]["unit_price"],"2.5000")
@@ -109,10 +109,46 @@ class QuotationTests(TestCase):
         self.change("buyer_confirm",buyer_confirmation_reference="买方邮件 ID-2")
         self.change("sample",sample_reference="样品快递回执 A123")
         actual = order(self.customer)
-        self.change("order",order_event_id=actual.pk)
+        document=actual.source_candidate.typed_payload["fields"]["document_reference"][0]["value"]
+        with self.assertRaises(QuoteError):
+            self.change("order",order_event_id=actual.pk,order_quantity="3000",order_document_reference=document)
+        self.change("order",order_event_id=actual.pk,order_document_reference=document,order_quantity="3000",
+                    order_review_reference="D1 手核",order_review_reason="已核实本报价缎带 3000 码与单据对应")
         self.assertEqual(self.rev.snapshot["order_event_id"],actual.pk)
         with self.assertRaises(QuoteError):
             self.change("revise",quantities=[8000])
+
+    def test_line_attribution_mismatch_reuse_and_independent_lines(self):
+        self.change("revise",mode="dye",color_code="P-1")
+        self.change("reply",reply=REPLY)
+        self.calculate()
+        self.change("confirm")
+        quote1 = self.rev
+        self.rev = service.create("owner",{"customer_id":self.customer.pk,"inquiry":"缎带3000码",
+             "product":"缎带","specification":"25毫米红色","mode":"dye","color_code":"P-1"})
+        self.change("reply",reply=REPLY)
+        self.calculate()
+        self.change("confirm")
+        quote2 = self.rev
+        candidate = CustomerFixtureMixin.create_candidate(self,self.customer.display_name,reference="SO-88")
+        alias = CustomerAlias.objects.create(customer=self.customer,raw_text="Buyer",normalized_text="buyer",decision="confirmed")
+        line = {"sku":"RIBBON","quantity":"3000","unit":"yd"}
+        event = CustomerEvent.objects.create(customer=self.customer,alias=alias,source_candidate=candidate,event_type="order",
+               occurred_on=timezone.localdate(),dedupe_key=candidate.pk,payload={"lines":[
+               {**line,"line_id":"1"},{**line,"line_id":"2","quote_id":quote2.quote_id},
+               {**line,"line_id":"3","sku":"WRONG"}]})
+        args = dict(order_event_id=event.pk,order_document_reference="SO-88",order_quantity="3000",
+                    order_review_reference="signed PO",order_review_reason="对照订单行和买方邮件")
+        self.rev = quote1
+        for incorrect in ("2","3","99"):
+            with self.assertRaises(QuoteError):
+                self.change("order",order_line_id=incorrect,**args)
+        self.change("order",order_line_id="1",**args)
+        self.rev = quote2
+        with self.assertRaisesMessage(QuoteError,"已关联"):
+            self.change("order",order_line_id="1",**args)
+        self.change("order",order_line_id="2",**args)
+        self.assertEqual(self.rev.snapshot["order_link"]["line_id"],"2")
 
     def test_trial_scope_and_abandonment(self):
         source = ModuleType("workbench.market_assistant.service")
@@ -134,7 +170,7 @@ class QuotationTests(TestCase):
     def test_erp_sample_charge_and_product_mapping(self):
         self.change("revise",mode="dye",color_code="P-1")
         self.change("reply",reply={**REPLY,"sample_fee":"50"})
-        rule = {**RULE,"sample_policy":"separate","erp":{"company":"AC","item_code":"R","sample_item_code":"SAMPLE"}}
+        rule = {**RULE,"sample_policy":"separate","erp":{"product":"缎带","company":"AC","item_code":"R","sample_item_code":"SAMPLE"}}
         with self.settings(TRADELOOM_QUOTE_RULES={"local":rule}):
             self.calculate()
         self.change("confirm")
@@ -145,6 +181,58 @@ class QuotationTests(TestCase):
         for mismatch in ({"company":"Other"},{"item_code":"OTHER"},{"sample_item_code":"NOT-APPROVED"}):
             with self.assertRaises(QuoteError):
                 handoff(self.rev,{**query,**mismatch})
+
+    def test_partial_and_dated_basis(self):
+        today = timezone.localdate()
+        self.change("revise",mode="dye",color_code="P-1")
+        self.change("reply",reply={**REPLY,"valid_until":str(today)})
+        pick = {"3000":self.rev.snapshot["replies"][-1]["id"]}
+        with self.assertRaisesMessage(QuoteError,"成本依据"):
+            self.change("price",rule_id="local",valid_until=str(today+timedelta(days=1)),reply_by_quantity=pick)
+        self.change("price",rule_id="local",valid_until=str(today),reply_by_quantity=pick)
+        self.assertEqual(service.public_data(self.rev)["pending_quantities"],["10000"])
+        with self.assertRaises(QuoteError):
+            self.change("confirm")
+        with self.assertRaises(QuoteError):
+            self.change("reply",reply={**REPLY,"valid_until":str(today),"extension_until":str(today+timedelta(days=4))})
+        self.change("reply",reply={**REPLY,"valid_until":str(today),"extension_until":str(today+timedelta(days=4)),
+                                   "extension_reference":"供应商确认 P1"})
+        reply_id=self.rev.snapshot["replies"][-1]["id"]
+        self.change("price",rule_id="local",valid_until=str(today+timedelta(days=3)),
+                    reply_by_quantity={q:reply_id for q in ("3000","10000")})
+        self.change("confirm")
+        with patch("workbench.quotation.pricing.timezone.localdate",return_value=today+timedelta(days=5)):
+            with self.assertRaises(QuoteError):
+                self.change("sent",sent_reference="after expiration")
+
+    def test_inferred_spec_requires_review(self):
+        self.rev = service.create("owner",{"customer_id":self.customer.pk,"inquiry":"包装盒19毫米，不要20毫米，25毫米红色缎带，三千码"})
+        self.assertEqual(self.rev.snapshot["specification"],"25毫米红色")
+        self.assertFalse(self.rev.snapshot["specification_reviewed"])
+        self.change("revise",mode="stock")
+        with self.assertRaisesMessage(QuoteError,"先确认规格"):
+            self.change("price",rule_id="local",valid_until=str(timezone.localdate()),reply_by_quantity={"3000":"stock_sku"})
+        self.change("revise",specification="25毫米红色")
+        self.assertTrue(self.rev.snapshot["specification_reviewed"])
+
+    def test_sku_catalog_and_unreviewed_hs_blockers(self):
+        from workbench.quotation.sku import cost_floor
+        state = self.rev.snapshot
+        config = {"sku":"R","market":"US","product":"缎带","unit":"yd",
+                  "specification":"25毫米红色","quote_units_per_sku":"100"}
+        row = {"sku":"R","market":"US","landed_cost":200,"status":"可算","active":True,
+               "size":"19mm","duty_hs":"5806","duty_hs_from_suggest":True}
+        store = ModuleType("workbench.sku.store")
+        store.snapshot = Mock(return_value={"rows":[row]})
+        with patch.dict("sys.modules",{"workbench.sku.store":store}):
+            with self.assertRaisesMessage(QuoteError,"目录 SKU 尺寸"):
+                cost_floor(state,config)
+            row["size"]="25mm"
+            with self.assertRaisesMessage(QuoteError,"建议编码"):
+                cost_floor(state,config)
+            _, evidence = cost_floor(state,{**config,"reviewed_duty_hs":"5806"})
+            self.assertTrue(evidence["duty_hs_from_suggest"])
+            self.assertEqual(evidence["duty_hs_reviewed"],"5806")
 
     def test_unknown_terms_and_moq(self):
         self.change("revise",mode="dye",color_code="P-1")

@@ -7,7 +7,7 @@ from django.utils import timezone
 
 from workbench.customers.inquiries import selected_lines
 from workbench.customers.service import customer_family_ids, resolve_customer
-from workbench.models import CustomerEvent, CustomerInquiryAssessment
+from workbench.models import CustomerInquiryAssessment
 from .models import Quotation, QuoteRevision
 from .pricing import MODES, UNITS, QuoteError, normalized_reply, pricing, quantities, unit, word
 
@@ -51,14 +51,26 @@ def fields(data, prior=None):
     result["quantities"] = quantities(data.get("quantities") or prior.get("quantities") or
                                        [n for n,u in inferred if u == UNITS[result["unit"]]])
     product = re.search(r"双面缎带|单面缎带|罗纹带|雪纱带|天鹅绒带|缎带|丝带|织带|蝴蝶结",text)
-    width = re.search(r"(?:\d+(?:\.\d+)?)\s*(?:毫米|厘米|mm|cm)",text,re.I)
-    color = re.search(r"(?:酒红|深红|浅红|红|蓝|绿|金|银|黑|白|粉|紫|橙|黄)色",text)
+    def single_positive(pattern):
+        hits = []
+        for match in re.finditer(pattern,text,re.I):
+            before = re.split(r"[，。；、,;]", text[max(0,match.start()-14):match.start()])[-1]
+            if not re.search(r"不是|不要|排除|不用|非|包装盒|礼盒宽| carton",before):
+                hits.append(match[0])
+        return hits[0] if len(set(hits)) == 1 else ""
+    width = single_positive(r"(?:\d+(?:\.\d+)?)\s*(?:毫米|厘米|mm|cm)")
+    color = single_positive(r"(?:酒红|深红|浅红|红|蓝|绿|金|银|黑|白|粉|紫|橙|黄)色")
     use = re.search(r"(?:用于|用作)([^，。！？,？]{2,40})|([^，。！？,？]{2,40})用(?:[，。！？,？]|$)",text)
-    candidates = {"specification":"".join(m[0] for m in (width,color) if m),
+    candidates = {"specification":width + color,
                   "use":next((v for v in use.groups() if v), "") if use else ""}
     result["product"] = word(data.get("product") or prior.get("product") or (product[0] if product else ""), "品名", 200)
     for key, label in [("specification","规格"), ("color_code","色号"), ("use","用途")]:
         result[key] = word(data.get(key,prior.get(key)) if prior else data.get(key) or candidates.get(key), label, 500, False)
+    if not prior:
+        result["extracted_candidates"] = {**candidates,"product":product[0] if product else ""}
+        result["specification_reviewed"] = bool(data.get("specification") and data.get("product"))
+    elif data.get("specification") and (data.get("product") or prior.get("product")):
+        result["specification_reviewed"] = True
     result["mode"] = data.get("mode", prior.get("mode", "undecided"))
     if not isinstance(result["mode"],str) or result["mode"] not in MODES:
         raise QuoteError("请选择现货、染色或待确认。")
@@ -67,7 +79,7 @@ def fields(data, prior=None):
 
 def rfq(state):
     needs = []
-    if not state["specification"]:
+    if not state.get("specification_reviewed") or not state["specification"]:
         needs.append("请确认产品规格及颜色。")
     if state["mode"] == "undecided":
         needs.append("请确认按现货色或按指定色号染色，亦可向供应商分别询价。")
@@ -130,6 +142,10 @@ def public_data(rev):
 def customer_draft(revision):
     s = revision.snapshot
     price = s["pricing"]
+    if price:
+        from .pricing import check_basis_validity
+        for tier in price["tiers"]:
+            check_basis_validity(tier,price["valid_until"])
     if not price or {t["quantity"] for t in price["tiers"]} != set(s["quantities"]):
         raise QuoteError("报价条件尚未核实。",409)
     return {"quote_id":revision.quote_id,"revision":revision.number,"customer_id":revision.quote.customer_id,
@@ -181,6 +197,7 @@ def change(actor, quote_id, data):
             raise QuoteError("该报价已确认或有效期已过。",409)
         state["confirmed"] = True
     elif action == "sent":
+        customer_draft(old)
         if not state["confirmed"] or state["pricing"]["valid_until"] < timezone.localdate().isoformat() or state.get("sent_reference"):
             raise QuoteError("请核对当前已批准报价的有效期和发送记录。",409)
         state["sent_reference"] = word(data.get("sent_reference"),"实际发送凭据",500)
@@ -195,11 +212,9 @@ def change(actor, quote_id, data):
     elif action == "order":
         if not state["confirmed"]:
             raise QuoteError("请先确认报价。",409)
-        event = CustomerEvent.objects.filter(pk=word(data.get("order_event_id"),"订单证据编号"),
-                    customer_id__in=customer_family_ids(old.quote.customer), event_type=CustomerEvent.Kind.ORDER).first()
-        if not event:
-            raise QuoteError("没有找到与当前客户匹配的实际订单证据。")
-        state["order_event_id"] = event.pk
+        from .order_links import link_order
+        state["order_link"] = link_order(old,data)
+        state["order_event_id"] = state["order_link"]["event_id"]
     else:
         raise QuoteError("未知报价操作。")
     return QuoteRevision.objects.create(quote=old.quote,number=old.number+1,action=action,actor=actor,reason=reason,snapshot=state)

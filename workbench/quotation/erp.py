@@ -24,8 +24,13 @@ def handoff(rev, query):
     if not isinstance(mappings,dict):
         raise QuoteError("ERP 映射配置无效。",409)
     company, item = word(query["company"],"公司",140), word(query["item_code"],"ERP 商品编号",140)
-    if (mappings.get("company") and company != mappings["company"]) or (mappings.get("item_code") and item != mappings["item_code"]):
+    if company != mappings.get("company") or item != mappings.get("item_code"):
         raise QuoteError("所选公司或商品与已批准的 ERP 映射不符。",409)
+    floor = rev.snapshot["pricing"]["approved_rule"].get("sku_floor") or {}
+    mapped_product = mappings.get("product") or floor.get("product")
+    mapped_spec = mappings.get("specification") or floor.get("specification")
+    if mapped_product != draft["product"] or (mapped_spec and mapped_spec != draft["specification"]):
+        raise QuoteError("请在已批准的 ERP 商品映射中核实本报价品名及适用规格。",409)
     family = customer_family_ids(rev.quote.customer)
     site = getattr(settings,"TRADELOOM_ERPNEXT_INSTANCE_ID","")
     if not site:

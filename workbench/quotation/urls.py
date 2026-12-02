@@ -35,7 +35,7 @@ def body(request):
             if value["reply"].get("applies_to"):
                 value["reply"]["applies_to"] = value["reply"]["applies_to"].replace("，",",").split(",")
         if value.get("action") == "price":
-            value["reply_by_quantity"] = {k[5:]:v for k,v in value.items() if k.startswith("tier_")}
+            value["reply_by_quantity"] = {k[5:]:v for k,v in value.items() if k.startswith("tier_") and v}
         return value
     except (ValueError, UnicodeError):
         raise QuoteError("请求格式不正确。",400) from None
