@@ -7,10 +7,11 @@ export const PRESET = 'tradeloom-customer-analysis'
 export const ROUTE = '/tradeloom/customer-analysis'
 const READ = 'tradeloom_customer_excerpt'
 const MARKS = 'tradeloom_customer_marks'
+const HISTORY = 'tradeloom_customer_history'
 const PROPOSE = 'tradeloom_customer_propose'
 const INQUIRY = 'tradeloom_first_inquiry'
 const INQUIRY_TOOLS = new Set([INQUIRY])
-const ARCHIVE_TOOLS = new Set([READ, MARKS, PROPOSE])
+const ARCHIVE_TOOLS = new Set([READ, MARKS, HISTORY, PROPOSE])
 const id = /^[a-f0-9]{32}$/
 const skill = new URL('./skills/customer-analysis/SKILL.md', import.meta.url)
 const inquirySkill = new URL('./skills/first-inquiry/SKILL.md', import.meta.url)
@@ -20,10 +21,13 @@ const enumeration = (...values) => ({ type: 'string', enum: values })
 const object = (properties, required = Object.keys(properties)) =>
   ({ type: 'object', additionalProperties: false, properties, required })
 const citation = object({ start: integer, end: integer, speaker: text,
-  role: enumeration('buyer', 'staff', 'other'), contact_id: text, order_id: text, date: text },
+  role: enumeration('buyer', 'staff', 'other'), contact_id: text, order_id: text, date: text,
+  signal: enumeration('supporting', 'contrary') },
   ['start', 'end', 'speaker', 'role'])
 const observation = object({
   kind: enumeration('explicit', 'pattern', 'order_feedback', 'commitment'),
+  dimension: enumeration('price', 'information', 'tradeoff', 'decision_evidence', 'experience'),
+  basis: enumeration('customer_stated', 'observed_choice', 'assistant_inferred'),
   aspect: text, statement: text, sentiment: enumeration('positive', 'negative', 'neutral', 'mixed'),
   recommendation: text, uncertainty: text, due_on: text, outstanding: { type: 'boolean' },
   mark_ids: { type: 'array', items: text },
@@ -115,6 +119,10 @@ export function customerAnalysisAuthority(ctx, dependencies = {}) {
         bound.read = true
         return result
       }
+      if (action === 'history') {
+        if (!args || Object.keys(args).join(',') !== 'contact_id' || typeof args.contact_id !== 'string' || !id.test(args.contact_id)) throw Error('invalid_arguments')
+        return call(action, { ...credentials, contact_id: args.contact_id }, exec.signal)
+      }
       if (action === 'marks') {
         if (!args || Object.keys(args).join(',') !== 'offset' || !Number.isSafeInteger(args.offset) || args.offset < 0) throw Error('invalid_arguments')
         return call(action, { ...credentials, offset: args.offset }, exec.signal)
@@ -138,6 +146,7 @@ export function customerAnalysisAuthority(ctx, dependencies = {}) {
 export function registerAnalysisTools(ctx, authority, allowed) {
   for (const [name, action, parameters, description] of [
     [INQUIRY, 'inquiry', object({}), '读取这段首次询盘的原文、三个评估维度、证据、未知项和一项内部建议。'],
+    [HISTORY, 'history', object({ contact_id: text }), '读取所选来源中指定联系人的已核实跨单步骤汇总及反例计数；不含历史对话和订单详情。'],
     [MARKS, 'marks', object({ offset: integer }), '分批阅读当前来源的待核实线索。offset 从 0 开始，按 next_offset 翻页直至为空。'],
     [READ, 'excerpt', object({ start: integer, end: integer }), '读取本次绑定的原文行，单次最多 200 行。'],
     [PROPOSE, 'propose', observation, '提交一条有行号、说话人、订单依据的待核实观察。'],

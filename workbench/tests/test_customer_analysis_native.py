@@ -65,7 +65,7 @@ class NativeCustomerAnalysisTests(SimpleTestCase):
             archive.assert_not_called()
         self.assertEqual(grant["context"], {"source_id": self.source, "selection": selection})
         args = {"grant":grant["grant"], "session_id":self.session}
-        for action, extra in [("excerpt", {"start":1, "end":4}), ("marks", {"offset":0}), ("propose", {"observation":{}})]:
+        for action, extra in [("history", {"contact_id":"a"*32}), ("excerpt", {"start":1, "end":4}), ("marks", {"offset":0}), ("propose", {"observation":{}})]:
             self.assertEqual(self.call(action, {**args, **extra}).status_code, 403)
         self.assertEqual(self.call("inquiry", {**args, "selection":{**selection, "end":100}}).status_code, 422)
         self.assertEqual(self.call("inquiry", self.assignment()).status_code, 403)
@@ -73,3 +73,16 @@ class NativeCustomerAnalysisTests(SimpleTestCase):
             self.assertEqual(self.call("inquiry", args).status_code, 200)
             assess.assert_called_once_with(self.customer, self.source, selection)
             lines.assert_called_once_with(self.customer, self.source, selection)
+
+    def test_history_projects_only_selected_contacts_derived_fields(self):
+        import json
+        grant = self.assignment()
+        contact = "e" * 32
+        sample = {"sequence_key":"example", "steps":["先初筛","后数据"], "order_count":2, "contrary_count":1}
+        rows = [{**sample, "contact_id":contact, "support":[{"quote":"old raw passage"}]},
+                {**sample, "contact_id":"f"*32, "contrary":[{"quote":"other contact"}]}]
+        with patch.object(native.profile,"reviewed_sequences",return_value={"sequences":rows}) as history:
+            result = self.call("history",{**grant,"contact_id":contact})
+            self.assertEqual(json.loads(result.content), {"sequences":[{**sample,"contact_id":contact}]})
+            history.assert_called_once_with(self.customer,self.source)
+            self.assertEqual(self.call("history",{**grant,"contact_id":contact,"source_id":"other"}).status_code,422)

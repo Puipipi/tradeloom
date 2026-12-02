@@ -25,6 +25,7 @@ def native_analysis(request, action):
         "bind_inquiry": {"session_id", "customer_id", "source_id", "selection"},
         "inquiry": {"session_id", "grant"},
         "bind": {"session_id", "customer_id", "source_id"},
+        "history": {"session_id", "grant", "contact_id"},
         "marks": {"session_id", "grant", "offset"},
         "excerpt": {"session_id", "grant", "start", "end"},
         "propose": {"session_id", "grant", "observation"},
@@ -63,6 +64,16 @@ def native_analysis(request, action):
             selection = binding[3]
             return JsonResponse({"assessment": inquiries.assess(customer, source, selection),
                                  "lines": inquiries.selected_lines(customer, source, selection)})
+        if action == "history":
+            contact = data["contact_id"]
+            if not isinstance(contact, str) or not ID.fullmatch(contact):
+                raise CustomerError("invalid_contact")
+            history = profile.reviewed_sequences(customer, source)
+            fields = ("sequence_key", "contact_id", "steps", "order_count", "contrary_count")
+            return JsonResponse({"sequences": [
+                {key: row[key] for key in fields}
+                for row in history["sequences"] if row["contact_id"] == contact
+            ]})
         if action == "marks":
             if type(data["offset"]) is not int or data["offset"] < 0:
                 raise CustomerError("invalid_mark_offset")
@@ -71,7 +82,7 @@ def native_analysis(request, action):
             return JsonResponse({"lines": profile.excerpt(customer, source, data["start"], data["end"])})
         observation = data["observation"]
         if not isinstance(observation, dict) or not set(observation) <= {
-            "kind", "aspect", "statement", "sentiment", "recommendation",
+            "kind", "aspect", "statement", "sentiment", "recommendation", "dimension", "basis",
             "uncertainty", "due_on", "outstanding", "citations", "mark_ids"
         }:
             raise CustomerError("invalid_proposal")

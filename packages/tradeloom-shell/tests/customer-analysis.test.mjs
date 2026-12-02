@@ -15,7 +15,7 @@ const company = 'b'.repeat(32)
 function harness(dependencies = {}) {
   const agents = new Map()
   const requests = [], prompt = []
-  const ctx = { agents, tools: { schemas: () => [{ name: 'tradeloom_customer_excerpt' }, { name: 'tradeloom_customer_marks' }, { name: 'tradeloom_customer_propose' }] }, workspaceRegistry: { list: () => [{ path: 'synthetic', id: 'w' }] },
+  const ctx = { agents, tools: { schemas: () => [{ name: 'tradeloom_customer_excerpt' }, { name: 'tradeloom_customer_marks' }, { name: 'tradeloom_customer_history' }, { name: 'tradeloom_customer_propose' }] }, workspaceRegistry: { list: () => [{ path: 'synthetic', id: 'w' }] },
     sessionController: {
       async create({ sessionId, agentPreset }) {
         const agent = { id: sessionId, ctx: { on: () => {}, plugin: async () => {} }, session: { id: sessionId, header: { agentPreset } } }
@@ -194,7 +194,7 @@ test('packaged DSH registers and executes exactly the assigned native tools', { 
   const chineseStep = scriptedChineseAnalysis()
   let steps = 0
   const { ctx, directory } = await packagedContext(t, request => {
-    assert.deepEqual(request.tools.map(x => x.name).sort(), ['tradeloom_customer_excerpt', 'tradeloom_customer_marks', 'tradeloom_customer_propose'])
+    assert.deepEqual(request.tools.map(x => x.name).sort(), ['tradeloom_customer_excerpt', 'tradeloom_customer_history', 'tradeloom_customer_marks', 'tradeloom_customer_propose'])
     const next = chinese ? chineseStep(request) : scripted[steps]
     steps++
     return next
@@ -229,7 +229,7 @@ test('packaged DSH registers and executes exactly the assigned native tools', { 
       calls: [{ type: 'tool-call', id: randomUUID(), name, arguments: JSON.stringify(args) }] })
     return result.results[0].result
   }
-  assert.deepEqual(ctx.tools.schemas(agent).map(x => x.name).sort(), ['tradeloom_customer_excerpt', 'tradeloom_customer_marks', 'tradeloom_customer_propose'])
+  assert.deepEqual(ctx.tools.schemas(agent).map(x => x.name).sort(), ['tradeloom_customer_excerpt', 'tradeloom_customer_history', 'tradeloom_customer_marks', 'tradeloom_customer_propose'])
   const read = await run('tradeloom_customer_excerpt', { start: 1, end: 1 })
   assert.equal(read.isError, false, JSON.stringify(read))
   assert.match(read.value, chinese ? /林/ : /Lin: Please send/)
@@ -310,7 +310,7 @@ test('packaged first inquiry reads only its signed assignment', { skip: !runtime
     assert.deepEqual(status.assessment, result.assessment)
     assert.equal(promptContext.source_id, row.source)
     assert.equal(promptContext.selection.end, row.selection.end)
-    for (const name of ['tradeloom_customer_excerpt', 'tradeloom_customer_marks', 'tradeloom_customer_propose', 'tradeloom_first_inquiry']) {
+    for (const name of ['tradeloom_customer_excerpt', 'tradeloom_customer_history', 'tradeloom_customer_marks', 'tradeloom_customer_propose', 'tradeloom_first_inquiry']) {
       const rejected = await ctx.tools.execute({ agent, signal: new AbortController().signal,
         calls: [{ type: 'tool-call', id: randomUUID(), name, arguments: JSON.stringify({ start: 1, end: 9999, topic: 'spoof' }) }] })
       assert.equal(rejected.results[0].result.isError, true, name)
@@ -318,4 +318,102 @@ test('packaged first inquiry reads only its signed assignment', { skip: !runtime
     output.push({ source: row.source, session: sessionId, ...result })
   }
   await writeFile(process.env.TRADELOOM_TEST_INQUIRY_OUTPUT, JSON.stringify(output))
+})
+
+test('packaged five-dimension profile uses original passages and reviewed history', {
+  skip: !runtime || !process.env.TRADELOOM_TEST_DIMENSIONS,
+}, async t => {
+  const input = JSON.parse(await readFile(process.env.TRADELOOM_TEST_DIMENSIONS, 'utf8'))
+  let lines, offset = 0, contact, orders, history, queue, submitted = 0, previous
+  const marks = []
+  const { ctx, directory } = await packagedContext(t, request => {
+    assert.deepEqual(request.tools.map(x => x.name).sort(), ['tradeloom_customer_excerpt', 'tradeloom_customer_history', 'tradeloom_customer_marks', 'tradeloom_customer_propose'])
+    const response = request.messages.findLast(m => m.role === 'tool')
+    if (response) {
+      assert.ok(!response.isError, JSON.stringify(response.content))
+      const value = JSON.parse(response.content[0].text)
+      if (previous === 'excerpt') lines = value.lines
+      if (previous === 'marks') { marks.push(...value.items); offset = value.next_offset }
+      if (previous === 'history') history = value.sequences
+      if (previous === 'propose') { assert.equal(value.status, 'pending'); submitted++ }
+    }
+    const call = (action, args) => { previous = action; return { name: 'tradeloom_customer_' + action, args } }
+    if (!lines) {
+      const prompt = request.messages.findLast(m => m.role === 'user').content[0].text
+      const bound = JSON.parse(prompt.slice(prompt.lastIndexOf('\n') + 1))
+      contact = bound.contacts.find(x => x.name === '林').id
+      orders = Object.fromEntries(bound.orders.map(x => [x.reference, x.id]))
+      return call('excerpt', { start: 1, end: bound.line_count })
+    }
+    if (offset !== null) return call('marks', { offset })
+    if (!history) return call('history', { contact_id: contact })
+    if (!queue) {
+      assert.ok(history.some(x => x.order_count >= 2 && x.contrary_count >= 1))
+      for (const seq of history) {
+        assert.deepEqual(Object.keys(seq).sort(), ['contact_id','contrary_count','order_count','sequence_key','steps'])
+        assert.equal(seq.contact_id, contact)
+      }
+      const line = fragment => {
+        const found = lines.find(item => item.text.includes(fragment))
+        assert.ok(found, fragment)
+        return found.line
+      }
+      const cite = (n, signal = 'supporting') => {
+        const original = lines[n-1].text
+        assert.ok(original.startsWith('林:'))
+        return { start:n, end:n, speaker:'林', role:'buyer', contact_id:contact,
+          order_id:orders[original.match(/SO-(ONE|TWO)/)[0]], signal }
+      }
+      const signals = (dim, names, ids) => {
+        const selected = marks.filter(m => m.details.dimension === dim && names.includes(m.details.signal) && ids.includes(m.evidence.line))
+        for (const name of names) assert.ok(selected.some(m => m.details.signal === name), name)
+        return selected
+      }
+      const explicit = (dim, names, ids, aspect, statement, recommendation, extra = {}) => {
+        const chosen = signals(dim, names, ids)
+        return { dimension:dim, basis:'customer_stated', kind:dim === 'experience' ? 'order_feedback' : 'explicit',
+          aspect, statement, recommendation, citations:ids.map(n => cite(n)), mark_ids:chosen.map(m => m.id), ...extra }
+      }
+      const price = line('一次报到底'), info = line('自己定'), trade = line('晚两天可以'), qc = line('质检要报告'),
+        experience = line('老板面前很被动'), choice = line('就选A款'), rating = line('整体七分'), total = line('含税含运'),
+        contrary = line('上次你们提前提醒过'), memo = line('内部一页更新')
+      const negative = line('不是要你代替我拍板')
+      assert.ok(!marks.some(m => m.details.signal === 'value_premium'))
+      assert.ok(!marks.some(m => m.evidence.line === negative && m.details.signal === 'delegate_decision'))
+      const observed = signals('tradeoff',['choice'],[choice])[0]
+      assert.ok(observed.details.confound || observed.uncertainty)
+      queue = [
+        explicit('price',['single_quote','compare_prices'],[price,total],'报价范围','客户要一次报清含税含运的总价，与其他两家比较。',
+          '给出同规格、同费用范围的报价。',{ uncertainty:'未表示愿意为某项价值加价。' }),
+        explicit('information',['shortlist','raw_data','self_decides'],[info],'资料与分工','销售先筛两款，提供检测数据，买家自己定。',
+          '给两款短名单和检测原始数据，交由买家确认。'),
+        explicit('tradeoff',['conditional_tradeoff'],[trade],'本次条件','本单可晚两天，颜色必须与上批一致。','锁定颜色标准并确认这次交期。'),
+        explicit('tradeoff',['choice'],[choice],'库存限制下的选择','B 缺货时选了 A。','下次重新确认两种是否都有库存。',
+          { basis:'observed_choice', uncertainty:'替代款缺货，无法判断两款均有库存时会选哪一种。' }),
+        explicit('decision_evidence',['personal_acceptance','proof'],[qc],'放行条件','联系人个人认可，质检要报告才放行。','分别向质检交报告、向买家确认结果。'),
+        explicit('experience',['product_acceptance'],[experience],'产品','买家说布没问题。','保留产品验收原话。',{sentiment:'positive'}),
+        explicit('experience',['notice'],[experience],'交期沟通','买家对本次改交期未被提前告知不满。','交期可能变化时提前通知。',{sentiment:'negative'}),
+        explicit('experience',['position'],[experience],'内部处境','买家说自己在老板面前被动。','给买家可转发的进度摘要。',{sentiment:'negative'}),
+        explicit('experience',['overall_rating'],[rating],'总体评价','本次整体评价七分。','确认下次最希望改善的事项。'),
+        { dimension:'experience',basis:'assistant_inferred',kind:'order_feedback',aspect:'改善沟通的推断',sentiment:'neutral',
+          statement:'提前发一页进度更新可能有助于买家对内沟通。',recommendation:'下次变更前给出可转发的一页更新。',
+          uncertainty:'上次有提前提醒；此次的反应不能概括其他订单，也不是买家给的评分。',
+          citations:[cite(experience),cite(memo),cite(contrary,'contrary')],mark_ids:[] },
+      ]
+    }
+    const next = queue.shift()
+    return next ? call('propose', next) : null
+  })
+  const authority = liveAuthority(ctx, directory)
+  const { sessionId } = await authority.launch(input.customer, input.source)
+  const agent = ctx.agents.get(sessionId)
+  await agent.whenIdle()
+  assert.equal(submitted, 10, JSON.stringify(agent.session.snapshotEvents(0).filter(e => e.type === 'turn/end')))
+  assert.equal(authority.status(sessionId,input.customer,input.source).status,'completed')
+  for (const contactId of input.unrelated_contacts) {
+    const result = await ctx.tools.execute({ agent, signal:new AbortController().signal,
+      calls:[{ type:'tool-call',id:randomUUID(),name:'tradeloom_customer_history',arguments:JSON.stringify({ contact_id:contactId }) }] })
+    assert.equal(result.results[0].result.isError, false)
+    assert.deepEqual(JSON.parse(result.results[0].result.value), { sequences:[] })
+  }
 })
