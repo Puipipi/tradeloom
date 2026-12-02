@@ -319,8 +319,16 @@ def joined_native_marks(port):
     src = upload("synthetic-native.txt", lines)
     foreign = upload("other-synthetic-order.txt", ["林：晚两天可以，别给我换面料。"])
     foreign_mark = analysis_marks(company.pk, foreign)["items"][0]["id"]
+    from unittest.mock import patch
+    from workbench.customers import chinese_evidence
+    with patch.object(chinese_evidence, "VERSION", chinese_evidence.VERSION - 1):
+        old_mark = next(m["id"] for m in chinese_evidence.extract(src, lines, {"林": [contact]}, {})
+                        if m["evidence"]["line"] == 25 and m["category"] == "trade_off")
+    current_ids = {m["id"] for m in analysis_marks(company.pk, src, offset=20)["items"]}
+    assert old_mark not in current_ids
     env = {**os.environ, "TRADELOOM_TEST_CUSTOMER_ID":company.pk, "TRADELOOM_TEST_CUSTOMER_SOURCE":src,
            "TRADELOOM_TEST_CHINESE_MARKS":"1", "TRADELOOM_TEST_FOREIGN_MARK_ID":foreign_mark,
+           "TRADELOOM_TEST_STALE_MARK_ID":old_mark,
            "TRADELOOM_DJANGO_PORT":str(port), "TRADELOOM_DSH_BIND_PORT":"3088"}
     cmd = ["node", "--test", "--test-name-pattern=packaged DSH", "packages/tradeloom-shell/tests/customer-analysis.test.mjs"]
     for _ in range(2):
@@ -334,6 +342,18 @@ def joined_native_marks(port):
         assert citation["source_id"] == src and citation["start"] in (25, 26, 28)
         assert citation["speaker"] == "林" and citation["contact_id"] == contact
         assert row["mark_ids"] and foreign_mark not in row["mark_ids"]
+        if citation["start"] == 28:
+            from urllib.error import HTTPError
+            forged = {**citation, "start": 27, "end": 27}
+            mistaken = Request(profile_url + "/observations/" + row["id"],
+                               data=json.dumps({"status":"verified","citations":[forged]}).encode(),
+                               headers={"Content-Type":"application/json","X-CSRFToken":token,"Origin":base})
+            try:
+                client.open(mistaken)
+            except HTTPError as error:
+                assert error.code == 422
+            else:
+                raise AssertionError("A salesperson's options were attributed to the buyer")
         data = json.dumps({"status":"verified","citations":[citation]}).encode()
         review = Request(profile_url + "/observations/" + row["id"], data=data,
                          headers={"Content-Type":"application/json","X-CSRFToken":token,"Origin":base})

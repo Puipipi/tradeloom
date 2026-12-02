@@ -91,7 +91,23 @@ function scriptedChineseAnalysis() {
           const lineText = Array.from(lineData[line - 1].text)
           assert.equal(lineText.slice(m.evidence.start, m.evidence.end).join(''), m.evidence.quote)
         }
-        if (line === 28) assert.ok(refs.some(m => m.related.some(r => r.line === 27 && r.speaker === '销售')))
+        if (line === 25) {
+          assert.equal(refs.find(m => m.category === 'trade_off')?.evidence.quote, '晚两天可以')
+          assert.equal(refs.find(m => m.category === 'red_line')?.evidence.quote, '别给我换面料')
+        }
+        if (line === 26) {
+          const shortlist = refs.find(m => m.category === 'shortlist')
+          assert.match(shortlist.details.criteria, /耐洗/)
+          assert.match(shortlist.details.quantity, /两款/)
+        }
+        if (line === 28) {
+          const selection = refs.find(m => m.category === 'selection')
+          assert.equal(selection.details.choice, 'C')
+          assert.equal(selection.details.resolved, true)
+          const options = selection.related.find(r => r.line === 27 && r.speaker === '销售')
+          assert.equal(options.quote, 'A快/B便宜/C可定制')
+          assert.equal(selection.speaker, '林')
+        }
         return { kind: 'explicit', aspect, statement, mark_ids: refs.map(m => m.id),
           recommendation: '下次联系时请按本次要求确认。',
           citations: [{ start: line, end: line, speaker: '林', role: 'buyer', contact_id: refs[0].contact_id }] }
@@ -206,7 +222,7 @@ test('packaged DSH registers and executes exactly the assigned native tools', { 
   assert.equal((await run('tradeloom_customer_marks', { offset: 0, source_id: 'forged' })).isError, true)
   if (chinese) {
     const passage = { start: 25, end: 25, speaker: '林', role: 'buyer' }
-    for (const key of ['stale-or-forged-mark', process.env.TRADELOOM_TEST_FOREIGN_MARK_ID]) {
+    for (const key of ['forged-mark', process.env.TRADELOOM_TEST_STALE_MARK_ID, process.env.TRADELOOM_TEST_FOREIGN_MARK_ID]) {
       assert.ok(key)
       const denied = await run('tradeloom_customer_propose', { kind: 'explicit', aspect: 'invalid',
         statement: 'scope test', mark_ids: [key], citations: [passage] })
