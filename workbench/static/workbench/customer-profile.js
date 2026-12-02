@@ -68,6 +68,13 @@
       o.citations.map(citationForm).join("") + '</div>' + button("添加其他证据",'data-add') +
       '<div class="button-row"><button class="button primary" value="verified">确认入档</button><button class="button secondary" value="rejected" formnovalidate>驳回</button></div></form></details></article>';
   }
+  function renderObservations() {
+    const contact = $("#profile-filter-contact").value, order = $("#profile-filter-order").value;
+    const rows = state.observations.filter(o => !contact && !order || o.citations.some(c =>
+      (!contact || c.contact_id === contact) && (!order || c.order_id === order)));
+    $("#profile-observations").innerHTML = rows.map(observation).join("") ||
+      (contact || order ? "<p>该联系人或订单暂无匹配观察。</p>" : "<p>尚无聊天观察。导入聊天并提交分析后，可在这里复核结果。</p>");
+  }
   function task(row) {
     const id = escape(row.id);
     return '<article class="customer-action-card" data-task-card="' + id + '"><strong>' + escape(row.suggestion) + '</strong><p>依据 · ' + escape(row.reason) + '</p>' +
@@ -105,7 +112,10 @@
         control("source").innerHTML = options(state.sources.map(s=>[s.id,sourceLabel(s)]), selectedSource);
         selectedSource = control("source").value;
         $("#profile-preview").disabled = control("analyze").disabled = !selectedSource;
-        $("#profile-observations").innerHTML = state.observations.map(observation).join("") || "<p>尚无聊天观察。导入聊天并提交分析后，可在这里复核结果。</p>";
+        const contactFilter = $("#profile-filter-contact"), orderFilter = $("#profile-filter-order");
+        contactFilter.innerHTML = options([["","所有联系人"],...state.contacts.map(c=>[c.id,contactLabel(c)])],contactFilter.value);
+        orderFilter.innerHTML = options([["","所有订单"],...state.orders.map(o=>[o.id,orderLabel(o)])],orderFilter.value);
+        renderObservations();
       }
       renderTasks(next.tasks, tasksOnly);
     } finally { refreshing = false; }
@@ -126,6 +136,8 @@
     const card = ev.target.closest("[data-task-card]");
     if (card) card.dataset.dirty = "true";
   });
+  $("#profile-filter-contact").addEventListener("change",renderObservations);
+  $("#profile-filter-order").addEventListener("change",renderObservations);
   control("source").addEventListener("change", ev=>selectSource(ev.target.value));
   root.addEventListener("submit", async ev => {
     const form = ev.target;
