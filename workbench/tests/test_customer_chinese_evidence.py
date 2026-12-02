@@ -47,6 +47,15 @@ class ChineseCueTests(SimpleTestCase):
             [("product_feedback","positive","o12"),("service_feedback","negative","o12"),("service_feedback","negative","o13")])
         self.assertEqual(marks[-1]["related"][0]["line"],4)
 
+    def test_conjunction_scope_and_negated_documents(self):
+        rows = self.cues("王：SO-12 质量不错但物流太慢。","王：不需要先给报告或证书就可以下单。",
+                         "销售：方案A/方案B/方案C。","王：就选C。")
+        reactions = [(m["category"],m["details"]["sentiment"],m["evidence"]["quote"])
+                     for m in rows if m["category"].endswith("feedback")]
+        self.assertEqual(reactions,[("product_feedback","positive","SO-12 质量不错"),("service_feedback","negative","物流太慢")])
+        self.assertFalse(any(m["category"]=="purchase_evidence" for m in rows))
+        self.assertTrue(next(m for m in rows if m["category"]=="selection")["details"]["resolved"])
+
     def test_unique_choice_context_and_ambiguity(self):
         marks = self.cues("王：推荐一下。","销售：方案A便宜，方案B快，方案C可定制。",
                           "王：不选C，选B。","销售：A快/B便宜/C耐洗。","王：就按 C 打样。","王：如果选C呢？")
@@ -83,4 +92,3 @@ class ChineseEvidenceStorageTests(EvidenceFixtureMixin, TestCase):
         self.assertEqual(CustomerObservation.objects.filter(source_id=source).count(),2)
         with self.assertRaisesMessage(CustomerError,"invalid_evidence_mark"):
             profile.propose_mark(self.company,self.source,mark["id"])
-

@@ -15,7 +15,17 @@ LABELS = {
 STAFF = {"销售", "销售员", "卖家", "卖方", "客服", "业务员", "我方", "sales", "seller", "staff"}
 BUYERS = {"客户", "采购", "采购员", "买家", "买方", "顾客", "customer", "buyer"}
 PREFIX = re.compile(r"^\s*(?:\[?\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:[ T]\d{1,2}:\d{2}(?::\d{2})?)?\]?\s*)?(?P<speaker>[^：:\n]{1,60})[：:]\s*")
-CLAUSE = re.compile(r"[^，,。；;！!？?\n]+")
+DELIMITER = re.compile(r"[，,。；;！!？?\n]|(?<!不)但(?:是)?|不过|然而")
+
+
+def _clauses(line, offset):
+    for gap in DELIMITER.finditer(line, offset):
+        if gap.start() > offset:
+            yield offset, line[offset:gap.start()]
+        offset = gap.end()
+    if offset < len(line):
+        yield offset, line[offset:]
+
 FUTURE = re.compile(r"下(?:一)?次|以后|今后|往后|未来|后续(?:订单|采购)|之后每|每次|一直|一律")
 CURRENT = re.compile(r"这(?:一)?单|这次|本(?:次|单)|本批|这批|此次|仅(?:限)?本|这回")
 CONCESSION = re.compile(r"(?:可(?:晚|延|推迟|放宽)|可以|能接受|可接受|也行|没关系|无所谓|能等|能让|可商量|不介意|最多能|允许)")
@@ -78,6 +88,8 @@ def extract(source, lines, contacts, orders):
     limits = {}
     previous_turn = None
     for number, line in enumerate(lines, 1):
+        if number % 60 == 0:
+            questions = {k:v for k,v in questions.items() if number-v["line"] <= 60}
         prefix = PREFIX.match(line)
         speaker = prefix["speaker"].strip() if prefix else ""
         known = contacts.get(speaker.casefold(), [])
@@ -99,8 +111,7 @@ def extract(source, lines, contacts, orders):
 
         reported_subject = ""
         prior_end = 0
-        for part in CLAUSE.finditer(line, prefix.end() if prefix else 0):
-            raw = part[0]
+        for position, raw in _clauses(line, prefix.end() if prefix else 0):
             # Match in short bounded windows. Adjacent windows overlap for cues
             # crossing a boundary, while the source offsets retain the exact passage.
             ranges = range(0, len(raw), 224) if len(raw) > 256 else (0,)
@@ -109,7 +120,7 @@ def extract(source, lines, contacts, orders):
                 text = segment.strip()
                 if not text:
                     continue
-                start = part.start()+step+len(segment)-len(segment.lstrip())
+                start = position+step+len(segment)-len(segment.lstrip())
                 end = start+len(text)
                 evidence = {"source_id":source, "line":number, "start":start, "end":end, "quote":text, "speaker":speaker}
                 local_orders = _order_mentions(text, orders)
@@ -174,7 +185,8 @@ def extract(source, lines, contacts, orders):
                 if role != "staff" and SHORTLIST.search(text):
                     criterion = CRITERIA.search(text)
                     yield mark("shortlist", {"criteria":criterion[1] if criterion else "", "quantity":_quantity(text)}, maker=maker)
-                if role != "staff" and DOCUMENT.search(text) and PROOF_GATE.search(text):
+                if (role != "staff" and DOCUMENT.search(text) and PROOF_GATE.search(text) and
+                        not re.search(r"不(?:需要|必|用|要求)|无需|免(?:于)?提供|不用先",text)):
                     yield mark("purchase_evidence", {"required":DOCUMENT.search(text)[0]}, maker=maker)
                 topics = [key for key, pattern in TOPICS.items() if re.search(pattern,text,re.I)]
                 if role == "staff" and not topics and re.search(r"(?:[￥¥$]\s*\d|\d+(?:\.\d+)?\s*(?:元|美金|美元|人民币))",text):
@@ -244,4 +256,3 @@ def extract(source, lines, contacts, orders):
                         last_opinion[opinion_key] = (sentiment,evidence)
         if role != "staff" and speaker:
             previous_turn = speaker
-
