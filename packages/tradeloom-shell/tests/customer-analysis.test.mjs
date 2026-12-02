@@ -112,20 +112,33 @@ test('packaged DSH registers and executes exactly the assigned native tools', { 
     sessionQuery: { async observeSession() { throw new SessionQueryError('empty synthetic store', 'SESSION_QUERY_SESSION_NOT_FOUND') } },
   })) ctx.provide(key, value)
   await ctx.plugin(Controller)
-  const { authority, requests } = harness({ nativeCtx: ctx, workspace: directory })
+  const liveCompany = process.env.TRADELOOM_TEST_CUSTOMER_ID
+  const liveSource = process.env.TRADELOOM_TEST_CUSTOMER_SOURCE
+  const customerId = liveCompany || company, sourceId = liveSource || source
+  assert.equal(Boolean(liveCompany), Boolean(liveSource))
+  let authority, requests
+  if (liveCompany) {
+    // Only the HTTP Host/Origin represents the synthetic desktop; the production
+    // bridge connects to the isolated Django loopback server and obtains real CSRF.
+    const host = '192.168.99.99', port = Number(process.env.TRADELOOM_DSH_BIND_PORT)
+    ctx.provide('webServer', { protocol: 'http:', host, port, getOrigin: () => 'http://' + host + ':' + port })
+    authority = customerAnalysisAuthority(ctx, { workspacePath: async () => directory })
+  } else {
+    ({ authority, requests } = harness({ nativeCtx: ctx, workspace: directory }))
+  }
   const ambient = ['bash', 'read', 'tradeloom_narrative_sources', 'subagent', 'unknown_plugin']
   for (const name of ambient) ctx.tools.register({ name, description: 'synthetic ambient capability',
     parameters: { type: 'object', properties: {} }, output: { schema: { type: 'string' }, render: () => [] },
     async execute() { throw Error('ambient tool unexpectedly dispatched') },
   })
-  const { sessionId } = await authority.launch(company, source)
+  const { sessionId } = await authority.launch(customerId, sourceId)
   const agent = ctx.agents.get(sessionId)
   await agent.whenIdle()
-  assert.deepEqual(authority.status(sessionId, company, source), { sessionId, status: 'completed', proposals: 1 })
-  assert.equal(authority.status(sessionId, source, company), null)
+  assert.deepEqual(authority.status(sessionId, customerId, sourceId), { sessionId, status: 'completed', proposals: 1 })
+  assert.equal(authority.status(sessionId, sourceId, customerId), null)
   const events = agent.session.snapshotEvents(0)
   assert.equal(steps, 3, JSON.stringify(events.filter(row => row.type === 'agent/error' || row.type === 'turn/end')))
-  assert.deepEqual(requests.map(r => r.action), ['bind', 'excerpt', 'propose'])
+  if (requests) assert.deepEqual(requests.map(r => r.action), ['bind', 'excerpt', 'propose'])
   const run = async (name, args) => {
     const result = await ctx.tools.execute({ agent, signal: new AbortController().signal,
       calls: [{ type: 'tool-call', id: randomUUID(), name, arguments: JSON.stringify(args) }] })
@@ -141,5 +154,5 @@ test('packaged DSH registers and executes exactly the assigned native tools', { 
     aspect: 'price', citations: [{ start: 1, end: 1, speaker: 'Lin', role: 'buyer' }] })
   assert.equal(result.isError, false, JSON.stringify(result))
   assert.match(result.value, /pending/)
-  assert.deepEqual(requests.map(r => r.action), ['bind', 'excerpt', 'propose', 'excerpt', 'propose'])
+  if (requests) assert.deepEqual(requests.map(r => r.action), ['bind', 'excerpt', 'propose', 'excerpt', 'propose'])
 })

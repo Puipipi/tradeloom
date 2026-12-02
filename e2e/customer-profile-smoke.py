@@ -2,7 +2,9 @@
 
 python e2e/customer-profile-smoke.py [--channel msedge]
 The desktop renderer runs in browser-preview mode, using a local Django test server.
-Model submission is a fixture; the scoped Django bridge endpoints execute over HTTP.
+The browser run fixtures model submission; the scoped Django endpoints execute over HTTP.
+Use --native with TRADELOOM_TEST_DSH_MODULES to exercise the real packaged runtime and
+production bridge against temporary Django storage with a scripted local model.
 """
 import argparse
 from datetime import timedelta
@@ -10,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import subprocess
 import sys
 import tempfile
 import threading
@@ -234,10 +237,54 @@ def exercise(page, base, today, companies):
     print("PASS browser import/reimport, scoped tool proposal replay, review, contact/order attribution, mixed feedback, evidence, two task outcomes and 15/16-day silence boundary. Model submission fixture.")
 
 
+def joined_native(port):
+    import json
+    import http.cookiejar
+    from urllib.request import Request, build_opener, HTTPCookieProcessor
+    from django.conf import settings
+    from django.core.files.uploadedfile import SimpleUploadedFile
+    from workbench.customers.profile import add_contact, import_chat
+    from workbench.models import Customer
+
+    if not os.environ.get("TRADELOOM_TEST_DSH_MODULES"):
+        raise RuntimeError("Set TRADELOOM_TEST_DSH_MODULES to a packaged DSH node_modules directory")
+    settings.ALLOWED_HOSTS = [*settings.ALLOWED_HOSTS, "192.168.99.99"]
+    company = Customer.objects.create(display_name="Synthetic native bridge buyer")
+    contact = add_contact(company.pk, "Lin")["id"]
+    src = import_chat(company.pk, SimpleUploadedFile("synthetic-native.txt", b"Lin: Please send the final landed price."))["source_id"]
+    env = {**os.environ, "TRADELOOM_TEST_CUSTOMER_ID":company.pk, "TRADELOOM_TEST_CUSTOMER_SOURCE":src,
+           "TRADELOOM_DJANGO_PORT":str(port), "TRADELOOM_DSH_BIND_PORT":"3088"}
+    subprocess.run(["node", "--test", "--test-name-pattern=packaged DSH",
+                    "packages/tradeloom-shell/tests/customer-analysis.test.mjs"], cwd=ROOT, env=env, check=True, timeout=60)
+    cookies = http.cookiejar.CookieJar()
+    client = build_opener(HTTPCookieProcessor(cookies))
+    base = f"http://127.0.0.1:{port}"
+    with client.open(base + "/") as response:
+        assert response.status == 200
+    token = next(cookie.value for cookie in cookies if cookie.name == "csrftoken")
+    profile_url = base + f"/api/customers/{company.pk}/profile"
+    with client.open(profile_url) as response:
+        observations = json.load(response)["observations"]
+    assert len(observations) == 1, observations
+    row = observations[0]
+    assert row["status"] == "pending" and row["statement"] == "Requests landed price"
+    citation, = row["citations"]
+    assert (citation["source_id"], citation["start"], citation["end"], citation["speaker"]) == (src, 1, 1, "Lin")
+    data = json.dumps({"status":"verified","citations":[{**citation, "contact_id":contact}]}).encode()
+    review = Request(profile_url + "/observations/" + row["id"], data=data,
+                     headers={"Content-Type":"application/json","X-CSRFToken":token,"Origin":base})
+    with client.open(review) as response:
+        assert json.load(response)["status"] == "verified"
+    with client.open(profile_url) as response:
+        stored, = json.load(response)["observations"]
+    assert stored["status"] == "verified" and stored["citations"][0]["contact_id"] == contact
+    print("PASS packaged DSH agent loop -> production authenticated HTTP bridge -> scoped pending observation -> staff verification. Synthetic model.")
+
+
 def main():
-    from playwright.sync_api import sync_playwright
     args = argparse.ArgumentParser()
     args.add_argument("--channel", help="Installed Chromium channel, e.g. msedge")
+    args.add_argument("--native", action="store_true", help="Run the packaged DSH loop with the real Django HTTP bridge")
     options = args.parse_args()
     with tempfile.TemporaryDirectory(prefix="tradeloom-customer-e2e-") as folder:
         configure(Path(folder))
@@ -251,6 +298,10 @@ def main():
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
+                if options.native:
+                    joined_native(server.server_port)
+                    return
+                from playwright.sync_api import sync_playwright
                 with sync_playwright() as p:
                     browser = p.chromium.launch(channel=options.channel, headless=True)
                     try:
