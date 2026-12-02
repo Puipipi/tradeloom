@@ -104,7 +104,6 @@ def customer_list(request):
             Q(display_name__icontains=query) | Q(aliases__raw_text__icontains=query)
         ).distinct()
     customers = list(customers[:100])
-    from .profile import auto_followup
     for customer in customers:
         auto_followup(customer.pk)
         family_ids = customer_family_ids(customer)

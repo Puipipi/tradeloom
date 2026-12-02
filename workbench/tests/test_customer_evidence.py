@@ -43,7 +43,7 @@ class EvidenceTests(CustomerFixtureMixin, TestCase):
 
     def reviewed(self, data):
         row = archive.propose(self.company, self.source, data)
-        return archive.review(self.company, row["id"], {"status": "verified"})
+        return archive.review(self.company, row["id"], {**data, "status": "verified"})
 
     def test_review_traceability_and_retry(self):
         self.assertEqual(self.upload(), self.source)
@@ -108,3 +108,23 @@ class EvidenceTests(CustomerFixtureMixin, TestCase):
         with self.assertRaises(CustomerError):
             archive.bind_erp_order(other, CustomerEvent.objects.get(customer_id=other).pk)
 
+
+    def test_conflicting_order_contact_and_overlapping_pattern(self):
+        orders = archive.analysis_context(self.company, self.source)["orders"]
+        other_order = next(order for order in orders if order["id"] != self.order)
+        buyer2 = archive.add_contact(self.company, "Second")["id"]
+        text = f"[2026-01-04] Buyer: For {other_order['reference']}, please quote landed price.\n[2026-01-08] Buyer: Please quote landed price.\nSales: Please quote landed price."
+        self.source = archive.import_chat(self.company, SimpleUploadedFile("more.txt", text.encode()))["source_id"]
+        with self.assertRaisesMessage(CustomerError, "contradictory_order_reference"):
+            self.reviewed(self.observation())
+        anchor = {**self.observation()["citations"][0], "order_id": other_order["id"]}
+        with self.assertRaisesMessage(CustomerError, "contradictory_contact"):
+            self.reviewed(self.observation(citations=[{**anchor, "contact_id": buyer2}]))
+        with self.assertRaisesMessage(CustomerError, "contradictory_contact"):
+            self.reviewed(self.observation(citations=[{**anchor, "speaker": "Sales", "start": 3, "end": 3}]))
+        with self.assertRaisesMessage(CustomerError, "multiple_interactions_required"):
+            self.reviewed(self.observation(kind="pattern", citations=[anchor, anchor]))
+        with self.assertRaisesMessage(CustomerError, "contradictory_interaction_date"):
+            self.reviewed(self.observation(kind="pattern", citations=[anchor, {**anchor, "date": "2026-01-08"}]))
+        valid = self.reviewed(self.observation(kind="pattern", citations=[anchor, {**anchor, "start": 2, "end": 2}]))
+        self.assertEqual([c["date"] for c in valid["citations"]], ["2026-01-04", "2026-01-08"])
