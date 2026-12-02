@@ -63,6 +63,37 @@ class CommercialIntegrationTests(LiveServerTestCase):
         self.assertEqual(issued.returncode,0,issued.stderr)
         self.assertEqual(len(erp.create_calls),1)
         self.assertEqual(erp.create_calls[0]["items"][0]["item_code"],"BOW")
+        original = json.loads(issued.stdout)
+        quote_url = "/quotes/api/" + receipt["quote"] + "/"
+        previous = confirm.json()
+        initial_tier = previous["pricing"]["tiers"][0]
+        def change(action, **data):
+            nonlocal previous
+            response = self.client.post(quote_url, {"action":action,"expected_revision":previous["revision"],
+                "reason":"Written supplier discount for the larger tier",**data}, content_type="application/json", **headers)
+            self.assertEqual(response.status_code,201,response.content)
+            previous = response.json()
+        change("reply", reply={**previous["replies"][0],"source":"Updated written price for 10000 pieces",
+                               "unit_price":"10","applies_to":[10000]})
+        change("price",rule_id="synthetic",valid_until=previous["pricing"]["valid_until"],
+               reply_by_quantity={"3000":"retain","10000":previous["replies"][-1]["id"]})
+        change("confirm")
+        self.assertEqual(previous["pricing"]["tiers"][0],initial_tier)
+        with patch("workbench.erpnext.api._client_from_settings",return_value=erp):
+            updated = subprocess.run(["node",str(root / "packages/tradeloom-shell/tests/commercial-django-fixture.mjs"),
+                "erp-update",receipt["quote"],str(previous["revision"]),original["operation_id"],original["remote_modified"]],
+                cwd=root,env=env,capture_output=True,text=True,timeout=30)
+        self.assertEqual(updated.returncode,0,updated.stderr)
+        result = json.loads(updated.stdout)
+        self.assertEqual(result["target_operation_id"],original["operation_id"])
+        self.assertNotEqual(result["operation_id"],original["operation_id"])
+        self.assertEqual(result["remote_name"],original["remote_name"])
+        self.assertEqual(len(erp.update_calls),1)
+        name, changed, expected_modified = erp.update_calls[0]
+        self.assertEqual((name,expected_modified),(original["remote_name"],original["remote_modified"]))
+        self.assertEqual(str(changed["items"][0]["qty"]),"10000")
+        from decimal import Decimal
+        self.assertEqual(Decimal(str(changed["items"][0]["rate"])),Decimal("12.5"))
         search = ProspectSearch.objects.get(criteria=receipt["search"])
         self.assertEqual(search.site["market_trial_id"], receipt["trial"])
         page = "/customers/discover?search=" + search.criteria

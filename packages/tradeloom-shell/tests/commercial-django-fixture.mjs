@@ -19,12 +19,15 @@ function session(role) {
     return JSON.parse(result.data)
   }
 }
-if (process.argv[2] === 'erp') {
+if (['erp','erp-update'].includes(process.argv[2])) {
+  const update = process.argv[2] === 'erp-update'
   const center = session('center')
-  const handoff = await center('tradeloom_quote_erp_handoff',{quote_id:process.argv[3],revision:Number(process.argv[4]),quantity:3000,company:'Example Company',item_code:'BOW'})
+  const handoff = await center('tradeloom_quote_erp_handoff',{quote_id:process.argv[3],revision:Number(process.argv[4]),quantity:update ? 10000 : 3000,company:'Example Company',item_code:'BOW'})
   const body = {idempotency_key:handoff.idempotency_key,payload:handoff.payload}
-  const first = await center('tradeloom_erpnext_create_quotation_draft',body)
-  const replay = await center('tradeloom_erpnext_create_quotation_draft',body)
+  const tool = update ? 'tradeloom_erpnext_update_quotation_draft' : 'tradeloom_erpnext_create_quotation_draft'
+  if (update) Object.assign(body,{target_operation_id:process.argv[5],expected_modified:process.argv[6]})
+  const first = await center(tool,body)
+  const replay = await center(tool,body)
   assert.equal(first.operation_id,replay.operation_id)
   assert.equal(first.status,'succeeded')
   console.log(JSON.stringify(first))
