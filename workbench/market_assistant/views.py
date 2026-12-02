@@ -1,4 +1,5 @@
 import json
+from urllib.parse import urlencode
 from importlib.util import find_spec
 
 from django.db import transaction
@@ -9,7 +10,7 @@ from django.views.decorators.http import require_http_methods, require_POST
 from workbench.business_urls import public_url
 from .analysis import compare
 from .models import MarketHandoff, MarketTrial
-from .service import OutcomeForm, TrialForm, briefs, performance, record
+from .service import OutcomeForm, TrialForm, briefs, performance, quote_context, record, trial_window
 
 
 def actor(request):
@@ -18,7 +19,19 @@ def actor(request):
 
 
 def detail(trial):
-    return dict(id=trial.pk, analysis=trial.snapshot, performance=performance(trial), briefs=briefs(trial),
+    candidates = []
+    if find_spec("workbench.prospecting") is not None:
+        from workbench.models import ProspectCompany
+        for handoff in trial.handoffs.all():
+            rows = ProspectCompany.objects.filter(search__criteria=handoff.search_key).order_by("name", "pk")
+            for company in rows:
+                if company.evidence:
+                    query = urlencode(dict(sku=handoff.sku,candidate=company.pk))
+                    candidates.append(dict(sku=handoff.sku,id=company.pk,name=company.name,
+                        evidence=company.evidence,assessment=company.assessment,
+                        quote_url=public_url(f"/market-assistant/{trial.pk}/handoff/quote/") + "?" + query))
+    start,end = trial_window(trial)
+    return dict(id=trial.pk,window=dict(start=start.isoformat(),end=end.isoformat()),candidates=candidates, analysis=trial.snapshot, performance=performance(trial), briefs=briefs(trial),
                 handoffs=list(trial.handoffs.values("sku","search_key")))
 
 
@@ -89,7 +102,17 @@ def handoff(request, pk, api=False):
     if not find_spec("workbench.prospecting"):
         return JsonResponse({"error":"本工作区尚未接入线索发现"},status=503)
     from workbench.prospecting.service import start
-    search = start(mode=brief["mode"],product=brief["product"],market=brief["market"], market_trial_id=trial.pk)
+    search = start(mode=brief["mode"],product=brief["product"],market=brief["market"], market_trial_id=trial.pk, market_sku=brief["sku"], market_brief=brief)
     MarketHandoff.objects.get_or_create(trial=trial,sku=brief["sku"],defaults={"search_key":search.criteria})
     url = public_url("/customers/discover") + "?search=" + search.criteria
     return JsonResponse(dict(search_id=search.pk, search_key=search.criteria, url=url)) if api else redirect(url)
+
+
+@require_http_methods(["GET"])
+def quote_prefill(request, pk):
+    try:
+        context = quote_context(actor(request), pk, request.GET.get("sku"), request.GET.get("candidate"))
+    except ValueError as error:
+        return HttpResponseBadRequest(str(error))
+    fields = {k:context[k] for k in ("market_trial_id","market_sku","market_candidate_id") if context[k]}
+    return redirect(public_url("/quotes/") + "?" + urlencode(fields))

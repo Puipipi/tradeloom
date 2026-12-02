@@ -1,10 +1,11 @@
 """Local, read-only adapters. Only exact SKU and market evidence enters a comparison."""
+from datetime import timedelta
 from importlib.util import find_spec
 import re
 
 from django.utils import timezone
 from workbench.customers.service import resolve_customer
-from workbench.models import CustomerEvent, ProductRevision
+from workbench.models import ProductRevision
 
 
 def catalog_rows():
@@ -42,19 +43,20 @@ def approved(sku):
     return None
 
 
-def inquiry_refs(country, sku, owner):
-    rows = CustomerEvent.objects.filter(
-        event_type=CustomerEvent.Kind.INQUIRY, occurred_on__lte=timezone.localdate(),
-        payload__sku=sku, payload__country=country,
-    ).select_related("customer")
-    refs = [{"event": e.pk, "buyer": resolve_customer(e.customer).pk, "date": e.occurred_on.isoformat()}
-            for e in rows]
-
-
+def inquiry_refs(country, sku, owner, start, end):
+    # A reviewed association supplies the SKU and market missing in intake events.
     from .models import MarketOutcome
-    previous = MarketOutcome.objects.filter(trial__owner=owner, trial__country=country, sku=sku, stage="inquiry").select_related("customer")
-    refs.extend(dict(event=f"{r.source_type}: {r.evidence}", buyer=resolve_customer(r.customer).pk,
-                     date=r.occurred_on.isoformat()) for r in previous)
+    previous = MarketOutcome.objects.filter(trial__owner=owner, trial__country=country, sku=sku,
+        stage="inquiry", occurred_on__range=(start,end)).select_related("customer")
+    refs = [dict(event=f"{r.source_type}: {r.evidence}", buyer=resolve_customer(r.customer).pk,
+                 date=r.occurred_on.isoformat()) for r in previous]
+    if find_spec("workbench.quotation") is not None:
+        from workbench.quotation.models import QuoteRevision
+        rows = QuoteRevision.objects.filter(quote__owner=owner,action="inquiry",snapshot__market_sku=sku,
+            snapshot__market_country=country, snapshot__has_key="market_trial_id",
+            created_at__date__range=(start,end)).select_related("quote__customer")
+        refs.extend(dict(event=f"报价 {r.quote_id} v{r.number}",buyer=resolve_customer(r.quote.customer).pk,
+                         date=timezone.localdate(r.created_at).isoformat()) for r in rows if r.snapshot.get("market_trial_id"))
     return refs
 
 
@@ -84,7 +86,9 @@ def supplier_terms(owner, sku):
     return offers
 
 
-def compare(country, skus, cohort, mode, owner):
+def compare(country, skus, cohort, mode, owner, evidence_start=None, evidence_end=None, followup_days=90):
+    evidence_end = evidence_end or timezone.localdate()
+    evidence_start = evidence_start or evidence_end - timedelta(days=364)
     ledger = {r["sku"]: r for r in catalog_rows() if r.get("active", True)}
     rows = []
     for sku in skus:
@@ -96,7 +100,7 @@ def compare(country, skus, cohort, mode, owner):
         margin = ledger_row.get("margin") if market_match and ledger_row.get("status") == "可算" else None
         hs = str(ledger_row.get("hs_code") or spec.get("hs_code") or "").strip()
         series = imports(country, hs)
-        refs = inquiry_refs(country, sku, owner)
+        refs = inquiry_refs(country, sku, owner, evidence_start, evidence_end)
         moq = spec.get("moq") or spec.get("minimum_order_quantity")
         offers = supplier_terms(owner, sku)
         gaps = []
@@ -105,6 +109,13 @@ def compare(country, skus, cohort, mode, owner):
                              (series, "同一 HS6 年度进口额"), (refs, "明确关联国家和 SKU 的询盘")):
             if not known:
                 gaps.append(label)
+        years = [r["year"] for r in series]
+        stale = bool(years and max(years) < timezone.localdate().year - 2)
+        gapped = any(right-left > 1 for left, right in zip(years, years[1:]))
+        if stale:
+            gaps.append("最近年度数据滞后")
+        if gapped:
+            gaps.append("历史年份缺失")
         trend = None
         if len(series) >= 2 and series[-1]["year"] == series[-2]["year"] + 1 and series[-2]["usd"] > 0:
             trend = round(100 * (series[-1]["usd"] / series[-2]["usd"] - 1), 2)
@@ -112,9 +123,10 @@ def compare(country, skus, cohort, mode, owner):
                       and not ledger_row.get("duty_hs_from_suggest"))
         ready = bool(viable and refs)
         rows.append(dict(sku=sku, name=(rev.product.name if rev else ledger_row.get("name")) or sku,
+                         specification={k:spec[k] for k in ("size","color","material","packaging") if spec.get(k)},
                          supplier_offers=offers, revision=rev.pk if rev else None, cost_cny=cost, margin=margin,
                          margin_pct=None if margin is None else round(margin * 100, 2),
-                         moq=moq, moq_unit=spec.get("moq_unit", ""), hs=hs, imports=series, trend_pct=trend,
+                         moq=moq, moq_unit=spec.get("moq_unit", ""), hs=hs, imports=series, trade_stale=stale, trade_gapped=gapped, trend_pct=trend,
                          inquiries=refs, buyers=len({r["buyer"] for r in refs}), gaps=gaps, ready=ready, viable=viable,
                          ledger_source=f"SKU 台账 / {sku} / {ledger_row.get('market', '—')}" if ledger_row else "",
                          suggested_duty=bool(ledger_row.get("duty_hs_from_suggest"))))
@@ -142,5 +154,6 @@ def compare(country, skus, cohort, mode, owner):
     else:
         reason = "现有证据不足以选定优先试单款，先核实缺项。"
     return dict(country=country, cohort=cohort, mode=mode, products=rows, reason=reason,
+                evidence_start=evidence_start.isoformat(), evidence_end=evidence_end.isoformat(), followup_days=followup_days,
                 selected=selection["sku"] if selection else None, as_of=timezone.now().isoformat(),
                 caveat="HS6 包含多种商品，年度进口变化不能代表该 SKU 的销量或买家意向。")
