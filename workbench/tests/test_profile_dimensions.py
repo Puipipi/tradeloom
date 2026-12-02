@@ -1,3 +1,5 @@
+from unittest.mock import patch
+
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 from workbench.customers import profile
@@ -75,3 +77,19 @@ class ProfileDimensionTests(EvidenceFixtureMixin, TestCase):
             citations=[dict(row["citations"][0],start=2,end=2)]))
         with self.assertRaisesMessage(CustomerError,"direct_profile_evidence_required"):
             profile.review(self.company,candidate["id"],{"status":"verified"})
+
+    def test_upgrade_rejects_new_stale_keys_but_retains_existing_review_and_identity(self):
+        from workbench.customers import chinese_evidence
+        from workbench.customers.service import CustomerError
+        with patch.object(chinese_evidence,"VERSION",1):
+            source = self.source_for("Buyer：这次晚两天可以。")
+            old = next(m for m in profile.analysis_marks(self.company,source)["items"] if m["category"]=="trade_off")
+            proposal = profile.propose_mark(self.company,source,old["id"])
+            original = profile.review(self.company,proposal["id"],{"status":"verified"})
+        fresh = next(m for m in profile.analysis_marks(self.company,source)["items"] if m["category"]=="trade_off")
+        self.assertNotEqual(old["id"],fresh["id"])
+        with self.assertRaisesMessage(CustomerError,"invalid_evidence_mark"):
+            profile.propose_mark(self.company,source,old["id"])
+        retained = profile.review(self.company,original["id"],{"status":"verified","recommendation":"复核旧版原文"})
+        self.assertEqual(retained["marks"], original["marks"])
+        self.assertEqual(profile.propose_mark(self.company,source,fresh["id"])["id"],original["id"])

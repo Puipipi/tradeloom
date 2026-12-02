@@ -189,7 +189,7 @@ def _citations(customer, source_id, raw, verifying):
     return result
 
 
-def _normalize(customer, source_id, data, verifying=False):
+def _normalize(customer, source_id, data, verifying=False, retained_marks=()):
     if not isinstance(data, dict):
         raise CustomerError("invalid_profile_observation")
     kind = data.get("kind")
@@ -199,7 +199,7 @@ def _normalize(customer, source_id, data, verifying=False):
     if sentiment not in ("positive", "negative", "neutral", "mixed"):
         raise CustomerError("invalid_sentiment")
     citations = _citations(customer, source_id, data.get("citations"), verifying)
-    marks = _selected_marks(customer, source_id, data.get("mark_ids", []))
+    marks = _selected_marks(customer, source_id, data.get("mark_ids", []), retained_marks)
     for mark in marks:
         e = mark["evidence"]
         if not any(c["source_id"] == source_id and c["start"] <= e["line"] <= c["end"] and
@@ -285,7 +285,14 @@ def propose(customer_id, source_id, data):
     fingerprint = _hash([source_id, data["kind"], data["aspect"].casefold(),
                          sorted((c["source_id"], c["start"], c["end"], c["speaker"].casefold()) for c in data["citations"])])
     if data["mark_ids"]:
-        fingerprint = _hash([fingerprint, sorted(data["mark_ids"])])
+        # Keep unchanged findings idempotent across scanner upgrades while the
+        # public mark IDs themselves identify one specific scanner generation.
+        anchors = []
+        for mark in data["marks"]:
+            e = mark["evidence"]
+            anchors.append(chinese_evidence._key(e["source_id"], e["line"], e["start"], e["end"],
+                                                 mark["category"], version=1))
+        fingerprint = _hash([fingerprint, sorted(anchors)])
     family = customer_family_ids(customer)
     keys = [_hash([cid, fingerprint]) for cid in family]
     row = CustomerObservation.objects.filter(fingerprint__in=keys).first()
@@ -306,7 +313,8 @@ def review(customer_id, observation_id, data):
     if not isinstance(data, dict) or data.get("status") not in ("verified", "rejected"):
         raise CustomerError("invalid_review_status")
     status = data["status"]
-    normalized = _normalize(customer, row.source_id, {**row.data, **data}, status == "verified")
+    normalized = _normalize(customer, row.source_id, {**row.data, **data}, status == "verified",
+                            retained_marks=row.data.get("marks", []))
     if row.data != normalized or row.status != status:
         prior_due = row.data.get("due_on")
         row.data, row.status = normalized, status
@@ -472,19 +480,18 @@ def analysis_marks(customer_id, source_id, offset=0, limit=20):
             "next_offset":following if following < total else None, "items":items}
 
 
-def _selected_marks(customer, source_id, keys):
+def _selected_marks(customer, source_id, keys, retained_marks=()):
     if not isinstance(keys, list) or len(keys)>20 or any(not isinstance(k,str) or not re.fullmatch(r"[0-9a-f]{24}",k) for k in keys):
         raise CustomerError("invalid_evidence_mark")
     if not keys:
         return []
     family = customer_family_ids(customer)
     scan = _mark_scan(family, _within(CustomerConversation, family, source_id=source_id))
-    rows = {row.key:row.data for row in scan.marks.filter(key__in=keys)}
-    if len(rows) < len(keys):
-        older = CustomerEvidenceMark.objects.filter(scan__conversation=scan.conversation,
-            scan__version__lt=scan.version, key__in=set(keys)-set(rows)).order_by("-scan__version")
-        for row in older:
-            rows.setdefault(row.key,row.data)
+    # Only evidence already persisted on this observation may survive an
+    # upgrade. A new proposal must cite keys from the current assigned scan.
+    rows = {m["id"]:m for m in retained_marks if m["id"] in keys and m["evidence"]["source_id"]==source_id}
+    fresh = set(keys)-set(rows)
+    rows.update((row.key,row.data) for row in scan.marks.filter(key__in=fresh))
     if len(rows) != len(keys):
         raise CustomerError("invalid_evidence_mark")
     return [rows[k] for k in keys]

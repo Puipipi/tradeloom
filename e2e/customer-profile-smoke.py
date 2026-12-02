@@ -324,7 +324,11 @@ def joined_native_marks(port):
     with patch.object(chinese_evidence, "VERSION", chinese_evidence.VERSION - 1):
         old_mark = next(m["id"] for m in chinese_evidence.extract(src, lines, {"林": [contact]}, {})
                         if m["evidence"]["line"] == 25 and m["category"] == "trade_off")
-    current_ids = {m["id"] for m in analysis_marks(company.pk, src, offset=20)["items"]}
+    current_ids, offset = set(), 0
+    while offset is not None:
+        page = analysis_marks(company.pk, src, offset=offset)
+        current_ids.update(m["id"] for m in page["items"])
+        offset = page["next_offset"]
     assert old_mark not in current_ids
     env = {**os.environ, "TRADELOOM_TEST_CUSTOMER_ID":company.pk, "TRADELOOM_TEST_CUSTOMER_SOURCE":src,
            "TRADELOOM_TEST_CHINESE_MARKS":"1", "TRADELOOM_TEST_FOREIGN_MARK_ID":foreign_mark,

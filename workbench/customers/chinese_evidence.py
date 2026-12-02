@@ -62,8 +62,9 @@ def _scope(clause, fallback):
     return fallback
 
 
-def _key(source, line, start, end, category):
-    return hashlib.sha256(f"1/{source}/{line}/{start}/{end}/{category}".encode()).hexdigest()[:24]
+def _key(source, line, start, end, category, version=None):
+    generation = VERSION if version is None else version
+    return hashlib.sha256(f"{generation}/{source}/{line}/{start}/{end}/{category}".encode()).hexdigest()[:24]
 
 
 def _order_mentions(text, order_refs):
