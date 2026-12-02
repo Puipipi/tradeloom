@@ -38,7 +38,12 @@
   <p id="profile-message" role="status"></p>
   <h3>沟通偏好与订单反馈</h3>
   <div class="filter-form"><label>按联系人查看<select id="profile-filter-contact"></select></label>
-    <label>按订单查看<select id="profile-filter-order"></select></label></div><div id="profile-observations"></div>
+    <label>按订单查看<select id="profile-filter-order"></select></label></div>
+  <section id="profile-dimensions" aria-labelledby="profile-dimensions-title">
+    <h3 id="profile-dimensions-title">已复核的采购与沟通画像</h3><div id="profile-dimension-findings"></div>
+    <h4>同一联系人跨订单重复出现的步骤</h4><div id="profile-sequences"></div>
+  </section>
+  <h3>逐条观察与复核</h3><div id="profile-observations"></div>
   <h3>回访任务</h3><div id="profile-tasks"></div>
   <dialog id="profile-passage"><h3>聊天原文</h3><p id="profile-passage-label"></p><pre id="profile-lines" style="white-space:pre-wrap"></pre>
     <div class="button-row"><button type="button" class="button secondary" id="profile-prev">上一段</button><button type="button" class="button secondary" id="profile-next">下一段</button><form method="dialog"><button class="button primary">关闭</button></form></div></dialog>

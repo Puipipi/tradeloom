@@ -32,6 +32,25 @@ def exercise(page):
     row = dict(id=OBS,kind="explicit",source_id=SOURCE,mark_ids=[MARK],marks=[mark],status="pending",
                aspect="选项",statement="选乙",sentiment="neutral",recommendation="",uncertainty="",due_on="",
                outstanding=False,citations=[citation])
+    other_contact, second_order, reverse_order = "8"*32, "9"*32, "a"*32
+    state["contacts"].append(dict(id=other_contact,name="另一买方",reference="不同联系人"))
+    for oid, ref in ((second_order,"SO-Y"),(reverse_order,"SO-Z")):
+        state["orders"].append(dict(id=oid,reference=ref,occurred_on="2026-11-20",erpnext={}))
+    labels = [("price","customer_stated","买方表示比较到岸价"),("information","customer_stated","要求先筛选"),
+              ("tradeoff","observed_choice","实际选乙"),("decision_evidence","assistant_inferred","可能由质检核对"),
+              ("experience","customer_stated","物流慢，产品满意")]
+    def dimension_data():
+        if row["status"] != "verified":
+            return {"findings":[],"sequences":[]}
+        findings = [dict(observation_id=OBS,dimension=dim,basis=basis,statement=statement,
+                         contact_id=CONTACT,order_id=ORDER,citations=[citation],details={},
+                         recommendation="先给两个可比选项" if dim=="tradeoff" else "")
+                    for dim,basis,statement in labels]
+        def example(oid):
+            return dict(observation_ids=[OBS],order_id=oid,citations=[{**citation,"order_id":oid}])
+        seq = dict(contact_id=CONTACT,steps=["筛选","选定"],order_count=2,
+                   support=[example(ORDER),example(second_order)],contrary=[example(reverse_order)])
+        return {"findings":findings,"sequences":[seq]}
     review_payloads, requests, errors = [], [], []
     assessments, reminders, native_runs = [], [], []
     assessment = {
@@ -70,7 +89,7 @@ def exercise(page):
         suffix = path[len(base):]
         requests.append(suffix)
         if suffix == "":
-            result = state
+            result = {**state,"profile_dimensions": dimension_data()}
         elif suffix.endswith("/marks"):
             items = [mark] if SOURCE in suffix else []
             result = dict(items=items,next_offset=None,offset=0,total=len(items))
@@ -116,7 +135,21 @@ def exercise(page):
     expect(obs).to_contain_text("已核实")
     assert review_payloads[-1]["mark_ids"] == [MARK]
     assert review_payloads[-1]["citations"] == [citation]
-    obs.locator("summary").click()
+    dims = page.locator("#profile-dimensions")
+    expect(dims.locator("[data-profile-finding]")).to_have_count(5)
+    expect(dims.locator("[data-dimension=tradeoff]")).to_contain_text("实际选择")
+    expect(dims.locator("[data-dimension=decision_evidence]")).to_contain_text("助手推断")
+    sequence = dims.locator("[data-sequence-contact]")
+    expect(sequence).to_contain_text("2 笔独立订单支持")
+    sequence.get_by_text("相反例证",exact=False).click()
+    expect(sequence).to_contain_text("SO-Z")
+    expect(sequence).to_contain_text("先给两个可比选项")
+    page.locator("#profile-filter-contact").select_option(other_contact)
+    expect(dims.locator("[data-profile-finding]")).to_have_count(0)
+    expect(dims.locator("[data-sequence-contact]")).to_have_count(0)
+    page.locator("#profile-filter-contact").select_option(CONTACT)
+    dims.locator("[data-dimension=price]").get_by_role("button",name="核对与修正观察").click()
+    expect(form.locator('[name=statement]')).to_be_focused()
     form.get_by_role("checkbox",name="保留此证据关联").uncheck()
     form.get_by_role("button",name="确认入档").click()
     page.wait_for_function("document.querySelector('form[data-observation]').closest('details').open === false")
@@ -158,4 +191,4 @@ if __name__ == "__main__":
             exercise(browser.new_page())
         finally:
             browser.close()
-    print("PASS Chinese evidence UI: attributed clauses, astral character offsets, pending conversion, review links, source switch; scoped inquiry axes, internal reminder and native selection (HTTP fixtures).")
+    print("PASS Chinese evidence UI: attributed clauses, astral character offsets, pending conversion, review links, source switch; scoped inquiry axes, internal reminder and native selection; five dimensions, evidence basis, correction, independent orders, opposing evidence and contact isolation (HTTP fixtures).")

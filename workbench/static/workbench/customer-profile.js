@@ -74,7 +74,9 @@
     return '<p><strong>' + escape(label) + '</strong> ' + escape(turn.speaker || "发言人未定") + ' · ' +
       '<q>' + escape(turn.quote) + '</q> ' + button('查看第 ' + escape(turn.line) + ' 行',attrs) + '</p>';
   }
-  const detailLabels = {reported:"转述", criteria:"比较条件", quantity:"数量", required:"必备条件",
+  const detailLabels = {dimension_label:"维度", basis_label:"判断依据", options:"可选项", aspect:"比较方面",
+    direction:"偏好方向",condition:"适用条件",confound:"选择限制",owner:"要求提出方",target:"评价对象",opinion:"表达内容",polarity:"评价方向",
+    reported:"转述", criteria:"比较条件", quantity:"数量", required:"必备条件",
     choices:"给出的选项", choice:"选中内容", action:"动作", resolved:"已对应到选项", sentiment:"反馈方向", topic:"涉及事项"};
   function markDetails(details) {
     return Object.entries(details || {}).flatMap(([key,value]) => {
@@ -129,8 +131,65 @@
       o.citations.map(citationForm).join("") + '</div>' + button("添加其他证据",'data-add') +
       '<div class="button-row"><button class="button primary" value="verified">确认入档</button><button class="button secondary" value="rejected" formnovalidate>驳回</button></div></form></details></article>';
   }
+  const dimensions = [
+    ["price","价格、比价与溢价条件"], ["information","信息格式与选品分工"],
+    ["tradeoff","取舍条件与实际选择"], ["decision_evidence","决策人与所需凭证"],
+    ["experience","产品、条款、流程与合作体验"],
+  ];
+  const bases = {customer_stated:"客户明说", observed_choice:"实际选择", assistant_inferred:"助手推断"};
+  function findingCorrection(id) {
+    return button("核对与修正观察",'data-edit-observation="' + escape(id) + '"');
+  }
+  function renderDimensions(contact, order) {
+    const profile = state.profile_dimensions || {};
+    const byId = new Map(state.observations.map(o=>[o.id,o]));
+    const orderName = id => {
+      const row = state.orders.find(o=>o.id === id);
+      return row ? orderLabel(row) : "订单未确定";
+    };
+    const person = id => {
+      const row = state.contacts.find(c=>c.id === id);
+      return row ? contactLabel(row) : "联系人待确认";
+    };
+    const findings = (profile.findings || []).filter(f=>(!contact || f.contact_id === contact) && (!order || f.order_id === order));
+    const renderFinding = f => {
+      const obs = byId.get(f.observation_id);
+      return '<article class="customer-action-card" data-profile-finding="' + escape(f.observation_id) + '"><p><strong>' +
+        escape(f.basis_label || bases[f.basis] || "依据待核对") + '</strong> · ' + escape(person(f.contact_id)) +
+        (f.order_id ? ' · ' + escape(orderName(f.order_id)) : '') + '</p><p>' + escape(f.statement) + '</p>' +
+        markDetails(f.details) + (obs?.uncertainty ? '<p>待确认或存在分歧 · ' + escape(obs.uncertainty) + '</p>' : '') +
+        (f.citations || []).map(evidence).join(" ") +
+        (obs?.marks?.length ? '<details><summary>原句与关联发言</summary>' + obs.marks.map(m=>markCard(m,false)).join("") + '</details>' : '') +
+        (f.recommendation ? '<p>下次联系 · ' + escape(f.recommendation) + '</p>' : '') +
+        findingCorrection(f.observation_id) + '</article>';
+    };
+    $("#profile-dimension-findings").innerHTML = dimensions.map(([key,title])=>{
+      const rows = findings.filter(f=>f.dimension === key);
+      return '<section data-dimension="' + key + '"><h4>' + title + '</h4>' +
+        (rows.length ? rows.map(renderFinding).join("") : '<p>当前范围暂无已复核依据。</p>') + '</section>';
+    }).join("");
+    const allOrders = sequence => [...sequence.support,...sequence.contrary];
+    const sequences = (profile.sequences || []).filter(s=>(!contact || s.contact_id === contact) &&
+      (!order || allOrders(s).some(o=>o.order_id === order)));
+    function examples(records, title) {
+      if (!records.length) return '<p>' + title + ' · 暂无已复核记录。</p>';
+      return '<details><summary>' + title + '（' + new Set(records.map(r=>r.order_id)).size + ' 笔订单）</summary>' +
+        records.map(r=>'<p>' + escape(orderName(r.order_id)) + (r.order_id === order ? ' · 当前所选' : '') +
+          '</p>' + r.citations.map(evidence).join(" ")).join("") + '</details>';
+    }
+    $("#profile-sequences").innerHTML = sequences.map(s=>{
+      const supportingIds = new Set(s.support.flatMap(r=>r.observation_ids));
+      const advice = findings.find(f=>f.contact_id === s.contact_id && supportingIds.has(f.observation_id) && f.recommendation)
+        || (profile.findings || []).find(f=>f.contact_id === s.contact_id && supportingIds.has(f.observation_id) && f.recommendation);
+      return '<article data-sequence-contact="' + escape(s.contact_id) + '" class="customer-action-card"><strong>' +
+        escape(person(s.contact_id)) + ' · ' + escape(s.steps.join(" → ")) + '</strong><p>该顺序有 ' + escape(s.order_count) +
+        ' 笔独立订单支持。</p>' + examples(s.support,"支持此顺序") + examples(s.contrary,"相反例证") +
+        (advice ? '<p>下次联系 · ' + escape(advice.recommendation) + '</p>' + advice.citations.map(evidence).join(" ") : '') + '</article>';
+    }).join("") || '<p>当前范围尚无可确认的跨订单重复步骤。</p>';
+  }
   function renderObservations() {
     const contact = $("#profile-filter-contact").value, order = $("#profile-filter-order").value;
+    renderDimensions(contact, order);
     const rows = state.observations.filter(o => !contact && !order || o.citations.some(c =>
       (!contact || c.contact_id === contact) && (!order || c.order_id === order)));
     $("#profile-observations").innerHTML = rows.map(observation).join("") ||
@@ -308,6 +367,13 @@
           await request("/sources/" + encodeURIComponent(source) + "/marks/" + encodeURIComponent(b.dataset.proposeMark) + "/propose",{});
           if (source === selectedSource) { await refresh(); message("已生成待复核观察，请核对后确认。"); }
         } finally { b.disabled = false; }
+      } else if (b.dataset.editObservation) {
+        const card = document.getElementById("profile-observation-" + b.dataset.editObservation);
+        const form = card?.querySelector("form[data-observation]");
+        if (form) {
+          form.closest("details").open = true;
+          form.querySelector("[name=statement]").focus();
+        }
       } else if (b.dataset.order) {
         await request("/orders/" + b.dataset.order + "/erpnext",{}); await refresh(); message("已核对 ERPNext 订单。");
       } else if (b === $("#profile-preview")) {
