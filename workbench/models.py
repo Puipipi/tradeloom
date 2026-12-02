@@ -1445,3 +1445,40 @@ class MaterialItem(models.Model):
 
     class Meta:
         ordering = ["item_code"]
+
+
+class ProspectSearch(models.Model):
+    criteria = models.CharField(max_length=64, unique=True)
+    mode = models.CharField(max_length=16)
+    product = models.CharField(max_length=100)
+    market = models.CharField(max_length=80)
+    frontier = models.JSONField(default=list)
+    yields = models.JSONField(default=dict)
+    terms = models.JSONField(default=list)
+    term_origins = models.JSONField(default=dict)
+    visited = models.JSONField(default=list)
+    updated = models.DateTimeField(auto_now=True)
+
+
+class ProspectPage(models.Model):
+    identity = models.CharField(max_length=64, unique=True)
+    url = models.TextField()
+    content = models.JSONField(default=dict)
+
+
+class ProspectCompany(models.Model):
+    search = models.ForeignKey(ProspectSearch, on_delete=models.CASCADE, related_name="companies")
+    identity = models.CharField(max_length=64)
+    name = models.CharField(max_length=250)
+    website = models.TextField(blank=True)
+    evidence = models.JSONField(default=list)
+    assessment = models.JSONField(default=dict)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["search","identity"], name="prospect_company_per_search")]
+
+
+class ProspectPass(models.Model):
+    search = models.ForeignKey(ProspectSearch, on_delete=models.CASCADE, related_name="passes")
+    created = models.DateTimeField(auto_now_add=True)
+    receipt = models.JSONField(default=dict)

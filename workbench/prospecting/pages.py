@@ -1,0 +1,226 @@
+"""Read business HTML, without scripts, cookies, credentials, or third-party search services."""
+
+from html import unescape
+from html.parser import HTMLParser
+from ipaddress import ip_address
+from urllib.error import HTTPError, URLError
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+import hashlib
+import posixpath
+import re
+import socket
+
+
+class SourceError(Exception):
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status
+
+
+def digest(value):
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def safe_url(value):
+    if not isinstance(value, str) or len(value) > 1600 or re.search(r"[\s\\\x00-\x1f]", value):
+        return ""
+    try:
+        p = urlsplit(value)
+        host = p.hostname or ""
+        if (
+            p.scheme not in {"https", "http"}
+            or p.username
+            or p.password
+            or p.port not in (None, 443 if p.scheme == "https" else 80)
+            or not re.fullmatch(r"(?:[a-z0-9-]+\.)+[a-z]{2,63}", host)
+            or host.endswith((".local", ".localhost", ".internal", ".invalid", ".test"))
+        ):
+            return ""
+        if re.search(
+            r"/(?:api|wp-json|graphql|cdn|assets|admin|login|account|checkout|cart)(?:/|$)|\.(?:json|xml|pdf|zip|jpe?g|png|svg|css|js)$",
+            p.path,
+            re.I,
+        ):
+            return ""
+        return urlunsplit((p.scheme, host, p.path or "/", p.query, ""))
+    except ValueError:
+        return ""
+
+
+def host(url):
+    return (urlsplit(url).hostname or "").removeprefix("www.")
+
+
+def canonical(url):
+    url = safe_url(url)
+    if not url:
+        return ""
+    p = urlsplit(url)
+    query = sorted(
+        (k, v)
+        for k, v in parse_qsl(p.query, keep_blank_values=True)
+        if not k.lower().startswith("utm_") and k.lower() not in {"gclid", "fbclid", "msclkid"}
+    )
+    path = re.sub(
+        r"%([0-9A-Fa-f]{2})",
+        lambda m: chr(int(m[1], 16))
+        if re.fullmatch(r"[\w.~-]", chr(int(m[1], 16)), re.ASCII)
+        else m[0].upper(),
+        p.path,
+    )
+    return urlunsplit(("https", host(url), posixpath.normpath(path).rstrip("/") or "/", urlencode(query), ""))
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+def text(value):
+    return " ".join(unescape(value).split())
+
+
+class PageParser(HTMLParser):
+    def __init__(self, url):
+        super().__init__(convert_charrefs=True)
+        self.url = url
+        self.hidden = 0
+        self.tag = ""
+        self.lines = []
+        self.links = []
+        self.headings = []
+        self.buffer = []
+        self.anchor = None
+        self.form = None
+        self.search_form = None
+        self.name = ""
+        self.title = ""
+        self.title_on = False
+        self.heading = ""
+        self.heading_data = []
+        self.emails = []
+
+    def flush(self):
+        line = text(" ".join(self.buffer))[:500]
+        if line and (not self.lines or self.lines[-1] != line):
+            self.lines.append(line)
+        self.buffer = []
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag in {"script", "style", "noscript", "svg", "template"}:
+            self.hidden += 1
+        if self.hidden:
+            return
+        if tag in {"p", "div", "h1", "h2", "h3", "h4", "h5", "li", "br", "section", "article", "button"}:
+            self.flush()
+        if tag in ("h1", "h2", "h3", "h4", "h5"):
+            self.heading = tag
+            self.heading_data = []
+        if tag == "title":
+            self.title_on = True
+        if tag == "meta" and a.get("property") == "og:site_name":
+            self.name = text(a.get("content") or "")[:200]
+        if tag == "a":
+            href = a.get("href") or ""
+            if href.startswith("mailto:"):
+                self.emails.append(href[7:].split("?")[0])
+            self.anchor = (
+                urljoin(self.url, href),
+                [a.get("aria-label") or a.get("title") or ""],
+                len(self.lines),
+            )
+        if tag == "form":
+            self.form = (urljoin(self.url, a.get("action") or self.url), (a.get("method") or "get").lower())
+        if (
+            self.form
+            and tag == "input"
+            and a.get("name") in {"s", "q", "query", "search"}
+            and (a.get("type") or "text").lower() in {"text", "search"}
+            and self.form[1] == "get"
+            and host(self.form[0]) == host(self.url)
+        ):
+            self.search_form = [self.form[0], a["name"]]
+
+    def handle_data(self, data):
+        if self.hidden:
+            return
+        self.buffer.append(data)
+        if self.anchor:
+            self.anchor[1].append(data)
+        if self.title_on:
+            self.title += data
+        if self.heading:
+            self.heading_data.append(data)
+
+    def handle_endtag(self, tag):
+        if tag in {"script", "style", "noscript", "svg", "template"}:
+            self.hidden = max(0, self.hidden - 1)
+            return
+        if self.hidden:
+            return
+        if tag == "a" and self.anchor:
+            link, label, index = self.anchor
+            self.links.append([link, text(" ".join(label))[:230], index])
+            self.anchor = None
+        if tag == self.heading:
+            self.headings.append([tag, text(" ".join(self.heading_data))[:250], len(self.lines)])
+            self.heading = ""
+        if tag == "title":
+            self.title_on = False
+        if tag == "form":
+            self.form = None
+        if tag in {"p", "div", "h1", "h2", "h3", "h4", "h5", "li", "button"}:
+            self.flush()
+
+    def document(self):
+        self.flush()
+        return dict(
+            url=self.url,
+            title=text(self.title)[:220],
+            name=self.name,
+            lines=self.lines[:3000],
+            links=self.links[:1800],
+            headings=self.headings[:500],
+            form=self.search_form,
+            emails=self.emails[:30],
+        )
+
+
+def fetch(url):
+    opener = build_opener(NoRedirect())
+    for _ in range(3):
+        url = safe_url(url)
+        if not url:
+            raise SourceError("不是可读取的公开网页")
+        try:
+            addresses = socket.getaddrinfo(urlsplit(url).hostname, None, type=socket.SOCK_STREAM)
+            if not addresses or not all(ip_address(a[4][0]).is_global for a in addresses):
+                raise SourceError("目标不是公网地址")
+            with opener.open(
+                Request(
+                    url,
+                    headers={
+                        "Accept": "text/html,application/xhtml+xml",
+                        "User-Agent": "TradeLoom/1.0 (public business research)",
+                    },
+                ),
+                timeout=6,
+            ) as r:
+                if r.headers.get_content_type() not in {"text/html", "application/xhtml+xml"}:
+                    raise SourceError("来源不是 HTML")
+                body = r.read(2_000_001)
+                if len(body) > 2_000_000:
+                    raise SourceError("页面超出读取上限")
+                parser = PageParser(url)
+                parser.feed(body.decode(r.headers.get_content_charset() or "utf8", errors="replace"))
+                return parser.document()
+        except HTTPError as exc:
+            if exc.code in {301, 302, 303, 307, 308} and exc.headers.get("Location"):
+                url = urljoin(url, exc.headers["Location"])
+                continue
+            raise SourceError(f"来源返回 HTTP {exc.code}", status=exc.code) from exc
+        except (OSError, URLError, ValueError, LookupError) as exc:
+            raise SourceError("来源无法读取") from exc
+    raise SourceError("来源重定向次数超限")

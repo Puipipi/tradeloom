@@ -1,0 +1,422 @@
+from unittest.mock import Mock, patch
+from io import BytesIO
+import json
+
+from django.test import TestCase, SimpleTestCase, override_settings
+from django.urls import reverse
+
+from workbench.prospecting import service, routes, local_model, pages
+
+
+def doc(url, html):
+    parser = pages.PageParser(url)
+    parser.feed(html)
+    return parser.document()
+
+
+def retail(name="Shop", term="Satin Ribbon"):
+    return f"<title>{name} Gift ribbon</title><h1>{term} 6-pack</h1><p>Visit our store in London.</p><button>Add to basket</button><a href='/contact'>Contact us</a>"
+
+
+class PublicPipelineTests(TestCase):
+    def setUp(self):
+        env = patch.dict("os.environ", {"TRADELOOM_PROSPECT_LOCAL_MODEL": ""})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def search(self, seeds):
+        q = service.start("retailer", "彩带", "英国")
+        q.frontier = seeds
+        q.save()
+        return q
+
+    def test_normal_ui_local_rules_restore_cache_aliases_contact_and_no_archiving(self):
+        base = "https://shop.example/ribbons"
+        duplicate = "http://www.shop.example/ribbons/?utm_source=x#gift"
+        q = self.search([routes.task(base, "shop", 90, "产品"), routes.task(duplicate, "shop", 80, "别名")])
+        html = (
+            retail()
+            + "<a href='tel:+442012345678'>Call our store</a><a href='mailto:sales@shop.example'>Sales</a>"
+        )
+        with patch.object(pages, "fetch", side_effect=lambda u: doc(u, html)) as fetch:
+            self.assertContains(self.client.get(reverse("customer-list")), "寻找新客户")
+            response = self.client.post(
+                reverse("prospect-discovery"),
+                dict(product="ribbon", market="UK", mode="retailer"),
+                follow=True,
+            )
+            self.assertContains(response, "匹配")
+            self.assertContains(response, "sales@shop.example")
+            self.assertContains(response, "+442012345678")
+            count = fetch.call_count
+            self.assertGreaterEqual(count, 1)
+            q.refresh_from_db()
+            q.frontier = [routes.task(duplicate, "shop", 90, "重复")]
+            q.save()
+            r = service.advance(q.pk)
+            self.assertEqual(fetch.call_count, count)
+            self.assertEqual((r.receipt["duplicates"], r.receipt["assessed"]), (1, 0))
+            q2 = service.start("retailer", "gift bows", "UK")
+            q2.frontier = [routes.task(duplicate, "shop", 90, "相关公司")]
+            q2.save()
+            with patch.object(service, "BATCH", 1):
+                r = service.advance(q2.pk)
+            self.assertEqual(r.receipt["cached"], 1)
+            self.assertEqual(fetch.call_count, count)
+        self.assertEqual(q.companies.count(), 1)
+        self.assertEqual(q.companies.get().assessment["status"], "匹配")
+
+    def test_scoped_agent_contacts_and_separate_territories(self):
+        url = routes.BRAND
+        html = """<title>Sales Rep Groups – Up With Paper</title><h5>Illinois</h5><h3>Gift Agency One</h3>
+             <a href="mailto:info@first.example">Contact</a><a href="https://first.example">Visit Site</a>
+             <h5>Ohio</h5><h3>Gift Agency Two</h3><a href="https://second.example">Visit Site</a>
+             <footer><a href="mailto:info@directory.example">Contact directory</a></footer>"""
+        q = service.start("intermediary", "彩带", "US")
+        q.frontier = [routes.task(url, "brand", 90, "代理名录")]
+        q.save()
+
+        def source(u):
+            if u == url:
+                return doc(u, html)
+            return doc(
+                u,
+                "<title>Representation</title><p>Representing gift wrapping brands to independent retailers.</p>",
+            )
+
+        with patch.object(pages, "fetch", side_effect=source):
+            service.advance(q.pk)
+        one, two = q.companies.order_by("name")
+        self.assertEqual(one.assessment["status"], "匹配")
+        self.assertIn("info@first.example", str(one.evidence))
+        self.assertNotIn("directory.example", str(two.evidence))
+        self.assertNotIn("Illinois", str(two.evidence))
+        self.assertIn("Ohio", str(two.evidence))
+
+    def test_qualified_term_reaches_a_different_company(self):
+        first = "https://first.example/catalog"
+        second = "https://second.example/"
+        other = "https://other.example/"
+        q = self.search(
+            [
+                routes.task(first, "shop", 90, "类别"),
+                routes.task(other, "shop", 75, "候选"),
+                routes.task(second, "shop", 60, "名录", descriptor="specialist satin ribbon merchant"),
+            ]
+        )
+        html = retail() + "<a href='/products/satin-ribbon'>Satin Ribbon</a>"
+        with (
+            patch.object(service, "BATCH", 1),
+            patch.object(pages, "fetch", side_effect=lambda u: doc(u, html)) as load,
+        ):
+            run = service.advance(q.pk)
+            self.assertEqual(run.receipt["expansions"], [{"term": "satin ribbon", "url": second}])
+            self.assertEqual(run.receipt["next_url"], second)
+            service.advance(q.pk)
+            self.assertEqual(load.call_args.args[0], second)
+        self.assertEqual(q.companies.count(), 2)
+
+    def test_source_yield_changes_published_pagination(self):
+        a = "https://a.example/list"
+        b = "https://b.example/list"
+
+        def scenario(winner):
+            q = service.start("retailer", "ribbon " + winner[8], "UK")
+            q.frontier = [
+                routes.task(a, "directory", 100, "A"),
+                routes.task(b, "directory", 100, "B"),
+                routes.task(winner.replace("list", "ribbon"), "shop", 99, "已发现的商家", source=winner),
+            ]
+            q.save()
+
+            def fetch(url):
+                if url in (a, b):
+                    return doc(url, "<a href='/page-2'>Next page</a>")
+                return doc(url, "<title>Satin ribbon</title><p>Add to basket in London</p>")
+
+            with patch.object(service, "BATCH", 3), patch.object(pages, "fetch", side_effect=fetch):
+                r = service.advance(q.pk)
+            return r.receipt["next_url"]
+
+        self.assertEqual(scenario(a), "https://a.example/page-2")
+        self.assertEqual(scenario(b), "https://b.example/page-2")
+
+    def test_uncertain_and_upstream_never_become_retail_matches(self):
+        q = self.search(
+            [
+                routes.task("https://wholesale.example", "shop", 90, "检查"),
+                routes.task("https://unknown.example", "shop", 80, "检查"),
+            ]
+        )
+
+        def fetch(url):
+            return doc(
+                url,
+                retail() + "<p>Wholesale only</p>"
+                if "wholesale" in url
+                else "<title>Ribbon suppliers</title><p>London</p>",
+            )
+
+        with patch.object(pages, "fetch", side_effect=fetch):
+            service.advance(q.pk)
+        self.assertEqual(set(q.companies.values_list("assessment__status", flat=True)), {"排除", "待核实"})
+
+    def test_pack_constraints_b2b_and_buying_agents(self):
+        url = "https://supplier.example/products"
+
+        def judge(html, words="small packs ribbon gift bows", mode="retailer"):
+            _, _, evidence = routes.inspect(
+                doc(url, html), routes.task(url, "shop", 90, ""), mode, words, "GB"
+            )
+            return routes.assess(mode, evidence, words)[0]
+
+        common = "<p>Visit our store in London.</p><button>Add to basket</button>"
+        self.assertEqual(judge("<h1>1000 yard satin ribbon spool</h1>" + common), "待核实")
+        self.assertEqual(judge("<h1>Pack of 6 gift bows</h1>" + common), "匹配")
+        self.assertEqual(
+            judge(
+                "<h1>Satin ribbon</h1>" + common + "<p>Minimum order 500. Trade account required.</p>",
+                "ribbon",
+            ),
+            "排除",
+        )
+        self.assertEqual(
+            judge(
+                "<h1>Satin ribbon</h1>"
+                + common
+                + "<p>Minimum order for dealers, sold individually to retail customers.</p>",
+                "ribbon",
+            ),
+            "匹配",
+        )
+        self.assertEqual(
+            judge(
+                "<p>Buying agency for gift packaging, serving independent retailers in London.</p>",
+                "ribbon",
+                "intermediary",
+            ),
+            "匹配",
+        )
+
+    def test_wholesale_distributor_cart_alone_is_insufficient(self):
+        u = "https://bulk.example"
+        _, _, facts = routes.inspect(
+            doc(u, retail() + "<p>Wholesale distributor</p>"),
+            routes.task(u, "shop", 90, ""),
+            "retailer",
+            "ribbon",
+            "GB",
+        )
+        self.assertEqual(routes.assess("retailer", facts, "ribbon")[0], "排除")
+
+    def test_rescanning_cached_directory_adds_previously_ineligible_company(self):
+        directory = "https://list.example/shops"
+        first = "https://first.example"
+        unseen = "https://trims.example"
+        q = self.search(
+            [routes.task(directory, "directory", 100, "名录"), routes.task(first, "shop", 90, "初始类别")]
+        )
+        html = "<div>Independent business index</div><a href='https://trims.example'>Petersham Trimmings</a><p>We supply trims.</p>"
+
+        def load(u):
+            if u == directory:
+                return doc(u, html)
+            return doc(u, retail() + "<a href='/petersham'>Petersham Ribbon</a>")
+
+        with patch.object(service, "BATCH", 1), patch.object(pages, "fetch", side_effect=load) as fetch:
+            r = service.advance(q.pk)
+            self.assertIn("没有可读取", r.receipt["steps"][0]["outcome"])
+            r = service.advance(q.pk)
+            self.assertEqual(r.receipt["next_url"], unseen)
+            self.assertEqual(r.receipt["expansions"][0]["source"], directory)
+            service.advance(q.pk)
+            self.assertEqual([call.args[0] for call in fetch.call_args_list], [directory, first, unseen])
+        self.assertEqual(q.companies.count(), 2)
+
+    def test_published_directory_keyword_search_discovers_previously_unknown_firm(self):
+        source = routes.UK_SHOPS
+        first = "https://first.example"
+        query = "https://www.020.co.uk/cgi-bin/search.cgi?q=petersham+ribbon"
+        new = "https://newshop.example/retail"
+        q = self.search(
+            [routes.task(source, "directory", 100, "名录"), routes.task(first, "shop", 90, "商店")]
+        )
+
+        def load(u):
+            if u == source:
+                return doc(
+                    u, "<form method='get' action='/cgi-bin/search.cgi'><input type='search' name='q'></form>"
+                )
+            if u == query:
+                return doc(
+                    u,
+                    "<a href='/cgi-bin/redirect3.cgi?url=https%3A%2F%2Fnewshop.example%2Fretail&amp;id=23'>Petersham Ribbon Shop</a>",
+                )
+            return doc(u, retail() + "<a href='/petersham'>Petersham Ribbon</a>")
+
+        with patch.object(service, "BATCH", 1), patch.object(pages, "fetch", side_effect=load) as fetch:
+            service.advance(q.pk)
+            self.assertEqual(service.advance(q.pk).receipt["next_url"], query)
+            service.advance(q.pk)
+            q.refresh_from_db()
+            self.assertIn(new, [t["url"] for t in q.frontier])
+            self.assertEqual(fetch.call_args_list[2].args[0], query)
+
+    def test_no_minimum_order_and_verified_redirect_contact(self):
+        origin = "https://oldshop.example/"
+        target = "https://newshop.example/"
+        html = retail() + "<p>No Minimum Order</p><a href='mailto:sales@newshop.example'>Contact sales</a>"
+        _, website, fs = routes.inspect(
+            doc(target, html),
+            routes.task(origin, "shop", 90, "行业目录", website=origin),
+            "retailer",
+            "ribbon",
+            "GB",
+        )
+        self.assertEqual(website, target)
+        self.assertEqual(routes.assess("retailer", fs, "ribbon")[0], "匹配")
+        self.assertIn("sales@newshop.example", [f["quote"] for f in fs if f["kind"] == "contact"])
+
+    def test_old_expansion_terms_apply_to_new_directory_pages(self):
+        q = self.search([])
+        q.term_origins = {"satin ribbon": "first.example"}
+        q.terms = ["satin ribbon"]
+        q.save()
+        receipt = {"duplicates": 0, "expansions": []}
+        service.enqueue(
+            q,
+            [
+                routes.task(
+                    "https://later.example/shop",
+                    "shop",
+                    65,
+                    "公开条目",
+                    descriptor="stockist for satin ribbon",
+                )
+            ],
+            receipt,
+            1,
+        )
+        self.assertEqual(q.frontier[0]["priority"], 120)
+        self.assertEqual(receipt["expansions"][0]["term"], "satin ribbon")
+
+    def test_blocked_source_can_be_retried_and_other_source_proceeds(self):
+        bad = "https://blocked.example/"
+        good = "https://good.example/"
+        q = self.search([routes.task(bad, "shop", 100, ""), routes.task(good, "shop", 90, "")])
+
+        def fetch(u):
+            if u == bad:
+                raise pages.SourceError("HTTP 403")
+            return doc(u, retail())
+
+        with patch.object(pages, "fetch", side_effect=fetch):
+            self.assertTrue(service.advance(q.pk).receipt["errors"])
+            self.assertTrue(service.advance(q.pk).receipt["retry_urls"])
+        service.retry(q.pk)
+        q.refresh_from_db()
+        self.assertIn(bad, [t["url"] for t in q.frontier])
+
+    @override_settings(TRADELOOM_DSH_EMBED=True)
+    def test_embedded_business_alias(self):
+        self.assertContains(self.client.get("/customers"), "/business/customers/discover")
+
+
+class ModelBoundaryTests(SimpleTestCase):
+    def test_only_local_gguf_batch_and_reference_validation(self):
+        c = Mock(
+            pk=2,
+            evidence=[routes.fact("channel", "Retail shop", "https://shop.example")],
+            assessment={"status": "匹配"},
+        )
+
+        def response(body):
+            r = BytesIO(json.dumps(body).encode())
+            r.status = 200
+            return r
+
+        with (
+            patch.dict("os.environ", {"TRADELOOM_PROSPECT_LOCAL_MODEL": "local-test"}),
+            patch.object(local_model, "HTTPConnection") as factory,
+        ):
+            conn = factory.return_value
+            conn.getresponse.side_effect = [
+                response(
+                    {"models": [{"name": "local-test", "size": 12345678, "details": {"format": "gguf"}}]}
+                ),
+                response(
+                    {"details": {"format": "gguf"}, "modelfile": "FROM /models/blobs/sha256-" + "a" * 64}
+                ),
+                response(
+                    {
+                        "response": json.dumps(
+                            {"decisions": [{"id": 2, "priority": "high", "refs": [0]}], "next": 0}
+                        )
+                    }
+                ),
+            ]
+            decisions, index, _ = local_model.assess([c], [{"reason": "已核实的链接"}])
+            self.assertEqual((decisions[2]["priority"], index), ("高", 0))
+            factory.assert_called_once_with("127.0.0.1", 11434, timeout=12)
+            conn.getresponse.side_effect = [
+                response(
+                    {
+                        "models": [
+                            {
+                                "name": "local-test",
+                                "size": 2,
+                                "remote_host": "cloud",
+                                "details": {"format": "gguf"},
+                            }
+                        ]
+                    }
+                )
+            ]
+            self.assertFalse(local_model.assess([c], [])[0])
+            self.assertEqual(sum(call.args[1] == "/api/generate" for call in conn.request.call_args_list), 1)
+
+    def test_private_network_and_non_html_urls(self):
+        self.assertFalse(pages.safe_url("http://localhost/a"))
+        self.assertFalse(pages.safe_url("https://host.example/api/search"))
+        with (
+            patch.object(pages.socket, "getaddrinfo", return_value=[(2, 1, 6, "", ("127.0.0.1", 80))]),
+            patch.object(pages, "build_opener") as opener,
+        ):
+            with self.assertRaises(pages.SourceError):
+                pages.fetch("https://public.example/page")
+            opener.return_value.open.assert_not_called()
+
+
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from django.db import close_old_connections, connections
+from django.test import TransactionTestCase
+
+
+class ConcurrentProspectingTests(TransactionTestCase):
+    def test_parallel_submissions_fetch_and_assess_once(self):
+        url = "https://retail.example/ribbon"
+        search = service.start("retailer", "ribbon", "US")
+        search.frontier = [routes.task(url, "shop", 90, "证据")]
+        search.save()
+        barrier = Barrier(2)
+
+        def run():
+            close_old_connections()
+            try:
+                barrier.wait(timeout=5)
+                return service.advance(search.pk).receipt
+            finally:
+                connections.close_all()
+
+        with (
+            patch.dict("os.environ", {"TRADELOOM_PROSPECT_LOCAL_MODEL": ""}),
+            patch.object(
+                pages, "fetch", return_value=doc(url, "<title>Ribbon</title><p>Our retail store in Ohio.</p>")
+            ) as fetch,
+        ):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                result = list(pool.map(lambda _: run(), range(2)))
+        self.assertEqual(fetch.call_count, 1)
+        self.assertEqual(sum(r["assessed"] for r in result), 1)
+        self.assertEqual(search.companies.count(), 1)
