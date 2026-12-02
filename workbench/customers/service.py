@@ -15,6 +15,7 @@ from workbench.models import (
     CustomerAction,
     CustomerAlias,
     CustomerAliasDecision,
+    CustomerERPIdentity,
     CustomerEvent,
     CustomerMerge,
     CustomerMetricSnapshot,
@@ -432,6 +433,12 @@ def merge_customers(source_customer_id: str, target_customer_id: str, note: str 
         target = locked[target.pk]
         if source.merged_into_id is not None or target.merged_into_id is not None:
             raise CustomerError("customer_already_merged", 409)
+        family = customer_family_ids(source) + customer_family_ids(target)
+        identities = {}
+        for instance, name in CustomerERPIdentity.objects.filter(customer_id__in=family).values_list("instance", "name"):
+            if instance in identities and identities[instance] != name:
+                raise CustomerError("erpnext_customer_conflict", 409)
+            identities[instance] = name
         merge = CustomerMerge.objects.create(
             source_customer=source,
             target_customer=target,

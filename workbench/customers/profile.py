@@ -124,11 +124,17 @@ def _verify_attribution(family, lines, speaker, role, contact_id, order_id, cite
     return cited_date
 
 
-def _multiple_interactions(citations):
+def _multiple_interactions(customer_id, citations):
     for i, first in enumerate(citations):
         for second in citations[i+1:]:
             if first["source_id"] != second["source_id"]:
-                return True
+                if first["date"] and second["date"] and first["date"] != second["date"]:
+                    return True
+                def passage(c):
+                    lines = excerpt(customer_id, c["source_id"], c["start"], c["end"])
+                    return " ".join(row["text"].strip().casefold() for row in lines)
+                if passage(first) != passage(second):
+                    return True
             if first["date"] and second["date"] and first["date"] != second["date"]:
                 if first["end"] < second["start"] or second["end"] < first["start"]:
                     return True
@@ -189,13 +195,21 @@ def _normalize(customer, source_id, data, verifying=False):
             raise CustomerError("buyer_evidence_required")
         if len({c["contact_id"] for c in citations if c["contact_id"]}) > 1:
             raise CustomerError("mixed_contact_evidence")
-        if kind == "pattern" and not _multiple_interactions(citations):
+        if kind == "pattern" and not _multiple_interactions(customer.pk, citations):
             raise CustomerError("multiple_interactions_required")
         if kind == "order_feedback" and (any(not c["order_id"] for c in citations)
                                            or len({c["order_id"] for c in citations}) != 1):
             raise CustomerError("order_selection_required")
-        if kind == "commitment" and not due:
-            raise CustomerError("commitment_date_required")
+        if kind == "commitment":
+            if not due:
+                raise CustomerError("commitment_date_required")
+            mentioned_dates = set()
+            for c in citations:
+                for line in excerpt(customer.pk, c["source_id"], c["start"], c["end"]):
+                    message = _TIMESTAMP.sub("", line["text"].strip())
+                    mentioned_dates.update(re.findall(r"\b\d{4}-\d{2}-\d{2}\b", message))
+            if mentioned_dates and due.isoformat() not in mentioned_dates:
+                raise CustomerError("contradictory_commitment_date")
     return {"kind": kind, "aspect": _text(data.get("aspect", ""), 120, True),
             "statement": _text(data.get("statement", ""), 2000, True), "sentiment": sentiment,
             "recommendation": _text(data.get("recommendation", ""), 1000),
@@ -249,14 +263,16 @@ def review(customer_id, observation_id, data):
             if not created:
                 task.suggestion = normalized["recommendation"] or normalized["statement"]
                 task.due_on = _date(normalized["due_on"])
-                task.save(update_fields=["suggestion", "due_on", "updated_at"])
+                if task.status == "dismissed" and task.outcome == "依据已由复核人员修订":
+                    task.status, task.outcome = "suggested", ""
+                task.save(update_fields=["suggestion", "due_on", "status", "outcome", "updated_at"])
         else:
             CustomerAction.objects.filter(observation=row, status__in=["suggested", "accepted"]).update(status="dismissed", outcome="依据已由复核人员修订")
     return _observation(row)
 
 
 def _task(row):
-    return {**action_payload(row), "owner": row.owner, "outcome": row.outcome, "observation_id": row.observation_id,
+    return {**action_payload(row), "owner": row.owner, "outcome": row.outcome or row.note, "observation_id": row.observation_id,
             "reason": row.observation.data["statement"] if row.observation_id else row.suggestion,
             "citations": row.observation.data["citations"] if row.observation_id else [],
             "order_event_id": row.episode}
@@ -374,4 +390,3 @@ def profile(customer_id):
     return {"customer_id": customer.pk, "contacts": _contacts(family),
             "orders": _orders(family), "sources": [_source_dict(link.source) for link in sources],
             "observations": observations, "tasks": [_task(row) for row in tasks]}
-
