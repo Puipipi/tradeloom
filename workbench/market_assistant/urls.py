@@ -9,5 +9,6 @@ urlpatterns = [
     path("api/<str:pk>/outcomes/", views.outcome, {"api":True}),
     path("<str:pk>/", views.show),
     path("<str:pk>/outcomes/", views.outcome),
+    path("<str:pk>/handoff/quote/", views.quote_prefill),
     path("<str:pk>/handoff/", views.handoff),
 ]
