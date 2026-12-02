@@ -1,0 +1,75 @@
+from datetime import timedelta
+import hashlib
+import hmac
+import json
+import os
+from pathlib import Path
+import subprocess
+from unittest.mock import patch
+
+from django.test import LiveServerTestCase, override_settings
+from django.utils import timezone
+from workbench.tests.test_erpnext_draft_api import DraftClient
+from workbench.models import CustomerERPIdentity, Customer, Product, ProductRevision, ProspectSearch, SkuDutyRate, SkuTradeSnapshot, Task
+
+
+@override_settings(TRADELOOM_ERPNEXT_INSTANCE_ID="test-instance", TRADELOOM_QUOTE_RULES={"synthetic":{
+    "approved": True,"currency":"CNY","cny_per_currency":{},"margin":"0.2","unit_precision":4,
+    "sample_policy":"included", "erp":{"company":"Example Company","item_code":"BOW","product":"BOW"}
+}}, ALLOWED_HOSTS=["localhost", "127.0.0.1", "192.168.100.9", "testserver"])
+class CommercialIntegrationTests(LiveServerTestCase):
+    def test_normal_roles_use_real_ledger_and_scoped_discovery(self):
+        key = "7" * 64
+        self.enterContext(patch.dict(os.environ, TRADELOOM_NATIVE_BRIDGE_KEY=key))
+        ui = hmac.new(key.encode(), b"commercial-workspace-ui-v1", hashlib.sha256).hexdigest()
+        headers = {"HTTP_X_TRADELOOM_COMMERCIAL_UI": ui}
+        ledger = "/market-assistant/ledger/"
+        self.assertEqual(self.client.get(ledger).status_code,403)
+        self.assertContains(self.client.get(ledger, **headers), "SKU 成本台账")
+        def write(path, payload):
+            result = self.client.post(ledger + "api/sku/" + path, payload, content_type="application/json", **headers)
+            self.assertEqual(result.status_code, 200, result.content[:500])
+        write("catalog/push", {"items":[{"sku":"BOW","name":"Ribbon bow"}]})
+        write("settings", {"settings":{"market":"US","fx_mode":"manual","fx":7}})
+        write("rows", {"patch":{"BOW":{"price":10,"cost_cny":15,"freight_cny":2,"hs_code":"630790"}}})
+        SkuDutyRate.objects.create(market="US",hs_prefix="630790",base_rate=0,extra_rate=0)
+        now = timezone.now()
+        task = Task.objects.create(title="Synthetic assortment",mode="csv",status="confirmed",created_at=now,updated_at=now)
+        product = Product.objects.create(task=task,position=1,sku="BOW",name="Ribbon bow",created_at=now,updated_at=now)
+        ProductRevision.objects.create(product=product,version=1,status="confirmed",snapshot={"moq":3000,"moq_unit":"pc"})
+        for year, dollars in [(2023,100),(2024,120)]:
+            SkuTradeSnapshot.objects.create(hs6="630790",reporter_code=842,period=year,primary_value=dollars)
+        buyer = Customer.objects.create(display_name="Synthetic Ribbon Shop")
+        root = Path(__file__).resolve().parents[2]
+        env = dict(os.environ, TRADELOOM_DJANGO_PORT=str(self.server_thread.port), TRADELOOM_DSH_BIND_PORT="3088")
+        run = subprocess.run(["node",str(root / "packages/tradeloom-shell/tests/commercial-django-fixture.mjs"),buyer.pk, str(timezone.localdate()+timedelta(days=30))],
+                             cwd=root, env=env, capture_output=True, text=True, timeout=40)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        if env.get("TRADELOOM_TEST_DSH_MODULES"):
+            packaged = subprocess.run(["node","--test","packages/tradeloom-shell/tests/commercial-packaged.test.mjs"],
+                cwd=root,env=env,capture_output=True,text=True,encoding="utf8",timeout=40)
+            self.assertEqual(packaged.returncode,0, packaged.stdout + packaged.stderr)
+        receipt = json.loads(run.stdout)
+        CustomerERPIdentity.objects.create(customer=buyer, instance="test-instance", name="CUST-001")
+        confirm = self.client.post("/quotes/api/" + receipt["quote"] + "/", {
+            "expected_revision":receipt["revision"],"reason":"Staff review","action":"confirm"
+        }, content_type="application/json", **headers)
+        self.assertEqual(confirm.status_code,201,confirm.content)
+        erp = DraftClient()
+        erp.on_create = lambda: erp.create_result["data"].update(erp.create_calls[-1])
+        with patch("workbench.erpnext.api._client_from_settings",return_value=erp):
+            issued = subprocess.run(["node",str(root / "packages/tradeloom-shell/tests/commercial-django-fixture.mjs"),
+                "erp",receipt["quote"],str(confirm.json()["revision"])],cwd=root,env=env,capture_output=True,text=True,timeout=30)
+        self.assertEqual(issued.returncode,0,issued.stderr)
+        self.assertEqual(len(erp.create_calls),1)
+        self.assertEqual(erp.create_calls[0]["items"][0]["item_code"],"BOW")
+        search = ProspectSearch.objects.get(criteria=receipt["search"])
+        self.assertEqual(search.site["market_trial_id"], receipt["trial"])
+        page = "/customers/discover?search=" + search.criteria
+        self.assertEqual(self.client.get(page).status_code,403)
+        self.assertEqual(self.client.get(page, **headers).status_code,200)
+        with patch("workbench.prospecting.views.service.advance") as advance, patch("workbench.prospecting.views.service.start") as start:
+            result = self.client.post(page, {"action":"continue"}, **headers)
+            self.assertEqual(result.status_code,302)
+            advance.assert_called_once_with(search.pk)
+            start.assert_not_called()

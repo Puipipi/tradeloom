@@ -13,7 +13,7 @@ DIRECTORIES = {"rep", "brand", "gca", "directory"}
 
 
 @transaction.atomic
-def start(mode, product, market, usage="", url="", notes="", *, market_trial_id=None):
+def start(mode, product, market, usage="", url="", notes="", *, market_trial_id=None, market_sku="", market_brief=None):
     key, words, country = routes.criteria(mode, product, market)
     frontier = routes.seed(mode, country)
     site = {}
@@ -30,8 +30,8 @@ def start(mode, product, market, usage="", url="", notes="", *, market_trial_id=
             )
         ]
     if market_trial_id is not None:
-        key = pages.digest("|".join((key, "market-trial", str(market_trial_id))))
-        site["market_trial_id"] = str(market_trial_id)
+        key = pages.digest("|".join((key, "market-trial", str(market_trial_id), market_sku)))
+        site.update(market_trial_id=str(market_trial_id), market_sku=market_sku, market_brief=market_brief or {})
     search, _ = ProspectSearch.objects.select_for_update().get_or_create(
         criteria=key,
         defaults={"mode": mode, "product": product, "market": market, "frontier": frontier, "site": site},

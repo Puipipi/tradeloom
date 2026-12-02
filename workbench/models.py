@@ -1831,3 +1831,8 @@ class SkuTradeSetting(models.Model):
     api_key = models.CharField(max_length=120, blank=True, default="")
     lookback_years = models.PositiveSmallIntegerField(default=3)  # 回看年数（含最新一年）
     updated_at = models.DateTimeField(auto_now=True)
+
+
+# Submodules share this workbench app and its migration graph.
+from .market_assistant import models as market_assistant_models
+from .quotation import models as quotation_models

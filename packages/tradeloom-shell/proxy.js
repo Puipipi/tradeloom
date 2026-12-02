@@ -57,6 +57,7 @@ function forwardedHeaders(req) {
 
 function publicLocation(location) {
   if (typeof location !== 'string' || !location.startsWith('/') || location.startsWith('//')) return location
+  if (/^\/business(?:-api|-static|-media)?(?:[/?]|$)/.test(location)) return location
   const mappings = [
     ['/api/', '/business-api/'], ['/static/', '/business-static/'], ['/uploads/', '/business-media/'],
   ]
@@ -136,6 +137,11 @@ export function createBusinessProxyHandler(ctx, alias, dependencies = {}) {
       && mediaType === 'multipart/form-data' && !hasContentLength) {
       bufferLimit = MAX_INTAKE_MULTIPART_BODY_BYTES
       oversizedMessage = 'TradeLoom intake upload body is too large'
+    } else if (route.alias === 'business' && method === 'POST'
+      && /^\/business\/(?:quotes|market-assistant|customers\/discover)(?:\/|$)/.test(pathname)
+      && mediaType === 'application/x-www-form-urlencoded' && !hasContentLength) {
+      bufferLimit = MAX_JSON_BODY_BYTES
+      oversizedMessage = 'TradeLoom commercial form is too large'
     } else if (route.alias === 'business' && method === 'POST' && pathname === '/business/customers/new'
       && mediaType === 'application/x-www-form-urlencoded' && !hasContentLength) {
       bufferLimit = 4096

@@ -60,13 +60,18 @@ def console(request, quote_id=None, api=False):
         if not quote_id:
             rows = listing(owner)
             if api:
-                return JsonResponse({"quotes":rows})
+                payload = {"quotes":rows}
+                name = request.GET.get("customer", "").strip()
+                if name:
+                    customers = Customer.objects.filter(merged_into__isnull=True, display_name__icontains=name[:120])
+                    payload["customers"] = list(customers.order_by("display_name","pk").values("id","display_name")[:30])
+                return JsonResponse(payload)
             prefill = {k:request.GET.get(k,"") for k in ("market_trial_id","market_sku","market_candidate_id","customer_id")}
             context = {"quotes":rows,"prefill":prefill,"customers":Customer.objects.filter(merged_into__isnull=True).order_by("display_name")}
         else:
             rev = service.latest(owner,quote_id)
             if api:
-                return JsonResponse(service.public_data(rev))
+                return JsonResponse(dict(service.public_data(rev), approved_rule_ids=[key for key, value in rules().items() if isinstance(value, dict) and value.get("approved") is True]))
             context = {"q":service.public_data(rev),"history":rev.quote.revisions.order_by("-number"),
                        "rule_ids":list(rules()),"customer":rev.quote.customer}
         return render(request,"workbench/quotation.html",{**context,"page":"quotes","modes":MODES,"units":UNITS,

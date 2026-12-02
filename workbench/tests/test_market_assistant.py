@@ -132,7 +132,7 @@ class MarketLinkedPathTest(TestCase):
             prefill = client.get(url)
             self.assertEqual(prefill.status_code,302)
             context = {k:v[0] for k,v in parse_qs(urlsplit(prefill.url).query).items()}
-            quote = dict(customer_id=buyer.pk,inquiry="25毫米红色缎带，3000码",product="BOW",mode="dye",color_code="P-1",**context)
+            quote = dict(customer_id=buyer.pk,inquiry="25毫米红色缎带，3000码",product="BOW",specification="25毫米红色",mode="dye",color_code="P-1",**context)
             r = client.post("/quotes/api/",quote,content_type="application/json")
             self.assertEqual(r.status_code,201,r.content)
             from workbench.quotation.models import Quotation
@@ -164,12 +164,13 @@ class MarketLinkedPathTest(TestCase):
             change("buyer_confirm",buyer_confirmation_reference="Buyer confirmation 20")
             change("sample",sample_reference="Sample tracking 12")
             alias = CustomerAlias.objects.create(customer=buyer,raw_text="Real Buyer",normalized_text=buyer.pk,decision="confirmed")
-            candidate = CustomerFixtureMixin.create_candidate(self,buyer.display_name)
+            candidate = CustomerFixtureMixin.create_candidate(self,buyer.display_name,"PO-TEST-BOW")
             event = CustomerEvent.objects.create(customer=buyer,alias=alias,source_candidate=candidate,
                 event_type="order",occurred_on=today,payload=candidate.typed_payload,dedupe_key=candidate.pk)
             self.assertNotIn("country",event.payload)
             self.assertEqual(stages()["ordered"],0)
-            change("order",order_event_id=event.pk)
+            change("order",order_event_id=event.pk,order_document_reference="PO-TEST-BOW",order_quantity="3000",
+                   order_review_reference="客户对应订单邮件 7",order_review_reason="采购单的缎带规格及 3000 码与本版报价一致")
             self.assertEqual([stages()[s] for s in ("inquiry","quoted","sampled","ordered","buyer_confirmed")],[1]*5)
             self.assertEqual(progress()["buyers"],1)
             another = service.create(owner,quote)
