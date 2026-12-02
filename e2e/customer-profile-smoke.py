@@ -281,6 +281,71 @@ def joined_native(port):
     print("PASS packaged DSH agent loop -> production authenticated HTTP bridge -> scoped pending observation -> staff verification. Synthetic model.")
 
 
+def joined_native_marks(port):
+    import json
+    import http.cookiejar
+    from urllib.request import Request, build_opener, HTTPCookieProcessor
+    from django.conf import settings
+    from django.core.files.uploadedfile import SimpleUploadedFile
+    from workbench.customers.profile import add_contact
+    from workbench.models import Customer
+
+    if not os.environ.get("TRADELOOM_TEST_DSH_MODULES"):
+        raise RuntimeError("Set TRADELOOM_TEST_DSH_MODULES to a packaged DSH node_modules directory")
+    settings.ALLOWED_HOSTS = [*settings.ALLOWED_HOSTS, "192.168.99.99"]
+    from django.test.client import BOUNDARY, MULTIPART_CONTENT, encode_multipart
+    from workbench.customers.profile import analysis_marks
+
+    company = Customer.objects.create(display_name="Synthetic native bridge buyer")
+    contact = add_contact(company.pk, "林")["id"]
+    cookies = http.cookiejar.CookieJar()
+    client = build_opener(HTTPCookieProcessor(cookies))
+    base = f"http://127.0.0.1:{port}"
+    with client.open(base + "/") as response:
+        assert response.status == 200
+    token = next(cookie.value for cookie in cookies if cookie.name == "csrftoken")
+    profile_url = base + f"/api/customers/{company.pk}/profile"
+    def upload(name, lines):
+        file = SimpleUploadedFile(name, "\n".join(lines).encode("utf8"), content_type="text/plain")
+        request = Request(profile_url + "/sources", data=encode_multipart(BOUNDARY, {"file": file}),
+                          headers={"Content-Type": MULTIPART_CONTENT, "X-CSRFToken": token, "Origin": base})
+        with client.open(request) as response:
+            return json.load(response)["source_id"]
+
+    # Force the meaningful statements onto later pages of deterministic hints.
+    lines = [f"林：你按耐洗程度挑两款给我就行。第{i}轮。" for i in range(24)]
+    lines += ["林：晚两天可以，别给我换面料。", "林：你按耐洗程度挑两款给我就行。",
+              "销售：A快/B便宜/C可定制。", "林：就按 C 打样。"]
+    src = upload("synthetic-native.txt", lines)
+    foreign = upload("other-synthetic-order.txt", ["林：晚两天可以，别给我换面料。"])
+    foreign_mark = analysis_marks(company.pk, foreign)["items"][0]["id"]
+    env = {**os.environ, "TRADELOOM_TEST_CUSTOMER_ID":company.pk, "TRADELOOM_TEST_CUSTOMER_SOURCE":src,
+           "TRADELOOM_TEST_CHINESE_MARKS":"1", "TRADELOOM_TEST_FOREIGN_MARK_ID":foreign_mark,
+           "TRADELOOM_DJANGO_PORT":str(port), "TRADELOOM_DSH_BIND_PORT":"3088"}
+    cmd = ["node", "--test", "--test-name-pattern=packaged DSH", "packages/tradeloom-shell/tests/customer-analysis.test.mjs"]
+    for _ in range(2):
+        assert upload("synthetic-native.txt", lines) == src
+        subprocess.run(cmd, cwd=ROOT, env=env, check=True, timeout=60)
+    with client.open(profile_url) as response:
+        observations = json.load(response)["observations"]
+    assert len(observations) == 3 and all(o["status"] == "pending" for o in observations)
+    for row in observations:
+        citation, = row["citations"]
+        assert citation["source_id"] == src and citation["start"] in (25, 26, 28)
+        assert citation["speaker"] == "林" and citation["contact_id"] == contact
+        assert row["mark_ids"] and foreign_mark not in row["mark_ids"]
+        data = json.dumps({"status":"verified","citations":[citation]}).encode()
+        review = Request(profile_url + "/observations/" + row["id"], data=data,
+                         headers={"Content-Type":"application/json","X-CSRFToken":token,"Origin":base})
+        with client.open(review) as response:
+            assert json.load(response)["status"] == "verified"
+    with client.open(profile_url) as response:
+        rows = json.load(response)["observations"]
+    assert len(rows) == 3 and all(o["status"] == "verified" for o in rows)
+    print("PASS Chinese HTTP import, paged real marks, original spans, scoped DSH turn, mixed constraints and staff/buyer reply links, replay, and human verification. Scripted model.")
+
+
+
 def main():
     args = argparse.ArgumentParser()
     args.add_argument("--channel", help="Installed Chromium channel, e.g. msedge")
@@ -300,6 +365,7 @@ def main():
             try:
                 if options.native:
                     joined_native(server.server_port)
+                    joined_native_marks(server.server_port)
                     return
                 from playwright.sync_api import sync_playwright
                 with sync_playwright() as p:

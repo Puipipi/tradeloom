@@ -23,6 +23,7 @@ def native_analysis(request, action):
         return error
     fields = {
         "bind": {"session_id", "customer_id", "source_id"},
+        "marks": {"session_id", "grant", "offset"},
         "excerpt": {"session_id", "grant", "start", "end"},
         "propose": {"session_id", "grant", "observation"},
     }
@@ -44,12 +45,16 @@ def native_analysis(request, action):
         bound_session, customer, source = signing.loads(token, key=os.environ["TRADELOOM_NATIVE_BRIDGE_KEY"], salt=SALT, max_age=3600, fallback_keys=[])
         if bound_session != session:
             raise signing.BadSignature()
+        if action == "marks":
+            if type(data["offset"]) is not int or data["offset"] < 0:
+                raise CustomerError("invalid_mark_offset")
+            return JsonResponse(profile.analysis_marks(customer, source, offset=data["offset"], limit=20))
         if action == "excerpt":
             return JsonResponse({"lines": profile.excerpt(customer, source, data["start"], data["end"])})
         observation = data["observation"]
         if not isinstance(observation, dict) or not set(observation) <= {
             "kind", "aspect", "statement", "sentiment", "recommendation",
-            "uncertainty", "due_on", "outstanding", "citations"
+            "uncertainty", "due_on", "outstanding", "citations", "mark_ids"
         }:
             raise CustomerError("invalid_proposal")
         citations = observation.get("citations")

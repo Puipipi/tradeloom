@@ -13,7 +13,7 @@ const company = 'b'.repeat(32)
 function harness(dependencies = {}) {
   const agents = new Map()
   const requests = [], prompt = []
-  const ctx = { agents, tools: { schemas: () => [{ name: 'tradeloom_customer_excerpt' }, { name: 'tradeloom_customer_propose' }] }, workspaceRegistry: { list: () => [{ path: 'synthetic', id: 'w' }] },
+  const ctx = { agents, tools: { schemas: () => [{ name: 'tradeloom_customer_excerpt' }, { name: 'tradeloom_customer_marks' }, { name: 'tradeloom_customer_propose' }] }, workspaceRegistry: { list: () => [{ path: 'synthetic', id: 'w' }] },
     sessionController: {
       async create({ sessionId, agentPreset }) {
         const agent = { id: sessionId, ctx: { on: () => {}, plugin: async () => {} }, session: { id: sessionId, header: { agentPreset } } }
@@ -51,6 +51,58 @@ test('launch uses a fresh session and only its live agent may use the assignment
   await assert.rejects(authority.run('propose', {}, { agent: allowed }), /assignment_unavailable/)
 })
 
+// This local model adapter derives its tool arguments only from the tool results
+// in the actual model request. No database or precomputed mark IDs are supplied.
+function scriptedChineseAnalysis() {
+  let offset = 0, lineData, proposals, index = 0, lastCall
+  const marks = []
+  return function next(request) {
+    const response = request.messages.findLast(row => row.role === 'tool')
+    if (lastCall) {
+      assert.ok(response && !response.isError, JSON.stringify(response))
+      const data = JSON.parse(response.content.find(block => block.type === 'text').text)
+      if (lastCall === 'excerpt') lineData = data.lines
+      if (lastCall === 'marks') {
+        assert.equal(data.offset, offset)
+        marks.push(...data.items)
+        offset = data.next_offset
+      }
+      if (lastCall === 'propose') assert.equal(data.status, 'pending')
+    }
+    if (!lineData) {
+      lastCall = 'excerpt'
+      return { name: 'tradeloom_customer_excerpt', args: { start: 1, end: 28 } }
+    }
+    if (offset !== null) {
+      lastCall = 'marks'
+      return { name: 'tradeloom_customer_marks', args: { offset } }
+    }
+    if (!proposals) {
+      assert.ok(marks.length > 20)
+      const scenarios = [
+        [25, '交期与面料', '本次可以晚两天，但不接受更换面料。'],
+        [26, '比较方式', '本次请按耐洗程度挑两款。'],
+        [28, '打样决定', '本次选 C 打样，选项由销售提出。'],
+      ]
+      proposals = scenarios.map(([line, aspect, statement]) => {
+        const refs = marks.filter(m => m.evidence.line === line && m.role === 'buyer')
+        assert.ok(refs.length, 'missing mark on line ' + line)
+        for (const m of refs) {
+          const lineText = Array.from(lineData[line - 1].text)
+          assert.equal(lineText.slice(m.evidence.start, m.evidence.end).join(''), m.evidence.quote)
+        }
+        if (line === 28) assert.ok(refs.some(m => m.related.some(r => r.line === 27 && r.speaker === '销售')))
+        return { kind: 'explicit', aspect, statement, mark_ids: refs.map(m => m.id),
+          recommendation: '下次联系时请按本次要求确认。',
+          citations: [{ start: line, end: line, speaker: '林', role: 'buyer', contact_id: refs[0].contact_id }] }
+      })
+    }
+    const args = proposals[index++]
+    lastCall = args ? 'propose' : undefined
+    return args ? { name: 'tradeloom_customer_propose', args } : null
+  }
+}
+
 const runtime = process.env.TRADELOOM_TEST_DSH_MODULES
 test('packaged DSH registers and executes exactly the assigned native tools', { skip: !runtime }, async t => {
   const sdk = name => import(pathToFileURL(resolve(runtime, '@deepseek-ai', name, 'lib/index.js')).href)
@@ -67,11 +119,14 @@ test('packaged DSH registers and executes exactly the assigned native tools', { 
     { name: 'tradeloom_customer_propose', args: { kind: 'explicit', aspect: 'price', statement: 'Requests landed price',
       citations: [{ start: 1, end: 1, speaker: 'Lin', role: 'buyer' }] } },
   ]
+  const chinese = process.env.TRADELOOM_TEST_CHINESE_MARKS === '1'
+  const chineseStep = scriptedChineseAnalysis()
   let steps = 0
   ctx.provide('llm', { async prepareCall(config) {
     return { config, adapterDefaults: {}, async *stream(request) {
-      assert.deepEqual(request.tools.map(x => x.name).sort(), ['tradeloom_customer_excerpt', 'tradeloom_customer_propose'])
-      const next = scripted[steps++]
+      assert.deepEqual(request.tools.map(x => x.name).sort(), ['tradeloom_customer_excerpt', 'tradeloom_customer_marks', 'tradeloom_customer_propose'])
+      const next = chinese ? chineseStep(request) : scripted[steps]
+      steps++
       const block = next ? { type: 'tool-call', id: randomUUID(), name: next.name, arguments: JSON.stringify(next.args) }
         : { type: 'text', text: 'Synthetic analysis submitted.' }
       yield { type: 'block-start', index: 0, blockType: block.type }
@@ -134,22 +189,33 @@ test('packaged DSH registers and executes exactly the assigned native tools', { 
   const { sessionId } = await authority.launch(customerId, sourceId)
   const agent = ctx.agents.get(sessionId)
   await agent.whenIdle()
-  assert.deepEqual(authority.status(sessionId, customerId, sourceId), { sessionId, status: 'completed', proposals: 1 })
+  assert.deepEqual(authority.status(sessionId, customerId, sourceId), { sessionId, status: 'completed', proposals: chinese ? 3 : 1 })
   assert.equal(authority.status(sessionId, sourceId, customerId), null)
   const events = agent.session.snapshotEvents(0)
-  assert.equal(steps, 3, JSON.stringify(events.filter(row => row.type === 'agent/error' || row.type === 'turn/end')))
+  assert.ok(chinese ? steps >= 7 : steps === 3, JSON.stringify(events.filter(row => row.type === 'agent/error' || row.type === 'turn/end')))
   if (requests) assert.deepEqual(requests.map(r => r.action), ['bind', 'excerpt', 'propose'])
   const run = async (name, args) => {
     const result = await ctx.tools.execute({ agent, signal: new AbortController().signal,
       calls: [{ type: 'tool-call', id: randomUUID(), name, arguments: JSON.stringify(args) }] })
     return result.results[0].result
   }
-  assert.deepEqual(ctx.tools.schemas(agent).map(x => x.name).sort(), ['tradeloom_customer_excerpt', 'tradeloom_customer_propose'])
+  assert.deepEqual(ctx.tools.schemas(agent).map(x => x.name).sort(), ['tradeloom_customer_excerpt', 'tradeloom_customer_marks', 'tradeloom_customer_propose'])
   const read = await run('tradeloom_customer_excerpt', { start: 1, end: 1 })
   assert.equal(read.isError, false, JSON.stringify(read))
-  assert.match(read.value, /Lin: Please send/)
+  assert.match(read.value, chinese ? /林/ : /Lin: Please send/)
+  assert.equal((await run('tradeloom_customer_marks', { offset: 0, source_id: 'forged' })).isError, true)
+  if (chinese) {
+    const passage = { start: 25, end: 25, speaker: '林', role: 'buyer' }
+    for (const key of ['stale-or-forged-mark', process.env.TRADELOOM_TEST_FOREIGN_MARK_ID]) {
+      assert.ok(key)
+      const denied = await run('tradeloom_customer_propose', { kind: 'explicit', aspect: 'invalid',
+        statement: 'scope test', mark_ids: [key], citations: [passage] })
+      assert.equal(denied.isError, true, JSON.stringify(denied))
+    }
+  }
   for (const name of ambient) assert.equal((await run(name, {})).isError, true)
   assert.equal((await run('tradeloom_customer_excerpt', { source_id: 'x', start: 1, end: 1 })).isError, true)
+  if (chinese) return
   const result = await run('tradeloom_customer_propose', { kind: 'explicit', statement: 'Requests landed price',
     aspect: 'price', citations: [{ start: 1, end: 1, speaker: 'Lin', role: 'buyer' }] })
   assert.equal(result.isError, false, JSON.stringify(result))

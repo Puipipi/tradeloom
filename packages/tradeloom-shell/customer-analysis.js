@@ -6,8 +6,9 @@ import { customerAnalysisWorkspacePath } from './state.js'
 export const PRESET = 'tradeloom-customer-analysis'
 export const ROUTE = '/tradeloom/customer-analysis'
 const READ = 'tradeloom_customer_excerpt'
+const MARKS = 'tradeloom_customer_marks'
 const PROPOSE = 'tradeloom_customer_propose'
-const ALLOWED = new Set([READ, PROPOSE])
+const ALLOWED = new Set([READ, MARKS, PROPOSE])
 const id = /^[a-f0-9]{32}$/
 const skill = new URL('./skills/customer-analysis/SKILL.md', import.meta.url)
 const text = { type: 'string' }
@@ -22,6 +23,7 @@ const observation = object({
   kind: enumeration('explicit', 'pattern', 'order_feedback', 'commitment'),
   aspect: text, statement: text, sentiment: enumeration('positive', 'negative', 'neutral', 'mixed'),
   recommendation: text, uncertainty: text, due_on: text, outstanding: { type: 'boolean' },
+  mark_ids: { type: 'array', items: text },
   citations: { type: 'array', items: citation },
 }, ['kind', 'aspect', 'statement', 'citations'])
 
@@ -97,6 +99,10 @@ export function customerAnalysisAuthority(ctx, dependencies = {}) {
       const bound = grants.get(original(agent))
       if (!current(agent) || !bound || bound.session !== original(agent.session)) throw Error('assignment_unavailable')
       const credentials = { session_id: agent.id, grant: bound.grant }
+      if (action === 'marks') {
+        if (!args || Object.keys(args).join(',') !== 'offset' || !Number.isSafeInteger(args.offset) || args.offset < 0) throw Error('invalid_arguments')
+        return call(action, { ...credentials, offset: args.offset }, exec.signal)
+      }
       if (action === 'excerpt') {
         if (!args || Object.keys(args).sort().join(',') !== 'end,start'
           || !Number.isInteger(args.start) || !Number.isInteger(args.end)) throw Error('invalid_arguments')
@@ -115,6 +121,7 @@ export function customerAnalysisAuthority(ctx, dependencies = {}) {
 
 export function registerAnalysisTools(ctx, authority) {
   for (const [name, action, parameters, description] of [
+    [MARKS, 'marks', object({ offset: integer }), '分批阅读当前来源的待核实线索。offset 从 0 开始，按 next_offset 翻页直至为空。'],
     [READ, 'excerpt', object({ start: integer, end: integer }), '读取本次绑定的原文行，单次最多 200 行。'],
     [PROPOSE, 'propose', observation, '提交一条有行号、说话人、订单依据的待核实观察。'],
   ]) {
