@@ -1,4 +1,5 @@
 import http from 'node:http'
+import { createHmac } from 'node:crypto'
 
 export const name = '@tradeloom/dsh-business-shell/proxy'
 export const inject = ['connection', 'webServer']
@@ -40,6 +41,7 @@ function forwardedHeaders(req) {
   const headers = {}
   for (const [name, value] of Object.entries(req.headers ?? {})) {
     const lower = name.toLowerCase()
+    if (lower === 'x-tradeloom-commercial-ui' || lower === 'x-tradeloom-native-bridge') continue
     if (HOP_BY_HOP.has(lower) || lower === 'cookie' || lower === 'authorization' || lower === 'host' || lower.startsWith('x-forwarded-')) continue
     if (value !== undefined) headers[lower] = value
   }
@@ -55,6 +57,7 @@ function forwardedHeaders(req) {
 
 function publicLocation(location) {
   if (typeof location !== 'string' || !location.startsWith('/') || location.startsWith('//')) return location
+  if (/^\/business(?:-api|-static|-media)?(?:[/?]|$)/.test(location)) return location
   const mappings = [
     ['/api/', '/business-api/'], ['/static/', '/business-static/'], ['/uploads/', '/business-media/'],
   ]
@@ -116,6 +119,11 @@ export function createBusinessProxyHandler(ctx, alias, dependencies = {}) {
     }
 
     const headers = forwardedHeaders(req)
+    const commercialKey = dependencies.nativeBridgeKey ?? process.env.TRADELOOM_NATIVE_BRIDGE_KEY
+    if (route.alias === 'business' && /^\/business\/(?:quotes|market-assistant|customers\/discover)(?:\/|$)/.test(String(req.url).split('?')[0])
+      && /^[0-9a-f]{64}$/.test(commercialKey ?? '')) {
+      headers['x-tradeloom-commercial-ui'] = createHmac('sha256', commercialKey).update('commercial-workspace-ui-v1').digest('hex')
+    }
     const hasContentLength = req.headers?.['content-length'] !== undefined
     const method = String(req.method).toUpperCase()
     const pathname = String(req.url ?? '/').split('?', 1)[0]
@@ -129,7 +137,17 @@ export function createBusinessProxyHandler(ctx, alias, dependencies = {}) {
       && mediaType === 'multipart/form-data' && !hasContentLength) {
       bufferLimit = MAX_INTAKE_MULTIPART_BODY_BYTES
       oversizedMessage = 'TradeLoom intake upload body is too large'
-    } else if (route.alias === 'business-api' && method === 'POST' && pathname === '/business-api/intake/narratives'
+    } else if (route.alias === 'business' && method === 'POST'
+      && /^\/business\/(?:quotes|market-assistant|customers\/discover)(?:\/|$)/.test(pathname)
+      && mediaType === 'application/x-www-form-urlencoded' && !hasContentLength) {
+      bufferLimit = MAX_JSON_BODY_BYTES
+      oversizedMessage = 'TradeLoom commercial form is too large'
+    } else if (route.alias === 'business' && method === 'POST' && pathname === '/business/customers/new'
+      && mediaType === 'application/x-www-form-urlencoded' && !hasContentLength) {
+      bufferLimit = 4096
+      oversizedMessage = 'TradeLoom customer form is too large'
+    } else if (route.alias === 'business-api' && method === 'POST'
+      && (pathname === '/business-api/intake/narratives' || /^\/business-api\/customers\/[a-f0-9]{32}\/profile\/sources$/.test(pathname))
       && mediaType === 'multipart/form-data' && !hasContentLength) {
       bufferLimit = MAX_NARRATIVE_MULTIPART_BODY_BYTES
       oversizedMessage = 'TradeLoom narrative upload body is too large'

@@ -1,0 +1,49 @@
+{% extends "workbench/base.html" %}{% load business_urls %}
+{% block page_title %}询报价助手{% endblock %}
+{% block content %}
+{% if not q %}
+<section class="panel"><h2>建立报价</h2>
+<form method="post">{% csrf_token %}
+{% if prefill.market_trial_id %}<p>试销 SKU · {{ prefill.market_sku }}</p><input type="hidden" name="market_trial_id" value="{{ prefill.market_trial_id }}"><input type="hidden" name="market_sku" value="{{ prefill.market_sku }}"><input type="hidden" name="market_candidate_id" value="{{ prefill.market_candidate_id }}">{% endif %}
+<label>客户<select name="customer_id" required>{% for c in customers %}<option value="{{ c.pk }}" {% if c.pk == prefill.customer_id %}selected{% endif %}>{{ c.display_name }}</option>{% endfor %}</select></label>
+<label>已评估的客户询盘编号（可选）<input name="inquiry_id"></label>
+<label>买方原始询盘（或使用上方询盘编号）<textarea name="inquiry" rows="3"></textarea></label>
+<label>品名<input name="product" placeholder="可从原文识别"></label>
+<label>规格、颜色<input name="specification"></label><label>用途<input name="use"></label>
+<label>单一颜色的数量档（用逗号分开，留空则从原文识别）<input name="quantities"></label>
+<label>单位<select name="unit"><option value="">从原文识别</option>{% for k,v in units.items %}<option value="{{ k }}">{{ v }}</option>{% endfor %}</select></label>
+<label>方案<select name="mode"><option value="undecided">待确认</option><option value="stock">现货</option><option value="dye">按色号染色</option></select></label>
+<label>色号<input name="color_code"></label><button>建立报价</button></form></section>
+<section class="panel"><h2>我的报价</h2>{% for row in quotes %}<p><a href="{{ row.url }}">{{ row.customer }} · {{ row.product }} · 第 {{ row.revision }} 版</a></p>{% empty %}<p>尚无报价。</p>{% endfor %}</section>
+{% else %}
+<section class="panel"><h2>{{ customer.display_name }} · {{ q.product }}</h2><p>第 {{ q.revision }} 版 · {{ q.specification }} · {{ q.quantities|join:" / " }} {{ q.unit }}</p>
+{% if not q.specification_reviewed %}<p>品名、规格为原文识别候选，请在修订处核实。</p>{% endif %}<blockquote>{{ q.inquiry|linebreaksbr }}</blockquote>{% for question in q.questions %}<p>{{ question }}</p>{% endfor %}
+{% if q.supplier_rfq %}<details><summary>按需向供应商询价 · 待核档位 {{ q.pending_quantities|join:" / " }}</summary><p>{{ q.supplier_rfq }}</p></details>{% endif %}</section>
+<section class="panel"><h2>供应商回复对比</h2>
+<table><thead><tr><th>供应商</th><th>原价</th><th>折合每 {{ q.unit }}</th><th>单色起订</th><th>样费 / 运费</th><th>税费 / 交期</th></tr></thead><tbody>
+{% for r in q.replies %}<tr><td>{{ r.supplier }}</td><td>{{ r.unit_price|default_if_none:"待核" }} {{ r.currency }}/{{ r.unit }}</td><td>{{ r.price_per_quote_unit|default_if_none:"待核" }} {{ r.currency }}</td><td>{{ r.moq_per_color|default_if_none:"待核" }} {{ r.unit }}</td><td>{{ r.sample_fee|default_if_none:"待核" }} / {{ r.freight|default_if_none:"待核" }}</td><td>{{ r.tax_basis }} / {{ r.lead_time|default:"待核" }}</td></tr>{% endfor %}</tbody></table>
+<details><summary>登记供应商回复</summary><form method="post">{% csrf_token %}
+<input type="hidden" name="action" value="reply"><input type="hidden" name="expected_revision" value="{{ q.revision }}">
+<label>依据日期<input type="date" name="reply_source_date"></label><label>供应商条件有效至<input type="date" name="reply_valid_until"></label><label>复核延期至<input type="date" name="reply_extension_until"></label><label>延期书面依据<input name="reply_extension_reference"></label><label>供应商<input name="reply_supplier" required></label><label>原始回复或凭据<textarea name="reply_source" required></textarea></label>
+<label>适用方案<select name="reply_mode"><option value="stock">现货</option><option value="dye">染色</option></select></label>
+<label>币种<input name="reply_currency" placeholder="CNY" required></label><label>计价单位<select name="reply_unit">{% for k,v in units.items %}<option value="{{ k }}">{{ v }}</option>{% endfor %}</select></label>
+<label>每单位价格<input name="reply_unit_price"></label><label>价格适用数量下限（供应商单位）<input name="reply_min_quantity"></label>
+<label>单色起订（供应商单位）<input name="reply_moq_per_color"></label><label>仅适用客户数量档（逗号分开）<input name="reply_applies_to"></label>
+<label>打样费<input name="reply_sample_fee"></label><label>内部打样条件<input name="reply_sample_terms"></label><label>可告知客户的打样说明<input name="reply_public_sample_terms"></label>
+<label>每档总运费<input name="reply_freight"></label><label>货价税费<select name="reply_tax_basis"><option value="unknown">待确认</option><option value="included">含税</option><option value="excluded">未含税</option></select></label>
+<label>税率（小数）<input name="reply_tax_rate"></label><label>可告知买方的交期<input name="reply_lead_time"></label>
+<label>记录说明<input name="reason" required></label><button>保存回复</button></form></details></section>
+<section class="panel"><h2>分档报价</h2>{% if q.pricing %}<p>{{ q.pricing.currency }} · 有效至 {{ q.pricing.valid_until }} · {{ q.confirmed|yesno:"已确认,待确认" }}</p>
+<table><tr><th>数量</th><th>单价</th><th>总价</th><th>另付样费</th><th>交期</th><th>实际毛利率</th><th>税费 / 运费 / 打样</th></tr>{% for t in q.pricing.tiers %}<tr><td>{{ t.quantity }} {{ q.unit }}</td><td>{{ t.unit_price }}</td><td>{{ t.total }}</td><td>{{ t.sample_extra }}</td><td>{{ t.lead_time }}</td><td>{{ t.margin_percent }}%</td><td>{{ t.tax_terms }} / {{ t.freight_terms }} / {{ t.sample_terms }}</td></tr>{% endfor %}</table>
+<a href="{% business_path '/quotes/api/' %}{{ q.quote_id }}/customer/">查看客户报价草稿</a>{% endif %}
+<form method="post">{% csrf_token %}<input type="hidden" name="action" value="price"><input type="hidden" name="expected_revision" value="{{ q.revision }}">
+{% for qty in q.quantities %}<label>{{ qty }} {{ q.unit }} 的采价来源<select name="tier_{{ qty }}"><option value="">保留本档当前状态</option><option value="pending">标记待核</option><option value="stock_sku">按已批准库存 SKU 核价</option><option value="retain">保留本档已核价</option>{% for r in q.replies %}<option value="{{ r.id }}">{{ r.supplier }} · {{ r.unit_price }} {{ r.currency }}/{{ r.unit }} · {{ r.source|truncatechars:48 }}</option>{% endfor %}</select></label>{% endfor %}
+<label>批准规则<select name="rule_id" required>{% for rule in rule_ids %}<option>{{ rule }}</option>{% empty %}<option value="">尚未配置</option>{% endfor %}</select></label><label>有效至<input type="date" name="valid_until" required></label>
+<label>核价依据<input name="reason" required></label><button>计算报价</button></form></section>
+<section class="panel"><h2>修订与跟进</h2><form method="post">{% csrf_token %}<input type="hidden" name="expected_revision" value="{{ q.revision }}"><input type="hidden" name="action" value="revise">
+<label>规格<input name="specification" value="{{ q.specification }}"></label><label>数量档<input name="quantities" value="{{ q.quantities|join:',' }}"></label><label>方案<select name="mode">{% for k,v in modes.items %}<option value="{{ k }}" {% if q.mode == k %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></label>
+<label>色号<input name="color_code" value="{{ q.color_code }}"></label><label>修订原因<input name="reason" required></label><button>生成新版本</button></form>
+<form method="post">{% csrf_token %}<input type="hidden" name="expected_revision" value="{{ q.revision }}"><label>操作<select name="action"><option value="confirm">确认本版报价</option><option value="sent">登记实际发送</option><option value="buyer_confirm">登记客户确认</option><option value="abandon">记录放弃原因</option><option value="sample">登记实际打样</option><option value="order">关联实际订单</option></select></label>
+<label>实际发送凭据<input name="sent_reference"></label><label>客户确认凭据<input name="buyer_confirmation_reference"></label><label>放弃的事实依据<input name="abandon_reference"></label><label>打样凭据<input name="sample_reference"></label><label>归档订单单号<input name="order_document_reference"></label><label>成交数量档<input name="order_quantity"></label><label>订单行号（结构化凭据）<input name="order_line_id"></label><label>旧订单整单核实依据<input name="order_review_reference"></label><label>旧订单商品和数量对应理由<input name="order_review_reason"></label><label>实际订单事件编号<input name="order_event_id"></label><label>操作依据<input name="reason" required></label><button>保存操作</button></form></section>
+<section class="panel"><h2>版本记录</h2>{% for r in history %}<details><summary>第 {{ r.number }} 版 · {{ r.reason }} · {{ r.created_at }}</summary><p>{{ r.snapshot.product }} · {{ r.snapshot.quantities|join:" / " }} {{ r.snapshot.unit }}</p>{% for t in r.snapshot.pricing.tiers %}<p>{{ t.quantity }} × {{ t.unit_price }} = {{ t.total }} {{ r.snapshot.pricing.currency }}</p>{% endfor %}</details>{% endfor %}</section>
+{% endif %}{% endblock %}

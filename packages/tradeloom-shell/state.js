@@ -121,6 +121,14 @@ export async function resolveOwnedHome(env = process.env) {
 
 export async function roleWorkspacePath(role, env = process.env) {
   if (!ROLE_IDS.includes(role)) throw new Error('unknown TradeLoom role')
+  return ownedWorkspacePath(role, env)
+}
+
+export function customerAnalysisWorkspacePath(env = process.env) {
+  return ownedWorkspacePath('customer-analysis', env)
+}
+
+async function ownedWorkspacePath(role, env) {
   const home = await resolveOwnedHome(env)
   const parent = join(home, 'tradeloom-workspaces')
   const target = join(parent, role)

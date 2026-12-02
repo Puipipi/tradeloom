@@ -30,15 +30,16 @@ test('scene JSON defines role-bound 4x4 grids and maps all known business routes
     ['user-profile', '资料与核对', 'user-profile'],
     ['products', '商品', 'product'],
     ['order-production', '订单与生产', 'order-production'],
+    ['customers', '客户', 'product'],
     ['deliverables', '交付', 'delivery'],
     ['agent-center', '工作流', 'center'],
     ['runs', '运行记录', 'center'],
     ['erpnext', 'ERPNext', 'center'],
   ])
-  assert.deepEqual(config.scenes.map(scene => scene.icon), ['⌂', '◈', '▦', '单', '⇩', '◉', '≋', '▤'],
+  assert.deepEqual(config.scenes.map(scene => scene.icon), ['⌂', '◈', '▦', '单', '客', '⇩', '◉', '≋', '▤'],
     'each scene has a compact, accessible glyph for the unified navigation rail')
   assert.deepEqual(config.scenes.map(scene => [scene.id, scene.layoutProfile.kind, scene.layoutProfile.minimumWidth, scene.layoutProfile.minimumHeight]), [
-    ...['center', 'user-profile', 'products', 'order-production', 'deliverables', 'agent-center'].map(id => [id, 'collaboration_grid', 960, 560]),
+    ...['center', 'user-profile', 'products', 'order-production', 'customers', 'deliverables', 'agent-center'].map(id => [id, 'collaboration_grid', 960, 560]),
     ['runs', 'business_lead', 1143, 360], ['erpnext', 'business_lead', 1143, 360],
   ], 'every scene uses the reviewed split profile and canvas fit threshold')
   const invalidProfile = structuredClone(config)
@@ -48,8 +49,8 @@ test('scene JSON defines role-bound 4x4 grids and maps all known business routes
   assert.equal(erpScene.panels.find(panel => panel.id === 'auxiliary').text, '在此添加与当前业务相关的资料与任务。')
   assert.equal(erpScene.panels.find(panel => panel.id === 'reference').text, '在此配置当前业务的参考资料来源。')
   assert.ok(config.scenes.every(scene => ROLE_IDS.includes(scene.roleId)))
-  assert.deepEqual(config.scenes.map(scene => scene.navigationGroup), ['business', 'business', 'business', 'business', 'business', 'business', 'tools', 'tools'])
-  assert.deepEqual(Object.keys(config.businessRoutes).sort(), ['/agent-center', '/artifacts', '/home', '/orders', '/products', '/runs'])
+  assert.deepEqual(config.scenes.map(scene => scene.navigationGroup), ['business', 'business', 'business', 'business', 'business', 'business', 'business', 'tools', 'tools'])
+  assert.deepEqual(Object.keys(config.businessRoutes).sort(), ['/agent-center', '/artifacts', '/customers', '/home', '/orders', '/products', '/runs'])
   assert.deepEqual(config.businessRoutes['/agent-center'], { sceneId: 'agent-center', panelId: 'business-main' })
   assert.deepEqual(config.businessRoutes['/products'], { sceneId: 'products', panelId: 'business-main' })
   assert.deepEqual(config.businessRoutes['/orders'], { sceneId: 'order-production', panelId: 'business-main' })
@@ -105,6 +106,7 @@ test('scene JSON defines role-bound 4x4 grids and maps all known business routes
       ['native-workspace', 'native-workspace', 1, 1, 2, 2],
     ],
   }
+  reviewedPanelLayouts.customers = reviewedPanelLayouts.products
   for (const scene of config.scenes) assert.deepEqual(
     scene.panels.map(panel => [panel.id, panel.type, panel.col, panel.row, panel.w, panel.h]),
     reviewedPanelLayouts[scene.id], `scene ${scene.id} keeps its configured panel identities, types, and grid geometry`)
@@ -180,6 +182,7 @@ test('scene client chunk exposes independent layout state and scene-to-role mapp
     { id: 'user-profile', label: '资料与核对', icon: '◈', route: null, navigationGroup: 'business' },
     { id: 'products', label: '商品', icon: '▦', route: '/products', navigationGroup: 'business' },
     { id: 'order-production', label: '订单与生产', icon: '单', route: '/orders', navigationGroup: 'business' },
+    { id: 'customers', label: '客户', icon: '客', route: '/customers', navigationGroup: 'business' },
     { id: 'deliverables', label: '交付', icon: '⇩', route: '/artifacts', navigationGroup: 'business' },
     { id: 'agent-center', label: '工作流', icon: '◉', route: '/agent-center', navigationGroup: 'business' },
     { id: 'runs', label: '运行记录', icon: '≋', route: '/runs', navigationGroup: 'tools' },
@@ -756,7 +759,7 @@ test('scene chat renders the pinned conversation factory inside its retained rol
   }
   invoke(exports.SceneTabs)
   assert.equal(await exports.selectRole('center', 'native-center-session'), true)
-  assert.equal(exports.getSnapshot().config?.scenes.length, 7, JSON.stringify({ error: exports.getSnapshot().configError, fetchCalls }))
+  assert.equal(exports.getSnapshot().config?.scenes.length, sceneConfig.scenes.length, JSON.stringify({ error: exports.getSnapshot().configError, fetchCalls }))
   assert.equal(exports.getSnapshot().sessionBindings.center, 'native-center-session')
   for (const scene of sceneConfig.scenes) {
     assert.equal(JSON.stringify(exports.getSnapshot().dockDefaults[scene.id].dockview), JSON.stringify(dockLayouts.scenes[scene.id].dockview),
@@ -2132,7 +2135,7 @@ test('agent selector shows scene-config failure and retries the existing request
   agentTree = renderAgent()
   assert.equal(sceneFetches, 3, 'each retry reuses the SceneWorkbench configuration loader instead of making a duplicate request')
   assert.equal(find(agentTree, node => node.props?.role === 'alert'), undefined, 'successful retry clears the role-load error')
-  const roles = ['中心', '商品专家', '市场研究（占位）', '询报价（占位）', '交付协同', '用户资料（演示）']
+  const roles = ['中心', '商品专家', '市场研究', '询报价', '交付协同', '用户资料（演示）']
   assert.equal(findAll(agentTree, node => node.type === 'button' && roles.includes(node.props?.['aria-label'])).length, 6,
     'successful retry exposes the current safe role menu')
   assert.deepEqual(requests.filter(([url]) => url === '/tradeloom/scenes').map(([, method]) => method), ['GET', 'GET', 'GET'])
@@ -2506,8 +2509,8 @@ test('scene navigation exposes config reload after a failed request and refreshe
   assert.equal(buttons(tree).some(button => button.children.includes('刷新场景配置')), false,
     'scene config refresh is moved out of the scene tab strip into the shell tools menu')
   const sceneTabButtons = buttons(tree).filter(button => button.props?.className === 'tl-scene-tab')
-  assert.equal(sceneTabButtons.length, 6, 'the compact rail shows only scenes assigned to the business navigation group')
-  assert.deepEqual(sceneTabButtons.map(button => button.props['data-scene-tab-id']), ['center', 'user-profile', 'products', 'order-production', 'deliverables', 'agent-center'])
+  assert.equal(sceneTabButtons.length, 7, 'the compact rail shows only scenes assigned to the business navigation group')
+  assert.deepEqual(sceneTabButtons.map(button => button.props['data-scene-tab-id']), ['center', 'user-profile', 'products', 'order-production', 'customers', 'deliverables', 'agent-center'])
   assert.equal(sceneTabButtons.some(button => button.props['aria-label'] === '运行记录' || button.props['aria-label'] === 'ERPNext'), false)
   assert.deepEqual(config.scenes.filter(scene => scene.navigationGroup === 'tools').map(scene => scene.id), ['runs', 'erpnext'])
   const toolsGroup = (function find(node) {
@@ -2519,7 +2522,7 @@ test('scene navigation exposes config reload after a failed request and refreshe
     }
   })(tree)
   assert.ok(toolsGroup, 'grouped scenes remain reachable in the tools menu')
-  for (const id of ['center', 'user-profile', 'products', 'order-production', 'deliverables', 'agent-center']) {
+  for (const id of ['center', 'user-profile', 'products', 'order-production', 'customers', 'deliverables', 'agent-center']) {
     const item = sceneTabButtons.find(button => button.props['data-scene-tab-id'] === id)
     item.props.onClick({ detail: 0 })
   }
@@ -2529,7 +2532,7 @@ test('scene navigation exposes config reload after a failed request and refreshe
     assert.ok(item, `${id} is present in the tools menu`)
     item.props.onClick()
   }
-  assert.deepEqual(toolNavigations, ['center', 'user-profile', 'products', 'order-production', 'deliverables', 'agent-center', 'runs', 'erpnext'])
+  assert.deepEqual(toolNavigations, ['center', 'user-profile', 'products', 'order-production', 'customers', 'deliverables', 'agent-center', 'runs', 'erpnext'])
   for (const button of sceneTabButtons) {
     assert.equal(button.children[0]?.children?.[0]?.type, 'svg', `${button.props['aria-label']} should use a recognizable inline icon`)
     assert.equal(button.children[1]?.props?.className, 'tl-scene-tab-label')

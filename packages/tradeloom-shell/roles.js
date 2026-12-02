@@ -1,8 +1,8 @@
 export const ROLE_DEFINITIONS = Object.freeze([
   Object.freeze({ id: 'center', preset: 'tradeloom-center', label: '中心', assistantLabel: '中心助手' }),
   Object.freeze({ id: 'product', preset: 'tradeloom-product', label: '商品专家', assistantLabel: '商品助手' }),
-  Object.freeze({ id: 'market', preset: 'tradeloom-market-placeholder', label: '市场研究（占位）', assistantLabel: '市场助手' }),
-  Object.freeze({ id: 'quote', preset: 'tradeloom-quote-placeholder', label: '询报价（占位）', assistantLabel: '询报价助手' }),
+  Object.freeze({ id: 'market', preset: 'tradeloom-market-placeholder', label: '市场研究', assistantLabel: '市场助手' }),
+  Object.freeze({ id: 'quote', preset: 'tradeloom-quote-placeholder', label: '询报价', assistantLabel: '询报价助手' }),
   Object.freeze({ id: 'delivery', preset: 'tradeloom-delivery', label: '交付协同', assistantLabel: '交付助手' }),
   Object.freeze({ id: 'order-production', preset: 'tradeloom-order-production', label: '订单与生产', assistantLabel: '订单跟进助手' }),
   Object.freeze({ id: 'user-profile', preset: 'tradeloom-user-profile-demo', label: '用户资料（演示）', assistantLabel: '资料助手' }),
@@ -22,6 +22,7 @@ export const BUSINESS_MENUS = Object.freeze([
   { id: 'home', label: '总览', path: '/home' },
   { id: 'products', label: '商品', path: '/products' },
   { id: 'orders', label: '订单与生产', path: '/orders' },
+  { id: 'customers', label: '客户', path: '/customers' },
   { id: 'agent-center', label: 'Agent 中心', path: '/agent-center' },
   { id: 'artifacts', label: '资料', path: '/artifacts' },
   { id: 'runs', label: '运行记录', path: '/runs' },

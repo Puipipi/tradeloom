@@ -1,0 +1,6 @@
+{% extends "workbench/base.html" %}{% load business_urls %}
+{% block page_title %}市场助手{% endblock %}
+{% block content %}
+<section><h2>比较目标市场的商品</h2><form method="post">{% csrf_token %}{{ form.as_p }}<button>生成试单建议</button></form></section>
+<section><h2>试单批次</h2><ul>{% for t in trials %}<li><a href="{{ '/market-assistant/'|business_url }}{{ t.pk }}/">{{ t.cohort }}</a> · {{ t.country }} · {{ t.created_at|date:"Y-m-d" }}</li>{% empty %}<li>尚无试单批次</li>{% endfor %}</ul></section>
+{% endblock %}
