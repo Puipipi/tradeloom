@@ -1,0 +1,57 @@
+{% extends "workbench/base.html" %}
+{% block page_title %}{{ customer_title }}{% endblock %}
+{% block content %}
+<div class="page-stack" id="customer-list-page">
+  {% include "workbench/enterprise_product_navigation.html" with current="customers" %}
+  <section class="panel">
+    <div class="panel-heading">
+      <div>
+        <h2>{% if caps.customer_insights %}客户与跟进建议{% else %}服务端客户名录{% endif %}</h2>
+        <p>{{ page.paginator.count }} 个客户</p>
+      </div>
+      {% if caps.customer_event_create or caps.customer_alias_decide %}
+      <a class="button secondary" href="{% url 'enterprise-workbench-customer-candidates' %}">处理商业候选</a>
+      {% endif %}
+    </div>
+    <form class="filter-form" method="get" action="{% url 'enterprise-workbench-customers' %}" data-testid="customer-filter">
+      <div class="filter-field filter-search">
+        <label for="customer-q">{% if caps.customer_alias_data %}搜索客户或已确认别名{% else %}搜索客户名称{% endif %}</label>
+        <input id="customer-q" name="q" type="search" maxlength="200" value="{{ query }}">
+      </div>
+      <div class="filter-actions">
+        <button class="button primary" type="submit">筛选</button>
+        <a class="button secondary" href="{% url 'enterprise-workbench-customers' %}">清空</a>
+      </div>
+    </form>
+    <div class="table-wrap">
+      <table class="product-table" aria-label="{{ customer_title }}" data-testid="customers-table">
+        <thead><tr><th scope="col">客户名称</th>{% if caps.customer_insights %}<th scope="col">事件</th><th scope="col">开放建议</th><th scope="col">最近已登记订单</th>{% endif %}<th scope="col">创建时间</th><th scope="col">更新时间</th></tr></thead>
+        <tbody>
+          {% for customer in customers %}
+          <tr>
+            <td>{% if customer.detail_url %}<a class="task-link" href="{{ customer.detail_url }}">{{ customer.display_name }}</a>{% else %}{{ customer.display_name }}{% endif %}</td>
+            {% if caps.customer_insights %}
+            <td class="mono">{{ customer.event_count }}</td>
+            <td class="mono">{{ customer.open_actions }}</td>
+            <td class="mono">{{ customer.last_order|date:"Y-m-d"|default:"—" }}</td>
+            {% endif %}
+            <td class="mono">{{ customer.created_at|date:"Y-m-d H:i" }}</td>
+            <td class="mono">{{ customer.updated_at|date:"Y-m-d H:i" }}</td>
+          </tr>
+          {% empty %}
+          <tr><td colspan="{% if caps.customer_insights %}6{% else %}3{% endif %}">{% if query %}没有匹配的客户。{% else %}暂无客户资料。{% endif %}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% if page.has_other_pages %}
+    <nav class="pagination" aria-label="客户列表分页">
+      {% if page.has_previous %}<a class="button secondary" href="{% url 'enterprise-workbench-customers' %}?{% if page_query %}{{ page_query }}&amp;{% endif %}page={{ page.previous_page_number }}">上一页</a>{% endif %}
+      <span>第 {{ page.number }} / {{ page.paginator.num_pages }} 页</span>
+      {% if page.has_next %}<a class="button secondary" href="{% url 'enterprise-workbench-customers' %}?{% if page_query %}{{ page_query }}&amp;{% endif %}page={{ page.next_page_number }}">下一页</a>{% endif %}
+    </nav>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}
+{% block scripts %}{% include "enterprise_portal/live_permissions.html" %}{% endblock %}

@@ -6,11 +6,21 @@ window.__ModuleLoader__.load({
     const React = require('react')
     const h = React.createElement
     const ROUTE = '/tradeloom/workflows'
-    const NODE_W = 244
-    const NODE_H = 112
+    const NODE_W = 190
+    const NODE_H = 96
     const STATUS_LABEL = { pending: '等待', running: '运行中', waiting: '待确认', done: '已完成', failed: '失败', skipped: '已跳过', interrupted: '已中止', cancelled: '已取消', unknown: '状态未知' }
     const RUN_LABEL = { running: '运行中', waiting: '等待人工确认', done: '已完成', failed: '失败', cancelled: '已取消' }
     const KIND_DEFAULT_TITLE = { input: '输入', agent: '新 agent 步骤', review: '人工确认', external: '外部平台', output: '输出' }
+
+    // 视觉分组色参考 MIT 上游 mashanglinyu/luanyujia-workbench@873b53f11a7cf73f9e08efe472025ccf589a4c7d；Copyright (c) 2026 淋雨家，许可见其 LICENSE。这里只映射本组件确实支持的节点语义。
+    const WORKFLOW_NODE_GROUPS = [
+      { id: 'content', label: '内容节点', color: '#4f8cff', kinds: ['input', 'output'] },
+      { id: 'method', label: '方式节点', color: '#c084fc', kinds: ['review'] },
+      { id: 'tool', label: '工具节点', color: '#34c98f', kinds: ['agent', 'external'] },
+      { id: 'board', label: '看板节点', color: '#e5b355', kinds: [], unavailable: '当前工作流没有可用的看板节点类型。' },
+      { id: 'place', label: '位置节点', color: '#e0b341', kinds: [], unavailable: '当前工作流没有可用的位置节点类型。' },
+    ]
+    const workflowNodeGroup = kind => WORKFLOW_NODE_GROUPS.find(group => group.kinds.includes(kind)) ?? WORKFLOW_NODE_GROUPS[0]
 
     async function api(method, body, query = '') {
       const response = await fetch(`${ROUTE}${query}`, {
@@ -24,11 +34,12 @@ window.__ModuleLoader__.load({
     }
 
     const shortId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 5)
+    const standardInputNode = () => ({ id: 'in', kind: 'input', title: '输入', instruction: '', position: { x: 40, y: 60 } })
 
     function emptyWorkflow() {
       return {
         version: 1, id: `wf-${shortId()}`, title: '未命名工作流', description: '', source: 'manual', confirmed: true,
-        nodes: [{ id: 'in', kind: 'input', title: '输入', instruction: '', position: { x: 40, y: 60 } }], edges: [],
+        nodes: [standardInputNode()], edges: [],
       }
     }
 
@@ -61,7 +72,7 @@ window.__ModuleLoader__.load({
     }
 
     // initial 仅供测试注入初始状态；正常挂载时从宿主路由加载。
-    function WorkflowCanvas({ modelGroups = [], initial = null, refreshRequest }) {
+    function WorkflowCanvas({ modelGroups = [], initial = null, refreshRequest, nativeToolbar = false }) {
       const [catalog, setCatalog] = React.useState(initial?.catalog ?? null)
       const [list, setList] = React.useState(initial?.list ?? [])
       const [doc, setDoc] = React.useState(initial?.doc ?? null)
@@ -71,7 +82,7 @@ window.__ModuleLoader__.load({
       const [draft, setDraft] = React.useState(() => initial?.editing === false ? null : initial?.doc?.nodes.find(node => node.id === initial?.selected) ?? null)
       const [fontSize, setFontSize] = React.useState(14)
       const [editorLayout, setEditorLayout] = React.useState(null)
-      const [message, setMessage] = React.useState({ text: '', issues: [] })
+      const [message, setMessage] = React.useState({ text: '', issues: [], projectFolder: initial?.projectFolder ?? { saved: false, name: '' }, projectFolderBusy: false })
       const [linking, setLinking] = React.useState(null)
       const [view, setView] = React.useState({ x: 0, y: 0, scale: 1 })
       const drag = React.useRef(null)
@@ -80,7 +91,7 @@ window.__ModuleLoader__.load({
       const dialog = React.useRef(null)
       const draftRef = React.useRef(draft)
       const draftWorkflow = React.useRef(initial?.doc?.id ?? null)
-      const editorView = React.useRef(null)
+      const editorWindow = React.useRef(null)
       const currentDoc = React.useRef(doc?.id ?? null)
       const handledRefreshRequest = React.useRef(refreshRequest)
       const currentRun = React.useRef(run?.id ?? null)
@@ -108,6 +119,8 @@ window.__ModuleLoader__.load({
       const nativeClose = React.useRef(null)
       const nativeResumeFocus = React.useRef(false)
       const [artifactImports, setArtifactImports] = React.useState({})
+      const [nativeToolbarActive, setNativeToolbarActive] = React.useState(false)
+      const [editorTarget, setEditorTarget] = React.useState(null)
       const artifactImportControllers = React.useRef(new Map())
       const nativeSignature = JSON.stringify(doc)
       const nativeContext = React.useRef('')
@@ -486,40 +499,28 @@ window.__ModuleLoader__.load({
       }, [draft?.id])
 
       React.useEffect(() => {
-        if (!draft || !surface.current) return
-        if (!editorView.current) editorView.current = { ...view }
-        const place = () => {
-          const rect = surface.current?.getBoundingClientRect()
-          const frame = root.current?.getBoundingClientRect()
-          if (!rect || !frame || !editorView.current) return
-          const scale = editorView.current.scale, width = nodeWidth * scale, height = nodeHeight * scale, gap = 16
-          const sideWidth = Math.min(400, rect.width - width - gap * 3)
-          let layout, target
-          if (sideWidth >= 300 && rect.height >= Math.max(height + gap * 2, 260)) {
-            const panelHeight = Math.min(560, rect.height - gap * 2)
-            layout = { left: rect.width - sideWidth - gap, top: (rect.height - panelHeight) / 2, width: sideWidth, height: panelHeight, mode: 'side' }
-            target = { x: (layout.left - gap - width) / 2, y: (rect.height - height) / 2 }
-          } else if (rect.width >= width + gap * 2 && rect.height >= height + 220 + gap * 3) {
-            const panelWidth = Math.min(400, rect.width - gap * 2), panelHeight = Math.min(420, rect.height - height - gap * 3)
-            layout = { left: (rect.width - panelWidth) / 2, top: rect.height - panelHeight - gap, width: panelWidth, height: panelHeight, mode: 'stack' }
-            target = { x: (rect.width - width) / 2, y: gap }
-          } else {
-            layout = { left: gap, top: gap, width: Math.max(0, rect.width - gap * 2), height: Math.max(0, rect.height - gap * 2), mode: 'overlay-fallback' }
+        if (!draft) return
+        // The auxiliary document contains only a portal: the existing canvas owns the draft and actions.
+        const child = editorWindow.current
+        if (child && !child.closed) {
+          const onClose = () => {
+            if (editorWindow.current !== child) return
+            editorWindow.current = null; draftRef.current = null; setEditorTarget(null); setDraft(null)
           }
-          if (layout.mode === 'overlay-fallback') {
-            layout = { ...layout, left: gap, top: gap, width: Math.max(0, frame.width - gap * 2), height: Math.max(0, frame.height - gap * 2) }
-          } else {
-            layout = { ...layout, left: layout.left + rect.left - frame.left, top: layout.top + rect.top - frame.top }
-          }
-          setEditorLayout(layout)
-          if (target) setView({ x: target.x - draft.position.x * scale, y: target.y - draft.position.y * scale, scale })
+          child.addEventListener('beforeunload', onClose)
+          // A host-forced destroy may skip beforeunload (owner disposal/reparenting).
+          const timer = setInterval(() => { if (child.closed) onClose() }, 200)
+          return () => { clearInterval(timer); child.removeEventListener('beforeunload', onClose) }
         }
-        place()
-        const observer = new ResizeObserver(place)
-        observer.observe(surface.current)
-        observer.observe(root.current)
-        return () => observer.disconnect()
-      }, [draft?.id, fontSize])
+        const rect = root.current?.getBoundingClientRect()
+        setEditorLayout({ left: Math.max(8, (rect?.width ?? 400) - 368), top: 8, width: Math.min(360, (rect?.width ?? 400) - 16), height: Math.min(440, (rect?.height ?? 456) - 16), mode: 'floating' })
+      }, [draft?.id])
+
+      React.useEffect(() => () => {
+        const child = editorWindow.current
+        editorWindow.current = null
+        if (child && !child.closed) child.close()
+      }, [])
 
       const refreshList = React.useCallback(async () => {
         const value = await api('GET')
@@ -541,7 +542,7 @@ window.__ModuleLoader__.load({
         } catch (error) {
           if (generation !== openGeneration.current) return
           opening.current = false
-          setMessage({ text: `打开工作流失败：${error.message}`, issues: [] })
+          setMessage(current => ({ ...current, text: `打开工作流失败：${error.message}`, issues: [] }))
         }
       }, [])
 
@@ -549,8 +550,28 @@ window.__ModuleLoader__.load({
         if (initial) return
         const generation = openGeneration.current
         refreshList().then(items => { if (generation === openGeneration.current) return items[0] ? open(items[0].id) : setDoc(emptyWorkflow()) })
-          .catch(error => setMessage({ text: `工作流服务不可用：${error.message}`, issues: [] }))
+          .catch(error => setMessage(current => ({ ...current, text: `工作流服务不可用：${error.message}`, issues: [] })))
       }, [])
+
+      React.useEffect(() => {
+        let live = true
+        let timer
+        let attempt = 0
+        const bridge = window.dshDesktop?.workflowProjectFolder
+        setMessage(current => ({ ...current, projectFolder: { saved: false, name: '' }, projectFolderBusy: false }))
+        const workflowId = doc?.id
+        if (typeof bridge === 'function' && workflowId) {
+          const load = () => Promise.resolve(bridge({ operation: 'status', workflowId })).then(value => {
+            if (live && currentDoc.current === workflowId && value?.saved === true && typeof value.name === 'string') {
+              setMessage(current => ({ ...current, projectFolder: { saved: true, name: value.name } }))
+            }
+          }).catch(() => {
+            if (live && ++attempt < 4) timer = setTimeout(load, 350)
+          })
+          void load()
+        }
+        return () => { live = false; clearTimeout(timer) }
+      }, [doc?.id])
 
       // 运行中快速轮询节点状态；空闲时慢速同步，接住中心 agent 提交的草稿或发起的运行。
       const active = run && !run.finishedAt
@@ -577,8 +598,8 @@ window.__ModuleLoader__.load({
       }, [active, run?.id, doc?.id, Boolean(draft)])
 
       function edit(next) { dirtyRef.current = true; setDoc(next); setDirty(true) }
-      function newWorkflow() {
-        const next = emptyWorkflow()
+      function newWorkflow(workflow = emptyWorkflow()) {
+        const next = workflow
         ++openGeneration.current; opening.current = false
         currentDoc.current = next.id; currentRun.current = null
         closeEditor(); edit(next); setRun(null); setSelected(null)
@@ -586,10 +607,27 @@ window.__ModuleLoader__.load({
       function updateNode(id, patch) { edit({ ...doc, nodes: doc.nodes.map(node => node.id === id ? { ...node, ...patch } : node) }) }
       function closeEditor() {
         setDraft(null); setEditorLayout(null)
-        if (editorView.current) setView(editorView.current)
-        editorView.current = null
+        setEditorTarget(null)
+        const child = editorWindow.current
+        editorWindow.current = null
+        if (child && !child.closed) child.close()
       }
       function openEditor(node) {
+        // Only the native workflow guest exposes this capability; ordinary pages use the local floating editor.
+        if (!editorWindow.current && typeof window.dshDesktop?.workflowNodeEditorAvailable === 'function') {
+          const child = window.open('about:blank', 'tradeloom-workflow-node-editor', 'popup,width=380,height=500')
+          if (child) {
+            child.document.title = '节点设置'
+            const host = child.document.createElement('section')
+            host.className = 'tl-wf tl-wf-auxiliary-editor'
+            host.style.cssText = 'height:100vh;font:14px sans-serif;'
+            const computed = getComputedStyle(root.current)
+            for (let i = 0; i < computed.length; i++) if (computed[i].startsWith('--')) host.style.setProperty(computed[i], computed.getPropertyValue(computed[i]))
+            child.document.body.style.cssText = 'margin:0;overflow:hidden'
+            child.document.body.appendChild(host)
+            editorWindow.current = child; setEditorTarget(host)
+          }
+        }
         draftWorkflow.current = doc.id
         draftRef.current = { ...node, model: node.model ? { ...node.model } : node.model }
         setSelected(node.id); setDraft(draftRef.current)
@@ -613,11 +651,6 @@ window.__ModuleLoader__.load({
       }
       function dialogKeys(event) {
         if (event.key === 'Escape') { event.preventDefault(); closeEditor(); return }
-        if (event.key !== 'Tab') return
-        const items = [...dialog.current.querySelectorAll('button,input,select,textarea,[tabindex="0"]')].filter(item => !item.disabled)
-        const first = items[0], last = items[items.length - 1]
-        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus() }
-        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus() }
       }
       function fit() {
         const rect = surface.current?.getBoundingClientRect()
@@ -654,7 +687,50 @@ window.__ModuleLoader__.load({
         }) })
         show('节点已整理到本地草稿，尚未保存。')
       }
-      function show(text, issues = []) { setMessage({ text, issues }) }
+      function show(text, issues = []) { setMessage(current => ({ ...current, text, issues })) }
+
+      function closeCategoryOnLeave(event) {
+        const category = event.currentTarget
+        // Keep the menu open while the pointer travels from its summary into
+        // the absolutely positioned menu. A focus check still keeps keyboard
+        // users' menu open after the pointer leaves the category.
+        if (event.relatedTarget && category.contains(event.relatedTarget)) return
+        if (!category.contains(category.ownerDocument.activeElement)) category.open = false
+      }
+
+      function markdownValue(value) {
+        return String(value ?? '').replace(/\\/g, '\\\\').replace(/[|`*_{}\[\]<>#]/g, '\\$&')
+          .replace(/\r\n?/g, '\n').replace(/\n/g, '<br>')
+      }
+      function workflowMarkdown() {
+        const nodesById = new Map(doc.nodes.map(node => [node.id, node]))
+        const lines = [`# ${markdownValue(doc.title)}`, '', '## 节点']
+        if (doc.nodes.length === 0) lines.push('- （空）')
+        for (const node of doc.nodes) {
+          const type = appearance(catalog, node).label
+          lines.push(`- **${markdownValue(node.title)}**（${markdownValue(type)}）`)
+          if (node.instruction) lines.push(`  - 说明：${markdownValue(node.instruction)}`)
+        }
+        lines.push('', '## 连线与依赖')
+        if (doc.edges.length === 0) lines.push('- （空）')
+        for (const edge of doc.edges) {
+          const from = nodesById.get(edge.from), to = nodesById.get(edge.to)
+          const fromName = from?.title ?? edge.from
+          const toName = to?.title ?? edge.to
+          lines.push(`- ${markdownValue(fromName)} → ${markdownValue(toName)}`)
+        }
+        return lines.join('\n')
+      }
+      async function copyWorkflowMarkdown() {
+        try {
+          const clipboard = root.current?.ownerDocument?.defaultView?.navigator?.clipboard
+          if (typeof clipboard?.writeText !== 'function') throw new Error('当前窗口未提供剪贴板写入能力')
+          await clipboard.writeText(workflowMarkdown())
+          show('工作流 Markdown 已复制到剪贴板。')
+        } catch (error) {
+          show(`复制工作流 Markdown 失败：${error?.message || '剪贴板不可用'}`)
+        }
+      }
 
       async function act(label, task) {
         actionsPending.current++
@@ -688,7 +764,14 @@ window.__ModuleLoader__.load({
       function addNode(kind, agentId) {
         const base = kind === 'agent' ? { agent: agentId ?? catalog?.agents[1]?.id ?? 'center', model: null } : kind === 'external' ? { platform: '免费网页模型' } : {}
         const id = `${kind}-${shortId().slice(-4)}`
-        const position = { x: Math.round(-view.x / view.scale + 80 + doc.nodes.length * 18), y: Math.round(-view.y / view.scale + 80 + doc.nodes.length * 14) }
+        const rect = surface.current?.getBoundingClientRect()
+        const left = Math.round((-view.x + 16) / view.scale), top = Math.round((-view.y + 16) / view.scale)
+        const columns = Math.max(1, Math.floor(((rect?.width ?? 640) / view.scale - 32) / (nodeWidth + 24)))
+        let position
+        for (let index = 0; ; index++) {
+          const candidate = { x: left + (index % columns) * (nodeWidth + 24), y: top + Math.floor(index / columns) * (nodeHeight + 24) }
+          if (!doc.nodes.some(node => Math.abs(node.position.x - candidate.x) < nodeWidth + 16 && Math.abs(node.position.y - candidate.y) < nodeHeight + 16)) { position = candidate; break }
+        }
         edit({ ...doc, nodes: [...doc.nodes, { id, kind, title: KIND_DEFAULT_TITLE[kind], instruction: '', ...base, position }] })
         setSelected(id)
       }
@@ -734,6 +817,7 @@ window.__ModuleLoader__.load({
       // 新出现待确认节点时，把视角平移到该节点并选中它，用户不用自己找
       const waitingKey = Object.entries(run?.nodes ?? {}).filter(([, state]) => state.status === 'waiting').map(([id]) => id).join(',')
       const focusedRef = React.useRef('')
+      const nativeToolbarPermissions = React.useRef({ canStart: false, canRefresh: false })
       React.useEffect(() => {
         if (!waitingKey || waitingKey === focusedRef.current) { focusedRef.current = waitingKey; return }
         const previous = new Set(focusedRef.current.split(','))
@@ -761,7 +845,75 @@ window.__ModuleLoader__.load({
       const editingRun = Boolean(active)
       const nativeBusy = ['preparing', 'submitting', 'listing', 'cancelling', 'preparing-resume', 'resuming'].includes(native.phase)
       const savedCanvas = list.some(item => item.id === doc?.id)
+      async function projectFolderAction(operation) {
+        const bridge = window.dshDesktop?.workflowProjectFolder
+        if (typeof bridge !== 'function') { show('当前工作流场景的项目文件夹入口不可用。'); return }
+        if (!savedCanvas || dirty || draft) { show('请先保存当前工作流并关闭节点草稿，再关联项目文件夹。'); return }
+        if (message.projectFolderBusy || actionsPending.current > 0) return
+        const workflowId = doc.id
+        actionsPending.current++
+        setMessage(current => ({ ...current, projectFolderBusy: true }))
+        try {
+          const result = await bridge({ operation, workflowId })
+          if (currentDoc.current !== workflowId) return
+          if (operation === 'pick') {
+            if (result === null) { show('已取消选择，原有关联保持不变。'); return }
+            if (result?.saved !== true || typeof result.name !== 'string') throw new Error('选择结果无法核验')
+            setMessage(current => ({ ...current, projectFolder: { saved: true, name: result.name } }))
+            show(`已保存项目文件夹关联：${result.name}`)
+          } else {
+            if (result?.opened !== true) throw new Error('当前授权与已保存的项目文件夹不匹配')
+            show(`已在资料与预览面板打开项目文件夹：${result.name}`)
+          }
+        } catch {
+          if (currentDoc.current === workflowId) show(operation === 'open'
+            ? '当前中心授权不可用或目录已变化。请重新选择项目文件夹以授权。'
+            : '无法保存项目文件夹关联；请检查目录授权后重试。')
+        } finally {
+          actionsPending.current--
+          if (currentDoc.current === workflowId) setMessage(current => ({ ...current, projectFolderBusy: false }))
+        }
+      }
+      function graphEditBlockedNow() {
+        const currentNative = nativeRef.current
+        const busy = ['preparing', 'submitting', 'listing', 'cancelling', 'preparing-resume', 'resuming'].includes(currentNative.phase)
+        return Boolean(run && !run.finishedAt) || Boolean(draftRef.current) || busy || Boolean(currentNative.blocked)
+          || Boolean(nativeFlight.current) || opening.current || actionsPending.current > 0 || drag.current?.type === 'node'
+      }
+      const graphEditBlocked = graphEditBlockedNow()
+      const clearDisabled = !doc || savedCanvas || graphEditBlocked
+        || doc.nodes.length === 1 && doc.nodes[0].kind === 'input'
+          && doc.nodes[0].title === '输入' && !(doc.nodes[0].instruction ?? '') && doc.edges.length === 0
+      function clearWorkflow() {
+        if (clearDisabled || graphEditBlockedNow() || list.some(item => item.id === doc.id)
+          || !window.confirm(`清空未保存工作流「${doc.title}」？\n\n将移除其他节点和全部连线，仅保留标准“输入”节点。当前画布不会保存或删除，也不会运行。`)) return
+        edit({ ...doc, nodes: [standardInputNode()], edges: [] })
+        setSelected(null)
+        show('已清空本地草稿，仅保留标准输入节点；尚未保存。')
+      }
+      const workflowTemplates = [{
+        id: 'manual-review-delivery', label: '人工核对交付',
+        title: '人工核对交付',
+        nodes: [
+          { id: 'in', kind: 'input', title: '待交付内容', instruction: '', position: { x: 40, y: 60 } },
+          { id: 'review', kind: 'review', title: '人工核对', instruction: '检查交付内容，确认无误后再继续。', position: { x: 302, y: 60 } },
+          { id: 'out', kind: 'output', title: '交付结果', instruction: '', position: { x: 564, y: 60 } },
+        ],
+        edges: [{ from: 'in', to: 'review' }, { from: 'review', to: 'out' }],
+      }]
+      function applyWorkflowTemplate(template) {
+        if (graphEditBlockedNow()) return
+        if (dirtyRef.current && !window.confirm(`当前工作流「${doc.title}」有未保存修改。切换到「${template.label}」会放弃这些本地修改。\n\n将新建另一张未保存的工作流草稿；原已保存工作流不变，也不会保存、确认或运行。继续吗？`)) return
+        const next = {
+          ...emptyWorkflow(), title: template.title, confirmed: true,
+          nodes: template.nodes.map(node => ({ ...node, position: { ...node.position } })),
+          edges: template.edges.map(edge => ({ ...edge })),
+        }
+        newWorkflow(next)
+        show(`已新建「${template.label}」工作流草稿；尚未保存。`)
+      }
       const refreshDisabled = !savedCanvas || dirty || Boolean(draft) || editingRun || nativeBusy
+      nativeToolbarPermissions.current = { canStart: !nativeBusy && !nativeEligibility, canRefresh: !refreshDisabled }
 
       async function refreshCanvas() {
         if (!doc) return
@@ -781,6 +933,37 @@ window.__ModuleLoader__.load({
         handledRefreshRequest.current = refreshRequest
         if (refreshRequest !== undefined) void refreshCanvas()
       })
+
+      React.useEffect(() => {
+        if (!nativeToolbar) return undefined
+        const bridge = window.dshDesktop
+        if (typeof bridge?.nativeSurfaceDescriptor !== 'function'
+          || typeof bridge?.workflowCanvasToolbarState !== 'function'
+          || typeof bridge?.onWorkflowCanvasToolbarActionRequested !== 'function'
+          || typeof bridge?.onWorkflowCanvasToolbarDockStateChanged !== 'function') return undefined
+        let live = true
+        let descriptor
+        const matches = value => value?.kind === 'scene-component' && value.componentKey === 'workflow-canvas-native'
+          && typeof value.sceneId === 'string' && typeof value.panelId === 'string' && Number.isSafeInteger(value.generation)
+        const sameDescriptor = (left, right) => matches(left) && matches(right)
+          && left.sceneId === right.sceneId && left.panelId === right.panelId && left.generation === right.generation
+          && left.accountGeneration === right.accountGeneration
+        void Promise.resolve(bridge.nativeSurfaceDescriptor()).then(value => {
+          if (!live || !matches(value)) return
+          descriptor = value
+          return bridge.workflowCanvasToolbarState({ descriptor, ...nativeToolbarPermissions.current })
+            .then(result => { if (live) setNativeToolbarActive(result?.accepted === true && result.available === true) })
+        }).catch(() => {})
+        const off = bridge.onWorkflowCanvasToolbarActionRequested(request => {
+          if (!live || !descriptor || !sameDescriptor(request?.descriptor, descriptor)) return
+          if (request.action === 'start' && nativeToolbarPermissions.current.canStart) prepareNative()
+          else if (request.action === 'refresh' && nativeToolbarPermissions.current.canRefresh) void refreshCanvas()
+        })
+        const offDockState = bridge.onWorkflowCanvasToolbarDockStateChanged(value => {
+          if (live && descriptor && sameDescriptor(value?.descriptor, descriptor)) setNativeToolbarActive(value.available === true)
+        })
+        return () => { live = false; off?.(); offDockState?.() }
+      }, [nativeToolbar, nativeBusy, nativeEligibility, refreshDisabled, doc?.id])
 
       if (!doc) return h('div', { className: 'tl-wf-empty', role: 'status' }, message.text || '加载工作流…')
       const byId = new Map(doc.nodes.map(node => [node.id, node]))
@@ -963,7 +1146,7 @@ window.__ModuleLoader__.load({
         const height = Math.max(1, Math.min(needed, upward ? above : below))
         const width = Math.min(menu.getBoundingClientRect().width, Math.max(0, frame.width - padding * 2))
         const left = Math.max(frame.left + padding, Math.min(anchor.left, frame.right - width - padding))
-        const top = upward ? anchor.top - height : anchor.bottom + 4
+        const top = upward ? anchor.top - height : anchor.bottom + (disclosure.classList.contains('tl-wf-category') ? 0 : 4)
         Object.assign(menu.style, { left: `${left - host.left}px`, right: 'auto', top: `${top - host.top}px`, bottom: 'auto', maxWidth: `${width}px`, maxHeight: `${height}px` })
       }
       const closeMenuAfter = action => event => {
@@ -972,30 +1155,23 @@ window.__ModuleLoader__.load({
         if (menu) menu.open = false
       }
 
-      const toolbar = h('div', { className: 'tl-wf-toolbar', role: 'toolbar', 'aria-label': '工作流操作', inert: draft ? '' : undefined },
-        h('div', { className: 'tl-wf-primary' },
-        h('button', { type: 'button', onClick: newWorkflow, disabled: editingRun }, '新建'),
-        h('button', { type: 'button', onClick: prepareNative, disabled: nativeBusy || Boolean(nativeEligibility), title: nativeEligibility || '准备真实原生执行，核对后显式确认', ref: nativeTrigger }, '开始…'),
-        h('button', { type: 'button', onClick: save, disabled: editingRun }, dirty ? '保存*' : '保存'),
-        h('button', { type: 'button', onClick: listNative, disabled: nativeBusy, title: '查询真实原生运行记录' }, '历史'),
-        h('button', { type: 'button', onClick: refreshCanvas, disabled: refreshDisabled,
-          title: savedCanvas ? '读取已保存画布，保留视图位置' : '保存后可以刷新画布' }, '刷新画布'),
+      const documentMenu = nativeToolbarActive && h('details', { className: 'tl-wf-doc-menu', onToggle: placeToolbarMenu },
+        h('summary', { 'aria-label': '工作流文档操作', title: '重命名、确认草稿与删除' }, '文档'),
+        h('div', { className: 'tl-wf-doc-actions', role: 'group', 'aria-label': '工作流文档操作菜单' },
+          h('label', null, '工作流名称', h('input', { 'aria-label': '工作流名称', value: doc.title, disabled: editingRun, onChange: event => edit({ ...doc, title: event.target.value }) })),
+          !doc.confirmed && h('button', { type: 'button', className: 'is-primary', onClick: confirm }, '确认草稿'),
+          h('button', { type: 'button', onClick: remove, disabled: editingRun || !list.some(item => item.id === doc.id) }, '删除')))
+      const header = nativeToolbarActive ? null : h('div', { className: 'tl-wf-head', role: 'toolbar', 'aria-label': '工作流', inert: draft ? '' : undefined },
         h('details', { className: 'tl-wf-doc-menu', onToggle: placeToolbarMenu },
-          h('summary', { 'aria-label': '工作流文档操作', title: '重命名、新建、确认草稿、删除' }, '⋯'),
+          h('summary', { 'aria-label': '工作流文档操作', title: '重命名、新建、确认草稿、删除' }, `${doc.title}　▾`),
           h('div', { className: 'tl-wf-doc-actions', role: 'group', 'aria-label': '工作流文档操作菜单' },
             h('label', null, '工作流名称', h('input', { 'aria-label': '工作流名称', value: doc.title, disabled: editingRun, onChange: event => edit({ ...doc, title: event.target.value }) })),
             !doc.confirmed && h('button', { type: 'button', className: 'is-primary', onClick: confirm }, '确认草稿'),
             h('button', { type: 'button', onClick: remove, disabled: editingRun || !list.some(item => item.id === doc.id) }, '删除'))),
-        h('details', { className: 'tl-wf-execution-menu', onToggle: placeToolbarMenu },
-          h('summary', { ref: nativeTrigger, 'aria-label': '工作流执行与记录', title: '模拟运行、原生运行与原生记录' }, active ? '运行中' : '执行'),
-          h('div', { className: 'tl-wf-execution-actions', role: 'group', 'aria-label': '工作流执行与记录菜单' },
-            h('p', { className: 'tl-wf-execution-note' }, '模拟执行未连接真实 Agent/外部平台；模拟运行记录仅在当前窗口内存保留 30 条。'),
-            active ? h('button', { type: 'button', className: 'is-danger', onClick: closeMenuAfter(cancel) }, '停止')
-              : h('button', { type: 'button', className: 'is-primary', onClick: closeMenuAfter(start), disabled: !doc.confirmed }, '▶ 模拟运行'),
-            h('p', { className: 'tl-wf-execution-note' }, '真实执行请使用上方“开始…”，准备后仍需明确确认。'))),
-        h('span', { className: `tl-wf-runstate${nativeCanvas ? ' tl-wf-source' : ''}`, role: 'status', 'aria-live': 'polite' },
-          nativeCanvas ? `原生运行 · ${nativeGraphMatches ? '当前返回状态' : '等待状态核验'}`
-            : `模拟执行 · ${doc.source === 'agent' && !doc.confirmed ? '草稿待确认' : run ? RUN_LABEL[run.status] ?? run.status : '未运行'}`)),
+        h('button', { type: 'button', className: 'tl-wf-start', onClick: prepareNative, disabled: nativeBusy || Boolean(nativeEligibility), title: nativeEligibility || '准备真实原生执行，核对后仍需明确确认', ref: nativeTrigger }, '▶ 开始'),
+        h('button', { type: 'button', onClick: refreshCanvas, disabled: refreshDisabled,
+          title: savedCanvas ? '读取已保存画布，保留视图位置' : '保存后可以刷新画布' }, '刷新画布'))
+      const tabs = h('div', { className: 'tl-wf-tabs-row', inert: draft ? '' : undefined },
         h('div', { className: 'tl-wf-tabs', role: 'tablist', 'aria-label': '工作流画布页签', onKeyDown: canvasTabKey },
           canvasTabs.map((item, index) => h('button', {
             key: item.id, id: `${tabPrefix}-tab-${index}`, role: 'tab', type: 'button',
@@ -1003,34 +1179,78 @@ window.__ModuleLoader__.load({
             tabIndex: index === activeTab ? 0 : -1,
             onClick: () => selectCanvas(item.id),
           }, `${item.source === 'agent' ? '🤖 ' : ''}${item.title}${item.id === doc.id && !savedCanvas ? '（未保存）' : item.confirmed ? '' : '（待确认）'}`))),
-        h('div', { className: 'tl-wf-categories', role: 'group', 'aria-label': '业务节点分类' },
-          (catalog?.kinds ?? []).map(kind => h('details', {
-            key: kind.kind, className: 'tl-wf-category', onToggle: placeToolbarMenu,
-            onBlur: event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false },
-            onKeyDown: event => {
-              if (event.key !== 'Escape' || !event.currentTarget.open) return
-              event.preventDefault()
-              event.stopPropagation()
-              event.currentTarget.open = false
-              event.currentTarget.querySelector('summary')?.focus()
-            },
-          }, h('summary', { title: kind.kind === 'external' ? '外部平台：仅模拟/说明，原生不可运行' : `添加${kind.label}节点` }, kind.label),
-          h('div', { className: 'tl-wf-kind-menu', role: 'group', 'aria-label': kind.label },
-            (kind.kind === 'agent' ? catalog.agents : [kind]).map(item => h('button', {
-              key: item.id ?? item.kind, type: 'button', disabled: editingRun,
-              onClick: event => {
-                const menu = event.currentTarget.closest('details')
-                addNode(kind.kind, item.id)
-                menu.open = false
-                menu.querySelector('summary')?.focus()
+        h('button', { type: 'button', className: 'tl-wf-new-workflow', 'aria-label': '新建工作流', title: '新建工作流', onClick: () => newWorkflow(), disabled: editingRun }, '+'),
+        h('span', { className: 'tl-wf-tab-count', role: 'status', 'aria-label': '工作流页签数量' }, `第 ${Math.max(0, activeTab) + 1} / ${canvasTabs.length} 张`))
+      const toolbar = h('div', { className: 'tl-wf-toolbar', role: 'toolbar', 'aria-label': '画布节点与视图操作', inert: draft ? '' : undefined },
+        h('div', { className: 'tl-wf-categories', role: 'group', 'aria-label': '节点分类' },
+          WORKFLOW_NODE_GROUPS.map(group => {
+            const kinds = group.kinds.map(kindId => (catalog?.kinds ?? []).find(kind => kind.kind === kindId)).filter(Boolean)
+            const style = { '--tl-wf-group-color': group.color }
+            if (kinds.length === 0 && group.id === 'place') return h('details', {
+              key: group.id, className: 'tl-wf-category', style, onToggle: placeToolbarMenu,
+              onMouseEnter: event => { event.currentTarget.open = true },
+              onMouseLeave: closeCategoryOnLeave,
+              onBlur: event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false },
+              onKeyDown: event => { if (event.key !== 'Escape' || !event.currentTarget.open) return; event.preventDefault(); event.stopPropagation(); event.currentTarget.open = false; event.currentTarget.querySelector('summary')?.focus() },
+            }, h('summary', { title: '项目文件夹', 'aria-label': '添加位置节点' }, `＋ ${group.label} ▾`),
+            h('div', { className: 'tl-wf-kind-menu', role: 'group', 'aria-label': '位置节点' },
+              h('button', { type: 'button', disabled: message.projectFolderBusy || editingRun,
+                onClick: event => { event.currentTarget.closest('details').open = false; void projectFolderAction('pick') },
+                title: '关联当前已保存工作流的项目文件夹' }, '📁 项目文件夹')))
+            if (kinds.length === 0) return h('button', {
+              key: group.id, type: 'button', className: 'tl-wf-category is-unavailable', style,
+              disabled: true, title: group.unavailable, 'aria-label': `${group.label}：${group.unavailable}`,
+            }, `＋ ${group.label}`)
+            const entries = kinds.flatMap(kind => {
+              const items = kind.kind === 'agent' ? catalog.agents : [kind]
+              return items.map(item => h('button', {
+                key: `${kind.kind}-${item.id ?? item.kind}`, type: 'button', disabled: editingRun,
+                onClick: event => {
+                  const menu = event.currentTarget.closest('details')
+                  addNode(kind.kind, item.id)
+                  menu.open = false
+                  menu.querySelector('summary')?.focus()
+                },
+                title: kind.kind === 'external' ? '仅模拟/说明，原生不可运行' : `添加${item.label}节点`,
+              }, h('span', { 'aria-hidden': true }, item.icon ?? kind.icon), ` ${item.label}${kind.kind === 'external' ? '（仅模拟）' : ''}`))
+            })
+            return h('details', {
+              key: group.id, className: 'tl-wf-category', style, onToggle: placeToolbarMenu,
+              onMouseEnter: event => { event.currentTarget.open = true },
+              onMouseLeave: closeCategoryOnLeave,
+              onBlur: event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false },
+              onKeyDown: event => {
+                if (event.key !== 'Escape' || !event.currentTarget.open) return
+                event.preventDefault()
+                event.stopPropagation()
+                event.currentTarget.open = false
+                event.currentTarget.querySelector('summary')?.focus()
               },
-              title: kind.kind === 'external' ? '仅模拟/说明，原生不可运行' : `添加${item.label}节点`,
-            }, h('span', { 'aria-hidden': true }, item.icon ?? kind.icon), ` ${item.label}${kind.kind === 'external' ? '（仅模拟）' : ''}`)))))),
-        h('div', { className: 'tl-wf-view-tools', role: 'group', 'aria-label': '画布视图' },
-          h('button', { type: 'button', onClick: fit, title: '适应全部节点（主动缩放）', 'aria-label': '适应全部节点' }, '⊡', h('span', { className: 'tl-wf-tool-label' }, ' 适应')),
-          h('button', { type: 'button', onClick: () => setView(current => ({ ...current, scale: Math.max(.05, current.scale / 1.1) })), 'aria-label': '缩小画布' }, '−'),
-          h('button', { type: 'button', onClick: () => setView(current => ({ ...current, scale: 1 })), 'aria-label': '重置画布缩放' }, `${Math.round(view.scale * 100)}%`),
-          h('button', { type: 'button', onClick: () => setView(current => ({ ...current, scale: Math.min(2, current.scale * 1.1) })), 'aria-label': '放大画布' }, '＋'),
+            }, h('summary', { title: `添加${group.label}`, 'aria-label': `添加${group.label}` }, `＋ ${group.label} ▾`),
+            h('div', { className: 'tl-wf-kind-menu', role: 'group', 'aria-label': group.label }, entries))
+          })),
+        message.projectFolder.saved && h('div', { className: 'tl-wf-project-folder', role: 'group', 'aria-label': '当前工作流项目文件夹' },
+          h('div', { className: 'tl-wf-project-folder-card', role: 'button', tabIndex: 0,
+            'aria-label': `项目文件夹 ${message.projectFolder.name}`, title: `双击打开项目文件夹：${message.projectFolder.name}`,
+            onDoubleClick: () => void projectFolderAction('open'),
+            onKeyDown: event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); void projectFolderAction('open') } },
+          }, `📁 ${message.projectFolder.name}`),
+          h('button', { type: 'button', disabled: message.projectFolderBusy || editingRun, onClick: () => void projectFolderAction('open'), title: '使用当前中心授权打开已关联目录' }, '打开'),
+          h('button', { type: 'button', disabled: message.projectFolderBusy || editingRun, onClick: () => void projectFolderAction('pick'), title: '更换项目文件夹' }, '更改')),
+        h('div', { className: 'tl-wf-view-tools', role: 'group', 'aria-label': '画布视图与操作' },
+          h('button', { type: 'button', className: 'tl-wf-view-action', onClick: fit, title: '适应全部节点（主动缩放）', 'aria-label': '适应全部节点' }, '⤢ 适应'),
+          h('button', { type: 'button', className: 'tl-wf-view-action', onClick: arrange, disabled: editingRun, title: '按现有连线整理节点；保存后持久化', 'aria-label': '整理节点' }, '⇥ 整理'),
+          h('details', { className: 'tl-wf-status-menu', onToggle: placeToolbarMenu },
+            h('summary', { className: 'tl-wf-view-action', title: '查看当前真实节点状态数', 'aria-label': '节点状态统计' }, '◷ 状态'),
+            h('div', { className: 'tl-wf-status-list', role: 'status', 'aria-label': '节点状态统计' }, Object.entries(STATUS_LABEL).map(([status, label]) => h('span', { key: status }, `${label}：${doc.nodes.filter(node => (nodeState(node.id)?.status ?? 'pending') === status).length}`)))),
+          h('button', { type: 'button', className: 'tl-wf-view-action', onClick: copyWorkflowMarkdown, title: '复制当前工作流名称、节点说明和连线为 Markdown。', 'aria-label': '复制工作流 Markdown' }, '⧉ Markdown'),
+          h('button', { type: 'button', className: 'tl-wf-view-action', onClick: clearWorkflow, disabled: clearDisabled,
+            title: savedCanvas ? '清空仅适用于未保存的工作流草稿。' : '仅保留标准输入节点；确认后仍需手动保存。', 'aria-label': '清空工作流草稿' }, '▤ 清空'),
+          h('details', { className: 'tl-wf-template-menu', onToggle: placeToolbarMenu },
+            h('summary', { className: 'tl-wf-view-action', 'aria-label': '工作流模板', title: '新建未保存的工作流模板草稿' }, '▤ 模板 ▾'),
+            h('div', { className: 'tl-wf-view-actions', role: 'group', 'aria-label': '工作流模板' },
+              workflowTemplates.map(template => h('button', { key: template.id, type: 'button', onClick: closeMenuAfter(() => applyWorkflowTemplate(template)),
+                disabled: graphEditBlocked, title: '新建另一张未保存草稿，不修改已保存工作流。' }, template.label)))),
           h('details', { className: 'tl-wf-view-menu', onToggle: placeToolbarMenu },
             h('summary', { 'aria-label': '更多画布操作', title: '缩放、整理、编辑节点与节点状态' }, '视图', h('span', { className: 'tl-wf-view-level' }, ` ${Math.round(view.scale * 100)}%`)),
             h('div', { className: 'tl-wf-view-actions', role: 'group', 'aria-label': '更多画布操作菜单' },
@@ -1040,8 +1260,24 @@ window.__ModuleLoader__.load({
                 h('button', { type: 'button', onClick: () => setView(current => ({ ...current, scale: Math.min(2, current.scale * 1.1) })), 'aria-label': '放大画布' }, '＋ 放大画布')),
               h('button', { type: 'button', onClick: closeMenuAfter(arrange), disabled: editingRun, title: '整理节点', 'aria-label': '整理节点' }, '☷ 整理节点'),
               h('button', { type: 'button', disabled: !selectedNode, onClick: closeMenuAfter(() => openEditor(selectedNode)), title: '编辑选中节点', 'aria-label': '编辑节点' }, '✎ 编辑节点'),
-              h('details', { className: 'tl-wf-status-menu', onToggle: placeToolbarMenu }, h('summary', { title: '节点状态', 'aria-label': '节点状态' }, '◷ 节点状态'),
-                h('div', { className: 'tl-wf-status-list' }, Object.entries(STATUS_LABEL).map(([status, label]) => h('span', { key: status }, `${label}：${doc.nodes.filter(node => (nodeState(node.id)?.status ?? 'pending') === status).length}`)))))))
+              h('details', { className: 'tl-wf-status-menu', onToggle: placeToolbarMenu }, h('summary', { title: '节点状态', 'aria-label': '节点状态' }, '◷ 状态'),
+                h('div', { className: 'tl-wf-status-list' }, Object.entries(STATUS_LABEL).map(([status, label]) => h('span', { key: status }, `${label}：${doc.nodes.filter(node => (nodeState(node.id)?.status ?? 'pending') === status).length}`))))))),
+        h('span', { className: 'tl-wf-category-counts', role: 'status', 'aria-label': '分类节点计数' }, WORKFLOW_NODE_GROUPS.map(group =>
+          `${group.label.replace('节点', '')} ${doc.nodes.filter(node => workflowNodeGroup(node.kind).id === group.id).length}`).join(' · ')),
+        h('div', { className: 'tl-wf-primary' },
+          documentMenu,
+          h('button', { type: 'button', onClick: save, disabled: editingRun }, dirty ? '保存*' : '保存'),
+          h('button', { type: 'button', className: 'tl-wf-history', onClick: listNative, disabled: nativeBusy, title: '查询真实原生运行记录' }, '历史'),
+        h('details', { className: 'tl-wf-execution-menu', onToggle: placeToolbarMenu },
+          h('summary', { ref: nativeTrigger, 'aria-label': '工作流执行与记录', title: '模拟运行、原生运行与原生记录' }, active ? '运行中' : '执行'),
+          h('div', { className: 'tl-wf-execution-actions', role: 'group', 'aria-label': '工作流执行与记录菜单' },
+            h('p', { className: 'tl-wf-execution-note' }, '模拟执行未连接真实 Agent/外部平台；模拟运行记录仅在当前窗口内存保留 30 条。'),
+            active ? h('button', { type: 'button', className: 'is-danger', onClick: closeMenuAfter(cancel) }, '停止')
+              : h('button', { type: 'button', className: 'is-primary', onClick: closeMenuAfter(start), disabled: !doc.confirmed }, '▶ 模拟运行'),
+            h('p', { className: 'tl-wf-execution-note' }, '真实执行请使用上方“开始…”，准备后仍需明确确认。'))),
+          h('span', { className: `tl-wf-runstate${nativeCanvas ? ' tl-wf-source' : ''}`, role: 'status', 'aria-live': 'polite' },
+          nativeCanvas ? `原生运行 · ${nativeGraphMatches ? '当前返回状态' : '等待状态核验'}`
+            : `模拟执行 · ${doc.source === 'agent' && !doc.confirmed ? '草稿待确认' : run ? RUN_LABEL[run.status] ?? run.status : '未运行'}`)),
       )
 
       const edges = h('svg', { className: 'tl-wf-edges', 'aria-hidden': true },
@@ -1069,7 +1305,7 @@ window.__ModuleLoader__.load({
           'aria-label': `${node.title}，${sub}${status ? `，${STATUS_LABEL[status]}` : ''}`,
           'aria-pressed': selected === node.id,
           className: `tl-wf-node${status ? ` is-${status}` : ''}${selected === node.id ? ' is-selected' : ''}`,
-          style: { left: node.position.x, top: node.position.y, width: nodeWidth, height: nodeHeight, '--tl-wf-color': look.color },
+          style: { left: node.position.x, top: node.position.y, width: nodeWidth, height: nodeHeight, '--tl-wf-color': look.color, '--tl-wf-category-color': workflowNodeGroup(node.kind).color },
           onKeyDown: event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openEditor(node) } },
           onDoubleClick: () => openEditor(node),
           onPointerDown: event => {
@@ -1082,6 +1318,7 @@ window.__ModuleLoader__.load({
           },
           onPointerUp: () => { if (linking && linking.from !== node.id) connect(linking.from, node.id) },
         },
+          h('span', { className: 'tl-wf-node-category-bar', 'aria-hidden': true }),
           node.kind !== 'input' && h('span', { className: 'tl-wf-port is-in', 'aria-hidden': true }),
           h('span', { className: 'tl-wf-icon', 'aria-hidden': true }, look.icon),
           h('span', { className: 'tl-wf-text' },
@@ -1106,13 +1343,23 @@ window.__ModuleLoader__.load({
           h('button', { type: 'button', className: 'tl-wf-quick-btn is-reject', title: '驳回', 'aria-label': `驳回「${node.title}」`, onClick: () => decide(node.id, false) }, '✕')))
 
       // 审核时要看的内容：上游节点的输出
-      const reviewInputs = selectedNode?.kind === 'review'
-        ? doc.edges.filter(edge => edge.to === selectedNode.id).map(edge => ({ node: byId.get(edge.from), output: nodeState(edge.from)?.output })).filter(item => item.node && item.output)
+      const reviewInputs = draft?.kind === 'review'
+        ? doc.edges.filter(edge => edge.to === draft.id).map(edge => ({ node: byId.get(edge.from), output: nodeState(edge.from)?.output })).filter(item => item.node && item.output)
         : []
 
       const inspector = draft && h('div', { className: 'tl-wf-dialog-backdrop', onPointerDown: event => event.stopPropagation() },
-        h('aside', { ref: dialog, className: 'tl-wf-inspector', style: editorLayout ? { left: editorLayout.left, top: editorLayout.top, width: editorLayout.width, height: editorLayout.height } : undefined, 'data-placement': editorLayout?.mode, role: 'dialog', 'aria-modal': true, 'aria-label': '节点设置', 'aria-describedby': 'tl-wf-draft-hint', onKeyDown: dialogKeys },
-        h('header', { className: 'tl-wf-dialog-header' }, h('strong', null, `编辑节点 · ${draft.title}`), h('button', { type: 'button', 'aria-label': '关闭节点设置', onClick: closeEditor }, '×')),
+        h('aside', { ref: dialog, className: 'tl-wf-inspector', style: editorTarget ? { inset: 0, width: '100%', height: '100%', borderRadius: 0 } : editorLayout ? { left: editorLayout.left, top: editorLayout.top, width: editorLayout.width, height: editorLayout.height } : undefined, 'data-placement': editorLayout?.mode, role: 'dialog', 'aria-modal': false, 'aria-label': '节点设置', 'aria-describedby': 'tl-wf-draft-hint', onKeyDown: dialogKeys },
+        h('header', { className: 'tl-wf-dialog-header', onPointerDown: event => {
+          if (editorTarget || event.target.closest('button')) return
+          const card = dialog.current, start = card.getBoundingClientRect(), frame = root.current.getBoundingClientRect()
+          event.currentTarget.setPointerCapture(event.pointerId)
+          drag.current = { type: 'editor', sx: event.clientX, sy: event.clientY, left: start.left - frame.left, top: start.top - frame.top }
+        }, onPointerMove: event => {
+          const move = drag.current
+          if (move?.type !== 'editor') return
+          const frame = root.current.getBoundingClientRect()
+          setEditorLayout(current => ({ ...current, left: Math.max(32 - current.width, Math.min(frame.width - 32, move.left + event.clientX - move.sx)), top: Math.max(0, Math.min(frame.height - 32, move.top + event.clientY - move.sy)) }))
+        }, onPointerUp: () => { if (drag.current?.type === 'editor') drag.current = null } }, h('strong', null, `编辑节点 · ${draft.title}`), h('button', { type: 'button', 'aria-label': '关闭节点设置', onClick: closeEditor }, '×')),
         h('p', { id: 'tl-wf-draft-hint', className: 'tl-wf-draft-hint' }, '本地草稿，点工具栏“保存”持久化。'),
         h('div', { className: 'tl-wf-dialog-fields' },
         reviewInputs.length > 0 && h('div', { className: 'tl-wf-review' },
@@ -1153,13 +1400,15 @@ window.__ModuleLoader__.load({
 
       return h('section', { ref: root, className: 'tl-wf', 'aria-label': '工作流画布', 'data-state-owner': nativeCanvas ? 'native' : run ? 'simulation' : 'none' },
         h('style', null, WORKFLOW_CSS),
+        header,
+        tabs,
         toolbar,
         nativePanel,
         (message.text || message.issues.length > 0) && h('div', { className: 'tl-wf-message', role: 'status' },
           message.text, message.issues.length > 0 && h('ul', null, message.issues.map(issue => h('li', { key: issue }, issue)))),
         h('div', { className: 'tl-wf-body' },
           h('div', {
-            ref: surface, className: 'tl-wf-surface', inert: draft ? '' : undefined,
+            ref: surface, className: 'tl-wf-surface',
             id: `${tabPrefix}-canvas`, role: 'tabpanel', 'aria-labelledby': `${tabPrefix}-tab-${activeTab}`,
             onPointerDown: event => {
               if (event.button !== 0) return
@@ -1168,12 +1417,14 @@ window.__ModuleLoader__.load({
             },
             onPointerMove, onPointerUp, onPointerLeave: onPointerUp, onWheel,
           },
-            h('div', { className: 'tl-wf-layer', style: { transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` } }, edges, nodes, quickDecisions))),
-        inspector)
+            h('div', { className: 'tl-wf-layer', style: { transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` } }, edges, nodes, quickDecisions),
+            h('span', { className: 'tl-wf-canvas-hint' }, '拖动空白处平移 · 滚轮缩放 · 拖动节点端口连线'),
+            h('span', { className: 'tl-wf-counts', role: 'status', 'aria-label': '画布实际计数与缩放' }, `节点 ${doc.nodes.length} · 连线 ${doc.edges.length} · ${Math.round(view.scale * 100)}%`))),
+        editorTarget ? require('react-dom').createPortal(h(React.Fragment, null, h('style', null, WORKFLOW_CSS), inspector), editorTarget) : inspector)
     }
 
     const WORKFLOW_CSS = `
-      .tl-wf { --tl-success:var(--tl-theme-success,var(--dsw-alias-state-success-primary,#0f635a)); --tl-warning:var(--tl-theme-warning,#76501b); --tl-danger:var(--tl-theme-danger,var(--dsw-alias-state-error-primary,#ba2121)); --tl-wf-status-button-ink:var(--tl-theme-canvas,var(--tl-surface,#fff)); position:relative; container-type:size; display:flex; flex-direction:column; height:100%; min-height:0; color:var(--tl-ink,#202b3a); font-size:inherit; }
+      .tl-wf { --tl-surface:var(--tl-theme-panel,#131722); --tl-surface-soft:var(--tl-theme-canvas,#0b0d12); --tl-border:var(--tl-theme-border,#232a3a); --tl-ink:var(--tl-theme-text,#e6e8ee); --tl-muted:var(--tl-theme-muted,#8b93a7); --tl-success:var(--tl-theme-success,var(--dsw-alias-state-success-primary,#0f635a)); --tl-warning:var(--tl-theme-warning,#76501b); --tl-danger:var(--tl-theme-danger,var(--dsw-alias-state-error-primary,#ba2121)); --tl-wf-status-button-ink:var(--tl-theme-canvas,var(--tl-surface,#fff)); position:relative; container-type:size; display:flex; flex-direction:column; height:100%; min-height:0; color:var(--tl-ink,#202b3a); font-size:inherit; }
       .tl-wf-empty { padding:16px; color:var(--tl-muted,#68778c); }
       .tl-wf-native { flex:0 1 auto; box-sizing:border-box; min-height:0; max-height:45%; overflow:auto; padding:.6em .8em; border-bottom:1px solid var(--tl-border,#cbd5e2); background:var(--tl-surface,#fff); overflow-wrap:anywhere; }
       .tl-wf-native ~ .tl-wf-body { min-height:min(4em,25cqh); }
@@ -1194,21 +1445,40 @@ window.__ModuleLoader__.load({
       .tl-wf-artifact-description { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
       .tl-wf-artifact-card details { margin-top:.4em; }
       .tl-wf-artifact-card summary { font-size:.85em; }
-      .tl-wf-toolbar { flex:none; display:flex; flex-wrap:wrap; align-items:center; gap:4px; padding:4px 6px; border-bottom:1px solid var(--tl-border,#cbd5e2); }
-      .tl-wf-primary { display:flex; flex:1 1 100%; flex-wrap:wrap; align-items:center; min-width:0; gap:4px; }
-      .tl-wf-tabs { display:flex; flex:1 1 100%; gap:.3em; min-width:0; overflow-x:auto; padding:2px; }
-      .tl-wf-tabs > button { flex:none; max-inline-size:min(20em,100%); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-      .tl-wf-tabs > [aria-selected="true"] { border-color:var(--tl-accent,#356fc4); background:var(--tl-surface-soft,#eef3f9); }
+      .tl-wf-head { flex:none; display:flex; align-items:center; flex-wrap:wrap; gap:4px; min-width:0; padding:4px 6px; border-bottom:1px solid var(--tl-border,#cbd5e2); }
+      .tl-wf-head > button { border:1px solid var(--tl-border,#cbd5e2); background:transparent; color:inherit; border-radius:4px; padding:2px 7px; cursor:pointer; font:inherit; font-size:.9em; line-height:1.25; }
+      .tl-wf-head > button:disabled { color:var(--tl-muted,#68778c); border-color:var(--tl-border,#cbd5e2); opacity:1; cursor:default; }
+      .tl-wf-head .tl-wf-start { color:var(--tl-theme-success,var(--tl-success,#0f635a)); }
+      .tl-wf-doc-menu { position:relative; min-width:0; max-width:min(34em,55%); }
+      .tl-wf-doc-menu > summary { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .tl-wf-tabs-row { flex:none; display:flex; align-items:center; gap:.2em; min-width:0; padding:1px 4px 0; border-bottom:1px solid var(--tl-border,#cbd5e2); background:var(--tl-surface-soft,#eef3f9); }
+      .tl-wf-tabs { display:flex; flex:0 1 auto; gap:.1em; min-width:0; overflow-x:auto; padding:1px 1px 0; scrollbar-width:thin; }
+      .tl-wf-tabs-row button { border:1px solid transparent; background:transparent; color:inherit; border-radius:4px 4px 0 0; padding:2px 7px 3px; cursor:pointer; font:inherit; line-height:1.25; }
+      .tl-wf-tabs-row button:disabled { opacity:.45; cursor:default; }
+      .tl-wf-tabs > button { flex:none; max-inline-size:min(16em,100%); min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .tl-wf-tabs > [aria-selected="true"] { border-color:transparent; border-bottom:2px solid var(--tl-accent,#356fc4); background:var(--tl-surface,#fff); }
+      .tl-wf-tabs-row > .tl-wf-new-workflow { flex:none; width:1.8em; min-width:1.8em; padding-inline:0; border-color:var(--tl-border,#cbd5e2); background:var(--tl-surface,#fff); }
+      .tl-wf-tab-count { flex:none; margin-left:auto; padding-inline:4px; color:var(--tl-muted,#8b93a7); font-size:.75em; white-space:nowrap; }
+      @container (max-width:30em) { .tl-wf-tab-count { display:none; } .tl-wf-tabs > button { max-inline-size:12em; } }
+      .tl-wf-toolbar { flex:none; display:flex; flex-wrap:wrap; align-items:center; gap:4px; min-width:0; padding:4px 6px; border-bottom:1px solid var(--tl-border,#cbd5e2); }
+      .tl-wf-primary { display:flex; flex:0 1 auto; flex-wrap:wrap; align-items:center; min-width:0; margin-left:auto; gap:4px; }
+      .tl-wf-primary .tl-wf-runstate { margin-left:0; }
       .tl-wf-toolbar button, .tl-wf-inspector button { border:1px solid var(--tl-border,#cbd5e2); background:var(--tl-surface,#fff); color:inherit; border-radius:6px; padding:3px 9px; cursor:pointer; }
       .tl-wf-toolbar button[style] { border-color:var(--tl-wf-color); }
       .tl-wf-toolbar button:disabled { opacity:.45; cursor:default; }
       .tl-wf button.is-primary { background:var(--tl-accent,#356fc4); border-color:var(--tl-accent,#356fc4); color:var(--tl-theme-button-ink,#fff); }
       .tl-wf button.is-danger { border-color:var(--tl-danger,#c0392b); color:var(--tl-danger,#c0392b); }
       .tl-wf-title { width:12em; min-width:0; }
-      .tl-wf-kinds, .tl-wf-category, .tl-wf-status-menu, .tl-wf-doc-menu { position:relative; }
-      .tl-wf-categories { display:flex; flex-wrap:wrap; align-items:center; gap:.3em; }
+      .tl-wf-kinds, .tl-wf-category, .tl-wf-status-menu { position:relative; }
+      .tl-wf-categories { display:flex; flex:0 1 auto; flex-wrap:wrap; align-items:center; min-width:0; gap:.3em; }
+      .tl-wf-project-folder { display:flex; flex:0 1 auto; align-items:center; gap:.25em; min-width:0; max-width:18em; padding:.1em .25em; border:1px solid var(--tl-border,#cbd5e2); border-radius:6px; color:var(--tl-muted,#68778c); font-size:.84em; }
+      .tl-wf-project-folder-card { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; cursor:pointer; }
+      .tl-wf-project-folder-card:focus-visible { outline:2px solid var(--tl-accent,#356fc4); outline-offset:1px; }
       .tl-wf-toolbar :is(button,select,summary) { font:inherit; min-height:initial; }
       .tl-wf-category > .tl-wf-kind-menu { top:100%; padding-top:.4em; }
+      .tl-wf-category > summary { color:color-mix(in srgb,var(--tl-wf-group-color,var(--tl-ink)) 42%,var(--tl-ink)); border-color:color-mix(in srgb,var(--tl-wf-group-color,var(--tl-border)) 65%,var(--tl-border)); white-space:nowrap; }
+      .tl-wf-category.is-unavailable { color:color-mix(in srgb,var(--tl-wf-group-color,var(--tl-muted)) 35%,var(--tl-ink)); border-color:color-mix(in srgb,var(--tl-wf-group-color,var(--tl-border)) 58%,var(--tl-border)); border-style:dashed; }
+      .tl-wf-toolbar button.tl-wf-category.is-unavailable:disabled { opacity:1; cursor:not-allowed; }
       .tl-wf summary { list-style:none; border:1px solid var(--tl-border,#cbd5e2); border-radius:6px; padding:.3em .6em; cursor:pointer; background:var(--tl-surface,#fff); }
       .tl-wf summary::-webkit-details-marker { display:none; }
       .tl-wf-kind-menu, .tl-wf-status-list, .tl-wf-doc-actions { position:absolute; top:calc(100% + 5px); left:0; z-index:12; display:flex; flex-direction:column; gap:4px; padding:6px; min-width:10em; border:1px solid var(--tl-border,#cbd5e2); border-radius:8px; background:var(--tl-surface,#fff); box-shadow:0 8px 24px #0003; }
@@ -1220,20 +1490,28 @@ window.__ModuleLoader__.load({
       .tl-wf-doc-actions::-webkit-scrollbar { width:5px; }
       .tl-wf-doc-actions::-webkit-scrollbar-thumb { background:var(--tl-muted,#68778c); border-radius:5px; }
       .tl-wf-status-list { right:0; left:auto; font-size:.9em; }
-      .tl-wf-overflow-zoom, .tl-wf-view-level { display:none; }
+      .tl-wf-overflow-zoom { display:flex; flex-direction:column; gap:.25em; }
+      .tl-wf-view-level { display:none; }
       .tl-wf-overflow-zoom > button { text-align:left; white-space:normal; }
       .tl-wf-view-actions .tl-wf-status-list { position:static; min-width:0; max-height:none; border:0; box-shadow:none; }
       @container (max-height:24em) {
-        .tl-wf-view-tools > button:not([aria-label="适应全部节点"]) { display:none; }
+        .tl-wf-view-tools > button:not([aria-label="适应全部节点"]):not(.tl-wf-view-action) { display:none; }
         .tl-wf-overflow-zoom { display:flex; flex-direction:column; gap:.25em; }
         .tl-wf-view-level { display:inline; }
       }
-      .tl-wf-execution-menu, .tl-wf-view-menu { position:relative; flex:none; }
+      .tl-wf-execution-menu, .tl-wf-view-menu, .tl-wf-template-menu { position:relative; flex:none; }
       .tl-wf-execution-actions, .tl-wf-view-actions { position:absolute; z-index:24; top:calc(100% + 4px); left:0; box-sizing:border-box; min-width:10em; max-width:calc(100cqw - 16px); display:flex; flex-direction:column; gap:.25em; padding:.4em; border:1px solid var(--tl-border,#cbd5e2); border-radius:var(--tl-corner-radius,6px); background:var(--tl-surface,#fff); box-shadow:0 8px 24px #0003; }
       .tl-wf-execution-actions > button, .tl-wf-view-actions > button { text-align:left; white-space:normal; }
       .tl-wf :is(.tl-wf-doc-actions,.tl-wf-execution-actions,.tl-wf-view-actions,.tl-wf-kind-menu,.tl-wf-status-list) { box-sizing:border-box; overflow:auto; overscroll-behavior:contain; scrollbar-gutter:stable; }
-      .tl-wf-view-tools { display:flex; flex-wrap:wrap; align-items:center; gap:4px; min-width:0; margin-left:auto; }
+      .tl-wf-view-tools { display:flex; flex:0 1 auto; flex-wrap:wrap; align-items:center; gap:4px; min-width:0; }
+      .tl-wf-view-action { flex:none; color:var(--tl-ink); }
+      .tl-wf-view-action.is-unavailable:disabled { opacity:.42; cursor:not-allowed; }
+      .tl-wf-category-counts { flex:none; max-width:100%; overflow:hidden; color:var(--tl-muted); font-size:.8em; white-space:nowrap; text-overflow:ellipsis; }
+      .tl-wf-counts { flex:none; color:var(--tl-muted,#68778c); font-size:.82em; white-space:nowrap; }
       .tl-wf-view-tools button { flex-shrink:0; }
+      .tl-wf-canvas-hint,.tl-wf-counts { position:absolute; bottom:5px; z-index:3; pointer-events:none; color:var(--tl-muted,#8b93a7); font-size:.78em; opacity:.85; }
+      .tl-wf-canvas-hint { left:9px; }
+      .tl-wf-counts { right:9px; white-space:nowrap; }
       .tl-wf-toolbar input, .tl-wf-toolbar select, .tl-wf-toolbar button { font:inherit; min-width:0; max-width:100%; box-sizing:border-box; }
       .tl-wf-toolbar input, .tl-wf-toolbar select { background:var(--tl-surface,#fff); color:inherit; border:1px solid var(--tl-border,#cbd5e2); border-radius:6px; padding:.3em .5em; }
       .tl-wf-toolbar button, .tl-wf-toolbar summary { padding:.2em .45em; }
@@ -1254,7 +1532,7 @@ window.__ModuleLoader__.load({
       .tl-wf-message ul { margin:2px 0 0 18px; padding:0; color:var(--tl-danger,#c0392b); }
       .tl-wf-body { flex:1 1 0; min-height:0; min-width:0; display:flex; position:relative; }
       .tl-wf-surface { flex:1; min-height:0; min-width:0; position:relative; overflow:hidden; cursor:grab; touch-action:none;
-        background-color:var(--tl-surface-soft,#f4f7fb); background-image:radial-gradient(var(--tl-border,#cbd5e2) 1px, transparent 1px); background-size:20px 20px; }
+        background-color:var(--tl-surface-soft,#0b0d12); background-image:radial-gradient(circle, color-mix(in srgb,var(--tl-muted,#8b93a7) 20%,transparent) 1px, transparent 1px); background-size:20px 20px; }
       .tl-wf-layer { position:absolute; inset:0; transform-origin:0 0; }
       .tl-wf-edges { position:absolute; left:0; top:0; width:4000px; height:3000px; overflow:visible; }
       .tl-wf-edge { fill:none; stroke:var(--tl-muted,#8b97ab); stroke-width:2; pointer-events:stroke; cursor:pointer; }
@@ -1263,9 +1541,10 @@ window.__ModuleLoader__.load({
       .tl-wf-edge.is-flowing { stroke:var(--tl-accent,#356fc4); stroke-dasharray:6 6; animation:tl-wf-flow .6s linear infinite; }
       .tl-wf-edge.is-preview { stroke-dasharray:4 4; pointer-events:none; }
       @keyframes tl-wf-flow { to { stroke-dashoffset:-12; } }
-      .tl-wf-node { position:absolute; box-sizing:border-box; display:flex; align-items:center; gap:.6em; padding:.7em .8em;
-        background:var(--tl-surface,#fff); border:1px solid var(--tl-border,#cbd5e2); border-left:3px solid var(--tl-wf-color); border-radius:8px;
+      .tl-wf-node { position:absolute; box-sizing:border-box; display:flex; align-items:center; gap:.45em; padding:.45em .55em;
+        background:var(--tl-surface,#131722); border:1px solid var(--tl-border,#232a3a); border-left:3px solid var(--tl-wf-color); border-radius:8px;
         box-shadow:0 1px 3px rgba(0,0,0,.12); cursor:pointer; user-select:none; transition:opacity .3s, box-shadow .3s; font-size:inherit; }
+      .tl-wf-node-category-bar { position:absolute; left:2px; top:0; bottom:0; width:2px; border-radius:2px 0 0 2px; background:var(--tl-wf-category-color); pointer-events:none; }
       .tl-wf-node:focus-visible { outline:2px solid var(--tl-accent,#356fc4); outline-offset:2px; }
       .tl-wf-node.is-selected { outline:1px solid var(--tl-accent,#356fc4); outline-offset:1px; box-shadow:0 0 10px color-mix(in srgb,var(--tl-accent,#356fc4) 22%,transparent); }
       .tl-wf-icon { flex:none; align-self:flex-start; width:1.65em; height:1.65em; display:grid; place-items:center; border-radius:5px; font-size:1em; color:#fff; background:var(--tl-wf-color); }
@@ -1291,12 +1570,12 @@ window.__ModuleLoader__.load({
       .tl-wf-node.is-waiting .tl-wf-badge i { border-radius:0; }
       @keyframes tl-wf-pulse { 50% { filter:brightness(1.08); } }
       @media (prefers-reduced-motion: reduce) { .tl-wf-node, .tl-wf-edge { animation:none !important; } }
-      .tl-wf-port { position:absolute; top:50%; box-sizing:border-box; width:.85em; height:.85em; transform:translateY(-50%); border-radius:50%; background:var(--tl-surface,#fff); border:2px solid var(--tl-wf-color); }
-      .tl-wf-port.is-in { left:calc(-.425em - 3px); }
-      .tl-wf-port.is-out { right:calc(-.425em - 1px); cursor:crosshair; }
-      .tl-wf-dialog-backdrop { position:absolute; inset:0; z-index:20; display:grid; place-items:center; background:color-mix(in srgb,var(--tl-surface-soft,#f4f7fb) 20%,transparent); }
-      .tl-wf-inspector { position:absolute; box-sizing:border-box; width:min(40em,100%); max-height:100%; min-height:0; display:flex; flex-direction:column; border:1px solid var(--tl-accent,#356fc4); border-radius:12px; box-shadow:0 0 0 1px color-mix(in srgb,var(--tl-accent,#356fc4) 35%,transparent),0 14px 44px #0004; background:var(--tl-surface,#fff); }
-      .tl-wf-dialog-header { display:flex; gap:8px; align-items:center; justify-content:space-between; padding:.7em .85em .35em; }
+      .tl-wf-port { position:absolute; top:50%; box-sizing:border-box; width:.8em; height:.8em; transform:translateY(-50%); border-radius:50%; background:var(--tl-surface,#131722); border:2px solid var(--tl-wf-category-color,var(--tl-wf-color)); }
+      .tl-wf-port.is-in { left:calc(-.4em - 3px); }
+      .tl-wf-port.is-out { right:calc(-.4em - 1px); cursor:crosshair; }
+      .tl-wf-dialog-backdrop { position:absolute; inset:0; z-index:20; pointer-events:none; }
+      .tl-wf-inspector { pointer-events:auto; position:absolute; box-sizing:border-box; width:min(40em,100%); max-height:100%; min-height:0; display:flex; flex-direction:column; border:1px solid var(--tl-accent,#356fc4); border-radius:12px; box-shadow:0 0 0 1px color-mix(in srgb,var(--tl-accent,#356fc4) 35%,transparent),0 14px 44px #0004; background:var(--tl-surface,#fff); }
+      .tl-wf-dialog-header { cursor:move; touch-action:none; display:flex; gap:8px; align-items:center; justify-content:space-between; padding:.7em .85em .35em; }
       .tl-wf-dialog-header, .tl-wf-inspector > .tl-wf-draft-hint, .tl-wf-dialog-actions { flex-shrink:0; }
       .tl-wf-dialog-header strong { overflow-wrap:anywhere; min-width:0; }
       .tl-wf-dialog-header button { flex:none; font:inherit; }

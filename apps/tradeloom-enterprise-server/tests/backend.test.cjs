@@ -1,0 +1,238 @@
+'use strict'
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const { backendConfig, configuredConsoleOrigin, isReady, localConsoleOrigin, payloadFor, permitsConsoleRequest, publicBackupResult, publicResult } = require('../backend.cjs')
+const { verifiedCompanyLink } = require('../client-endpoint.cjs')
+const { localAccountAuthority } = require('../local-account.cjs')
+
+test('setup distinguishes login failure stages and allows a later manual open', async () => {
+  const { EventEmitter } = require('node:events')
+  const { readFileSync } = require('node:fs')
+  const { createRequire } = require('node:module')
+  const { dirname } = require('node:path')
+  const { pathToFileURL } = require('node:url')
+  const { compileFunction } = require('node:vm')
+  const entry = require.resolve('../main.cjs')
+  const load = createRequire(entry)
+  let invoke
+  class TestWindow extends EventEmitter {
+    constructor() {
+      super()
+      this.webContents = Object.assign(new EventEmitter(), {
+        mainFrame: {}, setWindowOpenHandler() {},
+        session: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} },
+      })
+    }
+    async loadFile(file) { this.webContents.mainFrame.url = pathToFileURL(file).href }
+    isDestroyed() { return false }
+    close() {}
+  }
+  const electron = { BrowserWindow: TestWindow, ipcMain: { handle: (_channel, handler) => { invoke = handler } } }
+  const instance = { exports: {} }
+  compileFunction(readFileSync(entry, 'utf8'), ['require', 'module', '__dirname'])(
+    name => name === 'electron' ? electron : load(name), instance, dirname(entry))
+  const { openServerWindow } = instance.exports
+  const ready = { ok: true, running: true, has_admin: true, smtp_configured: true,
+    smtp_from_email: 'sender@fixture.test', admin_email_state: 'ready' }
+  const target = 'http://127.0.0.1:27417'
+  for (const stage of ['status', 'console-target', 'login-load']) {
+    let failing = true
+    const calls = []
+    function check(step) {
+      calls.push(step)
+      if (failing && step === stage) throw new Error('synthetic exception must stay private')
+    }
+    const backend = async action => { check(action); return ready }
+    backend.consoleTarget = () => { check('console-target'); return target + '/enterprise/console/' }
+    const win = openServerWindow(backend, { show: false, openConsole: async (origin, visible) => {
+      assert.equal(origin, target)
+      assert.equal(visible, false)
+      check('login-load')
+    } })
+    const sender = win.webContents
+    const event = { sender, senderFrame: sender.mainFrame }
+    const result = await invoke(event, 'create', {
+      username: 'fixture', email: 'owner@fixture.test', password: 'fixture-only', code: '12345678',
+    })
+    assert.equal(result.admin_email_state, 'ready')
+    const failed = await invoke(event, 'open')
+    assert.equal(failed.ok, false)
+    assert.equal(failed.stage, stage)
+    assert.match(failed.message, /重新|重试/)
+    assert.doesNotMatch(JSON.stringify(failed), /synthetic exception/)
+    assert.equal(calls.at(-1), stage)
+    failing = false
+    assert.equal((await invoke(event, 'open')).ok, true)
+    assert.deepEqual(calls.slice(-3), ['status', 'console-target', 'login-load'])
+  }
+})
+
+test('only exact local action schemas cross IPC', () => {
+  assert.deepEqual(payloadFor('manage-stop'), { confirmed: true })
+  const activation = { origin: 'https://server.fixture.test', current: 'http://127.0.0.1:27417' }
+  assert.deepEqual(payloadFor('manage-activate-https', activation), activation)
+  const publish = { ...activation, cloudflare: true }
+  assert.deepEqual(payloadFor('manage-activate-https', publish), publish)
+  assert.throws(() => payloadFor('manage-activate-https', { ...publish, cloudflare: false }))
+  assert.throws(() => payloadFor('manage-activate-https', { ...publish, cloudflare: 'true' }))
+  assert.throws(() => payloadFor('manage-activate-https', { ...publish, companyId: 'untrusted' }))
+  assert.throws(() => payloadFor('manage-activate-https', { ...activation, origin: 'https://someone@server.fixture.test' }))
+  assert.throws(() => payloadFor('manage-activate-https', { ...activation, current: 'http://foreign.fixture.test' }))
+  assert.throws(() => payloadFor('manage-activate-https', { ...activation, current: 'https://foreign.fixture.test' }))
+  assert.throws(() => payloadFor('manage-activate-https', { ...activation, dataRoot: 'D:\\outside' }))
+  const identity = { username: 'synthetic', email: 'owner@fixture.test' }
+  assert.deepEqual(payloadFor('create', identity), identity)
+  const verification = { ...identity, password: 'fixture-only', code: '12345678' }
+  assert.deepEqual(payloadFor('create', verification), verification)
+  assert.throws(() => payloadFor('create', { ...identity, password: 'fixture-only' }))
+  const binding = { operation: 'bind-email-verify', username: 'synthetic', code: '12345678' }
+  assert.deepEqual(payloadFor('mail', binding), binding)
+  assert.throws(() => payloadFor('mail', { ...binding, code: '123456' }))
+  assert.throws(() => payloadFor('mail', { ...binding, key: 'extra' }))
+  assert.throws(() => payloadFor('shell', { command: 'example' }))
+  assert.throws(() => payloadFor('native-account-scope', { origin: activation.origin, sessionKey: 'a'.repeat(32) }))
+  assert.throws(() => payloadFor('status', { dataRoot: 'D:\\outside' }))
+  assert.throws(() => backendConfig(['-port', '15'], 'D:\\package'))
+  assert.throws(() => backendConfig(['-dataroot', '\\\\network\\remote'], 'D:\\package'))
+  assert.throws(() => backendConfig(['-dataroot', 'D:\\data"name'], 'D:\\package'))
+})
+
+test('HTTPS native account reads only the current console cookie and locally validated scope', async () => {
+  const origin = 'https://server.fixture.test:3443'
+  const page = origin + '/enterprise/'
+  const signal = new AbortController().signal
+  const appWindow = { isDestroyed: () => false }
+  const cookie = { domain: 'server.fixture.test', hostOnly: true, path: '/', secure: true, httpOnly: true, value: 'a'.repeat(32) }
+  let cookies = [cookie]
+  const contents = {
+    getURL: () => page, mainFrame: { url: page }, isDestroyed: () => false,
+    session: {
+      fetch: async () => { throw new Error('Remote scope must never be consulted') },
+      cookies: { get: async filter => {
+        assert.deepEqual(filter, { url: origin + '/enterprise/workbench/assistant-scope/', name: 'sessionid' })
+        return cookies
+      } },
+    },
+  }
+  let localProof = null
+  const anchors = []
+  const backend = { readNativeAccountScope: async (requestedOrigin, sessionKey, requestSignal, anchor) => {
+    anchors.push(anchor)
+    assert.equal(requestedOrigin, origin)
+    assert.equal(sessionKey, cookie.value)
+    assert.equal(requestSignal, signal)
+    return localProof
+  } }
+  assert.equal(localAccountAuthority(origin, appWindow, contents, page), undefined)
+  const authority = localAccountAuthority(origin, appWindow, contents, page, backend)
+  assert.equal(await authority.readAccountScope(signal), null)
+  const scope = { scope: '1'.repeat(64), revision: '2'.repeat(64) }
+  localProof = { ...scope, identity: '29671:1234:456' }
+  assert.deepEqual(await authority.readAccountScope(signal), scope)
+  localProof.identity = '29671:1234:789'
+  assert.equal(await authority.readAccountScope(signal), null)
+  for (const invalid of [[], [cookie, cookie], [{ ...cookie, secure: false }], [{ ...cookie, httpOnly: false }],
+    [{ ...cookie, hostOnly: false }], [{ ...cookie, path: '/enterprise' }]]) {
+    cookies = invalid
+    assert.equal(await authority.readAccountScope(signal), null)
+  }
+  cookies = [cookie]
+  contents.mainFrame.url = origin + '/accounts/login/'
+  assert.equal(await authority.readAccountScope(signal), null)
+  assert.deepEqual(anchors, [undefined, undefined, '29671:1234:456'])
+})
+
+test('state fails closed and strips undeclared data', () => {
+  const status = publicResult({
+    ok: true, running: true, has_admin: true, smtp_configured: true, smtp_from_email: 'sender@fixture.test', admin_email_state: 'ready',
+    smtp_password: 'synthetic omitted', database_url: 'also omitted',
+  })
+  assert.ok(isReady(status))
+  assert.equal(status.smtp_password, undefined)
+  assert.equal(status.database_url, undefined)
+  assert.equal(isReady({ ...status, admin_email_state: 'pending' }), false)
+  assert.equal(isReady({ ...status, smtp_from_email: '' }), false)
+})
+
+test('profile root is a separate optional local absolute path', () => {
+  const root = 'D:/package'
+  assert.equal(backendConfig([], root).ProfileRoot, undefined)
+  assert.equal(backendConfig(['-ProfileRoot', 'D:/isolated profile'], root).ProfileRoot, 'D:/isolated profile')
+  assert.throws(() => backendConfig(['-ProfileRoot', 'relative'], root))
+  assert.throws(() => backendConfig(['-ProfileRoot', '//server/share'], root))
+  assert.throws(() => backendConfig(['-ProfileRoot', 'D:/first', '-profileroot', 'D:/second'], root))
+})
+
+test('only the existing exact loopback console origin is embedded', () => {
+  const origin = 'http://127.0.0.1:27417'
+  assert.equal(localConsoleOrigin(origin + '/enterprise/console/'), origin)
+  for (const url of [
+    'https://official.example/enterprise/console/', 'http://localhost:27417/enterprise/console/',
+    'http://127.1:27417/enterprise/console/', origin + '/enterprise/console/?token=x',
+  ]) assert.equal(localConsoleOrigin(url), null)
+  for (const pathname of ['/accounts/login/?next=/enterprise/console/', '/admin/auth/user/', '/admin/auth/group/',
+    '/enterprise/console/login-security/', '/enterprise/console/?group=1', '/enterprise/capabilities/?ui=1', '/static/admin/css/base.css']) {
+    assert.ok(permitsConsoleRequest(origin, origin + pathname))
+  }
+  assert.equal(permitsConsoleRequest(origin, 'http://127.0.0.1:33333/enterprise/console/'), false)
+  assert.ok(permitsConsoleRequest(origin, origin + '/enterprise/business/products/'))
+  assert.equal(permitsConsoleRequest(origin, origin + '/enterprise/local-console/'), false)
+  assert.equal(configuredConsoleOrigin('https://approved.example/enterprise/console/'), 'https://approved.example')
+  assert.equal(permitsConsoleRequest(origin, origin + '/enterprise/capabilities/'), false)
+  assert.equal(permitsConsoleRequest(origin, origin + '/enterprise/capabilities/?ui=1&other=1'), false)
+  assert.equal(permitsConsoleRequest(origin, 'file:///desktop'), false)
+})
+
+test('company link requires matching verified HTTPS installation identity', async () => {
+  const origin = 'https://trade.fixture.test:8443'
+  const company = {
+    product: 'tradeloom-enterprise', protocol: 1,
+    companyId: 'df42f2af-06ed-4d13-85fd-d447e39116e1', companyName: '合成公司',
+  }
+  const payload = { companyName: company.companyName, sessionKey: 'a'.repeat(32) }
+  assert.deepEqual(payloadFor('company-save', payload), payload)
+  assert.throws(() => payloadFor('company-save', { companyName: company.companyName }))
+  assert.deepEqual(publicResult({ ok: true, company }), { ok: true, company })
+  const fetchFor = identity => async (url, options) => {
+    assert.equal(options.credentials, 'omit')
+    assert.equal(options.redirect, 'error')
+    assert.equal(options.cache, 'no-store')
+    assert.ok(url.startsWith(origin + '/api/'))
+    const body = url.endsWith('/api/health')
+      ? { status: 'ok', database: 'postgresql', database_ok: true } : identity
+    return Response.json(body)
+  }
+  assert.equal(await verifiedCompanyLink(origin, company, fetchFor(company)), origin + '#company=' + company.companyId)
+  assert.equal(await verifiedCompanyLink(origin, company, fetchFor({ ...company, companyId: 'cf42f2af-06ed-4d13-85fd-d447e39116e1' })), null)
+  assert.equal(await verifiedCompanyLink(origin, company, fetchFor({ ...company, unexpected: true })), null)
+  assert.equal(await verifiedCompanyLink('http://127.0.0.1:28542', company, fetchFor(company)), null)
+})
+
+test('database backup is separate from startup IPC and returns only fixed archive metadata', () => {
+  assert.throws(() => payloadFor('backup-status'))
+  assert.throws(() => payloadFor('backup-start', { sessionKey: 'a'.repeat(32) }))
+  assert.throws(() => payloadFor('backup-verify', { sessionKey: 'a'.repeat(32) }))
+  const directory = require('node:path').resolve('backup-fixture', 'backups', 'database')
+  const archive = { name: 'tradeloom-20261127T100000000000Z-' + 'a'.repeat(32) + '.dump',
+    createdAt: '2026-11-27T10:00:00+00:00', bytes: 123 }
+  assert.deepEqual(publicBackupResult({
+    ok: true, directory, latest: { ...archive, diagnostic: 'private' }, password: 'private',
+  }, directory, 'status'), { ok: true, directory, latest: { ...archive, verifiable: false } })
+  const latest = { ...archive, verifiable: true }
+  assert.deepEqual(publicBackupResult({
+    ok: true, directory, latest: { ...latest, diagnostic: 'private' }, verified: true, companyId: 'private',
+  }, directory, 'verify'), { ok: true, directory, latest, verified: true })
+  assert.deepEqual(publicBackupResult({ ok: true, directory, latest }, directory, 'verify'),
+    { ok: false, code: 'failed' })
+  assert.deepEqual(publicBackupResult({ ok: true, directory, latest, verified: true }, directory, 'status'),
+    { ok: true, directory, latest })
+  assert.deepEqual(publicBackupResult({ ok: false, code: 'unverified', diagnostic: 'private' }, directory, 'verify'),
+    { ok: false, code: 'unverified' })
+  assert.deepEqual(publicBackupResult({ ok: false, code: 'cleanup', diagnostic: 'private' }, directory, 'verify'),
+    { ok: false, code: 'cleanup' })
+  assert.deepEqual(publicBackupResult({ ok: false, code: 'busy', error: 'private' }, directory), { ok: false, code: 'busy' })
+  assert.deepEqual(publicBackupResult({ ok: false, code: 'private' }, directory), { ok: false, code: 'failed' })
+  assert.deepEqual(publicBackupResult({ ok: true, directory: 'outside', latest: archive }, directory), { ok: false, code: 'failed' })
+  assert.deepEqual(publicBackupResult({ ok: true, directory, latest: { ...archive, name: '../bad.dump' } }, directory),
+    { ok: false, code: 'failed' })
+})

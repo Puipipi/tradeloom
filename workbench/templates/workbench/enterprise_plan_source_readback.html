@@ -1,0 +1,8 @@
+{% for source in sources %}
+<details class="execution-plan-source-reference" data-testid="intake-plan-source-reference">
+  <summary>来源参考 · 未核实 · {{ source.source_display_name }} · {{ source.source_label }} · 映射 v{{ source.mapping_revision }} · {{ source.field_label }} · {{ source.sheet_title }}!{{ source.coordinate }}{% if source.typed_value.state == "present" %} · {{ source.typed_value.value }}{% endif %}</summary>
+  {% if source.typed_value.state != "present" %}<p>来源值状态：{{ source.value_state_label }}</p>{% endif %}
+  <p>文件 SHA-256 <span class="mono">{{ source.source_sha256 }}</span> · 快照 <span class="mono">{{ source.snapshot_id }}</span></p>
+  <a class="button secondary small" href="{{ source.source_url }}">查看来源单元格</a>
+</details>
+{% endfor %}

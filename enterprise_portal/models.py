@@ -1,0 +1,275 @@
+import uuid
+
+from django.conf import settings
+from django.contrib.auth.models import Group
+from django.db import models
+
+from workbench.models import (
+    AppendOnlyModel, IntakeCandidate, IntakeSourceVersion, ProductionRequirementDraft, ProductionRequirementRevision,
+    Task, WorkbookSnapshot, WorkflowTask, hex_uuid,
+)
+
+
+class EmailSessionRevocation(models.Model):
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, primary_key=True)
+    generation = models.UUIDField(default=uuid.uuid4, editable=False)
+
+
+class EmailLoginChallenge(models.Model):
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    token = models.CharField(max_length=64, unique=True)
+    code_digest = models.CharField(max_length=64, blank=True)
+    email = models.EmailField()
+    credential_version = models.CharField(max_length=64)
+    expires_at = models.DateTimeField()
+    last_sent_at = models.DateTimeField()
+    window_started_at = models.DateTimeField()
+    sends_in_window = models.PositiveSmallIntegerField(default=0)
+    attempts_left = models.PositiveSmallIntegerField(default=5)
+
+
+
+class EmailBindingChallenge(models.Model):
+    """A pending address and a purpose-specific ownership verification code."""
+
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    verified_email = models.EmailField(blank=True, default="")
+    email = models.EmailField(blank=True)
+    token = models.CharField(max_length=64, blank=True)
+    code_digest = models.CharField(max_length=64, blank=True)
+    credential_version = models.CharField(max_length=64, blank=True)
+    expires_at = models.DateTimeField(null=True)
+    last_sent_at = models.DateTimeField(null=True)
+    window_started_at = models.DateTimeField(null=True)
+    sends_in_window = models.PositiveSmallIntegerField(default=0)
+    attempts_left = models.PositiveSmallIntegerField(default=0)
+
+class FirstAdminChallenge(models.Model):
+    """Single installation-wide challenge, independent of any account."""
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
+    username = models.CharField(max_length=150)
+    email = models.EmailField()
+    token = models.CharField(max_length=64)
+    code_digest = models.CharField(max_length=64)
+    expires_at = models.DateTimeField()
+    last_sent_at = models.DateTimeField()
+    window_started_at = models.DateTimeField()
+    sends_in_window = models.PositiveSmallIntegerField()
+    attempts_left = models.PositiveSmallIntegerField()
+
+
+class CompanyIdentity(models.Model):
+    """Single durable installation identity carried by the company database."""
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
+    company_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    company_name = models.CharField(max_length=80, default="织贸企业工作台")
+
+    class Meta:
+        constraints = [models.CheckConstraint(condition=models.Q(id=1), name="enterprise_company_singleton")]
+
+
+class WebsiteNotice(models.Model):
+    """Singleton notice for the authenticated enterprise home."""
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
+    text = models.CharField(max_length=500, blank=True, default="")
+    revision = models.PositiveIntegerField(default=0)
+    updated_at = models.DateTimeField(null=True, blank=True)
+
+
+class EnterpriseEntry(models.Model):
+    """A staff entry tied to an actual workbench task and optionally shared by factory group."""
+
+    task = models.ForeignKey(Task, null=True, blank=True, on_delete=models.SET_NULL, related_name="enterprise_entries")
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="enterprise_entries")
+    factory_group = models.ForeignKey(Group, null=True, blank=True, on_delete=models.SET_NULL, related_name="enterprise_entries")
+    body = models.CharField(max_length=500)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        permissions = [
+            ("view_all_enterpriseentry", "Can view all enterprise entries"),
+            ("view_business_data", "Can view shared business task and product data"),
+            ("use_server_operations", "Can use safe server diagnostics and operations assistant"),
+            ("confirm_product_batch", "Can confirm enterprise product batches and their revisions"),
+            ("edit_batch_product_facts", "Can edit enterprise batch product facts"),
+            ("edit_workbook_requirement", "Can edit own workbook production requirements"),
+            ("confirm_workbook_requirement", "Can confirm own workbook production requirements"),
+            ("edit_workbook_execution_plan", "Can edit own workbook execution plan drafts"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.created_by}: {self.body[:50]}"
+
+
+class PortableCanvas(models.Model):
+    """An editable, inert copy of an imported desktop workflow graph."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    title = models.CharField(max_length=100)
+    graph = models.JSONField()
+    revision = models.PositiveBigIntegerField(default=1)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["owner", "-updated_at", "id"], name="portable_canvas_owner_idx")]
+
+
+class WorkflowHandoff(models.Model):
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    workflow = models.ForeignKey(WorkflowTask, on_delete=models.CASCADE)
+    code_digest = models.CharField(max_length=64)
+    source_session_digest = models.CharField(max_length=64)
+    expires_at = models.DateTimeField()
+
+
+class WorkbookImport(models.Model):
+    """An account's receipt for bytes it uploaded to the desktop intake store."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    source = models.ForeignKey(IntakeSourceVersion, on_delete=models.PROTECT)
+    display_name = models.CharField(max_length=255)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["owner", "source"], name="enterprise_workbook_owner_source_uniq")]
+
+
+class WorkbookFieldMapping(AppendOnlyModel):
+    """One account's versioned selection from a private workbook receipt."""
+
+    workbook = models.ForeignKey(WorkbookImport, on_delete=models.CASCADE, related_name="field_mappings")
+    snapshot = models.ForeignKey(WorkbookSnapshot, on_delete=models.PROTECT)
+    candidate_type = models.CharField(max_length=32, default="production_instruction")
+    revision = models.PositiveIntegerField()
+    mapping = models.JSONField()
+    mapping_sha256 = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["workbook", "candidate_type", "revision"], name="enterprise_workbook_field_type_revision_uniq"),
+        ]
+
+
+class WorkbookProductionCandidate(AppendOnlyModel):
+    """An immutable production instruction proposal for one workbook mapping."""
+
+    mapping = models.OneToOneField(WorkbookFieldMapping, on_delete=models.CASCADE, related_name="candidate")
+    typed_payload = models.JSONField()
+    provenance = models.JSONField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class WorkbookPlanSourceCandidate(AppendOnlyModel):
+    """A private procurement/quote or labor/capacity reference."""
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    mapping = models.OneToOneField(WorkbookFieldMapping, on_delete=models.CASCADE, related_name="plan_source_candidate")
+    typed_payload = models.JSONField()
+    provenance = models.JSONField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class WorkbookCandidateLink(AppendOnlyModel):
+    """A private, append-only judgement between two generated workbook candidates."""
+
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    left = models.ForeignKey(WorkbookFieldMapping, on_delete=models.CASCADE, related_name="+")
+    right = models.ForeignKey(WorkbookFieldMapping, on_delete=models.CASCADE, related_name="+")
+    request_id = models.UUIDField()
+    decision = models.CharField(max_length=9, choices=(
+        ("suggested", "建议关联"), ("confirmed", "确认关联判断"), ("rejected", "否决此关联"),
+    ))
+    reason = models.CharField(max_length=1000)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=models.Q(left__lt=models.F("right")), name="enterprise_workbook_link_sorted"),
+            models.UniqueConstraint(fields=["owner", "request_id"], name="enterprise_workbook_link_request"),
+        ]
+        indexes = [models.Index(fields=["owner", "-created_at", "-id"], name="ent_workbook_link_history")]
+
+
+class WorkbookCustomerCandidate(AppendOnlyModel):
+    """An explicit handoff from an owner's workbook to the customer review queue."""
+
+    source = models.OneToOneField(WorkbookPlanSourceCandidate, on_delete=models.PROTECT, related_name="customer_handoff")
+    candidate = models.OneToOneField(IntakeCandidate, on_delete=models.PROTECT, related_name="workbook_customer_handoff")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class WorkbookRequirementDraft(AppendOnlyModel):
+    candidate = models.OneToOneField(
+        WorkbookProductionCandidate, on_delete=models.CASCADE, related_name="requirement",
+    )
+    record_kind = models.CharField(max_length=32, choices=ProductionRequirementDraft.RecordKind.choices)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class WorkbookRequirementRevision(AppendOnlyModel):
+    draft = models.ForeignKey(WorkbookRequirementDraft, on_delete=models.CASCADE, related_name="revisions")
+    revision = models.PositiveIntegerField()
+    fields = models.JSONField()
+    unresolved_fields = models.JSONField()
+    evidence = models.JSONField()
+    confirmed_unit_pair = models.JSONField(null=True, blank=True)
+    status = models.CharField(max_length=24, choices=ProductionRequirementRevision.Status.choices)
+    material_revision = models.ForeignKey(
+        "WorkbookMaterialRevision", on_delete=models.SET_NULL, null=True, blank=True,
+    )
+    operation_hash = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["draft", "revision"], name="enterprise_workbook_req_revision_uniq"),
+        ]
+
+
+class WorkbookRequirementNote(AppendOnlyModel):
+    """A private, immutable source of line-addressable operator statements."""
+
+    draft = models.ForeignKey(WorkbookRequirementDraft, on_delete=models.CASCADE, related_name="notes")
+    display_name = models.CharField(max_length=255)
+    sha256 = models.CharField(max_length=64)
+    text = models.TextField()
+    line_count = models.PositiveIntegerField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["draft", "sha256"], name="enterprise_workbook_req_note_uniq"),
+        ]
+
+
+class WorkbookMaterialRevision(AppendOnlyModel):
+    draft = models.ForeignKey(WorkbookRequirementDraft, on_delete=models.CASCADE, related_name="material_revisions")
+    revision = models.PositiveIntegerField()
+    lines = models.JSONField()
+    operation_hash = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["draft", "revision"], name="enterprise_workbook_material_rev_uniq"),
+        ]
+
+
+class WorkbookExecutionPlanRevision(AppendOnlyModel):
+    requirement_revision = models.ForeignKey(
+        WorkbookRequirementRevision, on_delete=models.CASCADE, related_name="execution_plans",
+    )
+    revision = models.PositiveIntegerField()
+    requirement_refs = models.JSONField()
+    materials = models.JSONField()
+    operations = models.JSONField()
+    operation_hash = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["requirement_revision", "revision"], name="enterprise_workbook_exec_plan_rev_uniq"),
+        ]

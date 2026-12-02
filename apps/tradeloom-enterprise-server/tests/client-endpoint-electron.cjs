@@ -1,0 +1,185 @@
+'use strict'
+
+const { app, BrowserWindow, session } = require('electron')
+const assert = require('node:assert/strict')
+const fs = require('node:fs/promises')
+const path = require('node:path')
+const os = require('node:os')
+const { createServer } = require('node:https')
+const { X509Certificate } = require('node:crypto')
+const { createClientEndpoint } = require('../client-endpoint.cjs')
+const { configuredConsoleOrigin } = require('../backend.cjs')
+
+app.on('window-all-closed', () => {})
+app.commandLine.appendSwitch('no-proxy-server')
+const [fixtures, evidence, trustMode] = process.argv.slice(-3)
+
+async function verify() {
+  const dataRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'tl-endpoint-'))
+  app.setPath('userData', dataRoot)
+  let probes = 0
+  let company = { product: 'tradeloom-enterprise', protocol: 1, companyId: 'df42f2af-06ed-4d13-85fd-d447e39116e1', companyName: '合成公司' }
+  const tls = createServer({
+    key: await fs.readFile(path.join(fixtures, 'tls.key')),
+    cert: await fs.readFile(path.join(fixtures, 'tls.pem')),
+  }, (req, res) => {
+    if (req.headers.cookie) return res.writeHead(403).end()
+    res.setHeader('Content-Type', 'application/json')
+    if (req.url === '/api/connection-info/') return res.end(JSON.stringify(company))
+    if (req.url !== '/api/health') return res.writeHead(404).end()
+    probes++
+    res.end('{"status":"ok","database":"postgresql","database_ok":true}')
+  })
+  await new Promise(resolve => tls.listen(0, '127.0.0.1', resolve))
+  const target = 'https://127.0.0.1:' + tls.address().port
+  try {
+    await app.whenReady()
+    if (trustMode === 'trusted-fixture') {
+      // Trust only the synthetic test CA in the isolated test process and partition.
+      const ca = new X509Certificate(await fs.readFile(path.join(fixtures, 'ca.pem')))
+      const probe = session.fromPartition('tradeloom-client-endpoint-probe')
+      probe.setCertificateVerifyProc(({ hostname, certificate }, callback) => {
+        try {
+          const cert = new X509Certificate(certificate.data)
+          const valid = ca.ca && ca.verify(ca.publicKey) && cert.checkIssued(ca)
+            && Date.now() >= Date.parse(ca.validFrom) && Date.now() <= Date.parse(ca.validTo)
+            && hostname === '127.0.0.1' && cert.checkIP(hostname)
+            && cert.verify(ca.publicKey) && Date.now() >= Date.parse(cert.validFrom)
+            && Date.now() <= Date.parse(cert.validTo)
+          callback(valid ? 0 : -2)
+        } catch { callback(-2) }
+      })
+    }
+    const config = path.join(dataRoot, 'server-config.json')
+    const draft = path.join(dataRoot, 'personal-client-endpoint-draft.json')
+    const initial = '{"http_port":27417,"external_https_url":"","https_enabled":false}'
+    await fs.writeFile(config, initial)
+    const origin = 'http://127.0.0.1:27417'
+    let verified = false
+    let owner = true
+    let copied = ''
+    let window
+    let confirmation = () => ({ response: 0 })
+    let activation = null
+    let completeTransition
+    const transition = new Promise(resolve => { completeTransition = resolve })
+    function HiddenWindow(options) {
+      window = new BrowserWindow(options)
+      window.show = () => {}
+      return window
+    }
+    const backend = async (action, payload) => {
+      if (action === 'manage-activate-https') {
+        assert.ok(parent.isDestroyed(), 'The old privileged window should have closed')
+        assert.equal(window.getTitle(), '正在验证并启用 HTTPS')
+        activation = payload
+        return { ok: false, message: 'HTTPS 地址未通过本安装身份及连通检查，原连接已恢复。' }
+      }
+      if (action === 'company-read') return { ok: true, company }
+      if (action === 'company-save') {
+        assert.equal(payload.sessionKey, 'a'.repeat(32))
+        company = { ...company, companyName: payload.companyName }
+        return { ok: true, company }
+      }
+      assert.equal(action, 'manage-status')
+      return { ok: owner, running: owner, healthy: owner }
+    }
+    backend.consoleTarget = () => origin + '/enterprise/console/'
+    const open = createClientEndpoint({
+      BrowserWindow: HiddenWindow, session, backend, dataRoot, configuredConsoleOrigin,
+      clipboard: { writeText: text => { copied = text } },
+      dialog: { showMessageBox: (_parent, options) => options.type === 'question' ? confirmation() : { response: 0 } },
+    })
+    const parent = new BrowserWindow({ show: false })
+    const options = {
+      parent, origin, authorize: async () => verified,
+      consoleSession: { cookies: { get: ({url}) => [{ domain: '127.0.0.1', hostOnly: true, httpOnly: true, secure: url.startsWith('https:'), path: '/', value: 'a'.repeat(32) }] } },
+      onActivationStart: () => parent.destroy(), onActivationResult: () => completeTransition(),
+    }
+    assert.equal(await open(options), false)
+    verified = true
+    owner = false
+    assert.equal(await open(options), false)
+    owner = true
+    assert.equal(await open(options), true)
+
+    const run = body => window.webContents.executeJavaScript(body)
+    async function click(id, value) {
+      const button = JSON.stringify(id)
+      return run('(async () => {' +
+        'const button = document.getElementById(' + button + ');' +
+        'const wait = async () => {' +
+        'for(let i=0;i<400 && button.disabled;i++) await new Promise(r=>setTimeout(r,25));' +
+        'if(button.disabled) throw Error("Action timed out");};' +
+        'await wait();' +
+        (value === undefined ? '' : 'document.querySelector("#draft").value=' + JSON.stringify(value) + ';') +
+        'button.click(); await wait(); return document.querySelector("#result").textContent;})()')
+    }
+    assert.equal(await run('document.getElementById("copy").disabled'), true)
+    assert.equal((await run('window.clientEndpoint.copy()')).ok, false)
+    assert.equal(copied, '')
+    await run('(async () => { for(let i=0;i<400 && document.querySelector("#save-company").disabled;i++) await new Promise(r=>setTimeout(r,25)); document.querySelector("#company-name").value="测试贸易公司" })()')
+    assert.match(await click('save-company'), /公司名称已保存/)
+    assert.equal(company.companyName, '测试贸易公司')
+    assert.match(await click('save', origin), /请输入有效的 HTTPS/)
+    await assert.rejects(fs.readFile(draft), { code: 'ENOENT' })
+    assert.match(await click('save', target + '/enterprise/'), /尚未启用/)
+    if (trustMode === 'trusted-fixture') {
+      assert.match(await click('probe'), /尚无法确认它就是本机这套安装/, 'server requests: ' + probes)
+      assert.equal(probes, 1)
+    } else {
+      assert.match(await click('probe'), /连通检查失败/)
+      assert.equal(probes, 0)
+    }
+    assert.deepEqual(JSON.parse(await fs.readFile(draft, 'utf8')), { url: target })
+
+    assert.match(await click('probe', 'https://127.0.0.1:1'), /连通检查失败/)
+    window.destroy()
+    assert.equal(await open(options), true)
+    await run('(async () => { for(let i=0;i<400 && document.querySelector("#save").disabled;i++) await new Promise(r=>setTimeout(r,25)); })()')
+    assert.equal(await run('document.querySelector("#draft").value'), target)
+    verified = false
+    assert.match(await click('save', 'https://127.0.0.1:2'), /重新登录/)
+    assert.deepEqual(JSON.parse(await fs.readFile(draft, 'utf8')), { url: target })
+    assert.equal(await fs.readFile(config, 'utf8'), initial)
+    verified = true
+    assert.match(await click('activate', target), /已取消启用/)
+    assert.equal(activation, null)
+    confirmation = () => { verified = false; return { response: 1 } }
+    assert.match(await click('activate', target), /重新登录/)
+    assert.equal(activation, null)
+    verified = true
+    confirmation = () => ({ response: 1 })
+    const transitioned = Promise.race([
+      transition,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('Activation transition timed out')), 10000)),
+    ])
+    void run('document.querySelector("#activate").click()').catch(() => {})
+    await transitioned
+    assert.deepEqual(activation, { origin: target, current: origin })
+    const httpsParent = new BrowserWindow({ show: false })
+    backend.consoleTarget = () => target + '/enterprise/console/'
+    assert.equal(await open({ ...options, parent: httpsParent, origin: target }), true)
+    const copiedMessage = await click('copy')
+    if (trustMode === 'trusted-fixture') {
+      assert.match(copiedMessage, /已复制公司连接/)
+      assert.equal(copied, target + '#company=' + company.companyId)
+    } else {
+      assert.match(copiedMessage, /未能验证/)
+      assert.equal(copied, '')
+    }
+    assert.equal(await run('document.getElementById("activate").hidden'), true)
+    assert.equal((await run('window.clientEndpoint.activate("https://other.fixture.test")')).ok, false)
+    window.destroy()
+    httpsParent.destroy()
+    await fs.writeFile(evidence, 'PASS: Electron renderer, synthetic auth/ownership, draft isolation, refused connection, TLS mode=' + trustMode + ', guarded activation and independent transition.\n')
+  } finally {
+    tls.close()
+    await fs.rm(dataRoot, { recursive: true, force: true }).catch(() => {})
+  }
+}
+
+verify().then(() => app.exit(0), async error => {
+  await fs.writeFile(evidence, error.stack)
+  app.exit(1)
+})

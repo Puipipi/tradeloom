@@ -1,0 +1,12 @@
+{% extends "workbench/base.html" %}
+{% block page_title %}客户洞察{% endblock %}
+{% block content %}
+<div class="page-stack">
+  {% include "workbench/enterprise_product_navigation.html" with current="customers" %}
+  <section class="panel">
+    <p role="alert">{{ message }}</p>
+    <a class="button secondary" href="{{ back_url }}">返回</a>
+  </section>
+</div>
+{% endblock %}
+{% block scripts %}{% include "enterprise_portal/live_permissions.html" %}{% endblock %}

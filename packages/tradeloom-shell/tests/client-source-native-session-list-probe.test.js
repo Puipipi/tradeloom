@@ -6,7 +6,7 @@ import test from 'node:test'
 import { createGatewayFixture } from '../../../apps/tradeloom-launcher/tests/session-list-failure-phase.test.mjs'
 
 const sourcePath = resolve(process.cwd(), 'packages/tradeloom-shell/client.source-native.js')
-const descriptor = { sceneId: 'fixture-scene', panelId: 'fixture-panel', sessionId: 'fixture-session-id', surface: 'files', generation: 7 }
+const descriptor = { kind: 'role', roleId: 'fixture-role', bindingRevision: '1', sceneId: 'fixture-scene', panelId: 'fixture-panel', sessionId: 'fixture-session-id', surface: 'files', generation: 7 }
 const turn = () => new Promise(resolveTurn => setTimeout(resolveTurn, 0))
 const deferred = () => {
   let resolvePromise, rejectPromise
@@ -14,10 +14,11 @@ const deferred = () => {
   return { promise, resolve: resolvePromise, reject: rejectPromise }
 }
 
-export async function mountSourceNative({ refresh = async () => {}, remoteList = async () => ({ ok: true, value: { items: [] } }), catalogPhase = 'pending', catalogIds = [], gatewayApi, initialDescriptor = descriptor } = {}) {
+export async function mountSourceNative({ refresh = async () => {}, onRefresh, remoteList = async () => ({ ok: true, value: { items: [] } }), catalogPhase = 'pending', catalogIds = [], gatewayApi, initialDescriptor = descriptor } = {}) {
   let definition, Component
   const effects = [], cleanups = [], messages = [], stateUpdates = [], refs = []
-  let retainCount = 0, remoteListCount = 0
+  let retainCount = 0, remoteListCount = 0, catalogSnapshotCount = 0
+  const sessionSummaries = []
   const React = {
     Fragment: 'fragment',
     createElement: (...args) => ({ args }),
@@ -30,6 +31,13 @@ export async function mountSourceNative({ refresh = async () => {}, remoteList =
   const sandbox = {
     window: { __ModuleLoader__: { load: value => { definition = value } } },
     console: { info: (...parts) => messages.push(parts.map(String).join(' ')) },
+    fetch: async (url, request) => {
+      assert.equal(url, '/tradeloom/assistant-presets/session-access')
+      assert.equal(request?.method, 'POST')
+      return { ok: true, async json() { return { authorized: true, summary: {
+        sessionId: initialDescriptor.sessionId, updatedAt: 1, agentAvailable: true, running: false, blank: false
+      } } } }
+    },
     AbortController
   }
   runInNewContext(await readFile(sourcePath, 'utf8'), sandbox, { filename: sourcePath })
@@ -43,20 +51,29 @@ export async function mountSourceNative({ refresh = async () => {}, remoteList =
   const ctx = {
     slots: {
       inject: (_slot, callback) => callback(),
-      register: (_definition, component) => { Component = component; return component },
+      register: (definition, component) => { if (definition.name === 'tradeloom.role.surface') Component = component; return component },
+      registerFactory: () => () => {},
       snapshot: () => [],
       subscribeFactory: () => () => {},
-      getFactoryVersion: () => 0
+      getFactoryVersion: () => 0,
+      hostFace: () => ({ subscribeFactory: () => () => {}, getFactoryVersion: () => 0, factoryOf: () => undefined })
     },
     layout: { selectPanel: () => {} },
     sessions: {
-      list: { getSnapshot: () => snapshot, subscribe: () => () => {} },
-      refresh,
-      retain: () => {
+      list: { getSnapshot: () => { catalogSnapshotCount++; return snapshot }, subscribe: () => () => {} },
+      refresh: async (...args) => { await refresh(...args); await onRefresh?.(snapshot); return snapshot },
+      retain: (sessionId, options) => {
         retainCount++
+        if (initialDescriptor.assistantPreset === true) {
+          assert.equal(sessionId, initialDescriptor.sessionId, 'custom assistant opens only its trusted exact session')
+          assert.equal(options?.source, 'sourceNativeAssistantPreset')
+          assert.equal(sessionSummaries.length, 1, 'the exact Host-verified summary is inserted before retain')
+          return { ready: Promise.resolve(), release() {} }
+        }
         if (snapshot.phase === 'ready') return { ready: Promise.resolve(), release() {} }
         throw new Error('retain must not run while catalog is pending')
-      }
+      },
+      handleSessionAdded: summary => sessionSummaries.push(summary)
     },
     get: name => name === 'connection'
       ? { generation: { getSnapshot: () => 1, subscribe: () => () => {} }, interactions: 'answer' }
@@ -80,16 +97,37 @@ export async function mountSourceNative({ refresh = async () => {}, remoteList =
     refs,
     stateUpdates,
     get remoteListCount() { return remoteListCount },
+    get catalogSnapshotCount() { return catalogSnapshotCount },
+    sessionSummaries,
     get retainCount() { return retainCount },
     cleanup: () => { for (const fn of cleanups.reverse()) fn() }
   }
 }
 
+test('custom preset mounts its exact stock session without global session-list access', async () => {
+  const mounted = await mountSourceNative({ initialDescriptor: { ...descriptor, assistantPreset: true } })
+  await turn()
+  assert.equal(mounted.retainCount, 1)
+  assert.equal(mounted.remoteListCount, 0)
+  assert.equal(mounted.catalogSnapshotCount, 0, 'custom preset startup does not wait for the global session catalog')
+  assert.equal(mounted.messages.some(message => message.includes('catalog-refresh-start')), false)
+  assert.ok(mounted.messages.some(message => message.includes('exact-session-retain-ready')))
+  assert.ok(mounted.stateUpdates.some(value => value?.phase === 'ready' && value.sessionId === descriptor.sessionId))
+  mounted.cleanup()
+})
+
+test('custom preset descriptor cannot broaden into another native session kind', async () => {
+  const native = await readFile(sourcePath, 'utf8')
+  assert.match(native, /d\.assistantPreset === undefined \|\| d\.assistantPreset === true/)
+  assert.match(native, /sessions\.retain\(descriptor\.sessionId,\{source:'sourceNativeAssistantPreset'\}\)/)
+  assert.match(native, /if\(exactPresetSession\)[\s\S]*?sessions\.retain\(descriptor\.sessionId/)
+})
+
 test('real SourceNative effect runs one non-blocking independent list probe after a pending refresh', async () => {
   const gate = deferred()
   const mounted = await mountSourceNative({ remoteList: () => gate.promise })
   await turn()
-  assert.equal(mounted.remoteListCount, 1, 'the pending post-refresh path starts exactly one independent request')
+  assert.equal(mounted.remoteListCount, 1, 'the pending post-retry path starts exactly one independent request')
   assert.ok(mounted.messages.some(message => message.includes('catalog-not-ready')), 'the original catalog phase remains unchanged')
   assert.ok(mounted.messages.some(message => message.includes('terminal-error')), 'the original terminal failure still occurs without waiting')
   assert.equal(mounted.retainCount, 0, 'pending catalog never reaches retain')
@@ -101,6 +139,35 @@ test('real SourceNative effect runs one non-blocking independent list probe afte
   await turn()
   assert.equal(mounted.messages.filter(message => message.includes('TL-ROLE-GUEST-LIST-PROBE|')).length, probeCount,
     'completion after cleanup is ignored')
+})
+
+test('SourceNative retries a pending catalog once and keeps the original retain path when it becomes ready', async () => {
+  let refreshCount = 0
+  const mounted = await mountSourceNative({
+    refresh: async () => { refreshCount++ },
+    onRefresh: snapshot => { if (refreshCount === 2) { snapshot.phase = 'ready'; snapshot.ids = [descriptor.sessionId] } }
+  })
+  await turn()
+  await turn()
+  assert.equal(refreshCount, 2, 'a pending catalog gets exactly one bounded refresh retry')
+  assert.equal(mounted.retainCount, 1, 'retain runs only after the refreshed catalog reports ready')
+  assert.ok(mounted.stateUpdates.some(value => value?.phase === 'ready' && value?.sessionId === descriptor.sessionId))
+  assert.equal(mounted.remoteListCount, 0, 'a successful retry does not take the error diagnostic path')
+  mounted.cleanup()
+})
+
+test('SourceNative preserves terminal error and diagnostic when the bounded retry remains pending', async () => {
+  let refreshCount = 0
+  const mounted = await mountSourceNative({ refresh: async () => { refreshCount++ } })
+  await turn()
+  await turn()
+  assert.equal(refreshCount, 2, 'the retry is bounded to one additional refresh')
+  assert.equal(mounted.retainCount, 0, 'a still-pending catalog never reaches retain')
+  assert.equal(mounted.remoteListCount, 1, 'existing independent diagnostic still runs after the retry fails')
+  assert.ok(mounted.messages.some(message => message.includes('catalog-not-ready')))
+  assert.ok(mounted.messages.some(message => message.includes('terminal-error')))
+  assert.ok(mounted.stateUpdates.some(value => value?.phase === 'error'))
+  mounted.cleanup()
 })
 
 test('SourceNative reports the phase from the same Gateway factory error object', async () => {

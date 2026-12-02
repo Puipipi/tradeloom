@@ -4,7 +4,7 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react'), h = React.createElement
     const gatewayApi = require('@deepseek-ai/dsh-api-gateway/client')
-    const valid = d => d && d.kind === 'role' && typeof d.roleId === 'string' && d.roleId && typeof d.bindingRevision === 'string' && /^(0|[1-9][0-9]{0,63})$/.test(d.bindingRevision) && typeof d.sceneId === 'string' && typeof d.panelId === 'string' && typeof d.sessionId === 'string' && d.sessionId && ['chat','files'].includes(d.surface) && Number.isSafeInteger(d.generation)
+    const valid = d => d && d.kind === 'role' && typeof d.roleId === 'string' && d.roleId && typeof d.bindingRevision === 'string' && /^(0|[1-9][0-9]{0,63})$/.test(d.bindingRevision) && typeof d.sceneId === 'string' && typeof d.panelId === 'string' && typeof d.sessionId === 'string' && d.sessionId && ['chat','files'].includes(d.surface) && Number.isSafeInteger(d.generation) && (d.assistantPreset === undefined || d.assistantPreset === true)
     const same = (a,b) => valid(a) && valid(b) && Object.keys(a).length === Object.keys(b).length && Object.keys(b).every(k => a[k] === b[k])
     const reportRoleGuestPhase = (descriptor, phase) => {
       if (!valid(descriptor)) return
@@ -24,10 +24,18 @@ window.__ModuleLoader__.load({
       .tl-bound-skills > header { display:flex;align-items:center;justify-content:space-between;gap:12px; }
       .tl-bound-skills ul { list-style:none;padding:0;display:grid;gap:12px; }
       .tl-bound-skills p { color:var(--dsw-alias-label-secondary);white-space:pre-wrap; }
+      html[data-tl-native-theme] [data-source-owned-role] {
+        --dsw-alias-bg-layer-1:var(--tl-native-panel);
+        background:var(--tl-native-panel,var(--dsw-alias-bg-layer-1));
+      }
       [data-source-native-root] {
         --dsw-font-family:var(--tl-font-family,"Segoe UI","Microsoft YaHei","PingFang SC",sans-serif);
         font-family:var(--dsw-font-family);container-type:size;
       }
+      /* Better Sidebar's fixed blank-session fallback can outlive its 500ms
+         reflection poll. This account-owned stylesheet hides it directly while
+         the native right panel is active, without changing the panel controls. */
+      :root:has([data-source-native-root]):has([data-sidebar-right-panel][data-sidebar-right-open]:not([hidden]):not([aria-hidden="true"]):not([hidden] *):not([aria-hidden="true"] *)) [data-dsh-dock-fallback] { display:none!important; }
       [data-source-native-root] [data-conversation-content] {
         --dsh-chat-content-width:calc(100% - 16px);
         --dsh-composer-card-max-width:calc(100% - 16px);
@@ -254,7 +262,8 @@ window.__ModuleLoader__.load({
           })
           async function open() {
             const sessions=ctx.sessions, list=sessions?.list
-            if (!list?.getSnapshot || typeof list.subscribe!=='function' || typeof sessions.retain !== 'function' || typeof sessions.refresh !== 'function') throw Error('session service unavailable')
+            const exactPresetSession=descriptor.assistantPreset===true
+            if (typeof sessions.retain !== 'function' || (!exactPresetSession && (!list?.getSnapshot || typeof list.subscribe!=='function' || typeof sessions.refresh !== 'function'))) throw Error('session service unavailable')
             const connection=ctx.get?.('connection')
             if (!connection?.generation?.getSnapshot || typeof connection.generation.subscribe!=='function' || !['answer','none'].includes(connection.interactions)) throw Error('connection readiness service unavailable')
             const liveNow=()=>live&&!waitAbort.signal.aborted
@@ -266,7 +275,7 @@ window.__ModuleLoader__.load({
                 if(!generation)return
                 reportRoleGuestPhase(descriptor,'generation-wait-end')
               }
-              catalog=list.getSnapshot()
+              if(!exactPresetSession)catalog=list.getSnapshot()
             } else {
               reportRoleGuestPhase(descriptor,'loader-wait-start')
               const loader=ctx.get?.('loader')
@@ -274,6 +283,35 @@ window.__ModuleLoader__.load({
               await loader.await()
               if(!liveNow()){reportRoleGuestPhase(descriptor,'not-live');return}
               reportRoleGuestPhase(descriptor,'loader-wait-end')
+            }
+            if(exactPresetSession) {
+              if(!same(await bridge.nativeSurfaceDescriptor(),descriptor) || !liveNow() || !same(descriptor,latest.current))return
+              reportRoleGuestPhase(descriptor,'exact-session-catalog-start')
+              let summary
+              try {
+                const response=await fetch('/tradeloom/assistant-presets/session-access',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({sessionId:descriptor.sessionId})})
+                const result=await response.json()
+                summary=result?.summary
+                if(!response.ok || result?.authorized!==true || !summary || Object.keys(summary).sort().join(',')!=='agentAvailable,blank,running,sessionId,updatedAt'
+                  || summary.sessionId!==descriptor.sessionId || !Number.isSafeInteger(summary.updatedAt)
+                  || typeof summary.agentAvailable!=='boolean' || typeof summary.running!=='boolean' || typeof summary.blank!=='boolean'
+                  || typeof ctx.sessions.handleSessionAdded!=='function')throw Error('exact assistant session metadata unavailable')
+                ctx.sessions.handleSessionAdded(summary)
+                reportRoleGuestPhase(descriptor,'exact-session-catalog-end')
+              } catch {
+                reportRoleGuestPhase(descriptor,'exact-session-catalog-error')
+                throw Error('exact assistant session metadata unavailable')
+              }
+              if(!liveNow() || !same(await bridge.nativeSurfaceDescriptor(),descriptor) || !same(descriptor,latest.current))return
+              reportRoleGuestPhase(descriptor,'exact-session-retain-start')
+              try { reference=sessions.retain(descriptor.sessionId,{source:'sourceNativeAssistantPreset'}) }
+              catch { reportRoleGuestPhase(descriptor,'exact-session-retain-error'); throw Error('exact assistant session unavailable') }
+              if(!reference?.ready || typeof reference.release!=='function')throw Error('invalid exact assistant session reference')
+              await reference.ready
+              if(!liveNow() || !same(await bridge.nativeSurfaceDescriptor(),descriptor) || !same(descriptor,latest.current))return
+              reportRoleGuestPhase(descriptor,'exact-session-retain-ready')
+              setState({phase:'ready',reference,sessionId:descriptor.sessionId})
+              return
             }
             let refreshed=false
             let listProbeStarted=false
@@ -288,6 +326,21 @@ window.__ModuleLoader__.load({
             if(connection.interactions==='none')catalog=await refreshCatalog()
             else if(catalog?.phase!=='ready' || (Array.isArray(catalog?.ids)&&!catalog.ids.includes(descriptor.sessionId)))catalog=await refreshCatalog()
             if(!liveNow()){reportRoleGuestPhase(descriptor,'not-live');return}
+            // A guest can finish binding before the shared session catalog has
+            // published its refresh. Give that same live surface one ordinary,
+            // bounded refresh retry before preserving the existing error path.
+            if(catalog?.phase!=='ready' && liveNow() && same(descriptor,latest.current)) {
+              await Promise.resolve()
+              if(!liveNow() || !same(descriptor,latest.current))return
+              if(connection.interactions==='answer' && connection.generation.getSnapshot()===undefined) {
+                reportRoleGuestPhase(descriptor,'generation-disconnected');return
+              }
+              if(!same(await bridge.nativeSurfaceDescriptor(),descriptor) || !liveNow() || !same(descriptor,latest.current))return
+              reportRoleGuestPhase(descriptor,'catalog-retry-start')
+              try { await sessions.refresh(); catalog=list.getSnapshot(); reportRoleGuestPhase(descriptor,'catalog-retry-end') }
+              catch(error) { reportRoleGuestPhase(descriptor,'catalog-retry-error'); throw error }
+            }
+            if(!liveNow() || !same(descriptor,latest.current))return
             if(catalog?.phase!=='ready') {
               if(!listProbeStarted && liveNow() && same(descriptor,latest.current)) {
                 listProbeStarted=true
@@ -367,13 +420,13 @@ window.__ModuleLoader__.load({
             onPointerDownCapture:event=>{if(!identityConfirmed){event.preventDefault();event.stopPropagation()}} },
             h(SessionProvider,{key:JSON.stringify(descriptor),session:state.reference},content)),
           notice ? h('div',{role:'alert'},notice, !identityConfirmed ? h('button',{type:'button',onClick:()=>setIdentityProbe(value=>value+1)},'重新确认当前面板') : null) : null,
-          skillCatalogue ? h('dialog', { ref: skillDialog, className: 'tl-bound-skills', 'aria-label': '当前助手技能', onCancel: () => skillsControl.current?.close() },
-            h('header', null, h('strong', null, '当前助手技能'), h('button', { type: 'button', onClick: () => skillsControl.current?.close(), 'aria-label': '关闭技能目录' }, '关闭')),
-            h('p', null, '仅显示本会话技能；管理请使用左上角原生全局界面。'),
-            skillCatalogue.phase === 'loading' ? h('p', { role: 'status' }, '正在读取当前助手技能…')
-              : skillCatalogue.phase === 'error' ? h('p', { role: 'alert' }, '当前助手技能暂不可读，请稍后重试。')
+          skillCatalogue ? h('dialog', { ref: skillDialog, className: 'tl-bound-skills', 'aria-label': 'DSH Skills（当前会话）', onCancel: () => skillsControl.current?.close() },
+            h('header', null, h('strong', null, 'DSH Skills（当前会话）'), h('button', { type: 'button', onClick: () => skillsControl.current?.close(), 'aria-label': '关闭 DSH Skills 目录' }, '关闭')),
+            h('p', null, '这里只读取当前会话的 DSH Skills。会话技能可在输入框输入 / 后选择；DSH 没有全局 Skills 管理页。'),
+            skillCatalogue.phase === 'loading' ? h('p', { role: 'status' }, '正在读取当前会话的 DSH Skills…')
+              : skillCatalogue.phase === 'error' ? h('p', { role: 'alert' }, '当前会话的 DSH Skills 暂不可读，请稍后重试。')
               : skillCatalogue.skills.length ? h('ul', null, ...skillCatalogue.skills.map((skill, index) => h('li', { key: index }, h('strong', null, skill.name), h('p', null, skill.description))))
-                : h('p', null, '当前助手没有返回可用技能。')) : null)
+                : h('p', null, '当前会话没有可用的 DSH Skills。')) : null)
       }
       function RoleSurfaceFactory({ renderSlot }) { return renderSlot('tradeloom.role.surface', {}) }
       function RoleSurfaceCaller({ renderFactorySlot }) { return renderFactorySlot('tradeloom.role.surface-factory', {}) }
@@ -402,6 +455,30 @@ window.__ModuleLoader__.load({
         })
         return ()=>{live=false;stopRequest()}
       },'source-account-plugin-inventory')
+    }
+    function registerAccountPluginNavigation(ctx, bridge) {
+      if (typeof ctx.effect !== 'function' || typeof bridge?.nativeSurfaceDescriptor !== 'function'
+        || typeof bridge?.onPluginNavigationRequested !== 'function' || typeof bridge?.pluginNavigationResult !== 'function') throw Error('plugin navigation bridge unavailable')
+      ctx.effect(() => {
+        let live = true
+        const stop = bridge.onPluginNavigationRequested(async request => {
+          const current = await bridge.nativeSurfaceDescriptor().catch(() => undefined)
+          if (!live || current?.kind !== 'account' || current.generation !== request?.generation) return
+          try {
+            const navigation = ctx.get('pluginNavigation')
+            if (request.action === 'openList' && !Object.hasOwn(request, 'packageName') && typeof navigation?.openList === 'function') navigation.openList()
+            else if (request.action === 'openBundle' && typeof request.packageName === 'string' && typeof navigation?.openBundle === 'function') navigation.openBundle(request.packageName)
+            else throw Error('plugin navigation unavailable')
+            const after = await bridge.nativeSurfaceDescriptor()
+            if (!live || after?.kind !== 'account' || after.generation !== current.generation) return
+            await bridge.pluginNavigationResult(request, { opened: true })
+          } catch {
+            const after = await bridge.nativeSurfaceDescriptor().catch(() => undefined)
+            if (live && after?.kind === 'account' && after.generation === current.generation) await bridge.pluginNavigationResult(request, { error: 'unavailable' }).catch(() => {})
+          }
+        })
+        return () => { live = false; stop() }
+      }, 'source-account-plugin-navigation')
     }
     function registerAccountModelCatalog(ctx, bridge) {
       if (typeof ctx.effect !== 'function' || typeof bridge?.onModelCatalogRequested !== 'function' || typeof bridge?.modelCatalogResult !== 'function') throw Error('model catalog bridge unavailable')
@@ -546,7 +623,7 @@ window.__ModuleLoader__.load({
         }
       }, 'source-account-settings')
     }
-    return { register, registerAccountInventory, registerAccountModelCatalog, registerAccountSettings, registerAccountSidebarControls }
+    return { register, registerAccountInventory, registerAccountPluginNavigation, registerAccountModelCatalog, registerAccountSettings, registerAccountSidebarControls }
   },
 })
 

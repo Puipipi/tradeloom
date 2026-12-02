@@ -1,0 +1,112 @@
+{% extends "workbench/base.html" %}
+{% block page_title %}商业候选 · 客户洞察{% endblock %}
+{% block content %}
+<div class="page-stack">
+  {% include "workbench/enterprise_product_navigation.html" with current="customers" %}
+  <section class="panel">
+    <div class="panel-heading">
+      <h2>商业候选</h2>
+      {% if candidate_id %}
+  {% if candidate_source_url %}<a class="button secondary small" href="{{ candidate_source_url }}">返回工作簿来源</a>{% endif %}
+      <a class="button secondary" href="{% url 'enterprise-workbench-customer-candidates' %}">返回候选列表</a>
+      {% else %}
+      <a class="button secondary" href="{% url 'enterprise-workbench-customers' %}">返回客户洞察</a>
+      {% endif %}
+    </div>
+    {% for message in messages %}<p role="status">{{ message }}</p>{% endfor %}
+    {% if candidate_id %}
+      <dl>
+        <dt>单据中的客户名称</dt><dd>{{ candidate.party_name }}</dd>
+        <dt>单据编号</dt><dd>{{ candidate.document_reference|default:"未识别" }}</dd>
+        <dt>候选编号</dt><dd class="mono">{{ candidate_id }}</dd>
+      </dl>
+      {% if alias_rejected %}
+      <p>该候选的客户别名已拒绝。</p>
+      {% elif pending_alias %}
+      <h3>待确认别名</h3>
+      <p>{{ pending_alias.name }}</p>
+      {% if caps.customer_alias_decide %}
+      <form class="filter-form" method="get">
+        <input type="hidden" name="candidate" value="{{ candidate_id }}">
+        <label class="filter-field">搜索已有客户
+          <input type="search" name="q" maxlength="200" value="{{ query }}">
+        </label>
+        <button class="button secondary" type="submit">搜索</button>
+      </form>
+      {% if customers %}
+      <form class="filter-form" method="post" action="{% url 'enterprise-workbench-customer-decide-alias' candidate_id %}">
+        {% csrf_token %}
+        <input type="hidden" name="alias_id" value="{{ pending_alias.id }}">
+        <label class="filter-field">已有客户
+          <select name="customer_id" required>
+            <option value="">请选择客户</option>
+            {% for customer in customers %}<option value="{{ customer.id }}">{{ customer.display_name }}</option>{% endfor %}
+          </select>
+        </label>
+        <button class="button primary" type="submit" name="decision" value="confirm">确认到已有客户</button>
+      </form>
+      {% else %}
+      <p>没有匹配的已有客户。</p>
+      {% endif %}
+      {% if caps.customer_create_from_alias %}
+      <form class="filter-form" method="post" action="{% url 'enterprise-workbench-customer-decide-alias' candidate_id %}">
+        {% csrf_token %}
+        <input type="hidden" name="alias_id" value="{{ pending_alias.id }}">
+        <label class="filter-field">新客户名称
+          <input name="display_name" maxlength="200" required>
+        </label>
+        <button class="button secondary" type="submit" name="decision" value="confirm">新建客户并确认</button>
+      </form>
+      {% endif %}
+      <form method="post" action="{% url 'enterprise-workbench-customer-decide-alias' candidate_id %}">
+        {% csrf_token %}
+        <input type="hidden" name="alias_id" value="{{ pending_alias.id }}">
+        <button class="button secondary" type="submit" name="decision" value="reject">拒绝别名</button>
+      </form>
+      {% else %}
+      <p>请由有权处理客户别名的人员确认后，再登记事件。</p>
+      {% endif %}
+      {% elif can_record %}
+      <form class="filter-form" method="post" action="{% url 'enterprise-workbench-customer-record-event' candidate_id %}">
+        {% csrf_token %}
+        <label class="filter-field">事件类型
+          <select name="event_type" required>
+            <option value="">请选择类型</option>
+            {% for value, label in event_types %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+          </select>
+        </label>
+        <label class="filter-field">发生日期
+          <input type="date" name="occurred_on" max="{{ today|date:'Y-m-d' }}" required>
+        </label>
+        <button class="button primary" type="submit">登记事件</button>
+      </form>
+      {% elif caps.customer_event_create %}
+      <p>该候选尚无客户别名，请由有新增别名权限的人员处理。</p>
+      {% else %}
+      <p>登记人员生成待确认别名后，即可在此处理。</p>
+      {% endif %}
+    {% else %}
+      <div class="table-wrap">
+        <table aria-label="商业候选">
+          <thead><tr><th scope="col">单据中的客户名称</th><th scope="col">单据编号</th><th scope="col">候选编号</th><th scope="col">生成时间</th></tr></thead>
+          <tbody>
+            {% for row in candidates %}
+            <tr><td><a class="task-link" href="{{ row.url }}">{{ row.party_name }}</a></td><td>{{ row.document_reference|default:"未识别" }}</td><td class="mono">{{ row.id }}</td><td>{{ row.created_at|date:"Y-m-d H:i" }}</td></tr>
+            {% empty %}
+            <tr><td colspan="4">本页没有可处理的商业候选。</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% if page.has_other_pages %}
+      <nav class="pagination" aria-label="商业候选分页">
+        {% if page.has_previous %}<a class="button secondary" href="?page={{ page.previous_page_number }}">上一页</a>{% endif %}
+        <span>第 {{ page.number }} / {{ page.paginator.num_pages }} 页</span>
+        {% if page.has_next %}<a class="button secondary" href="?page={{ page.next_page_number }}">下一页</a>{% endif %}
+      </nav>
+      {% endif %}
+    {% endif %}
+  </section>
+</div>
+{% endblock %}
+{% block scripts %}{% include "enterprise_portal/live_permissions.html" %}{% endblock %}

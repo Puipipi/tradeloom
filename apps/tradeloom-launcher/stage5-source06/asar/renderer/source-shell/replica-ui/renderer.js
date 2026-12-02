@@ -16,6 +16,25 @@ const isComponentInstance = panel => /^component-[a-z0-9-]{1,38}$/.test(panel.id
 function projectTrustedScene(scene) {
   const template = configurationTemplates.find(value => value.id === (scene.templateSceneId ?? scene.id))
   if (!template) throw Error('scene template unavailable')
+  if (scene.id === 'erpnext') {
+    const host = scene.panels.find(panel => panel.id === 'business-main' && panel.type === 'erpnext-status')
+    const panel = template.panels.find(value => value.id === 'business-main' && value.type === 'erpnext-status')
+    if (!host || !panel) throw Error('ERPNext status panel unavailable')
+    return { ...template, id: scene.id, name: scene.label, templateSceneId: scene.templateSceneId,
+      panels: [{ ...panel, hostPanelId: host.id, title: host.title || panel.title,
+        col: 1, row: 1, w: template.cols, h: template.rows }] }
+  }
+  // A deliberately blank custom scene still needs the required native chat
+  // panel for the Host schema. Project only that panel instead of restoring
+  // every panel from its presentation template.
+  if (scene.templateSceneId && scene.panels.length === 1 && scene.panels[0].type === 'native-chat') {
+    const panel = template.panels.find(value => value.type === 'chat')
+    const host = scene.panels[0]
+    if (!panel) throw Error('scene chat template unavailable')
+    return { ...template, id: scene.id, name: scene.label, templateSceneId: scene.templateSceneId,
+      panels: [{ ...panel, hostPanelId: host.id, roleId: host.roleId ?? scene.roleId,
+        title: host.title, col: host.col, row: host.row, w: host.w, h: host.h }] }
+  }
   // Preserve the accepted shell's own account/web/plugin panels and ids. Only
   // fields actually owned by the Host scene document are updated here.
   const panels = template.panels.map(panel => {
@@ -83,7 +102,7 @@ async function showSceneConfiguration() {
   const document = structuredClone(Object.fromEntries(['version', 'grid', 'businessRoutes', 'scenes'].map(key => [key, actual[key]])))
   let selected = document.scenes.find(value => value.id === currentTab) ?? document.scenes[0]
   openModal('场景配置', body => {
-    const note = el('div', 'modal-note', '保存以版本校验防止覆盖他人的修改。受影响角色面板须先保存文字草稿；附件边界会另行确认。')
+    const note = el('div', 'modal-note', '编辑所选场景后点“保存并应用”。复制保留现有面板；新建空白场景只含必需的助手面板。保存会校验版本，且不会覆盖助手设置。')
     const fields = el('div', 'scene-configuration-fields'), selector = make('select')
     const redraw = () => {
       selector.replaceChildren(...visibleConfiguredScenes(document).map(scene => { const option = make('option', '', scene.label); option.value = scene.id; return option }))
@@ -162,7 +181,7 @@ async function showSceneConfiguration() {
       }
     }
     selector.addEventListener('change', () => { selected = document.scenes.find(scene => scene.id === selector.value); redraw() })
-    const clone = make('button', '', '复制为新场景'), remove = make('button', '', '移除自建场景')
+    const clone = make('button', '', '复制为新场景'), blank = make('button', '', '新建空白场景'), remove = make('button', '', '删除自建场景')
     clone.type = remove.type = 'button'
     const cloneId = make('input')
     cloneId.type = 'text'
@@ -189,10 +208,36 @@ async function showSceneConfiguration() {
       delete next.defaultBusinessRoute
       document.scenes.push(next); selected = next; redraw(); closeClone()
     })
+    const blankLabel = make('input')
+    blankLabel.type = 'text'; blankLabel.maxLength = 100
+    const confirmBlank = make('button', '', '确认新建空白场景'), cancelBlank = make('button', '', '取消新建')
+    confirmBlank.type = cancelBlank.type = 'button'
+    const blankFields = el('div', 'scene-configuration-fields',
+      el('label', 'mdl-row', el('span', '', '新场景名称'), blankLabel), confirmBlank, cancelBlank)
+    blankFields.hidden = true
+    blank.addEventListener('click', () => { blankFields.hidden = false; blankLabel.focus() })
+    const closeBlank = () => { blankFields.hidden = true; blankLabel.value = ''; blank.focus() }
+    cancelBlank.addEventListener('click', closeBlank)
+    confirmBlank.addEventListener('click', () => {
+      const label = blankLabel.value.trim()
+      if (!label || label.length > 100 || document.scenes.length >= 16) {
+        note.textContent = '请输入不超过 100 个字符的场景名称，且场景数量不能超过 16 个。'; return
+      }
+      const id = `custom-${crypto.randomUUID()}`
+      if (document.scenes.some(scene => scene.id === id)) { note.textContent = '场景标识冲突，请重试。'; return }
+      const base = actual.scenes.find(scene => scene.id === 'runs') ?? actual.scenes[0]
+      const chat = base?.panels.find(panel => panel.type === 'native-chat')
+      if (!base || !chat) { note.textContent = '当前没有可用的助手面板模板，未创建场景。'; return }
+      const next = { id, label, templateSceneId: base.templateSceneId ?? base.id, roleId: selected.roleId,
+        panels: [{ id: 'native-chat', type: 'native-chat', title: chat.title, roleId: selected.roleId,
+          col: 1, row: 1, w: 4, h: 4 }] }
+      document.scenes.push(next); selected = next; redraw(); closeBlank()
+    })
     remove.addEventListener('click', () => {
-      if (!selected.templateSceneId || Object.values(document.businessRoutes).some(route => route.sceneId === selected.id)) { note.textContent = '五个现有业务入口场景不能在此移除。'; return }
+      if (!selected.templateSceneId || Object.values(document.businessRoutes).some(route => route.sceneId === selected.id)) { note.textContent = '现有业务入口场景不能在此移除。'; return }
       document.scenes = document.scenes.filter(scene => scene !== selected); selected = document.scenes[0]; redraw()
     })
+    const sceneActions = el('div', 'scene-configuration-actions', clone, blank)
     const save = make('button', '', '保存并应用'), retry = make('button', '', '应用已保存配置')
     save.type = retry.type = 'button'
     async function perform(operation) {
@@ -209,7 +254,7 @@ async function showSceneConfiguration() {
       return result
     }))
     retry.addEventListener('click', () => void perform(() => window.app.applySceneConfiguration()))
-    body.append(note, selector, fields, clone, cloneFields, remove, save, retry); redraw()
+    body.append(note, selector, sceneActions, cloneFields, blankFields, fields, remove, save, retry); redraw()
   })
 }
 
@@ -366,6 +411,15 @@ function renderNeutralTabContent(body, title, description) {
    面板渲染器（静态界面示例，无业务连接）
    ============================================================ */
 const rendererRegistry = {
+
+  /* ---- ERPNext 原生状态组件 ---- */
+  'erpnext-status'(panel, content) {
+    if (typeof window.businessBridge?.renderErpNextStatusPanel === 'function') {
+      return window.businessBridge.renderErpNextStatusPanel(panel, content)
+    }
+    content.textContent = 'ERPNext 状态页面暂不可用。'
+    return () => content.replaceChildren()
+  },
 
   /* ---- 文档预览 ---- */
   doc(panel, content) {
@@ -785,6 +839,14 @@ const SCENE_ICONS = Object.freeze({
   runs: 'M17.5 10a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0ZM10 5.5v5l3.5 2',
   'user-profile': 'M13 6.5a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM3.5 17c.7-3.1 3.1-4.8 6.5-4.8s5.8 1.7 6.5 4.8',
   erpnext: 'M3 4a1.5 1.5 0 0 1 1.5-1.5h11A1.5 1.5 0 0 1 17 4v12a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 16ZM6 6h8M6 9h8M6 12h3M11.5 12H14M6 15h3M11.5 15H14',
+  console: 'M3 3.5h14v9H3zM7 16.5h6M10 12.5v4M5.5 8h2l1-2 2 4 1-2h3',
+  permissions: 'M10 2.5 16.5 5v4.5c0 3.5-2.5 6.2-6.5 8-4-1.8-6.5-4.5-6.5-8V5zM7 9.5l2 2 4-4',
+  accounts: 'M2.5 4.5h15v11h-15zM9 8a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM4.5 13a2.5 2.5 0 0 1 5 0M12 8h3M12 11.5h3',
+  groups: 'M11.5 6.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0ZM3.5 16a5.5 5.5 0 0 1 11 0M14 4.5a2.5 2.5 0 0 1 0 5M15 11.5a4.5 4.5 0 0 1 2.5 4',
+  database: 'M16.5 5c0 1.4-2.9 2.5-6.5 2.5S3.5 6.4 3.5 5s2.9-2.5 6.5-2.5S16.5 3.6 16.5 5ZM3.5 5v10c0 1.4 2.9 2.5 6.5 2.5s6.5-1.1 6.5-2.5V5M3.5 10c0 1.4 2.9 2.5 6.5 2.5s6.5-1.1 6.5-2.5',
+  credentials: 'M11.5 7.5a4 4 0 1 1-4-4 4 4 0 0 1 4 4ZM10.5 10.5 17 17M14.5 14.5l2-2M7.5 7.5h.01',
+  'login-security': 'M4.5 8.5h11v8.5h-11zM7 8.5V6a3 3 0 0 1 6 0v2.5M10 12v2',
+  'server-operations': 'M3 3.5h14v13H3zM6 7l3 3-3 3M11 13h3',
 })
 function createSceneIcon(scene) {
   const key = scene.templateSceneId ?? scene.id
@@ -969,23 +1031,83 @@ function initScenarioTabBar(opts) {
 function panelHead(meta) {
   const head = el('div', 'panel-header')
   const grip = make('span', 'grip', '⠿'); grip.title = '拖拽移动面板'
-  const badge = el('span', 'panel-badge', String((meta._idx || 0) + 1).padStart(2, '0'))
-  badge.title = '面板序号'
   const identity = el('div', 'panel-identity')
   identity.append(el('strong', 'panel-title', meta.title))
   if (meta.sub) identity.append(el('span', 'panel-sub', meta.sub))
-  head.append(grip, badge, identity)
+  head.append(grip, identity)
   return { head, grip, identity }
+}
+
+function createPanelExpandIcon() {
+  const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  icon.setAttribute('viewBox', '0 0 24 20')
+  icon.setAttribute('aria-hidden', 'true')
+  icon.setAttribute('focusable', 'false')
+  const addLayer = (className, layers) => {
+    const group = document.createElementNS('http://www.w3.org/2000/svg', 'g')
+    group.setAttribute('class', className)
+    for (const layer of layers) {
+      const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect')
+      rect.setAttribute('x', layer.x); rect.setAttribute('y', layer.y)
+      rect.setAttribute('width', layer.width); rect.setAttribute('height', layer.height)
+      rect.setAttribute('rx', '1.1')
+      rect.setAttribute('transform', layer.transform)
+      rect.setAttribute('fill', layer.front ? 'var(--panel-header)' : 'none')
+      rect.setAttribute('stroke', layer.front ? 'currentColor' : 'var(--text-dim)')
+      rect.setAttribute('stroke-width', layer.front ? '1.35' : '1.1')
+      group.append(rect)
+    }
+    icon.append(group)
+  }
+  const horizontal = { x: 2, y: 6, width: 15, height: 8, transform: 'rotate(-4 9.5 10)', front: true }
+  const vertical = { x: 9, y: 2.5, width: 8, height: 15, transform: 'rotate(-4 13 10)', front: false }
+  addLayer('panel-expand-icon-normal', [vertical, horizontal])
+  addLayer('panel-expand-icon-extended', [{ ...horizontal, front: false }, { ...vertical, front: true }])
+  return icon
 }
 
 function setPanelExpandControl(button, expanded) {
   if (!button) return
   const label = expanded ? '还原面板高度' : '向上延长面板'
   button.dataset.extended = expanded ? 'true' : 'false'
-  button.replaceChildren(createReplicaIcon(expanded ? 'M12 5v14m-5-5 5 5 5-5' : 'M12 19V5m-5 5 5-5 5 5'))
   button.setAttribute('aria-pressed', String(Boolean(expanded)))
   button.setAttribute('aria-label', label)
   button.title = label
+}
+
+function refreshPanel(wrap) {
+  const meta = wrap?.__meta
+  const body = wrap?.querySelector('.panel-content')
+  if (!meta || !body || wrap.classList.contains('pi-closed') || wrap.classList.contains('pi-tab-inactive')) return false
+  try { cleanups.get(meta.id)?.() } catch { /* panel cleanup is best-effort */ }
+  body.replaceChildren()
+  cleanups.set(meta.id, (rendererRegistry[meta.type] || unsupportedRenderer)(meta, body))
+  return true
+}
+
+function refreshSinglePanel(wrap) {
+  const meta = wrap.__meta
+  if (wrap.classList.contains('pi-closed') || wrap.classList.contains('pi-tab-inactive')) return
+  const refresh = cleanups.get(meta.id)?.refresh
+  if (refresh) {
+    refresh()
+  } else if (meta.type === 'canvas') {
+    wrap.querySelector('.workflow-header-actions [aria-label="刷新工作流画布"]')?.click()
+  } else if (meta.type === 'erpnext-status') {
+    wrap.querySelector('.tl-erpnext-panel-header button')?.click()
+  } else if (meta.type !== 'chat' || !window.businessBridge?.renderRolePanel) {
+    refreshPanel(wrap)
+  }
+}
+
+function refreshCurrentScenePanels() {
+  // Canvas drafts, assistant conversations and connector status are stateful
+  // operations; their own controls remain the authoritative refresh actions.
+  const stateful = new Set(['canvas', 'chat', 'erpnext-status'])
+  for (const panel of grid.querySelectorAll(':scope > .panel')) {
+    if (panel.__meta?.sceneId !== currentTab || stateful.has(panel.__meta?.type)) continue
+    refreshPanel(panel)
+  }
 }
 
 function layoutGeometry({ id, col, row, w, h }) {
@@ -1001,12 +1123,13 @@ function makePanel(meta, idx) {
   wrap.__meta = { ...meta, _idx: idx }
   wrap.__defaultLayoutGeometry = layoutGeometry(meta)
   applyGeom(wrap)
-  const { head, grip, identity } = panelHead({ ...meta, _idx: idx })
+  const { head, grip, identity } = panelHead(meta)
 
   // 所有面板都可纵向延长；双击全屏仍由 panel-interactions 单独处理。
   const controls = make('div', 'panel-controls')
   const exp = el('button', 'panel-expand')
   exp.type = 'button'
+  exp.append(createPanelExpandIcon())
   setPanelExpandControl(exp, false)
   exp.addEventListener('click', ev => {
     ev.preventDefault(); ev.stopPropagation()
@@ -1014,12 +1137,7 @@ function makePanel(meta, idx) {
     else expandPanel(wrap, exp)
   })
   identity.append(exp)
-  const refresh = iconBtn(createReplicaIcon('M20 11a8 8 0 1 0-2 6M20 4v7h-7'), '刷新面板', () => {
-    try { cleanups.get(meta.id)?.() } catch { /* ignore */ }
-    const body = wrap.querySelector('.panel-content'); body.replaceChildren()
-    cleanups.set(meta.id, (rendererRegistry[meta.type] || unsupportedRenderer)(meta, body))
-  })
-  controls.append(refresh)
+  controls.append(iconBtn(createReplicaIcon('M20 11a8 8 0 1 0-2 6M20 4v7h-7'), '刷新面板', () => refreshSinglePanel(wrap)))
   head.append(controls)
 
   const content = make('div', 'panel-content')
@@ -1038,32 +1156,54 @@ function applyGeom(panel, expanded) {
   ;['left', 'top', 'width', 'height', 'zIndex'].forEach(k => panel.style.removeProperty(k))
 }
 
+function createPanelExpansionSlot(wrap) {
+  const slot = make('div', 'panel-slot')
+  const gridRect = grid.getBoundingClientRect()
+  const wrapRect = wrap.getBoundingClientRect()
+  const gridStyle = getComputedStyle(grid)
+  const scaleX = gridRect.width / Math.max(1, grid.offsetWidth)
+  const scaleY = gridRect.height / Math.max(1, grid.offsetHeight)
+  const borderLeft = parseFloat(gridStyle.borderLeftWidth) || 0
+  const borderRight = parseFloat(gridStyle.borderRightWidth) || 0
+  const borderTop = parseFloat(gridStyle.borderTopWidth) || 0
+  const borderBottom = parseFloat(gridStyle.borderBottomWidth) || 0
+  const paddingLeft = parseFloat(gridStyle.paddingLeft) || 0
+  const paddingRight = parseFloat(gridStyle.paddingRight) || 0
+  const paddingTop = parseFloat(gridStyle.paddingTop) || 0
+  const paddingBottom = parseFloat(gridStyle.paddingBottom) || 0
+  const contentBoxWidth = Math.max(1, grid.offsetWidth - borderLeft - borderRight - paddingLeft - paddingRight)
+  const contentBoxHeight = Math.max(1, grid.offsetHeight - borderTop - borderBottom - paddingTop - paddingBottom)
+  const originX = gridRect.left + (borderLeft + paddingLeft) * scaleX
+  const originY = gridRect.top + (borderTop + paddingTop) * scaleY
+  const percent = (value, extent) => `${value / extent * 100}%`
+  slot.style.position = 'absolute'
+  slot.style.gridColumn = '1 / -1'
+  slot.style.gridRow = '1 / -1'
+  slot.style.left = percent((wrapRect.left - originX) / scaleX, contentBoxWidth)
+  slot.style.top = percent((wrapRect.top - originY) / scaleY, contentBoxHeight)
+  slot.style.width = percent(wrapRect.width / scaleX, contentBoxWidth)
+  slot.style.height = percent(wrapRect.height / scaleY, contentBoxHeight)
+  return slot
+}
+
+function restorePanelExpansionLayout(wrap, state) {
+  if (state.originalStyle === null) wrap.removeAttribute('style')
+  else wrap.setAttribute('style', state.originalStyle)
+  if (state.originalManaged === undefined) delete wrap.dataset.splitTreeManaged
+  else wrap.dataset.splitTreeManaged = state.originalManaged
+}
+
 /* ---- 面板展开/收起（照搬源码：占位格 + position:fixed 撑满网格高，ESC 逐层收） ---- */
 function expandedStateOf(wrap) {
   return panelExpandStates.find(s => s.wrap === wrap) || null
 }
 function expandPanel(wrap, btn) {
   const endGeometry = window.sourcePanelGeometryProof?.begin([wrap], 'extend')
+  const originalStyle = wrap.getAttribute('style')
+  const originalManaged = wrap.dataset.splitTreeManaged
+  let slot
   try {
-    const slot = make('div', 'panel-slot')
-    slot.style.gridColumn = `${wrap.dataset.col} / span ${wrap.dataset.w}`
-    slot.style.gridRow = `${wrap.dataset.row} / span ${wrap.dataset.h}`
-    if (wrap.dataset.splitTreeManaged === 'true') {
-      const gridRect = grid.getBoundingClientRect()
-      const wrapRect = wrap.getBoundingClientRect()
-      const gridStyle = getComputedStyle(grid)
-      const scaleX = gridRect.width / Math.max(1, grid.offsetWidth)
-      const scaleY = gridRect.height / Math.max(1, grid.offsetHeight)
-      const originX = gridRect.left + ((parseFloat(gridStyle.borderLeftWidth) || 0) + (parseFloat(gridStyle.paddingLeft) || 0)) * scaleX
-      const originY = gridRect.top + ((parseFloat(gridStyle.borderTopWidth) || 0) + (parseFloat(gridStyle.paddingTop) || 0)) * scaleY
-      slot.style.position = 'absolute'
-      slot.style.gridColumn = '1 / -1'
-      slot.style.gridRow = '1 / -1'
-      slot.style.left = `${(wrapRect.left - originX) / scaleX}px`
-      slot.style.top = `${(wrapRect.top - originY) / scaleY}px`
-      slot.style.width = `${wrapRect.width / scaleX}px`
-      slot.style.height = `${wrapRect.height / scaleY}px`
-    }
+    slot = createPanelExpansionSlot(wrap)
     grid.insertBefore(slot, wrap)
     const g = grid.getBoundingClientRect()
     const s = slot.getBoundingClientRect()
@@ -1106,9 +1246,13 @@ function expandPanel(wrap, btn) {
     }
     window.addEventListener('resize', onResize)
     document.addEventListener('keydown', onKey, true)
-    const st = { wrap, slot, btn, onResize, onKey }
+    const st = { wrap, slot, btn, onResize, onKey, originalStyle, originalManaged }
     panelExpandStates.push(st)
-  } catch { endGeometry?.('cancelled') /* 展开失败保持原状 */ }
+  } catch {
+    if (slot?.parentNode) slot.parentNode.removeChild(slot)
+    restorePanelExpansionLayout(wrap, { originalStyle, originalManaged })
+    endGeometry?.('cancelled') /* 展开失败保持原状 */
+  }
 }
 function collapsePanel(wrap) {
   const idx = panelExpandStates.findIndex(s => s.wrap === wrap)
@@ -1129,13 +1273,13 @@ function collapsePanel(wrap) {
     wrap.style.height = Math.round(Math.min(s.height, g.height)) + 'px'
     setTimeout(() => {
       wrap.classList.remove('panel-anim', 'panel-expanded')
-      applyGeom(wrap)
+      restorePanelExpansionLayout(wrap, st)
       if (st.slot.parentNode) st.slot.parentNode.removeChild(st.slot)
       endGeometry?.()
     }, 330)
   } catch {
     wrap.classList.remove('panel-anim', 'panel-expanded')
-    applyGeom(wrap)
+    restorePanelExpansionLayout(wrap, st)
     if (st.slot.parentNode) st.slot.parentNode.removeChild(st.slot)
     endGeometry?.('cancelled')
   }
@@ -1144,6 +1288,37 @@ function collapsePanel(wrap) {
 /* ---- 面板拖拽移动 + 自动吸附到网格（交互保留） ---- */
 function attachDrag(panel, handle, grip) {
   let pending = null, dragging = false, moveFrame = null, latestPoint = null
+  let dropHint = null
+  const clearDropHint = () => {
+    if (!dropHint) return
+    dropHint.element.remove()
+    dropHint.panel.classList.remove('snap-target', 'snap-insert-target', 'snap-swap-target', 'snap-insert-left', 'snap-insert-right', 'snap-insert-top', 'snap-insert-bottom')
+    dropHint = null
+  }
+  const updateDropHint = target => {
+    const key = target ? `${target.panel.dataset.panelId}:${target.insert ? 'insert' : 'swap'}:${target.directionKey || 'center'}` : ''
+    if ((dropHint?.key || '') === key) return
+    clearDropHint()
+    if (!target) return
+    const header = target.panel.querySelector('.panel-header')
+    if (!header) return
+    const element = document.createElement('span')
+    element.className = 'panel-drop-hint'
+    element.setAttribute('role', 'status')
+    if (target.insert) {
+      const marker = { left: '←', right: '→', top: '↑', bottom: '↓' }[target.directionKey] || '↔'
+      element.textContent = `${marker} 插入`
+      element.title = `从${target.direction}插入面板`
+    } else {
+      element.textContent = '⇄ 交换'
+      element.title = '与此面板交换位置'
+    }
+    const controls = header.querySelector('.panel-controls')
+    header.insertBefore(element, controls || null)
+    target.panel.classList.add('snap-target', target.insert ? 'snap-insert-target' : 'snap-swap-target')
+    if (target.insert) target.panel.classList.add(`snap-insert-${target.directionKey}`)
+    dropHint = { key, panel: target.panel, element }
+  }
   const restoreStyle = state => {
     if (state.originalStyle === null) panel.removeAttribute('style')
     else panel.setAttribute('style', state.originalStyle)
@@ -1153,9 +1328,7 @@ function attachDrag(panel, handle, grip) {
     const dx = (point.x - pending.x) / pending.scaleX
     const dy = (point.y - pending.y) / pending.scaleY
     panel.style.translate = `${dx}px ${dy}px`
-    const target = findSnapTarget(point.x, point.y, panel)
-    grid.querySelectorAll('.panel').forEach(p => p.classList.remove('snap-target'))
-    if (target) target.classList.add('snap-target')
+    updateDropHint(findSnapTarget(point.x, point.y, panel))
   }
   const cancel = () => end({ pointerId: pending?.pointerId }, true)
   const onLostPointerCapture = e => {
@@ -1163,7 +1336,7 @@ function attachDrag(panel, handle, grip) {
   }
   const start = e => {
     if (e.button !== 0) return
-    if (e.target.closest('.icon-control, .panel-expand, .pi-component-tabs')) return
+    if (e.target.closest('.icon-control, .panel-expand, .pi-component-tabs, .workflow-header-actions, .business-assistant-tab-row, .source-assistant-tabs')) return
     if (expandedStateOf(panel)) return
     if (pending || dragging || activePanelDragCancel) return
     const rect = panel.getBoundingClientRect()
@@ -1212,14 +1385,14 @@ function attachDrag(panel, handle, grip) {
     latestPoint = null
     window.removeEventListener('blur', cancel)
     if (activePanelDragCancel === cancel) activePanelDragCancel = null
-    panel.classList.remove('dragging', 'snap-target')
-    grid.querySelectorAll('.panel').forEach(p => p.classList.remove('snap-target'))
+    panel.classList.remove('dragging')
+    clearDropHint()
     try {
       if (handle.hasPointerCapture?.(state.pointerId)) handle.releasePointerCapture(state.pointerId)
     } catch { /* capture can be lost before pointerup */ }
     if (!wasDragging) return
     restoreStyle(state)
-    if (target && target !== panel) swapGeom(panel, target)
+    if (target && target.panel !== panel) swapGeom(panel, target.panel, target)
   }
   handle.addEventListener('pointerdown', start)
   handle.addEventListener('pointermove', move)
@@ -1237,19 +1410,38 @@ function findSnapTarget(x, y, self) {
   grid.querySelectorAll('.panel').forEach(p => {
     if (p === self || p.classList.contains('pi-closed') || p.classList.contains('pi-tab-inactive')) return
     const r = p.getBoundingClientRect()
-    const cx = r.left + r.width / 2, cy = r.top + r.height / 2
-    const d = Math.hypot(cx - x, cy - y)
-    if (d < bestDist) { bestDist = d; best = p }
+    const dx = Math.max(r.left - x, 0, x - r.right)
+    const dy = Math.max(r.top - y, 0, y - r.bottom)
+    const d = Math.hypot(dx, dy)
+    if (d >= bestDist) return
+    bestDist = d
+    const nx = (x - (r.left + r.width / 2)) / Math.max(1, r.width / 2)
+    const ny = (y - (r.top + r.height / 2)) / Math.max(1, r.height / 2)
+    const horizontal = Math.abs(nx) >= Math.abs(ny)
+    best = {
+      panel: p,
+      axis: horizontal ? 'x' : 'y',
+      side: horizontal ? (nx < 0 ? 'before' : 'after') : (ny < 0 ? 'before' : 'after'),
+      insert: dx > 0 || dy > 0 || Math.max(Math.abs(nx), Math.abs(ny)) >= 0.72,
+      direction: horizontal ? (nx < 0 ? '左侧' : '右侧') : (ny < 0 ? '上方' : '下方'),
+      directionKey: horizontal ? (nx < 0 ? 'left' : 'right') : (ny < 0 ? 'top' : 'bottom'),
+    }
   })
   return bestDist < 260 ? best : null
 }
-function swapGeom(a, b) {
+function swapGeom(a, b, drop) {
   a = window.sourcePanelTabs?.slotPanel(a) ?? a
   b = window.sourcePanelTabs?.slotPanel(b) ?? b
+  if (drop?.insert) {
+    const insert = new CustomEvent('scene-panel-slot-insert', {
+      detail: { source: a, target: b, axis: drop.axis, side: drop.side }, cancelable: true,
+    })
+    window.dispatchEvent(insert)
+    if (insert.defaultPrevented) return true
+  }
   for (const k of ['col', 'row', 'w', 'h']) {
     const t = a.dataset[k]; a.dataset[k] = b.dataset[k]; b.dataset[k] = t
   }
-  applyGeom(a); applyGeom(b)
   // 同步 meta（刷新/展开读的是 meta）
   for (const p of [a, b]) {
     if (p.__meta) {
@@ -1257,7 +1449,10 @@ function swapGeom(a, b) {
       p.__meta.w = +p.dataset.w; p.__meta.h = +p.dataset.h
     }
   }
-  window.dispatchEvent(new CustomEvent('scene-panel-slot-swap', { detail: [a, b] }))
+  const event = new CustomEvent('scene-panel-slot-swap', { detail: [a, b], cancelable: true })
+  window.dispatchEvent(event)
+  if (!event.defaultPrevented) { applyGeom(a); applyGeom(b) }
+  return false
 }
 
 /* ============================================================
@@ -1581,6 +1776,18 @@ function showSkills() {
   }).catch(() => { if (current()) body.replaceChildren(el('div', 'modal-note', '当前助手的 Skill 暂不可读。')) })
 }
 
+function showNativePluginManager() {
+  if (!window.businessBridge?.isDesktop?.()) return disconnectedModal('DSH 插件管理', '浏览器预览不能打开 DSH 原生插件管理页。')
+  openModal('DSH 插件管理', body => body.append(el('div', 'modal-note', '正在打开 DSH 原生插件管理页…')))
+  const body = $('#modal-body')
+  const current = () => $('#modal-mask').style.display !== 'none' && $('#modal-title').textContent === 'DSH 插件管理'
+  void window.businessBridge.globalAction('open-plugin-manager').then(result => {
+    if (!current()) return
+    if (result?.ok) { closeModal(); return }
+    body.replaceChildren(el('div', 'modal-note', 'DSH 原生插件管理页暂不可用；没有显示本地示例清单。'))
+  }).catch(() => { if (current()) body.replaceChildren(el('div', 'modal-note', 'DSH 原生插件管理页暂不可用。')) })
+}
+
 function agentDataError(reason) {
   if (reason === 'not-mounted') return '原生工作区尚未挂载。'
   if (reason === 'forbidden') return '当前无权读取助手配置。'
@@ -1620,10 +1827,8 @@ function showTools() {
     ...(native ? [
       ['ERPNext 服务', '打开原生 ERPNext 状态组件窗口。', showERPNextService],
       ['助手能力', '读取当前助手的配置、MCP 与 Skill 状态。', showAssistantCapabilities],
-      ['应用 / 编辑', '打开原生应用或编辑菜单。', showAppsEditor],
-      ['场景配置', '编辑现有场景或复制创建自建场景。', showSceneConfiguration],
-      ['引擎程序快照', '保存、预览并在正常停机后恢复受控程序代际。', showEngineGenerations],
-      ['已注册工具', '读取桌面宿主中的已注册工具目录。', showRegisteredTools],
+      ['场景配置', '编辑所选场景、复制面板配置，或新建空白场景。', showSceneConfiguration],
+      ['引擎程序快照', '备份受控程序；预览差异后可在正常停机时恢复。', showEngineGenerations],
     ] : []),
   ]
   openModal('工作台工具', body => {
@@ -1647,16 +1852,10 @@ function showTools() {
 }
 
 function showERPNextService() {
-  if (!window.businessBridge?.isDesktop?.()) return disconnectedModal('ERPNext 服务', '浏览器预览不能挂载原生 ERPNext 状态组件。')
-  openModal('ERPNext 服务', body => body.append(el('div', 'modal-note', '正在挂载并打开原生 ERPNext 状态窗口…')))
-  const body = $('#modal-body')
-  const current = () => $('#modal-mask').style.display !== 'none' && $('#modal-title').textContent === 'ERPNext 服务'
+  if (!window.businessBridge?.isDesktop?.()) return disconnectedModal('ERPNext 服务', '浏览器预览不能打开桌面 ERPNext 场景。')
   void window.businessBridge.globalAction('erpnext-status').then(result => {
-    if (!current()) return
-    if (!result?.ok) { body.replaceChildren(el('div', 'modal-note', 'ERPNext 原生状态组件暂不可用；没有报告服务已连接。')); return }
-    body.replaceChildren(el('div', 'modal-note', `原生状态窗口：${result.value.placement === 'popped-out' ? '已打开或聚焦' : '已挂载'}。`),
-      el('div', 'modal-note', `组件状态：${result.value.status || '未提供'}。此状态不代表 ERPNext 业务服务已通过健康检查。`))
-  }).catch(() => { if (current()) body.replaceChildren(el('div', 'modal-note', 'ERPNext 原生状态组件暂不可用。')) })
+    if (!result?.ok) disconnectedModal('ERPNext 服务', 'ERPNext 场景当前不可用，请从工作台导航中打开该场景。')
+  }).catch(() => disconnectedModal('ERPNext 服务', 'ERPNext 场景当前不可用，请从工作台导航中打开该场景。'))
 }
 function showLocalPreview(title, description) {
   openModal(title, body => {
@@ -1694,6 +1893,36 @@ function showAssistantCapabilities() {
 }
 
 function mountAssistantCapabilities(host) {
+  let themeRevision = 0
+  const applyTheme = snapshot => {
+    if (!snapshot || !['light', 'dark'].includes(snapshot.colorScheme)) return false
+    themeRevision++
+    document.documentElement.dataset.theme = snapshot.colorScheme
+    document.documentElement.style.colorScheme = snapshot.colorScheme
+    return true
+  }
+  const sourceTheme = window.app?.sourceTheme
+  let sourceThemeOff
+  const onTheme = event => { applyTheme(event.detail) }
+  const onNativeTheme = snapshot => { applyTheme(snapshot) }
+  const onPageHide = () => {
+    window.removeEventListener('business-theme-state', onTheme)
+    sourceThemeOff?.()
+    sourceThemeOff = undefined
+  }
+  window.addEventListener('business-theme-state', onTheme)
+  window.addEventListener('pagehide', onPageHide, { once: true })
+  if (typeof sourceTheme?.onChanged === 'function') {
+    try { sourceThemeOff = sourceTheme.onChanged(onNativeTheme) } catch { /* Snapshot still supplies initial theme. */ }
+  }
+  if (typeof sourceTheme?.getSnapshot === 'function') {
+    void sourceTheme.getSnapshot().then(snapshot => { if (themeRevision === 0) applyTheme(snapshot) }).catch(() => {})
+  } else {
+    const initialTheme = window.businessBridge?.whenInitialThemeReady?.()
+    if (initialTheme && typeof initialTheme.then === 'function') void initialTheme.then(snapshot => {
+      if (themeRevision === 0) applyTheme(snapshot)
+    }).catch(() => {})
+  }
   const list = el('nav', 'assistant-capability-list')
   list.setAttribute('aria-label', '能力分组')
   const content = el('section', 'assistant-capability-detail')
@@ -1792,9 +2021,9 @@ function applyUiScale(value) {
     return
   }
   const presets = {
-    0.9: ['12px', '12px', '10.5px', '36px', '45px', '36px', '30px', '4px', '4px', '26px', '18px', '243px'],
-    1: ['13px', '13px', '11.5px', '38px', '48px', '40px', '34px', '5px', '5px', '28px', '20px', '270px'],
-    1.1: ['14px', '14px', '12.5px', '42px', '54px', '44px', '38px', '6px', '6px', '31px', '22px', '297px'],
+    0.9: ['12px', '12px', '10.5px', '34px', '43px', '30px', '28px', '4px', '4px', '24px', '17px', '243px'],
+    1: ['13px', '13px', '11.5px', '36px', '46px', '32px', '31px', '4px', '4px', '25px', '18px', '270px'],
+    1.1: ['14px', '14px', '12.5px', '38px', '50px', '34px', '34px', '5px', '5px', '27px', '19px', '297px'],
   }
   const [font, tabFont, titleFont, titlebar, titlebarLeading, scenebar, icon, gap, padding, panelHeader, control, sidebar] = presets[scale]
   const root = document.documentElement.style
@@ -2162,6 +2391,9 @@ function setStatus(text, _busy) {
 }
 
 function initTitlebarOverflow() {
+  // A detached scene has a deliberately fixed, small chrome: its refresh
+  // action must never move into an overflow menu that the scene window hides.
+  if (document.body.classList.contains('solo')) return
   const controls = document.getElementById('titlebar-controls')
   const actionGroup = document.getElementById('titlebar-action-controls')
   const trigger = document.getElementById('btn-toolbar-overflow')
@@ -2362,7 +2594,7 @@ async function readNativeCaptionOverlay() {
 
 function initTitlebar(nativeCaptionOverlay = false) {
   document.getElementById('btn-refresh').addEventListener('click', () => {
-    if (currentTab) loadScenario(currentTab)
+    if (currentTab) refreshCurrentScenePanels()
   })
   const mobile = document.getElementById('btn-mobile')
   if (mobile && window.businessBridge?.isDesktop?.()) {
@@ -2437,7 +2669,7 @@ async function boot() {
     mountAssistantCapabilities(document.body)
     return
   }
-  // The approved five-scene geometry is local UI state and must paint even if the
+  // The approved default geometry is local UI state and must paint even if the
   // Host config is slow or unavailable. The bridge loads/validates business data
   // independently and replaces only the contents of business-backed panels.
   await ensureBusinessBridge()
@@ -2466,7 +2698,13 @@ async function boot() {
   else currentTab = getSavedActiveScene(data.scenes) || data.scenes[0]?.id || null
   if (params.get('solo') === '1') {
     document.body.classList.add('solo')
-    document.title = `织贸工作台 · ${data.scenes.find(s => s.id === currentTab)?.name || '场景'}（独立窗口）`
+    const sceneName = data.scenes.find(s => s.id === currentTab)?.name || '场景'
+    document.title = `织贸工作台 · ${sceneName}（独立窗口）`
+    const identity = el('span', 'solo-window-identity', `场景独立窗口 · ${sceneName}`)
+    identity.setAttribute('role', 'status')
+    identity.setAttribute('aria-label', `场景独立窗口 · ${sceneName}`)
+    identity.title = identity.textContent
+    document.getElementById('titlebar-action-controls')?.append(identity)
   }
   initTheme()
   initUiPreferences()

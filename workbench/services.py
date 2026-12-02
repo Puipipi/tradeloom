@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import logging
 import uuid
 from pathlib import Path
 from typing import Iterable
@@ -25,6 +26,9 @@ from .products.versions import (
     confirm_batch_revisions,
     sync_revision_from_product,
 )
+
+
+logger = logging.getLogger(__name__)
 
 
 CSV_FIELDS = (
@@ -83,6 +87,30 @@ def _iso(value) -> str | None:
     return value.isoformat() if value is not None else None
 
 
+def confirm_task_record(task_id: str, *, reviewer: str) -> None:
+    """Confirm the batch and synchronize its current product revisions."""
+    with transaction.atomic():
+        try:
+            task = Task.objects.select_for_update().get(id=task_id)
+        except Task.DoesNotExist as exc:
+            raise WorkbenchNotFoundError("任务不存在") from exc
+        if task.status != "confirmed":
+            products = list(task.products.all())
+            if not products:
+                raise WorkbenchConflictError("任务中没有产品，不能确认")
+            pending = [product for product in products if product.missing_fields]
+            if pending:
+                parts = [
+                    f"{product.name}：{'、'.join(product.missing_fields)}"
+                    for product in pending
+                ]
+                raise WorkbenchConflictError("存在待确认项：" + "；".join(parts))
+            task.status = "confirmed"
+            task.updated_at = _now()
+            task.save(update_fields=["status", "updated_at"])
+        confirm_batch_revisions(task.id, reviewer=reviewer)
+
+
 class WorkbenchService:
     def __init__(self) -> None:
         self.registry = build_default_registry()
@@ -130,6 +158,7 @@ class WorkbenchService:
         rows: list[dict[str, str]],
         images: Iterable[tuple[str, bytes]],
         mode: str = "upload",
+        task_id: str | None = None,
     ) -> dict:
         clean_title = title.strip()
         if not clean_title:
@@ -137,53 +166,65 @@ class WorkbenchService:
         if not rows:
             raise UploadValidationError("CSV 至少需要一行产品")
         now = _now()
-        with transaction.atomic():
-            task = Task.objects.create(
-                title=clean_title,
-                mode=mode,
-                status="awaiting_confirmation",
-                created_at=now,
-                updated_at=now,
-            )
-            source = self._store_file(
-                task, "source_csv", csv_name, csv_bytes, ".csv", now
-            )
-            stored_images: dict[str, TaskFile] = {}
-            for original_name, content in images:
-                clean_name = Path(original_name).name
-                suffix = Path(clean_name).suffix.lower()
-                if suffix not in IMAGE_EXTENSIONS:
-                    raise UploadValidationError(f"不支持的图片格式：{clean_name}")
-                if len(content) > MAX_IMAGE_BYTES:
-                    raise UploadValidationError(f"图片超过 5MB：{clean_name}")
-                record = self._store_file(
-                    task, "image", clean_name, content, suffix, now
-                )
-                stored_images[Path(clean_name).stem] = record
-            for position, row in enumerate(rows):
-                matched = stored_images.get(row["sku"])
-                image_filename = matched.original_name if matched else ""
-                stored_name = matched.stored_name if matched else ""
-                missing = self._missing_fields(row, bool(matched))
-                product = Product.objects.create(
-                    task=task,
-                    position=position,
-                    sku=row["sku"],
-                    name=row["name"],
-                    category=row["category"],
-                    material=row["material"],
-                    size=row["size"],
-                    color=row["color"],
-                    image_filename=image_filename,
-                    image_stored_name=stored_name,
-                    missing_fields=missing,
-                    created_at=now,
-                    updated_at=now,
-                )
-                sync_revision_from_product(product, actor=LEGACY_CSV_ACTOR)
+        written_paths = []
+        try:
+            with transaction.atomic():
+                fields = {
+                    "title": clean_title, "mode": mode, "status": "awaiting_confirmation",
+                    "created_at": now, "updated_at": now,
+                }
+                if task_id is None:
+                    task = Task.objects.create(**fields)
+                else:
+                    task, created = Task.objects.get_or_create(pk=task_id, defaults=fields)
+                    if not created:
+                        return self.get_task(task.id)
+                self._store_file(task, "source_csv", csv_name, csv_bytes, ".csv", now, written_paths)
+                stored_images: dict[str, TaskFile] = {}
+                for original_name, content in images:
+                    clean_name = Path(original_name).name
+                    suffix = Path(clean_name).suffix.lower()
+                    if suffix not in IMAGE_EXTENSIONS:
+                        raise UploadValidationError(f"不支持的图片格式：{clean_name}")
+                    if len(content) > MAX_IMAGE_BYTES:
+                        raise UploadValidationError(f"图片超过 5MB：{clean_name}")
+                    record = self._store_file(
+                        task, "image", clean_name, content, suffix, now, written_paths
+                    )
+                    stored_images[Path(clean_name).stem] = record
+                for position, row in enumerate(rows):
+                    matched = stored_images.get(row["sku"])
+                    image_filename = matched.original_name if matched else ""
+                    stored_name = matched.stored_name if matched else ""
+                    missing = self._missing_fields(row, bool(matched))
+                    product = Product.objects.create(
+                        task=task,
+                        position=position,
+                        sku=row["sku"],
+                        name=row["name"],
+                        category=row["category"],
+                        material=row["material"],
+                        size=row["size"],
+                        color=row["color"],
+                        image_filename=image_filename,
+                        image_stored_name=stored_name,
+                        missing_fields=missing,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                    sync_revision_from_product(product, actor=LEGACY_CSV_ACTOR)
+        except Exception:
+            for written_path in written_paths:
+                try:
+                    written_path.unlink(missing_ok=True)
+                except OSError:
+                    logger.error("Failed to remove an incomplete batch upload file")
+            raise
         return self.get_task(task.id)
 
-    def update_product(self, product_id: str, changes: dict[str, str]) -> dict:
+    def update_product(
+        self, product_id: str, changes: dict[str, str], *, actor: str = LEGACY_API_ACTOR,
+    ) -> dict:
         allowed = {"sku", "name", "category", "material", "size", "color"}
         unexpected = set(changes) - allowed
         if unexpected:
@@ -235,7 +276,7 @@ class WorkbenchService:
             task.status = "awaiting_confirmation"
             task.updated_at = product.updated_at
             task.save(update_fields=["status", "updated_at"])
-            sync_revision_from_product(product, actor=LEGACY_API_ACTOR)
+            sync_revision_from_product(product, actor=actor)
         return self._product_dict(product)
 
     def get_product(self, product_id: str) -> dict:
@@ -245,26 +286,7 @@ class WorkbenchService:
             raise WorkbenchNotFoundError("产品不存在") from exc
 
     def confirm_task(self, task_id: str) -> dict:
-        with transaction.atomic():
-            try:
-                task = Task.objects.select_for_update().get(id=task_id)
-            except Task.DoesNotExist as exc:
-                raise WorkbenchNotFoundError("任务不存在") from exc
-            if task.status != "confirmed":
-                products = list(task.products.all())
-                if not products:
-                    raise WorkbenchConflictError("任务中没有产品，不能确认")
-                pending = [product for product in products if product.missing_fields]
-                if pending:
-                    parts = [
-                        f"{product.name}：{'、'.join(product.missing_fields)}"
-                        for product in pending
-                    ]
-                    raise WorkbenchConflictError("存在待确认项：" + "；".join(parts))
-                task.status = "confirmed"
-                task.updated_at = _now()
-                task.save(update_fields=["status", "updated_at"])
-            confirm_batch_revisions(task.id, reviewer=LEGACY_API_ACTOR)
+        confirm_task_record(task_id, reviewer=LEGACY_API_ACTOR)
         return self.get_task(task_id)
 
     def export_csv(self, task_id: str) -> str:
@@ -295,25 +317,34 @@ class WorkbenchService:
             )
         return buffer.getvalue()
 
-    def parse_csv(self, csv_bytes: bytes) -> list[dict[str, str]]:
+    def parse_csv(self, csv_bytes: bytes, *, strict: bool = False, max_rows: int | None = None) -> list[dict[str, str]]:
         try:
             text = csv_bytes.decode("utf-8-sig")
         except UnicodeDecodeError as exc:
             raise UploadValidationError("CSV 必须使用 UTF-8 编码") from exc
-        reader = csv.DictReader(io.StringIO(text))
-        if reader.fieldnames is None:
-            raise UploadValidationError("CSV 缺少表头")
-        missing_headers = [
-            field for field in CSV_FIELDS if field not in reader.fieldnames
-        ]
-        if missing_headers:
-            raise UploadValidationError(
-                "CSV 缺少表头：" + "、".join(missing_headers)
-            )
-        rows = [
-            {field: (row.get(field) or "").strip() for field in CSV_FIELDS}
-            for row in reader
-        ]
+        if strict and "\0" in text:
+            raise UploadValidationError("CSV 含有无效字符")
+        reader = csv.DictReader(io.StringIO(text, newline=""), strict=strict)
+        try:
+            headers = reader.fieldnames
+            if headers is None:
+                raise UploadValidationError("CSV 缺少表头")
+            if strict and len(headers) != len(set(headers)):
+                raise UploadValidationError("CSV 表头含有重复列")
+            missing_headers = [field for field in CSV_FIELDS if field not in headers]
+            if missing_headers:
+                raise UploadValidationError("CSV 缺少表头：" + "、".join(missing_headers))
+            rows = []
+            for row in reader:
+                if max_rows is not None and len(rows) >= max_rows:
+                    raise UploadValidationError(f"CSV 最多允许 {max_rows} 行商品")
+                if strict and (None in row or None in row.values()):
+                    raise UploadValidationError("CSV 行中的列数与表头不一致")
+                rows.append({field: (row.get(field) or "").strip() for field in CSV_FIELDS})
+        except csv.Error as exc:
+            if not strict:
+                raise
+            raise UploadValidationError("CSV 格式无效") from exc
         if not rows:
             raise UploadValidationError("CSV 至少需要一行产品")
         return rows
@@ -487,11 +518,15 @@ class WorkbenchService:
         content: bytes,
         suffix: str,
         now,
+        written_paths: list[Path],
     ) -> TaskFile:
         stored_name = f"{task.id}-{uuid.uuid4().hex}{suffix}"
         media_root = Path(settings.MEDIA_ROOT)
         media_root.mkdir(parents=True, exist_ok=True)
-        (media_root / stored_name).write_bytes(content)
+        target = media_root / stored_name
+        with target.open("xb") as stream:
+            written_paths.append(target)
+            stream.write(content)
         return TaskFile.objects.create(
             task=task,
             kind=kind,

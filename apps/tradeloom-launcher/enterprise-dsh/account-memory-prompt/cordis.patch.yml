@@ -1,0 +1,3 @@
+- insert:
+    - id: tradeloom-account-memory-prompt
+      name: '@tradeloom/dsh-account-memory-prompt'

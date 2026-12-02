@@ -25,20 +25,20 @@ const scene=sceneContext.window.__SCENES__.scenes.find(s=>s.id==='agent-center')
 test('workflow keeps an independently registered plan closed by default without changing canvas identity',()=>{
  assert.ok(scene.panels.some(p=>p.id==='workflow-plan'&&p.type==='doc'&&p.closedByDefault===true))
  const canvas=scene.panels.find(p=>p.id==='workflow-main');assert.equal(canvas.type,'canvas');assert.equal(canvas.tabs,undefined)
- const cells=new Set();for(const p of scene.panels)for(let y=p.row;y<p.row+p.h;y++)for(let x=p.col;x<p.col+p.w;x++){const key=x+','+y;assert.ok(!cells.has(key));cells.add(key)}
+ const cells=new Set();for(const p of scene.panels.filter(p=>!p.optional))for(let y=p.row;y<p.row+p.h;y++)for(let x=p.col;x<p.col+p.w;x++){const key=x+','+y;assert.ok(!cells.has(key));cells.add(key)}
 })
-function loadWorkflow({addSecondCanvas=false, activeRun}={}){
+function loadWorkflow({addSecondCanvas=false, activeRun, noDocument=false, projectFolderApi, projectFolder}={}){
  let exported; const state=[],effects=[],refs=[];let index=0,refIndex=0
  const React={createElement:(type,props,...children)=>({type,props:props||{},children:children.flat(Infinity).filter(Boolean)}),useState:v=>{const i=index++;if(!Object.hasOwn(state,i))state[i]=typeof v==='function'?v():v;return[state[i],n=>{state[i]=typeof n==='function'?n(state[i]):n}]},useRef:v=>{const i=refIndex++;return refs[i]??=( {current:v})},useEffect:f=>effects.push(f),useMemo:f=>f(),useCallback:f=>f,useId:()=>':test:',Fragment:'fragment'}
- const context={window:{crypto:globalThis.crypto,__ModuleLoader__:{load:m=>{exported=m.factory(()=>React)}}},console,AbortController,clearTimeout,setTimeout,crypto:globalThis.crypto,fetch:(...args)=>context.onFetch(...args)}
+ const context={window:{crypto:globalThis.crypto,...(projectFolderApi?{dshDesktop:{workflowProjectFolder:projectFolderApi}}:{}),__ModuleLoader__:{load:m=>{exported=m.factory(()=>React)}}},console,AbortController,clearTimeout,setTimeout,crypto:globalThis.crypto,fetch:(...args)=>context.onFetch(...args)}
  vm.runInNewContext(fs.readFileSync(new URL('../client.workflow.js',import.meta.url),'utf8'),context)
  const doc={version:1,id:'wf-test',title:'Test',confirmed:true,source:'manual',nodes:[{id:'a',kind:'agent',agent:'product',title:'A',instruction:'',position:{x:0,y:0}}],edges:[]}
  const second={...doc,id:'wf-second',title:'Second',confirmed:false}
  const list=addSecondCanvas ? [doc,second] : [doc]
  const catalog=workflowCatalog()
- const render=()=>{index=0;refIndex=0;effects.length=0;return exported.WorkflowCanvas({initial:{doc,list,catalog,editing:false,run:activeRun}})}
+ const render=props=>{index=0;refIndex=0;effects.length=0;return exported.WorkflowCanvas({initial:{doc:noDocument?null:doc,list,catalog,editing:false,run:activeRun,projectFolder},...props})}
  const tree=render()
- return{tree,state,effects,doc,second,list,catalog,context,render}
+ return{tree,state,effects,refs,doc,second,list,catalog,context,render}
 }
 function all(node){return node&&typeof node==='object'?[node,...(node.children||[]).flatMap(all)]:[]}
 function label(node){return typeof node==='string'?node:(node?.children||[]).map(label).join('')}
@@ -94,8 +94,16 @@ test('opening node counts repositions the existing view menu, and a category ite
     assert.equal(actions.style.top, '29px', 'closing the counts restores the shorter downward menu')
 
     const category = [...window.document.querySelectorAll('.tl-wf-category')].find(item => item.querySelector('summary').textContent === '输入')
+    const categorySummary = category.querySelector('summary')
+    category.getBoundingClientRect = () => ({ left: 20, top: 40, right: 120, bottom: 65, width: 100, height: 25 })
+    categorySummary.getBoundingClientRect = () => ({ left: 20, top: 40, right: 80, bottom: 65, width: 60, height: 25 })
+    const categoryMenu = category.querySelector('.tl-wf-kind-menu')
+    categoryMenu.getBoundingClientRect = () => ({ left: 20, top: 65, right: 140, bottom: 165, width: 120, height: 100 })
+    Object.defineProperty(categoryMenu, 'scrollHeight', { configurable: true, get: () => 100 })
     await click(category.querySelector('summary'))
     assert.equal(category.open, true)
+    assert.equal(Number.parseFloat(categoryMenu.style.top) + category.getBoundingClientRect().top
+      - categorySummary.getBoundingClientRect().bottom, 0, 'the category submenu starts at the summary edge with no pointer gap')
     const option = category.querySelector('button')
     await act(async () => { option.dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true })); option.click() })
     assert.equal(category.open, false)
@@ -151,6 +159,115 @@ test('refresh reads the selected saved canvas and its list, without replacing ed
  assert.equal(f.state[2].nodes.length,2)
  assert.equal(button(f.render(),'刷新画布').props.disabled,true)
 })
+test('Markdown toolbar copies only displayed workflow details and real edges on explicit click', async () => {
+ const f=loadWorkflow(), writes=[]
+ const requests=[]
+ f.context.onFetch=async (...args)=>{requests.push(args);throw new Error('copy must not call the workflow service')}
+ f.doc.title='Flow # `A`'
+ f.doc.nodes=[
+  {id:'a',kind:'input',title:'Start *now*',instruction:'line one\nline two'},
+  {id:'b',kind:'review',title:'Review',instruction:'Check | result'},
+ ]
+ f.doc.edges=[{from:'a',to:'b'},{from:'b',to:'a'}]
+ f.refs[2].current={ownerDocument:{defaultView:{navigator:{clipboard:{writeText:async value=>writes.push(value)}}}}}
+ const markdown=button(f.tree,'⧉ Markdown')
+ assert.equal(markdown.props.disabled,undefined)
+ assert.deepEqual(writes,[],'rendering does not access the clipboard')
+ await markdown.props.onClick()
+ assert.deepEqual(writes,[
+  '# Flow \\# \\`A\\`\n\n## 节点\n- **Start \\*now\\***（输入）\n  - 说明：line one<br>line two\n- **Review**（人工确认）\n  - 说明：Check \\| result\n\n## 连线与依赖\n- Start \\*now\\* → Review\n- Review → Start \\*now\\*',
+ ])
+ assert.equal(f.state[9].text,'工作流 Markdown 已复制到剪贴板。')
+ assert.equal(f.state[3],false,'copying does not mark the workflow dirty')
+ assert.deepEqual(requests,[],'copying does not dispatch workflow or external requests')
+ const unavailable=loadWorkflow()
+ unavailable.refs[2].current={ownerDocument:{defaultView:{navigator:{}}}}
+ await button(unavailable.tree,'⧉ Markdown').props.onClick()
+ assert.match(unavailable.state[9].text,/复制工作流 Markdown 失败：当前窗口未提供剪贴板写入能力/)
+})
+test('clear resets only an unsaved workflow to its canonical input after confirmation', () => {
+ const f=loadWorkflow(), requests=[], confirmations=[]
+ f.list.length=0
+ f.state[2]={...f.doc,title:'Local delivery',nodes:[
+  {id:'in',kind:'input',title:'Existing input',instruction:'keep no old content',position:{x:1,y:2}},
+  {id:'review',kind:'review',title:'Review',instruction:'Check',position:{x:200,y:2}},
+  {id:'out',kind:'output',title:'Output',instruction:'',position:{x:400,y:2}},
+ ],edges:[{from:'in',to:'review'},{from:'review',to:'out'}]}
+ f.context.onFetch=async (...args)=>{requests.push(args);throw new Error('clear must not call the workflow service')}
+ f.context.window.confirm=message=>{confirmations.push(message);return false}
+ const clear=button(f.render(),'▤ 清空')
+ assert.equal(clear.props.disabled,false)
+ clear.props.onClick()
+ assert.equal(f.state[2].nodes.length,3,'cancel preserves the graph')
+ assert.equal(confirmations.length,1)
+ assert.match(confirmations[0],/不会保存或删除，也不会运行/)
+ f.context.window.confirm=message=>{confirmations.push(message);return true}
+ clear.props.onClick()
+ assert.equal(f.state[2].id,f.doc.id)
+ assert.equal(f.state[2].title,'Local delivery')
+ assert.deepEqual(JSON.parse(JSON.stringify(f.state[2].nodes)),[{id:'in',kind:'input',title:'输入',instruction:'',position:{x:40,y:60}}])
+ assert.deepEqual(JSON.parse(JSON.stringify(f.state[2].edges)),[])
+ assert.equal(f.state[3],true,'clearing remains a dirty local draft')
+ assert.equal(f.state[5],null,'selection is cleared')
+ assert.match(f.state[9].text,/尚未保存/)
+ assert.deepEqual(requests,[])
+ const saved=loadWorkflow()
+ saved.state[2]={...saved.doc,nodes:[...saved.doc.nodes,{id:'out',kind:'output',title:'Output',position:{x:200,y:60}}]}
+ assert.equal(button(saved.render(),'▤ 清空').props.disabled,true,'saved workflow is never clearable')
+ const customized=loadWorkflow()
+ customized.list.length=0
+ customized.state[2]={...customized.doc,nodes:[{id:'in',kind:'input',title:'Custom title',instruction:'Custom description',position:{x:80,y:90}}]}
+ assert.equal(button(customized.render(),'▤ 清空').props.disabled,false,'a customized single input remains clearable')
+ const running=loadWorkflow({activeRun:{id:'run-active',nodes:{}}})
+ running.list.length=0
+ running.state[2]={...running.doc,nodes:[...running.doc.nodes,{id:'out',kind:'output',title:'Output',position:{x:200,y:60}}]}
+ assert.equal(button(running.render(),'▤ 清空').props.disabled,true,'an active run blocks graph clearing')
+ const conflict=loadWorkflow()
+ conflict.list.length=0
+ conflict.state[2]={...conflict.doc,nodes:[...conflict.doc.nodes,{id:'out',kind:'output',title:'Output',position:{x:200,y:60}}]}
+ conflict.state[12].blocked=true
+ assert.equal(button(conflict.render(),'▤ 清空').props.disabled,true,'a native host conflict blocks graph clearing')
+ assert.equal(button(conflict.render(),'人工核对交付').props.disabled,true,'a native host conflict blocks template application')
+ assert.ok(all(loadWorkflow({noDocument:true}).tree).some(node=>node.props?.className==='tl-wf-empty'),'the initial null document renders its loading state safely')
+})
+test('template selection creates a new unsaved review delivery graph and confirms dropping dirty edits', () => {
+ const f=loadWorkflow(), original=structuredClone(f.doc), requests=[], confirmations=[]
+ f.context.onFetch=async (...args)=>{requests.push(args);throw new Error('template selection must not call the workflow service')}
+ const css=all(f.tree).find(node=>node.type==='style').children[0]
+ assert.match(css,/\.tl-wf-execution-menu, \.tl-wf-view-menu, \.tl-wf-template-menu \{ position:relative; flex:none; \}/,'template disclosure shares the containing-block rule used by the existing menu placer')
+ const apply=button(f.tree,'人工核对交付')
+ assert.ok(apply)
+ assert.equal(apply.props.disabled,false)
+ apply.props.onClick()
+ assert.notEqual(f.state[2].id,original.id)
+ assert.equal(f.state[2].title,'人工核对交付')
+ assert.equal(f.state[2].confirmed,true)
+ assert.deepEqual(JSON.parse(JSON.stringify(f.state[2].nodes.map(({id,kind,title,position})=>({id,kind,title,position})))),[
+  {id:'in',kind:'input',title:'待交付内容',position:{x:40,y:60}},
+  {id:'review',kind:'review',title:'人工核对',position:{x:302,y:60}},
+  {id:'out',kind:'output',title:'交付结果',position:{x:564,y:60}},
+ ])
+ assert.deepEqual(JSON.parse(JSON.stringify(f.state[2].edges)),[{from:'in',to:'review'},{from:'review',to:'out'}])
+ assert.equal(f.state[3],true,'template remains an unsaved draft')
+ assert.deepEqual(f.list,[original],'the preexisting saved workflow remains unchanged')
+ assert.match(f.state[9].text,/尚未保存/)
+ assert.deepEqual(requests,[])
+
+ const dirty=loadWorkflow(), prior={...dirty.doc,title:'Unsaved edits'}
+ dirty.list.length=0; dirty.state[2]=prior; dirty.state[3]=true
+ dirty.context.window.confirm=message=>{confirmations.push(message);return false}
+ const cancelled=button(dirty.render(),'人工核对交付')
+ cancelled.props.onClick()
+ assert.equal(dirty.state[2],prior,'cancel preserves the unsaved workflow')
+ assert.equal(dirty.state[3],true)
+ assert.match(confirmations[0],/会放弃这些本地修改/)
+ dirty.context.window.confirm=message=>{confirmations.push(message);return true}
+ cancelled.props.onClick()
+ assert.notEqual(dirty.state[2].id,prior.id)
+ assert.equal(dirty.state[2].title,'人工核对交付')
+ assert.deepEqual(dirty.list,[])
+ assert.deepEqual(requests,[])
+})
 test('refresh stays unavailable in the editor, during a run, or while a write is pending', async () => {
  const f=loadWorkflow(), requests=[]
  const node=all(f.tree).find(item=>item.props.className?.startsWith('tl-wf-node'))
@@ -173,35 +290,92 @@ test('refresh stays unavailable in the editor, during a run, or while a write is
  await saved
  assert.deepEqual(requests,['POST','GET'])
 })
-test('actual WorkflowCanvas exposes native prepare/save/history and catalog categories in top toolbar',async()=>{
- const f=loadWorkflow(),toolbar=all(f.tree).find(n=>n.props?.role==='toolbar')
- const primary=toolbar.children.find(n=>n.props.className==='tl-wf-primary')
+test('actual WorkflowCanvas exposes the reference header and canvas controls in separate rows',async()=>{
+ const f=loadWorkflow(),header=all(f.tree).find(n=>n.props?.className==='tl-wf-head'),toolbar=all(f.tree).find(n=>n.props?.className==='tl-wf-toolbar')
+ const primary=all(toolbar).find(n=>n.props.className==='tl-wf-primary')
  const buttons=primary.children.filter(n=>n.type==='button')
- assert.deepEqual(buttons.slice(0,4).map(label),['新建','开始…','保存','历史'])
- const categories=all(toolbar).filter(n=>n.type==='details'&&n.props.className==='tl-wf-category')
- assert.equal(categories.length,f.catalog.kinds.length)
- assert.equal(categories[0].props.onMouseEnter,undefined)
- assert.equal(categories[0].props.onMouseLeave,undefined)
- assert.deepEqual(all(categories[1]).filter(n=>n.type==='button').map(label),f.catalog.agents.map(item=>`${item.icon} ${item.label}`))
+ assert.deepEqual(buttons.map(label),['保存','历史'])
+ assert.equal(buttons[1].props.className,'tl-wf-history')
+ assert.deepEqual(header.children.filter(n=>n.type==='button').map(label),['▶ 开始','刷新画布'])
+ assert.ok(all(f.tree).some(n=>n.props.className==='tl-wf-tabs-row'))
+ const categories=all(toolbar).filter(n=>n.props.className==='tl-wf-category'||n.props.className==='tl-wf-category is-unavailable')
+ assert.deepEqual(categories.map(n=>label(n.type==='details'?n.children[0]:n)),['＋ 内容节点 ▾','＋ 方式节点 ▾','＋ 工具节点 ▾','＋ 看板节点','＋ 位置节点 ▾'])
+ assert.deepEqual(categories.map(n=>n.type),['details','details','details','button','details'])
+ assert.deepEqual(categories.slice(0,3).map(n=>n.props.style['--tl-wf-group-color']),['#4f8cff','#c084fc','#34c98f'])
+ const workflowCss=all(f.tree).find(n=>n.type==='style').children[0]
+ assert.match(workflowCss,/--tl-ink:var\(--tl-theme-text,/,'workflow foreground follows the active light or dark theme')
+ assert.match(workflowCss,/\.tl-wf-category > summary \{ color:color-mix\(in srgb,var\(--tl-wf-group-color,[^\n]+--tl-ink\)/,'available category labels keep readable theme-aware text while retaining their group colors')
+ assert.match(workflowCss,/\.tl-wf-category\.is-unavailable \{[^\n]+border-style:dashed/,'unavailable category controls remain visibly distinct')
+ assert.match(workflowCss,/\.tl-wf-toolbar button\.tl-wf-category\.is-unavailable:disabled \{ opacity:1;/,'unavailable category text is not faded out')
+ assert.match(workflowCss,/\.tl-wf-tabs > \[aria-selected="true"\] \{ border-color:transparent; border-bottom:2px solid var\(--tl-accent/,'selected canvas tab uses a light accent marker instead of a full heavy border')
+ assert.match(workflowCss,/\.tl-wf-tabs \{ display:flex; flex:0 1 auto; gap:\.1em; min-width:0; overflow-x:auto;/,'canvas tabs keep their natural width, stay adjacent to the plus control, and keep horizontal overflow on narrow panels')
+ assert.match(workflowCss,/\.tl-wf-tabs-row > \.tl-wf-new-workflow \{ flex:none; width:1\.8em; min-width:1\.8em;/,'the adjacent plus control stays fixed and compact')
+ assert.match(workflowCss,/@container \(max-width:30em\) \{ \.tl-wf-tab-count \{ display:none; \}/,'the count yields space to tabs in narrow panels')
+ const tabRow=all(f.tree).find(n=>n.props.className==='tl-wf-tabs-row')
+ assert.deepEqual(tabRow.children.slice(0,2).map(n=>n.props.className),['tl-wf-tabs','tl-wf-new-workflow'])
+ assert.equal(label(tabRow.children[1]),'+')
+ assert.equal(typeof tabRow.children[1].props.onClick,'function')
+ assert.equal(categories[3].props.disabled,true)
+ assert.match(categories[3].props.title,/没有可用的看板节点类型/)
+ assert.equal(label(categories[4].children[0]),'＋ 位置节点 ▾')
+ assert.equal(label(all(categories[4]).find(n=>n.type==='button')),'📁 项目文件夹')
+ const actualKinds=kind=>f.catalog.kinds.find(item=>item.kind===kind)
+ assert.deepEqual(all(categories[0]).filter(n=>n.type==='button').map(label),[actualKinds('input'),actualKinds('output')].map(item=>`${item.icon} ${item.label}`))
+ assert.deepEqual(all(categories[1]).filter(n=>n.type==='button').map(label),[`${actualKinds('review').icon} ${actualKinds('review').label}`])
+ assert.deepEqual(all(categories[2]).filter(n=>n.type==='button').map(label),[...f.catalog.agents.map(item=>`${item.icon??actualKinds('agent').icon} ${item.label}`),`${actualKinds('external').icon} ${actualKinds('external').label}（仅模拟）`])
+ assert.equal(typeof categories[0].props.onMouseEnter,'function')
+ assert.equal(typeof categories[0].props.onMouseLeave,'function')
+ let pointerInside=false
+ const hoverMenu={open:false,ownerDocument:{activeElement:null},contains:target=>target?.inside===true||pointerInside}
+ categories[0].props.onMouseEnter({currentTarget:hoverMenu});assert.equal(hoverMenu.open,true,'hover opens the node submenu')
+ pointerInside=true
+ categories[0].props.onMouseLeave({currentTarget:hoverMenu,relatedTarget:{inside:true}});assert.equal(hoverMenu.open,true,'moving the pointer from the category into its menu keeps the submenu open')
+ pointerInside=false
+ categories[0].props.onMouseLeave({currentTarget:hoverMenu});assert.equal(hoverMenu.open,false,'leaving the category closes an unfocused submenu')
+ hoverMenu.open=true;hoverMenu.ownerDocument.activeElement={};pointerInside=true
+ categories[0].props.onMouseLeave({currentTarget:hoverMenu});assert.equal(hoverMenu.open,true,'keyboard focus keeps the submenu open after pointer exit')
+ pointerInside=false
  const calls=[];f.context.onFetch=async(url,options)=>{calls.push({url,body:options.body&&JSON.parse(options.body)});return{ok:true,status:200,json:async()=>({workflow:f.doc,catalog:f.catalog,workflows:[f.doc],schemaVersion:1,ok:true,executionMode:'native_dsh',action:'list',runs:[]})}}
- await buttons[2].props.onClick();assert.equal(calls[0].body.action,'save')
- calls.length=0;buttons[3].props.onClick();await new Promise(r=>setTimeout(r,0));assert.equal(calls[0].body.action,'list')
- calls.length=0;buttons[1].props.onClick();await new Promise(r=>setTimeout(r,0));assert.equal(calls[0].body.action,'prepare');assert.ok(!calls.some(c=>c.body?.action==='submit'))
+ await buttons[0].props.onClick();assert.equal(calls[0].body.action,'save')
+ calls.length=0;buttons[1].props.onClick();await new Promise(r=>setTimeout(r,0));assert.equal(calls[0].body.action,'list')
+ calls.length=0;header.children.find(n=>label(n)==='▶ 开始').props.onClick();await new Promise(r=>setTimeout(r,0));assert.equal(calls[0].body.action,'prepare');assert.ok(!calls.some(c=>c.body?.action==='submit'))
  // All add controls execute the production addNode path from actual catalog, not demo nodes.
  const before=f.state[2].nodes.length
  let focusCount=0
  const summary={focus(){focusCount++}}
  const menu={open:true,querySelector:()=>summary,contains:node=>node===summary}
  const event={currentTarget:menu,relatedTarget:summary,key:'Escape',preventDefault(){},stopPropagation(){}}
- categories[1].props.onBlur(event);assert.equal(menu.open,true)
- categories[1].props.onKeyDown(event);assert.equal(menu.open,false);assert.equal(focusCount,1)
+ categories[2].props.onBlur(event);assert.equal(menu.open,true)
+ categories[2].props.onKeyDown(event);assert.equal(menu.open,false);assert.equal(focusCount,1)
  menu.open=true
- const add=all(categories[1]).find(n=>n.type==='button');add.props.onClick({currentTarget:{closest:()=>menu}})
+ const add=all(categories[2]).find(n=>n.type==='button');add.props.onClick({currentTarget:{closest:()=>menu}})
  assert.equal(menu.open,false);assert.equal(focusCount,2)
  assert.equal(f.state[2].nodes.length,before+1);assert.equal(f.state[2].nodes.at(-1).kind,'agent')
 })
+
+test('位置节点只为已保存工作流创建目录关联，卡片可双击打开', async()=>{
+ const calls=[]
+ const api=async request=>{calls.push(request);return request.operation==='pick'?{saved:true,name:'样例目录A'}:{opened:true,name:'样例目录A'}}
+ const f=loadWorkflow({projectFolderApi:api}),toolbar=all(f.tree).find(n=>n.props?.className==='tl-wf-toolbar')
+ f.context.onFetch=async()=>{throw new Error('project folder linking must not save the workflow definition')}
+ const originalNodes=JSON.stringify(f.doc.nodes),originalEdges=JSON.stringify(f.doc.edges)
+ const place=all(toolbar).find(n=>n.props?.className==='tl-wf-category'&&label(n.children[0])==='＋ 位置节点 ▾')
+ const picker=all(place).find(n=>n.type==='button'&&label(n)==='📁 项目文件夹')
+ picker.props.onClick({currentTarget:{closest:()=>({open:true})}})
+ await new Promise(resolve=>setTimeout(resolve,0))
+ assert.deepEqual(JSON.parse(JSON.stringify(calls)),[{operation:'pick',workflowId:'wf-test'}])
+ assert.equal(JSON.stringify(f.state[2].nodes),originalNodes)
+ assert.equal(JSON.stringify(f.state[2].edges),originalEdges)
+
+ const reopened=loadWorkflow({projectFolderApi:api,projectFolder:{saved:true,name:'样例目录A'}})
+ const card=all(reopened.tree).find(n=>n.props?.className==='tl-wf-project-folder-card')
+ assert.equal(card.props.tabIndex,0)
+ card.props.onDoubleClick()
+ await new Promise(resolve=>setTimeout(resolve,0))
+ assert.deepEqual(JSON.parse(JSON.stringify(calls[1])),{operation:'open',workflowId:'wf-test'})
+})
 function fn(source,name){const start=source.indexOf(`  function ${name}(`);assert.ok(start>=0,`missing ${name}`);const next=source.indexOf('\n  function ',start+12);return source.slice(start,next<0?undefined:next)}
-function element(){return{style:{},dataset:{},children:[],isConnected:true,hidden:false,setAttribute(){},listeners:new Map(),addEventListener(type,fn){this.listeners.set(type,fn)},removeEventListener(type){this.listeners.delete(type)},append(...nodes){this.children.push(...nodes)},replaceChildren(...nodes){this.children=nodes},contains(n){return this.children.includes(n)},closest(){return this.panel},getBoundingClientRect(){return{left:0,top:0,width:600,height:400}},querySelector(){return null},classList:{toggle(){},add(){}}}}
+function element(){return{style:{},dataset:{},children:[],attributes:{},isConnected:true,hidden:false,setAttribute(name,value){this.attributes[name]=value},listeners:new Map(),addEventListener(type,fn){this.listeners.set(type,fn)},removeEventListener(type){this.listeners.delete(type)},remove(){this.isRemoved=true},append(...nodes){this.children.push(...nodes)},replaceChildren(...nodes){this.children=nodes},insertAdjacentElement(position,node){this.inserted={position,node}},contains(n){return this.children.includes(n)},closest(){return this.panel},getBoundingClientRect(){return{left:0,top:0,width:600,height:400}},querySelector(selector){return this.queries?.[selector]??null},classList:{toggle(){},add(){}}}}
 function bridge(mount, status=async()=>({})){
  const source=read('business-bridge.js'),calls=[],observers=[],state={phase:'ready',sceneId:'agent-center',workflowMounted:false,config:{}},content=element();content.panel=element()
  const app={workflowCanvas:{mount,status,setBounds:async()=>calls.push('bounds'),setVisible:async v=>calls.push(v)}}
@@ -239,6 +413,108 @@ test('workflow main keeps the native guest hidden until the canvas owner mounts 
  f.c.onWorkflowStatus({...target,status:'error'})
  await tick()
  assert.equal(f.calls.at(-1),false)
+})
+test('workflow title toolbar sits beside the component tabs and invokes only the real start and refresh bridge actions', async () => {
+ const target={componentKey:'workflow-canvas-native',sceneId:'agent-center',panelId:'business-main',placement:'docked'}
+ const actions=[]
+ const f=bridge(async()=>({...target,status:'context-mounted'}))
+ f.c.app.workflowCanvas.toolbarAction=async action=>{actions.push(action);return{delivered:true}}
+ f.c.renderBusinessPanel=()=>()=>{}
+ const panel=element(),header=element(),componentTabs=element(),identity=element()
+ header.queries={'.pi-component-tabs':componentTabs,'.panel-identity':identity}
+ panel.queries={'.panel-header':header};f.content.panel=panel
+ const cleanup=f.c.renderWorkflowPanel({standaloneCanvas:true},f.content)
+ await tick()
+ const bar=componentTabs.inserted.node
+ assert.equal(componentTabs.inserted.position,'afterend')
+ assert.equal(bar.attributes.role,'toolbar')
+ assert.deepEqual(bar.children.map(button=>button.textContent),['▶ 开始','刷新画布'])
+ const [start,refresh]=bar.children
+ f.c.onWorkflowStatus({...target,status:'context-mounted',visible:true,toolbar:{canStart:true,canRefresh:true}})
+ assert.equal(start.disabled,false);assert.equal(refresh.disabled,false)
+ start.listeners.get('click')();await tick()
+ assert.deepEqual(actions,['start']);assert.equal(start.disabled,true)
+ refresh.listeners.get('click')();await tick()
+ assert.deepEqual(actions,['start','refresh'])
+ assert.equal(refresh.disabled,false,'a successful refresh keeps the host control available until the guest reports a real permission change')
+ cleanup()
+ assert.equal(bar.isRemoved,true)
+})
+test('standalone scene canvas installs title actions in the real shell panel header',async()=>{
+ const target={componentKey:'workflow-canvas-native',sceneId:'agent-center',panelId:'business-main',placement:'docked'}
+ const f=bridge(async()=>({...target,status:'context-mounted'})),actions=[]
+ f.c.app.workflowCanvas.toolbarAction=async action=>{actions.push(action);return{delivered:true}}
+ const panel=element(),header=element(),componentTabs=element(),identity=element()
+ header.queries={'.pi-component-tabs':componentTabs,'.panel-identity':identity}
+ panel.queries={'.panel-header':header};f.content.panel=null
+ const source=fs.readFileSync(new URL('../../../apps/tradeloom-launcher/stage5-source06/asar/renderer/source-shell/replica-ui/renderer.js',import.meta.url),'utf8')
+ const append=source.indexOf('wrap.append(head, content)',source.indexOf('function makePanel('))
+ const call=source.indexOf('cleanups.set(meta.id, (rendererRegistry[meta.type] || unsupportedRenderer)(meta, content))',append)
+ assert.ok(append>=0&&call>append,'real makePanel attaches the header/content before invoking the business renderer')
+ assert.match(source,/e\.target\.closest\('\.icon-control, \.panel-expand, \.pi-component-tabs, \.workflow-header-actions'\)/,'outer workflow buttons do not start panel dragging')
+ f.content.panel=panel
+ const cleanup=f.c.renderWorkflowPanel({standaloneCanvas:true},f.content)
+ assert.ok(componentTabs.inserted,'standalone scene canvas still installs the external controls when a shell header exists')
+ await tick()
+ const bar=componentTabs.inserted.node
+ assert.deepEqual(bar.children.map(button=>button.textContent),['▶ 开始','刷新画布'])
+ f.c.onWorkflowStatus({...target,status:'context-mounted',visible:true,toolbar:{canStart:true,canRefresh:true}})
+ assert.equal(bar.children[0].disabled,false)
+ cleanup()
+})
+test('late Windows component tabs are inserted before already installed workflow actions',()=>{
+ const header={children:[],querySelector(selector){return selector==='.workflow-header-actions'?actions:selector==='.panel-controls'?controls:null},insertBefore(node,before){this.children.splice(this.children.indexOf(before),0,node)}}
+ const identity={className:'panel-identity'},actions={className:'workflow-header-actions'},controls={className:'panel-controls'}
+ header.children=[identity,actions,controls]
+ const title={textContent:'工作流'},panel={dataset:{panelId:'business-main'},classList:{contains:()=>false,toggle(){}},setAttribute(){},querySelector(selector){return selector==='.panel-header'?header:selector==='.panel-title'?title:null}}
+ const document={addEventListener(){},createElement:()=>({dataset:{},classList:{toggle(){}},setAttribute(){},replaceChildren(...children){this.children=children}})}
+ const window={localStorage:{getItem:()=>null,setItem(){}},addEventListener(){},dispatchEvent(){}}
+ const source=fs.readFileSync(new URL('../../../apps/tradeloom-launcher/stage5-source06/asar/renderer/source-shell/replica-ui/panel-tabs.js',import.meta.url),'utf8')
+ vm.runInNewContext(source,{window,document,CustomEvent:class{}})
+ window.sourcePanelTabs.render({sceneId:'agent-center',geometry:[{id:'business-main'}],panels:[panel]})
+ assert.deepEqual(header.children.map(item=>item.className),['panel-identity','pi-component-tabs','workflow-header-actions','panel-controls'])
+})
+test('acknowledged native toolbar removes the inner title row and keeps document actions reachable',()=>{
+ const f=loadWorkflow()
+ f.state[14]=true
+ const tree=f.render({nativeToolbar:true}),nodes=all(tree)
+ assert.ok(!nodes.some(node=>node.props?.className==='tl-wf-head'),'native mode has no duplicate workflow title dropdown row')
+ assert.ok(nodes.some(node=>node.props?.className==='tl-wf-tabs-row'),'canvas tabs and the adjacent add button remain')
+ const primary=nodes.find(node=>node.props?.className==='tl-wf-primary')
+ const documentMenu=nodes.find(node=>node.props?.className==='tl-wf-doc-menu')
+ assert.ok(primary.children.includes(documentMenu),'rename, confirm, and delete remain reachable through the document menu')
+ assert.equal(label(documentMenu.children[0]),'文档')
+ assert.ok(!nodes.some(node=>node.props?.className==='tl-wf-start'),'start remains only in the outer native title toolbar')
+})
+test('native toolbar guest dispatches the existing prepareNative and refreshCanvas handlers for the current descriptor',async()=>{
+ const f=loadWorkflow(),descriptor={kind:'scene-component',componentKey:'workflow-canvas-native',sceneId:'agent-center',panelId:'business-main',generation:4,accountGeneration:2},requests=[]
+ let requested,disposed=false
+ f.context.window.dshDesktop={
+  nativeSurfaceDescriptor:async()=>descriptor,
+  workflowCanvasToolbarState:async value=>{assert.equal(value.descriptor.generation,4);assert.equal(value.descriptor.accountGeneration,2);assert.equal(value.canStart,true);assert.equal(value.canRefresh,true);return{accepted:true,available:true}},
+  onWorkflowCanvasToolbarActionRequested:listener=>{requested=listener;return()=>{disposed=true}},
+  onWorkflowCanvasToolbarDockStateChanged:()=>()=>{},
+ }
+ f.context.onFetch=async(url,options)=>{
+  requests.push({url,body:options.body&&JSON.parse(options.body)})
+  return options.body ? {ok:false,status:403,json:async()=>({error_code:'rejected'})}
+   : {ok:true,json:async()=>url.includes('?')?{workflow:f.doc,catalog:f.catalog}:{workflows:[f.doc],catalog:f.catalog}}
+ }
+ f.render({nativeToolbar:true})
+ const effect=f.effects.find(callback=>callback.toString().includes('nativeSurfaceDescriptor'))
+ assert.ok(effect,'actual WorkflowCanvas owns the descriptor-bound toolbar bridge')
+ const cleanup=effect()
+ await tick()
+ assert.equal(f.state[14],true)
+ requested({action:'start',descriptor})
+ await tick()
+ assert.ok(requests.some(request=>request.body?.action==='prepare'))
+ assert.ok(!requests.some(request=>request.body?.action==='submit'),'start only prepares the existing explicit-confirmation flow')
+ requested({action:'refresh',descriptor})
+ await tick()
+ assert.deepEqual(requests.slice(-2).map(request=>request.url),['/tradeloom/workflows?id=wf-test','/tradeloom/workflows'])
+ cleanup()
+ assert.equal(disposed,true)
 })
 test('workflow main keeps a canvas acknowledgement that arrives before the initial mount response', async () => {
  let resolveMount
@@ -362,7 +638,7 @@ test('selected files preserve the native slot and the business bridge requires t
   fileBridgeMounts:new Map(),window:{addEventListener(){},removeEventListener(){},TradeLoomBusinessFileBridge:{
    create(options){registered.push(options);return Object.assign(()=>{}, {requestFileExport(){},requestFileFocus(){}})}
   }}})
- vm.runInContext(['routeForPath','renderBusinessPanel','findCompanionPath','releaseFileCompanion','mountFileCompanion','renderCompanion']
+ vm.runInContext(['routeForPath','renderBusinessPanel','findCompanionPath','releaseFileCompanion','mountFileCompanion','isLocalWorkflowCompanion','renderCompanion']
   .map(name=>fn(bridgeSource,name)).join('\n'),f.c)
  const content=element(),cleanup=f.c.renderCompanion(meta,content,'files')
  assert.equal(registered[0].scene.id,copied.id)
@@ -482,15 +758,15 @@ function preparedFor(doc){return{workflowId:doc.id,title:doc.title,eligible:true
 test('actual native prepare requires explicit confirm; close aborts late response and errors remain visible',async()=>{
  const f=loadWorkflow(),calls=[];let complete,signal
  f.context.onFetch=async(url,options)=>{calls.push(JSON.parse(options.body));signal=options.signal;return new Promise(r=>complete=r)}
- button(f.tree,'开始…').props.onClick();assert.equal(calls[0].action,'prepare');assert.ok(!calls.some(c=>c.action==='submit'))
+ button(f.tree,'▶ 开始').props.onClick();assert.equal(calls[0].action,'prepare');assert.ok(!calls.some(c=>c.action==='submit'))
  const pending=f.render();button(pending,'关闭').props.onClick();assert.equal(signal.aborted,true)
  complete({ok:true,status:200,json:async()=>({schemaVersion:1,ok:true,executionMode:'native_dsh',action:'prepare',prepared:preparedFor(f.doc)})});await tick();assert.ok(!all(f.render()).some(n=>n.props?.className==='tl-wf-native'))
  f.context.onFetch=async()=>({ok:false,status:409,json:async()=>({error_code:'binding_revision_mismatch'})})
- button(f.render(),'开始…').props.onClick();await tick();assert.ok(all(f.render()).some(n=>n.props?.role==='alert'&&label(n).includes('绑定')))
+ button(f.render(),'▶ 开始').props.onClick();await tick();assert.ok(all(f.render()).some(n=>n.props?.role==='alert'&&label(n).includes('绑定')))
 })
 test('actual confirmation sends native submit with prepared definition and binding identity only after click',async()=>{
  const f=loadWorkflow(),calls=[];f.context.onFetch=async(url,options)=>{const body=JSON.parse(options.body);calls.push(body);return{ok:true,status:200,json:async()=>({schemaVersion:1,ok:true,executionMode:'native_dsh',action:'prepare',prepared:preparedFor(f.doc)})}}
- button(f.tree,'开始…').props.onClick();await tick();assert.equal(calls.length,1)
+ button(f.tree,'▶ 开始').props.onClick();await tick();assert.equal(calls.length,1)
  const ready=f.render(),confirm=button(ready,'确认并启动真实原生执行');assert.ok(confirm)
  f.context.onFetch=async(url,options)=>{calls.push(JSON.parse(options.body));return{ok:false,status:409,json:async()=>({error_code:'binding_revision_mismatch'})}}
  confirm.props.onClick();await tick();assert.equal(calls[1].action,'submit');assert.equal(calls[1].confirm,true);assert.equal(calls[1].expectedBindingRevision,'7');assert.equal(calls[1].expectedDefinitionRevision,'sha256:'+'b'.repeat(64));assert.ok(all(f.render()).some(n=>n.props?.role==='alert'))
@@ -511,4 +787,16 @@ test('old Host configurations keep their declared four panels even with an added
  host.panels.push({id:'custom-workspace',type:'native-workspace',optional:true,title:'Custom',col:4,row:3,w:1,h:2})
  assert.equal(validateSceneConfig(config),config);const before=JSON.stringify(host),result=c.projectTrustedScene(host)
  assert.equal(result.workflowLayoutGap,'custom-legacy-layout');assert.equal(result.panels.length,4);assert.equal(result.panels.find(p=>p.id==='workflow-main').col,1);assert.equal(result.panels.find(p=>p.id==='workflow-main').w,3);assert.equal(JSON.stringify(host),before)
+})
+
+test('node editor remains non-modal and new nodes do not overlap existing graph',()=>{
+ const f=loadWorkflow()
+ all(f.tree).find(n=>n.props.className?.startsWith('tl-wf-node')).props.onDoubleClick()
+ const edited=f.render()
+ assert.equal(all(edited).find(n=>n.props.className==='tl-wf-surface').props.inert,undefined)
+ assert.notEqual(all(edited).find(n=>n.props.role==='dialog').props['aria-modal'],true)
+ const category=all(edited).find(n=>n.props.className==='tl-wf-category'&&label(n.children[0]).includes('内容节点'))
+ all(category).find(n=>n.type==='button').props.onClick({currentTarget:{closest:()=>({open:true,querySelector:()=>({focus(){}})})}})
+ const nodes=f.state[2].nodes, a=nodes[0].position,b=nodes.at(-1).position
+ assert.ok(Math.abs(a.x-b.x)>=190||Math.abs(a.y-b.y)>=96,'new node must not overlap prior node')
 })

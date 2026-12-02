@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { mkdtemp, mkdir, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import * as fsPromises from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -18,6 +19,19 @@ const { createSourceShellController } = await import(new URL('lib/tradeloom-sour
 const source = name => readFile(new URL(name, asar), 'utf8')
 const defaults = JSON.parse(await readFile(new URL('scenes.json', business), 'utf8'))
 
+test('scene-memory origin grant recheck preserves the physical seat and configured binding seat', async () => {
+  const main = await source('lib/main.js')
+  const start = main.indexOf('const guest = controller.resolveGuest(sender, frame);', main.indexOf('DESKTOP_IPC.sceneMemoryOriginGrant'))
+  const end = main.indexOf('throw new Error("scene-memory origin: role guest changed while grant was pending")', start)
+  assert.ok(start >= 0 && end > start, 'the role origin-grant recheck remains in Main')
+  const handler = main.slice(start, end)
+  assert.match(handler, /const physicalSeat = \{ sceneId: guest\.sceneId, panelId: guest\.panelId \}/)
+  assert.match(handler, /current\.sceneId !== physicalSeat\.sceneId \|\| current\.panelId !== physicalSeat\.panelId/,
+    'moving a guest while the grant is pending still rejects the request')
+  assert.match(handler, /\(current\.bindingSceneId \?\? current\.sceneId\) !== source\.sceneId \|\| \(current\.bindingPanelId \?\? current\.panelId\) !== source\.panelId/,
+    'the verified configured role binding remains independently checked')
+})
+
 test('authorized directory cards share the existing navigation and single-file preview', {
   skip: !process.env.TRADELOOM_DOM_MODULE,
 }, async () => {
@@ -31,7 +45,9 @@ test('authorized directory cards share the existing navigation and single-file p
   ] }
   let releasePick
   const pick = new Promise(resolve => { releasePick = resolve })
+  const workflowFileCalls = []
   const app = { async workflowFiles({ operation, id }) {
+    workflowFileCalls.push(operation)
     if (operation === 'current') return null
     if (operation === 'pick') return pick
     if (operation === 'enter') { assert.equal(id, 'folder'); return child }
@@ -39,6 +55,7 @@ test('authorized directory cards share the existing navigation and single-file p
     if (operation === 'preview') return id === 'text'
       ? { name: '说明.txt', preview: { type: 'text/plain', data: '合成说明' } }
       : { name: '预览.png', preview: { type: 'image/png', data: 'AA==' } }
+    if (operation === 'open-directory') return { ok: true }
     assert.fail(operation)
   } }
   const start = bridge.indexOf('  function mountWorkflowFiles(')
@@ -48,18 +65,21 @@ test('authorized directory cards share the existing navigation and single-file p
   const workflow = { panes: new Set() }
   const files = document.getElementById('files')
   const preview = document.getElementById('preview')
-  const cleanup = [files, preview].map(host => mount(workflow, host, host.id, host.appendChild(document.createElement('div'))))
+  const cleanup = [files, preview].map(host => mount(workflow, host, host.id))
   const button = (host, label) => [...host.querySelectorAll('button')].find(button => button.textContent === label)
   const settle = () => timeout(() => !workflow.busy)
   try {
     await settle()
+    assert.equal(files.querySelector('iframe'), null, 'the local workflow pane does not mount a business iframe')
+    assert.equal(files.querySelector('.tl-workflow-directory-body').hidden, false, 'the local-directory pane fills the files area before a folder is selected')
+    assert.match(files.querySelector('.tl-workflow-directory-body').textContent, /打开本地目录以查看素材/)
     button(files, '打开').click()
     assert.equal(button(files, '打开').disabled, true)
     assert.equal(files.querySelector('[role="status"]').textContent, '正在读取…')
     releasePick(root)
     await settle()
     assert.equal(files.querySelector('.tl-workflow-directory-path').title, root.path)
-    assert.deepEqual([...files.querySelectorAll('.tl-workflow-directory-actions button')].map(node => node.textContent), ['打开', '上一级', '关闭目录'])
+    assert.deepEqual([...files.querySelectorAll('.tl-workflow-directory-actions button')].map(node => node.textContent), ['打开', '上一级', '重读', '关闭目录'])
     assert.equal(files.querySelectorAll('.tl-workflow-directory-row').length, 1)
     assert.equal(files.querySelector('.tl-workflow-directory-cards'), null)
     const folder = preview.querySelector('.tl-workflow-directory-card')
@@ -74,9 +94,16 @@ test('authorized directory cards share the existing navigation and single-file p
     assert.equal(preview.querySelector('pre').textContent, '合成说明')
     assert.equal(preview.querySelector('.tl-workflow-directory-cards'), null)
     assert.match(files.querySelector('[aria-current="true"]').textContent, /说明.txt/)
-    button(preview, '返回目录').click()
-    preview.querySelector('[title="预览.png"]').click()
+    button(preview, '📂 用资源管理器打开').click()
     await settle()
+    assert.ok(workflowFileCalls.includes('open-directory'))
+    assert.equal(preview.querySelector('.tl-workflow-directory').hidden, false)
+    button(preview, '关闭预览').click()
+    assert.equal(preview.querySelector('.tl-workflow-directory').hidden, true)
+    assert.equal(files.querySelector('.tl-workflow-directory-path').title, child.path)
+    files.querySelector('[title="预览.png"]').click()
+    await settle()
+    assert.equal(preview.querySelector('.tl-workflow-directory').hidden, false)
     assert.equal(preview.querySelector('img').alt, '预览.png')
     assert.equal(preview.querySelector('.tl-workflow-directory-cards'), null)
     button(files, '上一级').click()
@@ -86,6 +113,64 @@ test('authorized directory cards share the existing navigation and single-file p
     cleanup.forEach(remove => remove())
     window.close()
   }
+})
+
+test('scene UI directory authority isolates opaque scopes and does not grant AI tool access', async t => {
+  const fixture = await scope(t)
+  const centerScope = crypto.randomUUID(), productScope = crypto.randomUUID()
+  const center = await fixture.sceneUi({ scope: centerScope, request: { operation: 'pick' }, chosen: fixture.root })
+  const product = await fixture.sceneUi({ scope: productScope, request: { operation: 'pick' }, chosen: fixture.outside })
+  assert.equal(center.path, fixture.root)
+  assert.equal(product.path, fixture.outside)
+  const centerFile = center.entries.find(entry => entry.name === 'top.md')
+  assert.ok(centerFile)
+  await assert.rejects(fixture.sceneUi({ scope: productScope, request: { operation: 'preview', id: centerFile.id }, chosen: null }))
+  const preview = await fixture.sceneUi({ scope: centerScope, request: { operation: 'preview', id: centerFile.id }, chosen: null })
+  assert.deepEqual(preview.preview, { type: 'text/plain', data: '# top test data' })
+  assert.equal(await fixture.sceneUi({ scope: centerScope, request: { operation: 'revoke' }, chosen: null }), null)
+  assert.equal(await fixture.sceneUi({ scope: centerScope, request: { operation: 'current' }, chosen: null }), null)
+  assert.equal((await fixture.tool({ operation: 'current' })).error_code, 'workflow_directory_unavailable', 'scene UI grants are not visible to the AI file tool')
+})
+
+test('source-shell scene file API binds native folder picks to the active configured scene and rejects stale or untrusted requests', async t => {
+  const fixture = await scope(t)
+  const d = await desktop(t, fixture)
+  const eligible = ['center', 'user-profile', 'products', 'order-production', 'deliverables', 'agent-center']
+  for (const id of eligible) assert.deepEqual(await d.app.setActiveScene(id), { sceneId: id })
+  await d.app.setActiveScene('runs')
+  await assert.rejects(d.app.sceneFiles({ operation: 'current' }), /scene files owner rejected/)
+  await assert.rejects(d.app.sceneFiles({ operation: 'pick', chosen: fixture.root }), /invalid scene files request/)
+
+  await d.app.setActiveScene('center')
+  d.chosen(fixture.root)
+  const center = await d.app.sceneFiles({ operation: 'pick' })
+  assert.equal(center.path, fixture.root)
+  const centerFile = center.entries.find(entry => entry.name === 'top.md')
+  const centerPreview = await d.app.sceneFiles({ operation: 'preview', id: centerFile.id })
+  assert.deepEqual(centerPreview.preview, { type: 'text/plain', data: '# top test data' })
+  assert.deepEqual(await d.app.sceneFiles({ operation: 'open-directory' }), { ok: true })
+  assert.equal(d.openedFiles.at(-1).operation, 'open-directory')
+
+  await d.app.setActiveScene('products')
+  d.chosen(fixture.outside)
+  const products = await d.app.sceneFiles({ operation: 'pick' })
+  assert.equal(products.path, fixture.outside)
+  await assert.rejects(d.app.sceneFiles({ operation: 'preview', id: centerFile.id }))
+  assert.equal((await d.app.setActiveScene('center')).sceneId, 'center')
+  assert.equal((await d.app.sceneFiles({ operation: 'current' })).path, fixture.root, 'switching scenes keeps the prior scene grant private and available')
+
+  d.chosen(null)
+  assert.equal(await d.app.sceneFiles({ operation: 'pick' }), null, 'cancelled native selection does not revoke the current grant')
+  assert.equal((await d.app.sceneFiles({ operation: 'current' })).path, fixture.root)
+  await assert.rejects(d.handlers.get('source-shell:sceneFiles')({ sender: {}, senderFrame: {} }, { operation: 'current' }), /rejected sender/)
+
+  const delayed = d.delaySceneFileReply('current')
+  const stale = d.app.sceneFiles({ operation: 'current' })
+  await delayed.entered
+  await d.app.setActiveScene('runs')
+  delayed.release()
+  await assert.rejects(stale, /scene files owner changed/)
+  assert.equal(typeof d.app.workflowFiles, 'function', 'existing AI workflow file API remains separate')
 })
 const sdkTools = replay ? await import(pathToFileURL(path.join(replay, 'sdk/dsh/node_modules/@deepseek-ai/dsh-tools/lib/index.js'))) : null
 const timeout = async predicate => {
@@ -161,7 +246,7 @@ async function scope(t) {
   const desktop = request => authority.desktop({
     sessionId: state.roles.center.sessionId, bindingRevision: state.roleBindingRevisions.center, ...request,
   })
-  return { owned, root, nested, outside, state, authority, desktop, tool, other,
+  return { owned, root, nested, outside, state, authority, desktop, sceneUi: input => authority.sceneUi(input), tool, other,
     holdBindingRead(remaining) {
       const pause = { remaining, entered: Promise.withResolvers(), resume: Promise.withResolvers() }
       pendingStateRead = pause
@@ -221,7 +306,7 @@ async function privateControl(mainSource, authority, onChanged) {
       .split('\n').filter(line => /^[+ ]\t/.test(line)).map(line => line.slice(1)).join('\n')
   const hostMessage = new Function('application', 'send', 'message',
     'const stopping = undefined;\n' + between(hostProgram,
-      '\t\tif (message.type === "workflow-files")', '\t\tif (message.type === "scene-memory-origin-grant")'))
+      '\t\tif (message.type === "scene-files")', '\t\tif (message.type === "scene-memory-origin-grant")'))
   const subscribe = new Function('ctx', 'send', 'return ' + between(hostProgram,
     '\tctx.get("workflowFileAuthority")?.onDirectoryChange(', '\tcontrol.registerSceneMemoryOriginGrant'))
   const ctx = { get: name => name === 'workflowFileAuthority' ? authority : undefined }
@@ -233,11 +318,12 @@ async function privateControl(mainSource, authority, onChanged) {
     queueMicrotask(() => hostMessage(application, send, message))
     callback(null)
   }
-  const methods = new Function('return ({'
+  const methods = new Function('isAbsolute', 'return ({'
     + between(mainSource, '\tasync control(request,', '\t/**')
     + ','
     + between(mainSource, '\tasync workflowFiles(request)', '\tasync issueSceneMemoryOriginGrant')
-    + '})')()
+      .replace('\n\tasync sceneFiles', ',\n\tasync sceneFiles')
+    + '})')(path.isAbsolute)
   const validator = new Function(between(mainSource, 'function isDesktopHostEvent(', 'async function exitsWithin')
     + ';return isDesktopHostEvent')()
   const main = Object.assign(methods, {
@@ -247,7 +333,7 @@ async function privateControl(mainSource, authority, onChanged) {
   new Function('child', 'isDesktopHostEvent', between(mainSource,
     '\t\tchild.on("message", (message) => {', '\t\tchild.once("error"')).call(main, child, validator)
   const stop = subscribe(ctx, send)
-  return { request: main.workflowFiles.bind(main), stop }
+  return { request: main.workflowFiles.bind(main), sceneFiles: main.sceneFiles.bind(main), stop }
 }
 
 async function desktop(t, fixture, configuration = defaults) {
@@ -283,13 +369,16 @@ async function desktop(t, fixture, configuration = defaults) {
     picker + '\nreturn installDesktopDirectoryPicker')(ipcMain, { directoryPick: 'picker:existing' }, {
     async showOpenDialog(parent, options) {
       assert.equal(parent, primary)
-      assert.match(options.title, /授权工作流中心助手/)
+      if (options.title) assert.match(options.title, /授权工作流中心助手|选择本地文件目录/)
       chooserCalls++
       return pendingPicker ?? { canceled: chosen === null, filePaths: chosen === null ? [] : [chosen] }
     },
   }, () => { throw Error('unowned native picker') })(() => primary, () => undefined, () => true)
   const wire = await privateControl(mainSource, fixture.authority, () => controller.workflowFilesChanged())
   let delayedFileReply
+  let delayedSceneFileReply
+  let projectFolders = Object.create(null)
+  const openedFiles = []
   const controller = createSourceShellController({
     BrowserWindow: class {},
     WebContentsView: class {
@@ -317,6 +406,20 @@ async function desktop(t, fixture, configuration = defaults) {
       }
       return result
     },
+    pickSceneDirectory: pick.pickForSceneFiles,
+    requestSceneFiles: async input => {
+      const result = await wire.sceneFiles(input.scope, input.request, input.chosen)
+      if (input.request.operation === delayedSceneFileReply?.operation) {
+        const pending = delayedSceneFileReply
+        delayedSceneFileReply = undefined
+        pending.entered.resolve()
+        await pending.resume.promise
+      }
+      return result
+    },
+    loadWorkflowProjectFolders: async () => projectFolders,
+    saveWorkflowProjectFolders: async value => { projectFolders = structuredClone(value) },
+    openWorkflowFile: async (operation, resolved, authorize) => { await authorize(); openedFiles.push({ operation, resolved }) },
     resolveBinding: async ({ sceneId, panelId, expectedSessionId }) => {
       const sessionId = fixture.state.roles.center.sessionId
       if (expectedSessionId && expectedSessionId !== sessionId) throw Error('stale center')
@@ -390,11 +493,21 @@ async function desktop(t, fixture, configuration = defaults) {
   }
   t.after(disposeInitial)
   return { app, files, preview, contents, handlers, downloads, objectUrls, bridge: window.businessBridge,
-    disposeInitial, nativeMenus,
+    projectFolders: () => projectFolders,
+    projectFolderRequest(request) {
+      const view = primary.contentView.children.find(item => item.webContents.mainFrame.url === 'dsh-app://app/')
+      assert.ok(view, 'the live workflow canvas is mounted in its own WebContentsView')
+      return handlers.get('source-shell:workflowProjectFolder')({ sender: view.webContents, senderFrame: view.webContents.mainFrame }, request)
+    },
+    disposeInitial, nativeMenus, openedFiles,
     canvasView: () => primary.contentView.children[0],
     delayFileReply(operation) {
       delayedFileReply = { operation, entered: Promise.withResolvers(), resume: Promise.withResolvers() }
       return { entered: delayedFileReply.entered.promise, release: delayedFileReply.resume.resolve }
+    },
+    delaySceneFileReply(operation) {
+      delayedSceneFileReply = { operation, entered: Promise.withResolvers(), resume: Promise.withResolvers() }
+      return { entered: delayedSceneFileReply.entered.promise, release: delayedSceneFileReply.resume.resolve }
     },
     acknowledgeCanvas(view) {
       const contents = view.webContents
@@ -448,7 +561,7 @@ test('a projected workbench copy uses the existing authorized directory and prev
     return { ...panes, dispose }
   }
   const { files, preview, dispose: disposeCompanions } = mountCompanions(scene)
-  assert.equal(nodes(files).find(node => node.tag === 'iframe')?.src, '/business/artifacts#files')
+  assert.equal(nodes(files).find(node => node.tag === 'iframe'), undefined, 'the local workflow files pane mounts no business iframe')
   await click(files, '打开')
   await timeout(() => visibleText(files).includes(fixture.root))
   await click(files, 'top.md')
@@ -547,8 +660,8 @@ test('a projected workbench copy uses the existing authorized directory and prev
 test('normal workflow panes and the center tool consume one actual temporary-directory grant', async t => {
   const f = await scope(t)
   const d = await desktop(t, f)
-  assert.equal(nodes(d.files).find(node => node.tag === 'iframe')?.src, '/business/artifacts#files')
-  assert.equal(nodes(d.preview).find(node => node.tag === 'iframe')?.src, '/business/artifacts#preview')
+  assert.equal(nodes(d.files).find(node => node.tag === 'iframe'), undefined, 'the local files pane mounts directly')
+  assert.equal(nodes(d.preview).find(node => node.tag === 'iframe'), undefined, 'the local preview pane mounts directly')
   assert.equal((await f.tool({ operation: 'current' })).ok, false)
   await timeout(() => button(d.files, '打开')?.disabled === false)
   assert.equal(button(d.files, '上一级').disabled, true)
@@ -562,8 +675,26 @@ test('normal workflow panes and the center tool consume one actual temporary-dir
   await click(d.files, 'next')
   await timeout(() => visibleText(d.preview).includes('message.txt'))
   assert.match(visibleText(d.files), /next/)
+  await click(d.preview, '📂 用资源管理器打开')
+  await timeout(() => d.openedFiles.length === 1)
+  assert.equal(d.openedFiles[0].operation, 'open-directory')
+  assert.equal(d.openedFiles[0].resolved.path, f.nested)
   await click(d.preview, 'message.txt')
   await timeout(() => visibleText(d.preview).includes('nested test data'))
+  await click(d.preview, '系统打开')
+  await timeout(() => d.openedFiles.length === 2)
+  assert.equal(d.openedFiles[1].operation, 'open')
+  assert.equal(d.openedFiles[1].resolved.path, path.join(f.nested, 'message.txt'))
+  assert.deepEqual(Object.keys(d.openedFiles[1].resolved.identity).sort(), ['birthtimeNs', 'dev', 'ino', 'mtimeNs', 'size'])
+  await click(d.preview, '在文件夹中显示')
+  await timeout(() => d.openedFiles.length === 3)
+  assert.equal(d.openedFiles[2].operation, 'reveal')
+  assert.equal(d.openedFiles[2].resolved.path, path.join(f.nested, 'message.txt'))
+  const current = await d.app.workflowFiles({ operation: 'current' })
+  const message = current.entries.find(item => item.name === 'message.txt')
+  const actionResult = await d.app.workflowFiles({ operation: 'open', id: message.id })
+  assert.deepEqual(actionResult, { ok: true })
+  assert.equal(Object.hasOwn(actionResult, 'path'), false, 'resolved paths stay inside the trusted main process')
   assert.match(visibleText(d.files), /message.txt/)
   await click(d.files, '上一级')
   await timeout(() => visibleText(d.preview).includes('top.md'))
@@ -584,12 +715,16 @@ test('normal workflow panes and the center tool consume one actual temporary-dir
   await timeout(() => d.downloads.length === 1)
   assert.equal(d.downloads[0].name, 'message.txt')
   assert.equal(await d.objectUrls.get(d.downloads[0].url).text(), 'nested test data')
-  await click(d.preview, '返回目录')
-  await click(d.preview, 'dot.png')
+  await click(d.preview, '关闭预览')
+  await click(d.files, 'dot.png')
   await timeout(() => nodes(d.preview).some(node => node.tag === 'img' && node.src.startsWith('data:image/png;base64,')))
-  await click(d.preview, '返回目录')
-  await click(d.preview, 'doc.zip')
+  await click(d.preview, '关闭预览')
+  await click(d.files, 'doc.zip')
   await timeout(() => visibleText(d.preview).includes('此文件暂无可用预览。'))
+  const currentFiles = await d.app.workflowFiles({ operation: 'current' })
+  const archive = currentFiles.entries.find(item => item.name === 'doc.zip')
+  await assert.rejects(d.app.workflowFiles({ operation: 'open', id: archive.id }))
+  assert.equal(d.openedFiles.length, 4, 'unsupported file types never reach the system opener')
 
   assert.equal((await f.tool({ operation: 'current' }, f.other)).ok, false)
   assert.equal((await f.tool({ operation: 'enter', id: f.outside })).ok, false)
@@ -604,8 +739,138 @@ test('normal workflow panes and the center tool consume one actual temporary-dir
   await timeout(() => visibleText(d.files).includes('尚未打开本地目录'))
   await timeout(() => button(d.files, '打开')?.disabled === false)
   assert.equal((await f.tool({ operation: 'current' })).ok, false)
-  assert.equal(nodes(d.files).find(node => node.tag === 'iframe').src, '/business/artifacts#files')
-  assert.equal(nodes(d.preview).find(node => node.tag === 'iframe').src, '/business/artifacts#preview')
+  assert.equal(nodes(d.files).find(node => node.tag === 'iframe'), undefined, 'closing the local directory does not mount the business files iframe')
+  assert.equal(nodes(d.preview).find(node => node.tag === 'iframe'), undefined, 'closing the local directory does not mount the business preview iframe')
+})
+
+test('saved project folders stay workflow-bound and open only the matching current center grant', async t => {
+  const f = await scope(t)
+  const d = await desktop(t, f)
+  await d.bridge.start()
+  d.disposeInitial()
+  const scene = defaults.scenes.find(item => item.id === 'agent-center')
+  d.bridge.sceneSelected(scene)
+  const canvas = new Node('div')
+  canvas.panel = new Node('section')
+  const cleanup = d.bridge.renderWorkflowPanel({ ...scene.panels.find(panel => panel.id === 'workflow-main'), sceneId: scene.id }, canvas)
+  t.after(cleanup)
+  await timeout(() => d.canvasView())
+  const view = d.canvasView()
+  d.acknowledgeCanvas(view)
+  await timeout(() => view.visible === true)
+  const call = value => d.projectFolderRequest(value)
+  await assert.rejects(call({ operation: 'pick', workflowId: 'wf-a', path: f.root }), /invalid workflow project folder request/)
+  for (const workflowId of ['A', '-bad', 'a'.repeat(49), 'bad.id']) {
+    await assert.rejects(call({ operation: 'status', workflowId }), /invalid workflow project folder request/)
+  }
+  d.chosen(f.root)
+  assert.deepEqual(await call({ operation: 'pick', workflowId: 'wf-a' }), { saved: true, name: path.basename(f.root) })
+  assert.deepEqual(await call({ operation: 'status', workflowId: 'wf-a' }), { saved: true, name: path.basename(f.root) })
+  assert.deepEqual(await call({ operation: 'status', workflowId: 'wf-b' }), { saved: false })
+  assert.equal(d.projectFolders()['wf-a'], f.root)
+
+  assert.deepEqual(await call({ operation: 'pick', workflowId: 'alpha' }), { saved: true, name: path.basename(f.root) },
+    'assistant-origin workflow IDs use the same durable identifier contract')
+  assert.deepEqual(await call({ operation: 'status', workflowId: 'alpha' }), { saved: true, name: path.basename(f.root) })
+  assert.deepEqual(await call({ operation: 'open', workflowId: 'alpha' }), { opened: true, name: path.basename(f.root) })
+  assert.equal(d.projectFolders().alpha, f.root)
+  assert.deepEqual(await call({ operation: 'pick', workflowId: 'constructor' }), { saved: true, name: path.basename(f.root) },
+    'inherited Object property names are handled as ordinary valid workflow IDs')
+  assert.deepEqual(await call({ operation: 'status', workflowId: 'constructor' }), { saved: true, name: path.basename(f.root) })
+
+  d.chosen(f.nested)
+  assert.deepEqual(await call({ operation: 'pick', workflowId: 'wf-b' }), { saved: true, name: path.basename(f.nested) })
+  await assert.rejects(call({ operation: 'open', workflowId: 'wf-a' }), /workflow files unavailable/)
+  await assert.rejects(call({ operation: 'open', workflowId: 'alpha' }), /workflow files unavailable/)
+  assert.equal((await f.desktop({ operation: 'current' })).path, f.nested, 'a mismatched bookmark does not navigate the current grant')
+
+  d.chosen(null)
+  assert.equal(await call({ operation: 'pick', workflowId: 'wf-a' }), null, 'cancel leaves the prior bookmark intact')
+  assert.equal(d.projectFolders()['wf-a'], f.root)
+  d.chosen(f.root)
+  assert.deepEqual(await call({ operation: 'pick', workflowId: 'wf-a' }), { saved: true, name: path.basename(f.root) })
+  assert.deepEqual(await call({ operation: 'open', workflowId: 'wf-a' }), { opened: true, name: path.basename(f.root) })
+  assert.equal((await d.app.workflowFiles({ operation: 'current' })).path, f.root, 'the matching root becomes the existing files and preview view')
+
+  await d.app.workflowFiles({ operation: 'revoke' })
+  await assert.rejects(call({ operation: 'open', workflowId: 'wf-a' }), /workflow files unavailable/)
+  assert.deepEqual(await call({ operation: 'status', workflowId: 'wf-a' }), { saved: true, name: path.basename(f.root) })
+  await assert.rejects(d.app.workflowFiles({ operation: 'open-root', expectedPath: f.root }), /invalid workflow files request/)
+})
+
+test('project-folder boundaries share the durable workflow ID contract', async () => {
+  // Workflow definitions accept /^[a-z0-9][a-z0-9_-]{0,47}$/; keep preload,
+  // source-shell requests, and persisted preferences aligned with that contract.
+  const [preload, controller, main] = await Promise.all([
+    source('lib/preload-app.cjs'), source('lib/tradeloom-source-shell/source-shell-controller.mjs'), source('lib/main.js'),
+  ])
+  const contract = String.raw`/^[a-z0-9][a-z0-9_-]{0,47}$/`
+  assert.ok(preload.includes(contract))
+  assert.equal(controller.split(contract).length - 1, 2)
+  assert.equal(main.split(contract).length - 1, 2)
+  assert.ok(controller.includes('Object.prototype.hasOwnProperty.call(folders, workflowId)'))
+})
+
+test('open-root validates a saved root without accepting an arbitrary target path', async t => {
+  const f = await scope(t)
+  const root = await f.desktop({ operation: 'pick', chosen: f.root })
+  const folder = root.entries.find(item => item.name === 'next')
+  await f.desktop({ operation: 'enter', id: folder.id })
+  await assert.rejects(f.desktop({ operation: 'open-root', expectedPath: f.outside }), /工作流目录不可用/)
+  assert.equal((await f.desktop({ operation: 'current' })).path, f.nested)
+  const opened = await f.desktop({ operation: 'open-root', expectedPath: f.root })
+  assert.equal(opened.path, f.root)
+  assert.equal(opened.canGoUp, false)
+  assert.equal((await f.desktop({ operation: 'current' })).path, f.root)
+  assert.equal((await f.tool({ operation: 'open-root', expectedPath: f.root })).ok, false, 'the assistant tool cannot use the desktop root operation')
+})
+
+test('authorized PDF previews require the PDF signature and stay within the preview byte limit', async t => {
+  const f = await scope(t)
+  const validPdf = Buffer.from('%PDF-1.4\n%preview fixture\n%%EOF', 'ascii')
+  const oversizedPdf = Buffer.alloc(1024 * 1024 + 1, 0x20)
+  Buffer.from('%PDF-').copy(oversizedPdf)
+  await writeFile(path.join(f.root, 'valid.pdf'), validPdf)
+  await writeFile(path.join(f.root, 'forged.pdf'), Buffer.from('not a PDF', 'ascii'))
+  await writeFile(path.join(f.root, 'oversized.pdf'), oversizedPdf)
+  const directory = await f.desktop({ operation: 'pick', chosen: f.root })
+  const entry = name => directory.entries.find(item => item.name === name)
+  const preview = await f.desktop({ operation: 'preview', id: entry('valid.pdf').id })
+  assert.equal(preview.preview.type, 'application/pdf')
+  assert.deepEqual(Buffer.from(preview.preview.data, 'base64'), validPdf)
+  const forged = await f.desktop({ operation: 'preview', id: entry('forged.pdf').id })
+  const oversized = await f.desktop({ operation: 'preview', id: entry('oversized.pdf').id })
+  assert.equal(forged.preview, null)
+  assert.equal(oversized.preview, null)
+  const resolved = await f.desktop({ operation: 'open', id: entry('valid.pdf').id })
+  assert.equal(resolved.path, path.join(f.root, 'valid.pdf'))
+})
+
+test('the main-process opener revalidates the resolved file and current binding', async t => {
+  const f = await scope(t)
+  const directory = await f.desktop({ operation: 'pick', chosen: f.root })
+  const item = directory.entries.find(entry => entry.name === 'top.md')
+  const resolved = await f.desktop({ operation: 'open', id: item.id })
+  const mainSource = await source('lib/main.js')
+  const actionSource = between(mainSource,
+    '\t\t\topenWorkflowFile: async (operation, resolved, authorize) => {',
+    '\n\t\t\tresolveNativeTheme:')
+  const action = new Function('shell', 'fsPromises', 'isAbsolute', 'openConfiguredErpNextWorkbench', 'return ({' + actionSource.trim().replace(/,$/, '') + '}).openWorkflowFile')
+  const calls = []
+  const shell = { async openPath(value) { calls.push(['open', value]); return '' }, showItemInFolder(value) { calls.push(['reveal', value]) } }
+  const open = action(shell, fsPromises, value => path.isAbsolute(value), async () => ({ opened: true }))
+  let authorizationChecks = 0
+  const authorize = async () => { authorizationChecks++ }
+  await open('open', resolved, authorize)
+  await open('reveal', resolved, authorize)
+  const directoryResolved = await f.desktop({ operation: 'open-directory' })
+  assert.equal(directoryResolved.path, f.root)
+  await open('open-directory', directoryResolved, authorize)
+  assert.deepEqual(calls, [['open', resolved.path], ['reveal', resolved.path], ['open', f.root]])
+  assert.equal(authorizationChecks, 3)
+  await assert.rejects(open('open', { ...resolved, identity: { ...resolved.identity, ino: '0' } }, authorize), /workflow file changed/)
+  await assert.rejects(open('open-directory', resolved, authorize), /workflow file changed/)
+  assert.equal(calls.length, 3)
 })
 
 test('cancel, root replacement, reparse points and a late picker after role rotation fail closed', async t => {
@@ -691,8 +956,8 @@ test('picker cancellation and focus preserve the selected preview during a cente
     pause.resume()
   }
   assert.equal((await pending).ok, true)
-  await click(d.preview, '返回目录')
-  await click(d.preview, 'top.md')
+  await click(d.preview, '关闭预览')
+  await click(d.files, 'top.md')
   await timeout(() => visibleText(d.preview).includes('# top test data'))
 })
 

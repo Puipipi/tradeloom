@@ -1,0 +1,162 @@
+{% extends "workbench/base.html" %}
+{% load static %}
+{% block stylesheets %}<link rel="stylesheet" href="{% static 'workbench/styles.css' %}?v=deliverables-split-scroll1">{% endblock %}
+{% block content %}
+<div class="page-stack" data-testid="intake-requirement-workspace">
+  <section class="panel intake-workbench">
+    <div class="panel-heading">
+      <div><h2>生产要求</h2><p>{{ record.display_name }}</p></div>
+      <div class="button-row">
+        <a class="button secondary small" href="{% url 'enterprise-workbench-source-detail' record.pk %}">来源资料</a>
+        <a class="button secondary small" href="?tab=fields{% if candidate %}&amp;mapping={{ candidate.mapping.revision }}{% endif %}">字段核对</a>
+      </div>
+    </div>
+    {% for message in messages %}<p role="status">{{ message }}</p>{% endfor %}
+    {% if error %}<p class="intake-message" role="alert">{{ error }}</p>{% endif %}
+    {% if candidates %}
+    <nav class="button-row" aria-label="生产指令候选">
+      {% for item in candidates %}
+      <a class="button secondary small" href="?tab=requirements&amp;mapping={{ item.mapping.revision }}"{% if item.pk == candidate.pk %} aria-current="page"{% endif %}>候选 v{{ item.mapping.revision }}{% if item.requirement %} · {% if item.requirement.record_kind == "historical_reference" %}历史参考{% else %}新需求{% endif %}{% endif %}</a>
+      {% endfor %}
+    </nav>
+    {% elif not error %}
+    <p>先到「字段核对」生成生产指令候选。</p>
+    {% endif %}
+    {% if candidates and not draft %}
+    <h3>生产需求草稿</h3>
+    <p>请选择用途。历史参考保留来源和版本。</p>
+    {% if can_edit %}
+    <form method="post" action="?tab=requirements&amp;mapping={{ candidate.mapping.revision }}">
+      {% csrf_token %}
+      <label>用途
+        <select name="record_kind" required data-testid="intake-requirement-kind">
+          <option value="">请选择</option>
+          <option value="historical_reference">历史参考</option>
+          <option value="new_demand">新需求</option>
+        </select>
+      </label>
+      <button class="button primary small" type="submit" name="action" value="draft" data-testid="intake-create-requirement">建立生产需求草稿</button>
+    </form>
+    {% endif %}
+    {% endif %}
+  </section>
+  {% if draft %}
+  <section class="panel intake-requirement-panel">
+    <div class="intake-requirement-identity">
+      <strong>{{ kind_label }} · 版本 {{ revision.revision }} · {% if revision.status == "confirmed" %}已确认（本地）{% else %}待确认{% endif %}</strong>
+      {% if not is_current %}<small>查看旧版本。当前为版本 {{ current.revision }}。</small>{% endif %}
+      <a class="button secondary small" href="?tab=requirements&amp;mapping={{ candidate.mapping.revision }}">重新读取当前版本</a>
+    </div>
+    <nav class="intake-version-list" aria-label="生产要求版本记录">
+      <strong>版本记录</strong>
+      {% for item in history %}
+      <a class="button secondary small" href="?tab=requirements&amp;mapping={{ candidate.mapping.revision }}&amp;version={{ item.revision }}"{% if item.pk == revision.pk %} aria-current="page"{% endif %}>版本 {{ item.revision }}</a>
+      {% endfor %}
+    </nav>
+    <form class="intake-requirement-fields" method="post" action="?tab=requirements&amp;mapping={{ candidate.mapping.revision }}" data-intake-enterprise-requirement-fields>
+      {% csrf_token %}
+      <input type="hidden" name="version" value="{{ revision.revision }}">
+      {% for title, fields in groups %}
+      <fieldset class="intake-requirement-group">
+        <legend>{{ title }}</legend>
+        {% for field in fields %}
+        <div class="intake-requirement-field">
+          <label class="intake-requirement-label">
+            {{ field.label }}
+            {% if field.multiline %}
+            <textarea class="intake-requirement-input" name="field_{{ field.name }}"{% if not can_edit or not is_current %} readonly{% endif %}>{{ field.value|default_if_none:"" }}</textarea>
+            {% else %}
+            <input class="intake-requirement-input" name="field_{{ field.name }}" value="{{ field.value|default_if_none:'' }}" type="{% if field.kind == 'date' %}date{% else %}text{% endif %}"{% if field.kind == "decimal" %} inputmode="decimal"{% endif %}{% if not can_edit or not is_current %} readonly{% endif %}>
+            {% endif %}
+          </label>
+          {% if field.source_url %}
+          <small class="intake-requirement-source">
+            {% if field.source_note %}说明摘录（待核实） · {{ field.source_note.display_name }} 第 {{ field.source.line_start }}–{{ field.source.line_end }} 行{% else %}原始单元格 · 工作表 {{ field.source.sheet_index }}!{{ field.source.coordinate }}{% endif %}
+          </small>
+          <a class="button secondary small" href="{{ field.source_url }}">{% if field.source_note %}查看说明出处{% else %}查看原始单元格 {{ field.source.coordinate }}{% endif %}</a>
+          {% endif %}
+          {% if field.reasons %}<small class="intake-requirement-source">待确认 · {{ field.reasons|join:"、" }}</small>{% endif %}
+          {% if can_edit and is_current %}
+          <details class="intake-evidence-editor">
+            <summary>修改依据（可留待确认）</summary>
+            <div class="intake-requirement-source-controls">
+              <label>{{ field.label }}依据
+                <select name="evidence_{{ field.name }}">
+                  <option value="">保留未改字段的依据</option>
+                  <option value="source">原始单元格（值须一致）</option>
+                  {% for item in notes %}<option value="note:{{ item.pk }}">{{ item.display_name }}（{{ item.line_count }} 行）</option>{% endfor %}
+                </select>
+              </label>
+              <label>起始行<input type="number" name="start_{{ field.name }}" min="1"></label>
+              <label>结束行<input type="number" name="end_{{ field.name }}" min="1"></label>
+            </div>
+          </details>
+          {% endif %}
+        </div>
+        {% endfor %}
+      </fieldset>
+      {% endfor %}
+      {% if can_edit and is_current %}
+      <div class="intake-requirement-actions">
+        <button class="button secondary" type="submit" name="action" value="save" data-testid="intake-save-requirement-version">保存为新版本</button>
+      </div>
+      <p class="intake-muted">修改后的值需要重新选择依据。缺少可定位依据的修改保存后仍待确认。</p>
+      {% endif %}
+    </form>
+    <div class="button-row">
+      <a class="button secondary small" href="?tab=materials&amp;mapping={{ candidate.mapping.revision }}&amp;version={{ revision.revision }}" data-testid="intake-open-material-lines">物料明细</a>
+      {% if revision.status == "confirmed" %}
+      <a class="button secondary small" href="?tab=plans&amp;mapping={{ candidate.mapping.revision }}&amp;version={{ revision.revision }}" data-testid="intake-open-execution-plans">查看物料与工序计划</a>
+      {% endif %}
+    </div>
+    {% if material_summary.lines %}
+    <p class="intake-check-note">物料明细 {{ material_summary.lines|length }} 行，阻断 {{ material_summary.blocked }} 行。</p>
+    {% endif %}
+    {% if material_summary.blocked %}
+    <p class="intake-muted">物料明细仍有阻断问题，请核对后再确认。</p>
+    {% endif %}
+    <p class="intake-check-note">
+      来源数量核算：{% if arithmetic.state == "calculated" %}整包装 {{ arithmetic.whole_packages }}，余数 {{ arithmetic.remainder }}，来源箱数 {{ arithmetic.source_carton_count|default_if_none:"未提供" }}{% else %}资料不足，待确认{% endif %}。
+      包装关系：{% if packaging == "passed" %}已按人工确认的单位对核验{% else %}尚待人工确认{% endif %}。
+    </p>
+    {% if kind_label == "历史参考" %}<p class="intake-muted">历史参考用于回查既有资料。</p>{% endif %}
+    <p class="intake-muted">本地确认仅记录人工核对结果。</p>
+    {% if is_current and can_confirm %}
+    <p class="intake-message" role="status" hidden data-unsaved-requirement>请先保存修改，再确认此版本。</p>
+    <form class="intake-requirement-actions" method="post" action="?tab=requirements&amp;mapping={{ candidate.mapping.revision }}">
+      {% csrf_token %}
+      <input type="hidden" name="version" value="{{ revision.revision }}">
+      {% if revision.status != "confirmed" and has_pair %}
+      <label class="intake-unit-confirmation"><input type="checkbox" name="unit_pair" value="1"> 我已核对数量与包装单位的关系</label>
+      {% endif %}
+      <button class="button primary small" type="submit" name="action" value="confirm"
+              data-testid="intake-confirm-requirement" data-confirm-requirement{% if revision.unresolved_fields or material_summary.blocked or revision.status == "confirmed" %} disabled{% endif %}>{% if revision.status == "confirmed" %}此版本已确认{% else %}确认此版本{% endif %}</button>
+    </form>
+    {% endif %}
+  </section>
+  <section class="panel" id="intake-requirement-note">
+    <h3>文字依据</h3>
+    {% if can_edit and is_current %}
+    <form method="post" enctype="multipart/form-data" action="?tab=requirements&amp;mapping={{ candidate.mapping.revision }}">
+      {% csrf_token %}
+      <label>选择 UTF-8 文本 <input type="file" name="statement" accept=".txt,text/plain" data-testid="intake-requirement-note-file" required></label>
+      <button class="button secondary small" type="submit" name="action" value="note">保存文字依据</button>
+    </form>
+    {% endif %}
+    {% for item in notes %}
+    <p><a href="?tab=requirements&amp;mapping={{ candidate.mapping.revision }}&amp;version={{ revision.revision }}&amp;note={{ item.pk }}#intake-requirement-note">{{ item.display_name }}（{{ item.line_count }} 行）</a></p>
+    {% empty %}<p>尚无文字依据。</p>{% endfor %}
+    {% if note %}
+    <h4>{{ note.display_name }}</h4>
+    <ol start="{{ note_line }}">
+      {% for line_number, text in note_lines %}<li><pre>{{ text }}</pre></li>{% endfor %}
+    </ol>
+    {% endif %}
+  </section>
+  {% endif %}
+</div>
+{% endblock %}
+{% block scripts %}
+  <script src="{% static 'workbench/enterprise-production-requirements.js' %}" defer></script>
+  {% include "enterprise_portal/live_permissions.html" %}
+{% endblock %}

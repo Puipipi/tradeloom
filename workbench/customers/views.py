@@ -21,6 +21,7 @@ from workbench.models import (
 from workbench.views import _page_context
 
 from .service import (
+    customer_event_chart_context,
     CustomerError,
     analyze_customer,
     customer_family_ids,
@@ -116,17 +117,15 @@ def customer_list(request):
         ).aggregate(value=Max("occurred_on"))["value"]
     pending_aliases = CustomerAlias.objects.filter(
         decision=CustomerAlias.Decision.SUGGESTED
-    ).select_related("source_candidate").order_by("created_at", "id")[:50]
+    ).exclude(source_candidate__candidate_type=IntakeCandidate.ENTERPRISE_CUSTOMER_SOURCE)
     return render(
         request,
         "workbench/customers.html",
         _page_context(
             "customers",
             customers=customers,
-            pending_aliases=pending_aliases,
-            pending_alias_total=CustomerAlias.objects.filter(
-                decision=CustomerAlias.Decision.SUGGESTED
-            ).count(),
+            pending_aliases=pending_aliases.order_by("created_at", "id")[:50],
+            pending_alias_total=pending_aliases.count(),
             commercial_candidates=_commercial_candidates(),
             customer_options=Customer.objects.filter(merged_into__isnull=True),
             filters={"q": query},
@@ -163,19 +162,15 @@ def customer_detail(request, customer_id: str):
     else:
         as_of = timezone.localdate()
     analysis = analyze_customer(customer_id, as_of)
-    max_monthly = max((row["event_count"] for row in analysis["monthly_activity"]), default=0)
-    for row in analysis["monthly_activity"]:
-        row["bar_height"] = round(row["event_count"] * 100 / max_monthly) if max_monthly else 0
-    event_breakdown = [
-        {"key": kind, "label": EVENT_LABELS[kind], "count": analysis["event_counts"][kind]}
-        for kind in CustomerEvent.Kind.values
-    ]
-    events = list(CustomerEvent.objects.filter(customer_id__in=family_ids).order_by(
+    charts = customer_event_chart_context(analysis["event_counts"], analysis["monthly_activity"], EVENT_LABELS)
+    events = list(CustomerEvent.objects.select_related("source_candidate").filter(customer_id__in=family_ids).order_by(
         "-occurred_on", "-created_at", "-id"
     )[:50])
     for event in events:
         event.type_label = EVENT_LABELS[event.event_type]
-        event.source_summary = _event_source_summary(event)
+        event.private_source = event.source_candidate.candidate_type == IntakeCandidate.ENTERPRISE_CUSTOMER_SOURCE
+        if not event.private_source:
+            event.source_summary = _event_source_summary(event)
     predictions = list(CustomerPrediction.objects.filter(customer_id__in=family_ids).order_by(
         "-predicted_on", "-created_at", "id"
     )[:30])
@@ -200,7 +195,7 @@ def customer_detail(request, customer_id: str):
             "customers",
             customer=customer,
             analysis=analysis,
-            event_breakdown=event_breakdown,
+            **charts,
             events=events,
             predictions=predictions,
             actions=actions,

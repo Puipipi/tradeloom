@@ -1,0 +1,35 @@
+  {{ file_browser_rows|json_script:"file-browser-rows" }}
+  <section class="panel file-browser-panel" data-file-browser{% if enterprise_file_browser %} data-browser-mode="deliverables" data-enterprise-files{% else %} hidden{% endif %} aria-labelledby="file-browser-title">
+    <div class="panel-heading file-browser-heading">
+      <div><h2 id="file-browser-title">资料文件</h2><p>{% if not enterprise_file_browser %}来源原件与{% endif %}已登记交付版本</p></div>
+    </div>
+    <div class="file-browser-layout">
+      <section class="file-list-pane" data-file-list-pane aria-label="资料文件">
+        <div class="file-pane-heading">
+          <div class="file-browser-toolbar">
+            <div class="file-location-row" title="业务资料集合：{% if not enterprise_file_browser %}来源原件与{% endif %}已登记交付版本，不是本地目录">
+              <div class="file-scope-chip"><svg class="file-scope-icon" aria-hidden="true" viewBox="0 0 16 16"><path d="M1.5 4h5l1.5 1.5h6.5v8h-13zM1.5 4V2.5H6l1.5 1.5"/></svg><label class="file-scope-label" for="file-scope-filter">资料范围</label><select id="file-scope-filter" data-file-filter aria-label="资料范围"><option value="all">全部资料</option><option value="source">来源资料</option><option value="artifact">交付版本</option></select></div>
+              <button class="file-scope-reset" type="button" data-file-up hidden aria-label="返回全部资料" title="返回全部资料">全部</button>
+            </div>
+            <div class="file-pane-tools">
+              <div class="file-view-switch" role="group" aria-label="文件显示方式">
+                <button type="button" data-file-view="rows" aria-pressed="true" aria-label="列表视图" title="列表视图"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M5.5 3.5h8m-8 4.5h8m-8 4.5h8M2.5 3.5h.1m-.1 4.5h.1m-.1 4.5h.1"/></svg></button>
+                <button type="button" data-file-view="grid" aria-pressed="false" aria-label="缩略图视图" title="缩略图视图"><svg aria-hidden="true" viewBox="0 0 16 16"><rect x="2.5" y="2.5" width="4.25" height="4.25" rx=".6"/><rect x="9.25" y="2.5" width="4.25" height="4.25" rx=".6"/><rect x="2.5" y="9.25" width="4.25" height="4.25" rx=".6"/><rect x="9.25" y="9.25" width="4.25" height="4.25" rx=".6"/></svg></button>
+              </div>
+              <button class="button secondary small" type="button" data-file-refresh aria-label="刷新文件列表" title="刷新文件列表"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M13 5.5A5.5 5.5 0 0 0 3.7 4L2.5 5.2M2.5 2.5v2.7h2.7M3 10.5A5.5 5.5 0 0 0 12.3 12l1.2-1.2m0 2.7v-2.7h-2.7"/></svg></button>
+            </div>
+          </div>
+        </div>
+        <div class="file-list-scroll" data-file-list aria-live="polite" aria-busy="true"><p class="intake-muted">正在读取{% if enterprise_file_browser %}交付版本{% else %}来源资料{% endif %}…</p></div>
+      </section>
+      <section class="file-preview-pane" data-file-preview-pane aria-labelledby="file-preview-title">
+        <div class="file-pane-heading file-preview-heading" data-file-preview-heading hidden><div class="file-preview-title-group"><h3 id="file-preview-title">预览</h3><strong data-file-preview-name>未选择文件</strong><p data-file-preview-status>选择{% if not enterprise_file_browser %}来源资料或{% endif %}交付版本。</p></div><div class="file-preview-tools">{% if enterprise_file_browser %}<a class="button secondary small" data-file-external-preview target="_blank" rel="noopener" hidden>预览</a>{% else %}<div class="file-image-controls" data-image-controls hidden><button type="button" class="button secondary small" data-image-fit disabled>适应</button><button type="button" class="button secondary small" data-image-actual disabled>100%</button><button type="button" class="button secondary small" data-image-zoom-in disabled aria-label="放大图片">＋</button><button type="button" class="button secondary small" data-image-zoom-out disabled aria-label="缩小图片">－</button></div>{% endif %}<a class="button secondary small" data-file-download hidden>下载</a></div></div>
+        <details class="file-preview-info" data-file-preview-info hidden><summary>文件信息</summary><div class="file-preview-metadata" data-file-preview-metadata hidden></div></details>
+        <details class="file-technical-details" data-file-technical-details hidden><summary>来源与校验信息</summary><div data-file-technical-content></div></details>
+        {% if enterprise_file_browser %}<div class="file-preview-source" data-file-source-preview></div>{% else %}<iframe class="artifact-inline-preview" data-artifact-inline-preview title="交付版本预览" sandbox="" hidden></iframe>
+        <div class="file-image-viewer" data-file-image-viewer hidden><div class="file-image-strip" data-file-image-strip hidden></div><div class="file-image-stage" data-file-image-stage><img data-file-image alt="" hidden></div></div>
+        <div class="file-preview-source" data-file-source-preview></div>{% endif %}
+        <div class="empty-state compact file-preview-empty" data-file-preview-empty><h3>尚未选择文件</h3><p>在文件面板选择条目后查看可用预览。</p></div>
+      </section>
+    </div>
+  </section>

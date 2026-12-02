@@ -1,0 +1,18 @@
+{% extends "workbench/enterprise_sources.html" %}
+{% block source_additional_content %}
+  {% if not record %}
+  <section class="panel" aria-labelledby="reference-deliveries-title">
+    <div class="panel-heading"><h2 id="reference-deliveries-title">交付核验</h2></div>
+    {% for item in reference_deliveries %}
+    <div class="intake-source-item">
+      <strong>{{ item.filename }} · v{{ item.version }}</strong>
+      <span class="muted-text">{{ item.batch_title }} · {{ item.status_label }}</span>
+      <div>
+        {% if item.preview_url %}<a class="button secondary small" href="{{ item.preview_url }}">预览</a>{% endif %}
+        <a class="button secondary small" href="{{ item.download_url }}">下载</a>
+      </div>
+    </div>
+    {% empty %}<p class="muted-text">尚未生成可用交付物。</p>{% endfor %}
+  </section>
+  {% endif %}
+{% endblock %}

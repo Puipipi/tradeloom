@@ -1,0 +1,64 @@
+/* Match the Enterprise Personal sign-in palette, typography and controls. */
+:root { color-scheme:light; --bg:#f5f7fa; --panel:#fff; --hover:#eef1f6; --border:#d7dde7; --text:#1f2430; --dim:#667085; --accent:#2563eb; --on-accent:#fff; }
+@media (prefers-color-scheme:dark) {
+  :root { color-scheme:dark; --bg:#0b0d12; --panel:#131722; --hover:#1a2030; --border:#232a3a; --text:#e6e8ee; --dim:#a5aec2; --accent:#4f8cff; --on-accent:#0b0d12; }
+}
+* { box-sizing:border-box; }
+[hidden] { display:none !important; }
+body { margin:0; padding:24px; background:var(--bg); color:var(--text); font:14px/1.6 "Segoe UI","Microsoft YaHei",system-ui,sans-serif; }
+main { max-width:448px; margin:0 auto; padding:24px; background:var(--panel); border:1px solid var(--border); border-radius:8px; }
+header { margin-bottom:24px; }
+h1 { margin:0; font-size:24px; line-height:1.4; font-weight:600; }
+h2 { margin:0 0 12px; font-size:17px; line-height:1.4; font-weight:600; }
+p { margin:8px 0 0; color:var(--dim); overflow-wrap:anywhere; }
+section > p, #smtp-unreadable { margin-bottom:16px; }
+#notice:not(:empty) { position:sticky; top:0; z-index:1; margin:0 0 16px; padding:10px 12px; border:1px solid var(--border); border-inline-start:3px solid var(--accent); border-radius:5px; background:var(--bg); color:var(--text); }
+#notice:empty, .actions:not(:has(button:not([hidden]))), .secondary-actions:not(:has(button:not([hidden]))) { margin:0; }
+.state { display:grid; gap:8px; margin:0; }
+.state div { display:flex; flex-wrap:wrap; justify-content:space-between; gap:4px 12px; border-bottom:1px solid var(--border); padding:4px 0 8px; }
+dt { color:var(--dim); }
+dd { margin:0; font-weight:600; overflow-wrap:anywhere; }
+.fields { display:grid; gap:16px; }
+label { display:block; font-weight:500; }
+input, select { display:block; width:100%; min-width:0; min-height:40px; margin-top:6px; padding:8px 10px; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:5px; font:inherit; }
+input::placeholder { color:var(--dim); opacity:1; }
+input[autocomplete=one-time-code] { font-variant-numeric:tabular-nums; letter-spacing:.12em; }
+button { min-height:40px; padding:8px 12px; border:1px solid var(--border); border-radius:5px; background:var(--panel); color:var(--text); font:inherit; cursor:pointer; }
+button:not(:disabled):hover { background:var(--hover); }
+button:disabled { opacity:.55; cursor:default; }
+button.primary { width:100%; background:var(--accent); color:var(--on-accent); border-color:var(--accent); font-weight:600; }
+button.primary:not(:disabled):hover { background:var(--accent); filter:brightness(.92); }
+:focus-visible { outline:3px solid var(--accent); outline-offset:3px; scroll-margin-block-start:72px; }
+.actions { margin-top:24px; }
+.secondary-actions { display:flex; flex-wrap:wrap; gap:10px; margin-top:16px; }
+.secondary-actions button { flex:1 1 auto; }
+footer, #code-form { border-top:1px solid var(--border); margin-top:20px; padding-top:16px; }
+footer > p { margin-top:0; }
+#send-admin-code { justify-self:start; }
+.smtp-actions {
+  position:sticky;
+  bottom:0;
+  display:flex;
+  gap:10px;
+  padding:10px 0;
+  border-top:1px solid var(--border);
+  background:var(--panel);
+}
+.smtp-actions .primary { flex:1; width:auto; }
+#smtp-cancel { white-space:nowrap; }
+#smtp-form :is(input, select) { scroll-margin-block-end:72px; }
+.smtp-guide { margin:0 0 16px; }
+.smtp-guide summary { cursor:pointer; color:var(--text); font-weight:600; }
+.smtp-guide h3 { font-size:16px; margin-bottom:6px; }
+.smtp-guide ol { padding-inline-start:24px; }
+.smtp-guide li { margin-bottom:8px; overflow-wrap:anywhere; }
+fieldset { min-width:0; border:1px solid var(--border); border-radius:5px; margin:0; padding:12px; color:var(--dim); }
+fieldset input:disabled { opacity:.65; }
+@media (max-width:440px) {
+  body { padding:16px; }
+  main { padding:24px 20px; }
+  h1 { font-size:22px; }
+}
+@media (forced-colors:active) {
+  button.primary { border:2px solid Highlight; }
+}

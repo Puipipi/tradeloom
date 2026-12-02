@@ -1,0 +1,41 @@
+{% extends "workbench/base.html" %}
+{% block page_title %}商品详情{% endblock %}
+{% block content %}
+<div class="page-stack">
+  {% include "workbench/enterprise_product_navigation.html" with current="products" %}
+  <section class="panel" data-testid="enterprise-product-detail">
+    <a class="text-button back-link" href="{{ product_list_url }}">← 返回产品资料</a>
+    <div class="panel-heading">
+      <div><h2>{{ product.name }}</h2><p class="mono">{{ product.sku }}</p></div>
+      <span class="status-pill {{ product.revision_status_raw }}">{{ product.revision_status }}</span>
+    </div>
+    <p>批次{% if product.batch_url %} <a class="task-link" href="{{ product.batch_url }}">{{ product.batch_title }}</a>{% else %} {{ product.batch_title }}{% endif %} · {{ product.batch_status }}</p>
+    <div class="field-readout">
+      {% for label, value in facts %}<div><span>{{ label }}</span><strong>{{ value|default:"—" }}</strong></div>{% endfor %}
+    </div>
+    {% if product.missing_fields %}
+      <div class="missing-row"><span>待补</span>{% for label in product.missing_fields %}<span class="missing-chip">{{ label }}</span>{% endfor %}</div>
+    {% endif %}
+  </section>
+  <section class="panel">
+    <div class="panel-heading"><h2>版本历史</h2></div>
+    <div class="revision-list">
+      {% for revision in revisions %}
+      <article class="revision-item" data-testid="revision-{{ product.id }}-{{ revision.version }}">
+        <div class="revision-heading">
+          <strong class="mono">v{{ revision.version }}</strong>
+          <span class="status-pill {{ revision.status_raw }}">{{ revision.status_label }}</span>
+        </div>
+        <p class="revision-meta"><span class="mono">{{ revision.updated_at|date:"Y-m-d H:i" }}</span> · {{ revision.source_label }}</p>
+        <div class="field-readout">
+          {% for label, value in revision.facts %}<div><span>{{ label }}</span><strong>{{ value|default:"—" }}</strong></div>{% endfor %}
+        </div>
+      </article>
+      {% empty %}
+      <p>尚无版本记录。</p>
+      {% endfor %}
+    </div>
+  </section>
+</div>
+{% endblock %}
+{% block scripts %}{% include "enterprise_portal/live_permissions.html" %}{% endblock %}

@@ -1,0 +1,125 @@
+{% extends "workbench/base.html" %}
+{% load static %}
+{% block stylesheets %}<link rel="stylesheet" href="{% static 'workbench/styles.css' %}?v=deliverables-split-scroll1">{% endblock %}
+{% block content %}
+<div class="page-stack">
+  <section class="panel intake-workbench">
+    <div class="panel-heading">
+      <div>
+        <h2>{% if mode == "materials" %}物料明细{% else %}物料与工序计划草稿{% endif %}</h2>
+        <p>{{ record.display_name }} · {{ requirement_kind }} · 需求版本 {{ requirement.revision }}</p>
+      </div>
+      <a class="button secondary small" href="{{ requirement_url }}">返回生产要求</a>
+    </div>
+    {% for message in messages %}<p role="status" class="intake-message">{{ message }}</p>{% endfor %}
+    {% if error %}<p role="alert" class="intake-message">{{ error }}</p>{% endif %}
+    {% if mode == "materials" %}
+      <p>每行按物料、数量、单位填写三个工作簿单元格，中间用空格分隔。例如 <code>2:A1 2:B1 2:C1</code>。</p>
+      <a class="button secondary small" href="{{ source_url }}">查看工作簿单元格</a>
+      {% if can_material %}
+      <form method="post" action="{{ return_url }}" data-testid="intake-material-lines">
+        {% csrf_token %}
+        <input type="hidden" name="expected" value="{{ summary.revision }}">
+        <label>物料单元格坐标<textarea name="cells" rows="5" maxlength="3000" data-testid="intake-material-cells">{{ material_text }}</textarea></label>
+        <button class="button primary small" type="submit" name="action" value="save" data-testid="intake-save-material-lines">保存物料明细</button>
+      </form>
+      {% endif %}
+      {% if summary.lines %}
+      <p>明细版本 {{ summary.revision }} · 共 {{ summary.lines|length }} 行 · 阻断 {{ summary.blocked }} 行</p>
+      <div class="table-wrap"><table data-testid="intake-material-line-results">
+        <thead><tr><th>物料</th><th>数量</th><th>单位</th><th>来源</th><th>核料结果</th></tr></thead>
+        <tbody>
+          {% for row in summary.lines %}
+          <tr>
+            <td>{{ row.material }}</td><td>{{ row.quantity }}</td><td>{{ row.unit }}</td>
+            <td>{{ row.source.material.sheet_index }}:{{ row.source.material.coordinate }} · {{ row.source.quantity.sheet_index }}:{{ row.source.quantity.coordinate }} · {{ row.source.unit.sheet_index }}:{{ row.source.unit.coordinate }}</td>
+            <td>
+              {% if row.item_ref %}物料编码 {{ row.item_ref.name }}{% endif %}
+              {% if row.issues %}<ul>{% for issue in row.issues %}<li>{% if issue.severity == "blocking" %}阻断 · {% endif %}{{ issue.question }}</li>{% endfor %}</ul>{% elif row.item_ref %} · 已核对{% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table></div>
+      {% elif summary %}
+      <p>暂无物料明细。</p>
+      {% endif %}
+    {% else %}
+      <p>物料与工序为人工提议。实际到料和产量未记录。</p>
+      {% if error %}<a class="button secondary small" href="{{ return_url }}">重新读取当前计划</a>{% endif %}
+      {% if requirement.status != "confirmed" %}<p>只有已确认的生产要求版本可以追加计划草稿。</p>{% endif %}
+      {% if history %}
+      <nav class="intake-version-list" aria-label="计划版本记录">
+        {% for item in history %}
+        <a class="button secondary small" href="{{ return_url }}&amp;plan={{ item.revision }}"{% if plan.pk == item.pk %} aria-current="page"{% endif %}>计划 v{{ item.revision }}</a>
+        {% endfor %}
+      </nav>
+      {% endif %}
+      {% if plan %}
+      <section class="intake-subpanel" data-testid="intake-execution-plan-result">
+        <h3>计划 v{{ plan.revision }} · 草稿</h3>
+        <p>{{ plan.materials|length }} 项物料提议 · {{ plan.operations|length }} 道工序提议 · 实际到料/产量未记录</p>
+        {% if plan.requirement_refs %}
+        <p>需求引用：{% for ref in plan.requirement_refs %}{{ ref.label|default:ref.field_key }}{% if ref.evidence.coordinate %}（{{ ref.evidence.sheet_index }}:{{ ref.evidence.coordinate }}）{% endif %}{% if not forloop.last %}、{% endif %}{% endfor %}</p>
+        {% endif %}
+        <ul>
+          {% for row in plan.materials %}
+          <li>物料人工提议 · {{ row.proposal.description|default_if_none:"未填写描述" }} · {{ row.proposal.quantity|default_if_none:"—" }} {{ row.proposal.unit|default_if_none:"" }}{% if row.proposal.expected_date %} · {{ row.proposal.expected_date }}{% endif %} · {% if row.resolution == "resolved" %}已识别物料 {{ row.item_ref.name }}，提议待核实{% else %}未解析 · 未核实{% endif %}
+            {% include "workbench/enterprise_plan_source_readback.html" with sources=row.supporting_sources %}
+            {% if row.supporting_requirement_inputs %}<small>依据：{% for ref in row.supporting_requirement_inputs %}{{ ref.label|default:ref.field_key }}{% if ref.evidence.coordinate %}（{{ ref.evidence.sheet_index }}:{{ ref.evidence.coordinate }}）{% endif %}{% if not forloop.last %}、{% endif %}{% endfor %}</small>{% endif %}
+          </li>
+          {% endfor %}
+          {% for row in plan.operations %}
+          <li>工序人工提议 · {{ row.proposal.description|default_if_none:"未填写描述" }} · 顺序 {{ row.proposal.sequence|default_if_none:"—" }} · 未解析 · 未核实
+            {% include "workbench/enterprise_plan_source_readback.html" with sources=row.supporting_sources %}
+            {% if row.supporting_requirement_inputs %}<small>依据：{% for ref in row.supporting_requirement_inputs %}{{ ref.label|default:ref.field_key }}{% if ref.evidence.coordinate %}（{{ ref.evidence.sheet_index }}:{{ ref.evidence.coordinate }}）{% endif %}{% if not forloop.last %}、{% endif %}{% endfor %}</small>{% endif %}
+          </li>
+          {% endfor %}
+        </ul>
+      </section>
+      {% endif %}
+      {% if can_plan %}
+      <p><a class="button secondary small" href="{% url 'enterprise-workbench-sources' %}">打开来源资料</a></p>
+      {{ plan_source_choices|json_script:"enterprise-plan-source-choices" }}
+      <form method="post" action="{{ return_url }}" data-testid="intake-execution-plan-form">
+        {% csrf_token %}
+        <input type="hidden" name="expected" value="{{ plan_number }}">
+        <fieldset>
+          <legend>已确认需求的出处</legend>
+          {% for key, label, selected in evidence_choices %}
+          <label><input type="checkbox" name="requirement_refs" value="{{ key }}"{% if selected %} checked{% endif %}>{{ label }}（{{ key }}）</label>
+          {% endfor %}
+        </fieldset>
+        <fieldset>
+          <legend>物料人工提议 · 未核实</legend>
+          <div data-plan-rows="material">
+            {% for row in proposals_m %}{% include "workbench/enterprise_plan_proposal.html" with kind="material" %}{% empty %}{% include "workbench/enterprise_plan_proposal.html" with kind="material" %}{% endfor %}
+          </div>
+          <template data-plan-template="material">{% include "workbench/enterprise_plan_proposal.html" with kind="material" %}</template>
+          <button class="button secondary small" type="button" data-plan-add="material" hidden>添加物料提议</button>
+        </fieldset>
+        <fieldset>
+          <legend>工序人工提议 · 未核实</legend>
+          <div data-plan-rows="operation">
+            {% for row in proposals_o %}{% include "workbench/enterprise_plan_proposal.html" with kind="operation" %}{% empty %}{% include "workbench/enterprise_plan_proposal.html" with kind="operation" %}{% endfor %}
+          </div>
+          <template data-plan-template="operation">{% include "workbench/enterprise_plan_proposal.html" with kind="operation" %}</template>
+          <button class="button secondary small" type="button" data-plan-add="operation" hidden>添加工序提议</button>
+        </fieldset>
+        <button class="button primary small" type="submit" name="action" value="save" data-testid="intake-save-execution-plan">追加保存计划草稿</button>
+      </form>
+      {% if plan.materials %}
+      <form method="post" action="{{ return_url }}">
+        {% csrf_token %}<input type="hidden" name="expected" value="{{ plan_number }}">
+        <button class="button secondary small" type="submit" name="action" value="resolve" data-testid="intake-resolve-plan-materials">解析物料</button>
+      </form>
+      {% endif %}
+      {% endif %}
+    {% endif %}
+  </section>
+</div>
+{% endblock %}
+{% block scripts %}
+  {% if mode == "plans" %}<script src="{% static 'workbench/enterprise-material-plans.js' %}" defer></script>{% endif %}
+  {% include "enterprise_portal/live_permissions.html" %}
+{% endblock %}

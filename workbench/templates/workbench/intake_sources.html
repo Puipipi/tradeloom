@@ -1,0 +1,92 @@
+    {% load l10n %}
+    <section class="intake-task-panel" id="intake-task-panel-sources" data-intake-task-panel="sources"{% if not enterprise_sources %} role="tabpanel"{% endif %} aria-labelledby="intake-task-tab-sources" tabindex="0">
+    {% if error %}<p class="intake-message" role="alert">{{ error }}</p>{% endif %}
+    <form class="intake-upload" data-testid="intake-upload"{% if enterprise_sources %} action="{% url source_list_route %}" method="post" enctype="multipart/form-data"{% endif %}>
+      {% if enterprise_sources %}{% csrf_token %}{% endif %}
+      <label class="field">
+        <span>选择工作簿</span>
+        <input type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" data-intake-file required{% if enterprise_sources %} name="workbook"{% if not storage_ready %} disabled{% endif %}{% endif %}>
+      </label>
+      <button class="button primary" type="submit"{% if enterprise_sources and not storage_ready %} disabled{% endif %}>保存来源原件</button>
+      <p class="intake-message" role="status" aria-live="polite" data-intake-upload-message></p>
+    </form>
+    <div class="intake-columns">
+      <section class="intake-subpanel" aria-labelledby="intake-sources-title">
+        <div class="intake-subheading">
+          <h3 id="intake-sources-title">来源工作簿</h3>
+          {% if enterprise_sources %}
+          <a class="button secondary small" href="{% url source_list_route %}">刷新</a>
+          {% else %}
+          <button class="button secondary small" type="button" data-intake-refresh-sources>刷新</button>
+          {% endif %}
+        </div>
+        <div class="intake-source-list" data-testid="intake-sources" aria-live="polite">
+          {% if enterprise_sources %}
+            {% for item in page %}
+            <div class="intake-source-item"{% if item.pk == record.pk %} aria-current="true"{% endif %}>
+              <a href="{% url source_detail_route item.pk %}">{{ item.display_name }}</a>
+            </div>
+            {% empty %}<p class="intake-muted">还没有导入工作簿。</p>{% endfor %}
+            {% if page.has_other_pages %}
+            <nav aria-label="来源工作簿分页">
+              {% if page.has_previous %}<a href="{% url source_list_route %}?page={{ page.previous_page_number }}">上一页</a>{% endif %}
+              <span>{{ page.number }} / {{ page.paginator.num_pages }} 页</span>
+              {% if page.has_next %}<a href="{% url source_list_route %}?page={{ page.next_page_number }}">下一页</a>{% endif %}
+            </nav>
+            {% endif %}
+          {% endif %}
+        </div>
+      </section>
+      <section class="intake-subpanel intake-main-preview" aria-labelledby="intake-preview-title">
+        <div class="intake-subheading">
+          <h3 id="intake-preview-title">单元格预览</h3>
+          <span class="intake-muted" data-intake-preview-status>{% if record %}{{ record.display_name }}{% else %}选择一个来源查看。{% endif %}</span>
+        </div>
+        {% if field_mode %}
+        {% include "workbench/enterprise_source_field_preview.html" %}
+        {% else %}
+        {% if enterprise_sources %}
+          {% if sheet %}
+          <form method="get" class="intake-preview-controls" aria-label="工作表预览区域">
+            <label>工作表<select name="sheet">
+              {% for option in sheets %}
+              <option value="{{ option.sheet_index }}"{% if option.sheet_index == sheet.sheet_index %} selected{% endif %}>{{ option.title }}</option>
+              {% endfor %}
+            </select></label>
+            <label>起始行<input name="row_start" type="number" min="1" max="{{ max_row|unlocalize }}" value="{{ row_start|unlocalize }}" required></label>
+            <label>起始列<input name="col_start" type="number" min="1" max="{{ max_col|unlocalize }}" value="{{ col_start|unlocalize }}" required></label>
+            <button class="button secondary small" type="submit">查看区域</button>
+            <a class="button secondary small" href="{% url 'enterprise-workbook-download' record.pk %}">下载原件</a>
+          </form>
+          {% endif %}
+        {% else %}
+        <div class="intake-preview-controls">
+          <label>工作表<select data-intake-sheet disabled></select></label>
+          <label>起始行<input type="number" min="1" value="1" data-intake-row-start disabled></label>
+          <label>起始列<input type="number" min="1" value="1" data-intake-col-start disabled></label>
+          <button class="button secondary small" type="button" data-intake-load-window disabled>查看区域</button>
+        </div>
+        {% endif %}
+        <div class="intake-grid-wrap" data-testid="intake-preview-grid" tabindex="0" aria-label="工作簿单元格网格">
+          {% if enterprise_sources %}
+            {% if sheet %}
+            <table class="intake-grid" aria-label="单元格来源预览">
+              <thead><tr><th scope="col">行 / 列</th>{% for column in columns %}<th scope="col">{{ column }}</th>{% endfor %}</tr></thead>
+              <tbody>{% for number, row in rows %}<tr><th scope="row" class="intake-coordinate">{{ number|unlocalize }}</th>{% for value in row %}<td>{{ value }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+            </table>
+            {% else %}<p class="intake-muted">每次最多预览 20 行、12 列。</p>{% endif %}
+          {% else %}
+          <p class="intake-muted">预览最多一次显示 500 个单元格。</p>
+          {% endif %}
+        </div>
+        {% endif %}
+        {% if not enterprise_sources %}
+        <div class="intake-image-list" data-intake-images></div>
+        <details class="intake-detail" data-intake-sheet-details hidden>
+          <summary>工作表信息与解析提示</summary>
+          <div data-intake-sheet-metadata></div>
+        </details>
+        {% endif %}
+      </section>
+    </div>
+    </section>

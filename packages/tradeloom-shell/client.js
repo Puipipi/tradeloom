@@ -393,9 +393,8 @@ window.__ModuleLoader__.load({
     function sendBusinessTheme(frame) {
       if (!frame?.contentWindow || !['light', 'dark'].includes(activeColorScheme)) return
       try {
-        const palette = activeResolvedPalette = resolveWorkbenchPalette()
+        const palette = activeResolvedPalette
         if (!palette) return
-        applyThemeTokensToDocument(palette)
         frame.contentWindow.postMessage({ type: 'tradeloom:theme', colorScheme: activeColorScheme, palette, ui: workbenchUiTokens }, window.location.origin)
       } catch { /* A frame may be navigating; its next load sends the current theme. */ }
     }
@@ -430,12 +429,10 @@ window.__ModuleLoader__.load({
         // the resolved scheme before they read it, without moving DOM writes.
         activeColorScheme = colorScheme
         // The scene chunk subscribes to the same event and publishes a snapshot
-        // synchronously. Update the shared UI tokens first so its immediate
-        // render cannot capture the previous density. Palette work remains on
-        // the next frame to avoid changing the color-token update cadence.
+        // synchronously. Resolve and deliver one palette in the same turn,
+        // before rendering any pane with the new scheme.
         syncWorkbenchFontSize(snapshot)
-        if (typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(() => refreshThemeSnapshot(colorScheme))
-        else Promise.resolve().then(() => refreshThemeSnapshot(colorScheme))
+        refreshThemeSnapshot(colorScheme)
       }
       const removeThemeChangeListener = ctx.on?.('theme/change', onThemeChange)
       removeThemeBridge = () => {
@@ -1206,10 +1203,24 @@ window.__ModuleLoader__.load({
         h('button', { type: 'button', onClick: () => setAttempt(value => value + 1) }, '重试'))
       if (state.loading || typeof sceneApi?.ERPNextStatus !== 'function') return h('p', { className: 'tl-source-erpnext-state', role: 'status' }, '正在加载 ERPNext 状态…')
       return h('div', { 'data-source-erpnext-panel': 'true', style: {
-        display: 'flex', flex: '1 1 0', minWidth: 0, minHeight: 0,
+        display: 'flex', flex: '1 1 0', flexDirection: 'column', minWidth: 0, minHeight: 0,
         overflow: 'auto', color: 'var(--tl-theme-text)',
       } },
         h('style', { 'data-source-erpnext-style': 'true' }, `
+          [data-source-erpnext-panel] .tl-pane-state { box-sizing:border-box; display:flex; flex:0 0 auto; flex-direction:column; align-items:flex-start; gap:var(--tl-space-2); max-width:100%; padding:var(--tl-space-3); border:1px solid var(--tl-theme-border); border-radius:var(--tl-corner-radius); background:var(--tl-theme-panel); color:var(--tl-theme-text); }
+          [data-source-erpnext-panel] .tl-pane-state-icon { display:grid; width:34px; height:34px; place-items:center; color:var(--tl-theme-muted); }
+          [data-source-erpnext-panel] .tl-pane-state-icon > svg { display:block; width:100%; height:100%; }
+          [data-source-erpnext-panel] .tl-pane-state-symbol { display:inline-flex; align-items:center; justify-content:center; gap:var(--tl-space-2); }
+          [data-source-erpnext-panel] .tl-pane-state-spinner { box-sizing:border-box; display:block; width:13px; height:13px; border:2px solid var(--tl-theme-border); border-top-color:var(--tl-theme-accent); border-radius:50%; animation:tl-erpnext-spin 850ms linear infinite; }
+          [data-source-erpnext-panel] .tl-pane-state-title { max-width:100%; margin:0; color:var(--tl-theme-text); font-size:var(--tl-font-body); }
+          [data-source-erpnext-panel] .tl-pane-state-description { max-width:min(100%,42em); margin:0; color:var(--tl-theme-muted); font-size:var(--tl-font-compact); line-height:1.4; overflow-wrap:anywhere; }
+          [data-source-erpnext-panel] .tl-pane-state-action { box-sizing:border-box; display:inline-flex; min-height:var(--tl-control-height); align-items:center; justify-content:center; padding:var(--tl-space-1) var(--tl-space-2); border:1px solid var(--tl-theme-border); border-radius:var(--tl-corner-radius); background:var(--tl-theme-panel); color:var(--tl-theme-text); font:inherit; font-size:var(--tl-font-compact); cursor:pointer; }
+          [data-source-erpnext-panel] .tl-pane-state-action:focus-visible { outline:2px solid var(--tl-theme-accent); outline-offset:2px; }
+          [data-source-erpnext-panel] .tl-erpnext-entry-actions { display:flex; flex:0 0 auto; flex-wrap:wrap; align-items:center; gap:var(--tl-space-2); padding:var(--tl-space-2) 0; }
+          [data-source-erpnext-panel] .tl-erpnext-entry-actions a { display:inline-flex; min-height:var(--tl-control-height); align-items:center; padding:0 var(--tl-space-3); border-radius:var(--tl-corner-radius); background:var(--tl-theme-accent); color:var(--tl-theme-on-accent, #fff); font-size:var(--tl-font-compact); text-decoration:none; }
+          [data-source-erpnext-panel] .tl-erpnext-entry-actions a:focus-visible { outline:2px solid var(--tl-theme-accent); outline-offset:2px; }
+          @keyframes tl-erpnext-spin { to { transform:rotate(1turn); } }
+          @media (prefers-reduced-motion: reduce) { [data-source-erpnext-panel] .tl-pane-state-spinner { animation:none; } }
           [data-source-erpnext-panel] .tl-erpnext-status { display:flex; flex:1 1 0; flex-direction:column; gap:var(--tl-space-2); min-width:0; min-height:0; color:var(--tl-theme-text); }
           [data-source-erpnext-panel] .tl-erpnext-status-heading,[data-source-erpnext-panel] .tl-erpnext-controls,[data-source-erpnext-panel] .tl-erpnext-pagination,[data-source-erpnext-panel] .tl-erpnext-detail-heading { display:flex; align-items:center; flex-wrap:wrap; gap:var(--tl-space-2); }
           [data-source-erpnext-panel] .tl-erpnext-status-heading h3,[data-source-erpnext-panel] .tl-erpnext-detail-heading h4 { flex:1 1 auto; margin:0; font-size:var(--tl-font-body); }
@@ -1318,7 +1329,9 @@ window.__ModuleLoader__.load({
           .tl-workflow-canvas-pane { display:flex; flex:1 1 0; flex-direction:column; min-width:0; min-height:0; overflow:hidden; }
           .tl-workflow-canvas-pane>.tl-wf { flex:1 1 0; min-height:0; }
           .tl-workflow-model-hint { flex:0 0 auto; margin:0; padding:var(--tl-space-1) var(--tl-space-2); color:var(--tl-theme-muted); font-size:var(--tl-font-compact); border-bottom:1px solid var(--tl-theme-border); }
-        `), h(sceneApi.WorkflowCanvasPane))
+        `), h(sceneApi.WorkflowCanvasPane, { nativeToolbar: typeof window.dshDesktop?.workflowCanvasToolbarState === 'function'
+          && typeof window.dshDesktop?.onWorkflowCanvasToolbarActionRequested === 'function'
+          && typeof window.dshDesktop?.onWorkflowCanvasToolbarDockStateChanged === 'function' }))
     }
 
     function ShellToolsMenu(props = {}) {
@@ -2841,6 +2854,35 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function registerSourceAccountSidebarCollapse(ctx, descriptor, bridge) {
+      if (descriptor?.kind !== 'account' || descriptor.businessNavigation !== 'shell'
+        || typeof bridge.nativeAccountOverlayState !== 'function' || typeof bridge.onNativeAccountOverlayState !== 'function'
+        || typeof bridge.accountSidebarCommand !== 'function') return
+      return ctx.effect(() => {
+        let live = true, state, revision = -1, consumedRevision = -1
+        const receive = value => {
+          if (!live || !value || Object.keys(value).sort().join(',') !== 'eligible,generation,requestId'
+            || value.generation !== descriptor.generation || !Number.isSafeInteger(value.requestId)
+            || value.requestId < revision || typeof value.eligible !== 'boolean') return
+          revision = value.requestId; state = { ...value }
+        }
+        const stop = bridge.onNativeAccountOverlayState(receive)
+        void bridge.nativeAccountOverlayState().then(receive).catch(() => {})
+        const dispose = ctx.reflect.provide('workbenchSidebarCollapse', Object.freeze({
+          collapse() {
+            if (live && state && state.requestId === consumedRevision) return true
+            if (!live || state?.eligible !== true) return false
+            const request = { action:'collapse-workbench-pair',requestId:state.requestId,generation:descriptor.generation }
+            state = { ...state, eligible:false }
+            consumedRevision = request.requestId
+            void bridge.accountSidebarCommand(request).catch(() => { console.warn('TradeLoom account overlay close rejected') })
+            return true
+          },
+        }))
+        return () => { live = false; state = undefined; stop(); void dispose() }
+      }, 'source-account-sidebar-collapse')
+    }
+
     function registerSourceAccountRootMounted(ctx, descriptor, bridge) {
       if (descriptor?.kind !== 'account') return
       const expected = { ...descriptor }, keys = Object.keys(expected)
@@ -2865,172 +2907,6 @@ window.__ModuleLoader__.load({
         }
         const dispose = ctx.slots.register({ name: 'shell.overlay', id: 'tradeloom-account-root-mounted' }, SourceAccountRootMounted)
         return () => { registered = false; dispose() }
-      })
-    }
-
-    function registerSourceAccountSidebarCollapse(ctx, descriptor, bridge) {
-      if (descriptor?.kind !== 'account' || descriptor.businessNavigation !== 'shell'
-        || typeof bridge.nativeAccountOverlayState !== 'function' || typeof bridge.onNativeAccountOverlayState !== 'function'
-        || typeof bridge.accountSidebarCommand !== 'function') return
-      return ctx.effect(() => {
-        let live = true, state, revision = -1, consumedRevision = -1
-        const receive = value => {
-          if (!live || !value || Object.keys(value).sort().join(',') !== 'eligible,generation,requestId'
-            || value.generation !== descriptor.generation || !Number.isSafeInteger(value.requestId)
-            || value.requestId < revision || typeof value.eligible !== 'boolean') return
-          revision = value.requestId; state = { ...value }
-        }
-        const stop = bridge.onNativeAccountOverlayState(receive)
-        void bridge.nativeAccountOverlayState().then(receive).catch(() => {})
-        const dispose = ctx.reflect.provide('workbenchSidebarCollapse', Object.freeze({
-          collapse() {
-            if (live && state && state.requestId === consumedRevision) return true
-            if (!live || state?.eligible !== true) return false
-            const request = { action:'collapse-workbench-pair',requestId:state.requestId,generation:descriptor.generation }
-            // A consumed request never falls back to SDK toggling after Host rejection.
-            state = { ...state, eligible:false }
-            consumedRevision = request.requestId
-            void bridge.accountSidebarCommand(request).catch(() => { console.warn('TradeLoom account overlay close rejected') })
-            return true
-          },
-        }))
-        return () => { live = false; state = undefined; stop(); void dispose() }
-      }, 'source-account-sidebar-collapse')
-    }
-
-    // One account-overlay interaction, not a general panel/layout controller.
-    function createSourceAccountPairResize(bridge, descriptor, onChange, host = window) {
-      let live = true, request, layout, revision = -1, sequence = 0, drag, raf, pendingPoint
-      const same = value => live && request?.eligible === true && value?.requestId === request.requestId && value.generation === request.generation
-      const emit = error => { if (live) onChange({ request, layout, error }) }
-      const validBounds = (value, expected) => value && Object.keys(value).sort().join(',') === 'generation,height,maxHeight,maxWidth,minHeight,minWidth,requestId,width'
-        && value.requestId === expected.requestId && value.generation === expected.generation
-        && ['width','height','minWidth','minHeight','maxWidth','maxHeight'].every(key => Number.isFinite(value[key]) && value[key] >= 0)
-        && value.minWidth <= value.width && value.width <= value.maxWidth && value.minHeight <= value.height && value.height <= value.maxHeight
-      const issue = async (action, dimensions) => {
-        if (!same(request)) return
-        const expected = { ...request }, ticket = ++sequence
-        try {
-          const value = await bridge.accountSidebarCommand({ action, requestId:expected.requestId, generation:expected.generation, ...dimensions })
-          if (!same(expected) || ticket !== sequence) return
-          if (!validBounds(value, expected)) throw Error('invalid account pair size')
-          layout = { ...value }; emit()
-          return value
-        } catch { if (same(expected) && ticket === sequence) emit('尺寸调整暂不可用，请重试。') }
-      }
-      const resize = (width, height) => {
-        if (!layout || !Number.isFinite(width) || !Number.isFinite(height)) return
-        return issue('resize-workbench-pair', { width:Math.max(layout.minWidth,Math.min(layout.maxWidth,width)), height:Math.max(layout.minHeight,Math.min(layout.maxHeight,height)) })
-      }
-      const removePointer = () => {
-        host.removeEventListener('pointermove', move); host.removeEventListener('pointerup', end)
-        host.removeEventListener('pointercancel', cancelEvent); host.removeEventListener('blur', cancelEvent)
-        if (raf !== undefined) host.cancelAnimationFrame(raf)
-        raf = undefined; pendingPoint = undefined
-      }
-      const release = current => { try { if (current?.target.hasPointerCapture?.(current.pointerId)) current.target.releasePointerCapture(current.pointerId) } catch {} }
-      const applyPoint = point => { if (drag && point && same(drag.request)) void resize(drag.width+point.x-drag.x,drag.height+point.y-drag.y) }
-      function move(event) {
-        if (!drag || event.pointerId !== drag.pointerId || !Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return
-        pendingPoint={x:event.clientX,y:event.clientY}
-        if (raf !== undefined) return
-        raf=host.requestAnimationFrame(() => { raf=undefined;const point=pendingPoint;pendingPoint=undefined;applyPoint(point) })
-      }
-      function end(event) {
-        if (!drag || event.pointerId !== drag.pointerId) return
-        if (Number.isFinite(event.clientX) && Number.isFinite(event.clientY)) applyPoint({x:event.clientX,y:event.clientY})
-        const current=drag;drag=undefined;removePointer();release(current)
-      }
-      function cancel(restore) {
-        const current=drag;drag=undefined;removePointer();release(current)
-        if (restore && current && same(current.request)) void resize(current.width,current.height)
-      }
-      function cancelEvent() { cancel(true) }
-      const receive = value => {
-        if (!live || !value || Object.keys(value).sort().join(',') !== 'eligible,generation,requestId'
-          || value.generation !== descriptor.generation || !Number.isSafeInteger(value.requestId) || value.requestId < 0
-          || value.requestId < revision || typeof value.eligible !== 'boolean') return
-        if (value.requestId !== revision || !value.eligible) { cancel(false); sequence++; layout=undefined }
-        revision=value.requestId;request={...value};emit()
-        if (value.eligible) void issue('get-workbench-pair-bounds')
-      }
-      const stop=bridge.onNativeAccountOverlayState(receive)
-      void bridge.nativeAccountOverlayState().then(receive).catch(() => {})
-      const onViewportResize=()=>{ if (request?.eligible) void issue('get-workbench-pair-bounds') }
-      host.addEventListener('resize',onViewportResize)
-      return {
-        begin(event) {
-          if (!live || drag || !layout || !same(request) || event.button !== 0 || event.isPrimary === false) return
-          try { event.currentTarget.setPointerCapture(event.pointerId) } catch { return }
-          event.preventDefault();event.stopPropagation()
-          drag={pointerId:event.pointerId,target:event.currentTarget,x:event.clientX,y:event.clientY,width:layout.width,height:layout.height,request:{...request}}
-          host.addEventListener('pointermove',move);host.addEventListener('pointerup',end)
-          host.addEventListener('pointercancel',cancelEvent);host.addEventListener('blur',cancelEvent)
-        },
-        lostCapture(event) { if (drag?.pointerId === event.pointerId) cancel(true) },
-        key(event) {
-          if (!layout || drag || !['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home'].includes(event.key)) return
-          event.preventDefault();event.stopPropagation()
-          if (event.key === 'Home') void issue('restore-workbench-pair-bounds')
-          else void resize(layout.width+(event.key==='ArrowRight'?16:event.key==='ArrowLeft'?-16:0),layout.height+(event.key==='ArrowDown'?16:event.key==='ArrowUp'?-16:0))
-        },
-        restore() { cancel(false);void issue('restore-workbench-pair-bounds') },
-        dispose() { if (!live) return;live=false;sequence++;cancel(false);stop();host.removeEventListener('resize',onViewportResize) },
-      }
-    }
-
-    function registerSourceAccountOverlayResize(ctx, descriptor, bridge) {
-      if (descriptor?.kind !== 'account' || descriptor.businessNavigation !== 'shell'
-        || typeof bridge.nativeAccountOverlayState !== 'function' || typeof bridge.onNativeAccountOverlayState !== 'function'
-        || typeof bridge.accountSidebarCommand !== 'function') return
-      return ctx.slots.inject('shell.overlay', () => {
-        function SourceAccountOverlayResize() {
-          const [view,setView]=React.useState(), toolbar=React.useRef(), interaction=React.useRef()
-          React.useEffect(() => {
-            const control=createSourceAccountPairResize(bridge,descriptor,setView)
-            interaction.current=control
-            return () => { interaction.current=undefined;control.dispose() }
-          }, [])
-          React.useLayoutEffect(() => {
-            const node=toolbar.current, request=view?.request
-            if (!node || !request?.eligible || !view.layout) return
-            const seat=node.closest('[data-shell-overlay]'),frame=seat?.parentElement
-            if (!seat?.contains(node) || !frame || frame.ownerDocument !== node.ownerDocument) return
-            const owner=`${request.generation}:${request.requestId}`
-            const oldValue=frame.style.getPropertyValue('padding-bottom'),oldPriority=frame.style.getPropertyPriority('padding-bottom')
-            const previousOwner=frame.getAttribute('data-tradeloom-account-resize-owner')
-            const padding=parseFloat(getComputedStyle(frame).paddingBottom),height=node.getBoundingClientRect().height
-            if (!Number.isFinite(padding) || !Number.isFinite(height) || height<=0) return
-            const assigned=`${padding+height}px`
-            frame.setAttribute('data-tradeloom-account-resize-owner',owner)
-            frame.style.setProperty('padding-bottom',assigned)
-            const storedValue=frame.style.getPropertyValue('padding-bottom'),storedPriority=frame.style.getPropertyPriority('padding-bottom')
-            return () => {
-              if (frame.getAttribute('data-tradeloom-account-resize-owner')!==owner) return
-              if (frame.style.getPropertyValue('padding-bottom')===storedValue && frame.style.getPropertyPriority('padding-bottom')===storedPriority) {
-                if (oldValue) frame.style.setProperty('padding-bottom',oldValue,oldPriority)
-                else frame.style.removeProperty('padding-bottom')
-              }
-              if (previousOwner===null) frame.removeAttribute('data-tradeloom-account-resize-owner')
-              else frame.setAttribute('data-tradeloom-account-resize-owner',previousOwner)
-            }
-          }, [view?.request?.requestId,view?.request?.eligible,view?.layout?.width,view?.layout?.height])
-          if (!view?.request?.eligible || (!view.layout && !view.error)) return null
-          const controlStyle={font:'inherit',lineHeight:'inherit',color:'inherit',background:'var(--dsw-alias-bg-base)',border:'1px solid var(--dsw-alias-border-l3)',borderRadius:'var(--dsw-radius-sm)',padding:'0.1em 0.5em',cursor:'pointer'}
-          return h(React.Fragment,null,
-            h('style',null,`
-              .tl-account-pair-glow { position:fixed; inset:0; z-index:2; pointer-events:none; box-sizing:border-box; box-shadow:inset 0 0 0 1px var(--tl-theme-accent),inset 0 0 20px var(--tl-theme-accent-soft); animation:tlAccountPairGlow 2.8s ease-in-out infinite; }
-              @keyframes tlAccountPairGlow { 0%,100% { box-shadow:inset 0 0 0 1px var(--tl-theme-accent),inset 0 0 20px var(--tl-theme-accent-soft); } 50% { box-shadow:inset 0 0 0 1px var(--tl-theme-teal),inset 0 0 38px var(--tl-theme-accent-soft); } }
-              @media(prefers-reduced-motion:reduce) { .tl-account-pair-glow { animation:none; } }
-            `),
-            h('div',{className:'tl-account-pair-glow','aria-hidden':true}),
-            h('div',{ref:toolbar,role:'group','aria-label':'侧栏与会话大小',style:{position:'fixed',left:0,right:0,bottom:0,zIndex:1,display:'flex',justifyContent:'center',alignItems:'center',gap:'0.5em',padding:'0.15em 0.5em',boxSizing:'border-box',color:'var(--dsw-alias-label-secondary)',background:'var(--dsw-alias-bg-base)',borderTop:'1px solid var(--dsw-alias-border-l3)',pointerEvents:'auto',fontSize:'inherit'}},
-            view.error?h('span',{role:'status'},view.error):null,
-            h('button',{type:'button',style:controlStyle,disabled:!view.layout,onClick:()=>interaction.current?.restore()},'还原大小'),
-            h('button',{type:'button','aria-label':'调整侧栏与会话大小',title:'拖动调整大小；方向键微调，Home还原大小',disabled:!view.layout,style:{...controlStyle,cursor:'nwse-resize',touchAction:'none'},onPointerDown:event=>interaction.current?.begin(event),onLostPointerCapture:event=>interaction.current?.lostCapture(event),onKeyDown:event=>interaction.current?.key(event)},
-              h('svg',{width:16,height:16,viewBox:'0 0 16 16',fill:'none',stroke:'currentColor',strokeWidth:1.5,'aria-hidden':true},h('path',{d:'M4 12 12 4M7 12h5V7M4 9V4h5'})))))
-        }
-        return ctx.slots.register({name:'shell.overlay',id:'tradeloom-account-pair-resize'},SourceAccountOverlayResize)
       })
     }
 
@@ -3101,13 +2977,33 @@ window.__ModuleLoader__.load({
     async function installSourceNativeThemeBridge(ctx, bridge, initial) {
       const sourceTheme = bridge?.sourceTheme
       if (typeof sourceTheme?.onChanged !== 'function' || typeof sourceTheme?.getSnapshot !== 'function') throw Error('native theme bridge unavailable')
-      let disposed = false, sequence = 0
+      let disposed = false, sequence = 0, presentation
+      // Main's validated snapshot is presentation authority only. Reflect the
+      // official ThemePresenter attributes immediately; the Host mirror below
+      // remains the sole source of durable settings and never writes from guests.
+      const present = snapshot => {
+        if (disposed || !['light', 'dark'].includes(snapshot?.colorScheme)
+          || !['light', 'dark', 'system'].includes(snapshot?.preference)) return
+        presentation = snapshot
+        const root = globalThis.document?.documentElement, body = globalThis.document?.body
+        if (!root || !body) return
+        root.style.colorScheme = snapshot.colorScheme
+        root.setAttribute('data-ds-theme-source', snapshot.preference === 'system' ? 'system' : snapshot.colorScheme)
+        if (snapshot.colorScheme === 'dark') body.setAttribute('data-ds-dark-theme', '')
+        else body.removeAttribute('data-ds-dark-theme')
+        if (initial.kind === 'role' && /^#[0-9a-f]{6}$/i.test(snapshot.palette?.panel ?? '')) {
+          root.style.setProperty('--tl-native-panel', snapshot.palette.panel)
+          root.setAttribute('data-tl-native-theme', '')
+        }
+      }
+      const offPresentation = ctx.on?.('theme/change', () => { if (presentation) present(presentation) })
       const same = (a, b) => a && b && Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(key => a[key] === b[key])
       const currentOwner = value => value && value.kind === initial.kind && Number.isSafeInteger(value.generation)
         && (value.kind !== 'role' || (typeof value.roleId === 'string' && value.roleId && typeof value.sessionId === 'string' && value.sessionId
           && typeof value.bindingRevision === 'string' && /^(0|[1-9][0-9]{0,63})$/.test(value.bindingRevision)))
       const refresh = async snapshot => {
         const ticket = ++sequence
+        present(snapshot)
         if (!snapshot || !['light', 'dark', 'system'].includes(snapshot.preference)) return
         const before = await bridge.nativeSurfaceDescriptor()
         if (disposed || ticket !== sequence || !currentOwner(before)) return
@@ -3123,11 +3019,14 @@ window.__ModuleLoader__.load({
         ctx.configForms.describe().acceptView(view)
       }
       const update = value => { void refresh(value).catch(() => { if (!disposed && initial.kind === 'role') reportRoleGuestPhase(initial, 'theme-sync-error') }) }
-      const readCurrent = () => { void sourceTheme.getSnapshot().then(update).catch(() => {}) }
+      const readCurrent = async () => {
+        const ticket = sequence
+        try { const value = await sourceTheme.getSnapshot(); if (!disposed && ticket === sequence) await refresh(value) } catch {}
+      }
       const offTheme = sourceTheme.onChanged(update)
-      const offOwner = bridge.onNativeSurfaceChanged(() => { sequence++; readCurrent() })
-      ctx.effect(() => () => { disposed = true; sequence++; offTheme(); offOwner() }, 'source native theme invalidation')
-      await sourceTheme.getSnapshot().then(refresh).catch(() => {})
+      const offOwner = bridge.onNativeSurfaceChanged(() => { sequence++; presentation = undefined; void readCurrent() })
+      ctx.effect(() => () => { disposed = true; sequence++; offTheme(); offOwner(); offPresentation?.() }, 'source native theme invalidation')
+      await readCurrent()
     }
 
     function registerAccountMobileLink(ctx, bridge) {
@@ -3211,10 +3110,10 @@ window.__ModuleLoader__.load({
             }
             if (descriptor.kind === 'account') {
               registerSourceAccountSidebarCollapse(ctx, descriptor, bridge)
-              registerSourceAccountOverlayResize(ctx, descriptor, bridge)
               const nativeSurface = await require.async('./client.source-native.js')
               registerAccountMobileLink(ctx, bridge)
               nativeSurface.registerAccountInventory(ctx, bridge)
+              nativeSurface.registerAccountPluginNavigation(ctx, bridge)
               nativeSurface.registerAccountModelCatalog(ctx, bridge)
               nativeSurface.registerAccountSettings(ctx, bridge)
               layout = ctx.layout
@@ -3287,14 +3186,24 @@ window.__ModuleLoader__.load({
                 return slot ?? h('div', { role: 'alert' }, '原生面板组件不可用。')
               }
               ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'source-native', inject: () => ({}) }, SourceSceneComponent))
-              if (descriptor.componentKey === 'workflow-canvas-native') {
-                function SourceWorkflowRootPresenter({ renderFactorySlot }) {
-                  return h('div', { 'data-source-owned-workflow': '', style: { position: 'relative', height: '100%', minHeight: 0, minWidth: 0 } },
-                    h('style', null, 'body:has([data-source-owned-workflow]) .dshwv-root { display: none; }'),
-                    h(SourceSceneComponent, { renderFactorySlot }))
-                }
-                ctx.slots.inject('root', () => ctx.slots.register({ name: 'root', priority: -1 }, SourceWorkflowRootPresenter))
+              function SourceSceneRootPresenter({ renderFactorySlot }) {
+                const [portalHost, setPortalHost] = React.useState(null)
+                React.useLayoutEffect(() => {
+                  const host = window.document.createElement('div')
+                  host.dataset.sourceOwnedScenePortal = descriptor.componentKey
+                  host.style.cssText = 'position:fixed;inset:0;z-index:2147483000;overflow:hidden;background:var(--tl-theme-canvas,#fff)'
+                  window.document.body.append(host)
+                  setPortalHost(host)
+                  return () => host.remove()
+                }, [])
+                if (!portalHost) return null
+                return ReactDOM.createPortal(h(React.Fragment, null,
+                  h('style', null, 'body:has([data-source-owned-scene-component]) .dshwv-root { display: none !important; }'),
+                  h('div', { 'data-source-owned-scene-component': descriptor.componentKey,
+                    style: { position: 'relative', width: '100%', height: '100%', minHeight: 0, minWidth: 0 } },
+                  h(SourceSceneComponent, { renderFactorySlot }))), portalHost)
               }
+              ctx.slots.inject('root', () => ctx.slots.register({ name: 'root', priority: -1 }, SourceSceneRootPresenter))
               ctx.layout.selectPanel('source-native')
               return
             }

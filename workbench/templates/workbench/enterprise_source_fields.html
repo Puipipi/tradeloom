@@ -1,0 +1,79 @@
+{% if field_mode %}
+<section class="panel" aria-labelledby="intake-fields-title" data-testid="intake-fields-workbench">
+  <div class="panel-heading">
+    <div><h2 id="intake-fields-title">字段核对</h2><p>{{ candidate_type_label }} · {{ record.display_name }}</p></div>
+    <a class="button secondary small" href="{% url source_detail_route record.pk %}?sheet={{ sheet.sheet_index }}">返回来源预览</a>
+    <a class="button secondary small" href="?tab=links">核对与关联</a>
+  </div>
+  <nav class="button-row" aria-label="候选类型">
+    {% for code, label in candidate_types %}
+    <a class="button secondary small" data-testid="intake-type-{{ code }}" href="?tab=fields&amp;type={{ code }}&amp;sheet={{ sheet.sheet_index }}&amp;row={{ preview_row }}&amp;column={{ preview_column }}"{% if code == candidate_type %} aria-current="page"{% endif %}>{{ label }}</a>
+    {% endfor %}
+  </nav>
+  {% for message in messages %}<p role="status">{{ message }}</p>{% endfor %}
+  {% if mapping_history %}
+  <nav class="button-row" aria-label="字段映射版本">
+    {% for saved in mapping_history %}
+    <a class="button secondary small" href="?tab=fields&amp;mapping={{ saved.revision }}&amp;type={{ candidate_type }}"{% if mapping.pk == saved.pk %} aria-current="page"{% endif %}>映射 v{{ saved.revision }}</a>
+    {% endfor %}
+  </nav>
+  {% endif %}
+  {% if historical_mapping %}
+  <p>正在查看历史映射 v{{ mapping.revision }}。<a href="?tab=fields&amp;mapping={{ latest_mapping.revision }}&amp;type={{ candidate_type }}">打开最新映射</a></p>
+  {% endif %}
+  <form method="post" data-testid="intake-field-mapping" id="intake-field-mapping">
+    {% csrf_token %}
+    <input type="hidden" name="revision" value="{{ mapping.revision|default:0 }}">
+    <p>选择预览工具栏中的目标字段，再点击单元格。也可输入「工作表序号:坐标」，例如 1:A2，每行一格。</p>
+    <div class="edit-grid">
+      {% for name, label, kind, value in field_inputs %}
+      <label class="field" for="intake-mapping-{{ name }}">
+        <span>{{ label }}（{{ kind }}）</span>
+        <textarea id="intake-mapping-{{ name }}" name="field_{{ name }}" rows="2" maxlength="1000"{% if historical_mapping %} readonly{% endif %}>{{ value }}</textarea>
+      </label>
+      {% endfor %}
+    </div>
+    {% if not historical_mapping %}
+    <button class="button primary small" type="submit" name="action" value="save" data-testid="intake-save-field-mapping">保存字段映射</button>
+    {% endif %}
+  </form>
+  {% if mapping and not candidate and not historical_mapping %}
+  <form method="post">
+    {% csrf_token %}
+    <input type="hidden" name="revision" value="{{ mapping.revision }}">
+    <button class="button secondary small" type="submit" name="action" value="candidate" data-testid="intake-generate-production-candidate">生成待确认候选</button>
+  </form>
+  {% endif %}
+</section>
+{% endif %}
+{% if candidate %}
+<section class="panel" aria-labelledby="intake-candidate-title" data-testid="{% if candidate_type == 'production_instruction' %}intake-production-candidate{% else %}intake-plan-source-candidate{% endif %}">
+  <div class="panel-heading"><div><h2 id="intake-candidate-title">{{ candidate_type_label }}</h2><p>待确认 · 映射 v{{ mapping.revision }}</p></div>
+    {% if candidate_type == "production_instruction" %}
+    <a class="button secondary small" href="?tab=requirements&amp;mapping={{ mapping.revision }}" data-testid="intake-open-production-requirements">生产要求</a>
+    {% endif %}
+  </div>
+  {% if customer_candidate_sent %}
+  <p data-testid="workbook-customer-sent">已送往客户候选。请在商品 → 客户洞察中确认别名并登记。</p>
+  {% elif send_customer %}
+  <form method="post">
+    {% csrf_token %}
+    <input type="hidden" name="revision" value="{{ mapping.revision }}">
+    <label><input type="checkbox" name="confirm_customer" value="yes" required> 我确认这份单据属于客户业务。</label>
+    <button class="button secondary small" type="submit" name="action" value="send_customer"
+            data-testid="workbook-send-customer">送往客户候选</button>
+  </form>
+  {% endif %}
+  <div class="table-wrap"><table>
+    <thead><tr><th scope="col">字段</th><th scope="col">类型</th><th scope="col">值</th><th scope="col">状态</th><th scope="col">来源单元格</th></tr></thead>
+    <tbody>
+      {% for field in candidate_rows %}{% for item in field.values %}
+      <tr>
+        <th scope="row">{{ field.name }}</th><td>{{ field.kind }}</td><td>{{ item.value|default_if_none:"—" }}</td><td>{{ item.state }}</td>
+        <td>{{ item.source.sheet_title }}（第 {{ item.source.sheet_index }} 张） <span class="mono">{{ item.source.coordinate }}</span></td>
+      </tr>
+      {% endfor %}{% endfor %}
+    </tbody>
+  </table></div>
+</section>
+{% endif %}

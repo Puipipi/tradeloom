@@ -1,4 +1,4 @@
-/* Narrow bridge for the approved five-scene shell. Host-owned state stays in Main/Host. */
+/* Narrow bridge for the approved scene shell. Host-owned state stays in Main/Host. */
 (() => {
   'use strict'
 
@@ -7,6 +7,7 @@
   const routeByUiScene = Object.freeze({
     center: '/home',
     products: '/products',
+    'order-production': '/orders',
     'agent-center': '/agent-center',
     deliverables: '/artifacts',
     runs: '/runs',
@@ -14,6 +15,7 @@
   const roleByUiScene = Object.freeze({
     center: 'center',
     products: 'product',
+    'order-production': 'order-production',
     'agent-center': 'center',
     deliverables: 'delivery',
     runs: 'center',
@@ -59,6 +61,9 @@
     overlayObserver: undefined,
   }
   const fileBridgeMounts = new Map()
+  const localWorkflowMounts = new Map()
+  const fileViewModes = new Map()
+  const fileViewListeners = new Map()
 
   const isDesktop = () => location.protocol === 'dsh-app:' && location.hostname === 'app'
     && !location.port && !location.username && !location.password
@@ -281,6 +286,9 @@
       try { mounted.handler.dispose?.() } catch { /* page is closing */ }
     }
     fileBridgeMounts.clear()
+    localWorkflowMounts.clear()
+    fileViewModes.clear()
+    fileViewListeners.clear()
   }
 
   function start() {
@@ -446,7 +454,7 @@
       panelOverride = { sceneId: planScene.id, panelId: planOwner.id }
     }
     const panel = content.closest('.panel')
-    const routeId = ({ '/home': 'home', '/products': 'products', '/agent-center': 'agent-center', '/artifacts': 'artifacts', '/runs': 'runs' })[target.basePath]
+    const routeId = ({ '/home': 'home', '/products': 'products', '/orders': 'orders', '/agent-center': 'agent-center', '/artifacts': 'artifacts', '/runs': 'runs' })[target.basePath]
     if (panel) panel.dataset.businessRoute = routeId
     const frame = document.createElement('iframe')
     frame.title = typeof meta?.title === 'string' ? meta.title : '织贸业务'
@@ -540,8 +548,25 @@
       && record.content.isConnected && state.roleRecord === record
   }
 
+  function panelExpansionCovers(expandedRect, panelRect) {
+    return expandedRect.right > panelRect.left && expandedRect.left < panelRect.right
+  }
+
+  function panelExpansionBlocksNativePane(expandedPanels, panel, panelRect) {
+    const panelIndex = expandedPanels.indexOf(panel)
+    const blockers = panelIndex < 0 ? expandedPanels : expandedPanels.slice(0, panelIndex)
+    return blockers.some(expanded => expanded.classList.contains('pi-maximized')
+      || panelExpansionCovers(expanded.getBoundingClientRect(), panelRect))
+  }
+
+  function sceneHasDraggingPanel(panel) {
+    const ownerGrid = panel?.closest?.('#grid') || byId('grid')
+    return Boolean(ownerGrid?.querySelector?.('.panel.dragging'))
+  }
+
   function nativePaneVisible(panel) {
     if (!panel?.isConnected || panel.hidden || panel.classList.contains('pi-tab-inactive') || getComputedStyle(panel).display === 'none') return false
+    if (sceneHasDraggingPanel(panel)) return false
     // The native account sidebar is a topmost overlay. It covers the left
     // portion of the workspace; hiding an entire chat pane would also remove
     // its visible area to the right of the sidebar.
@@ -549,20 +574,24 @@
     if (document.body.classList.contains('titlebar-overflow-open')) return false
     const mask = byId('modal-mask')
     if (mask && getComputedStyle(mask).display !== 'none' && !mask.hidden) return false
-    if (document.querySelector('body > .theme-menu, body > .mobile-link-popover') || document.querySelector('.pi-menu')) return false
-    const expanded = [...document.querySelectorAll('#grid .panel-expanded, #grid .pi-maximized')]
+    if (document.querySelector('body > .theme-menu, body > .mobile-link-popover')) return false
+    // Native guests paint above the shell. Hide only guests covered by a panel
+    // menu; a chooser in the assistant must leave the other live panes in place.
+    const paneRect = panel.getBoundingClientRect()
+    if ([...document.querySelectorAll('.pi-menu')].some(menu => {
+      const rect = menu.getBoundingClientRect()
+      return rect.width > 0 && rect.height > 0 && rect.left < paneRect.right && rect.right > paneRect.left
+        && rect.top < paneRect.bottom && rect.bottom > paneRect.top
+    })) return false
+    const expandedPanels = [...document.querySelectorAll('#grid .panel-expanded, #grid .pi-maximized')]
       .filter(candidate => !candidate.hidden && getComputedStyle(candidate).display !== 'none')
       .sort((a, b) => {
         const aZ = Number.parseFloat(getComputedStyle(a).zIndex) || Number.parseFloat(a.style.zIndex) || 0
         const bZ = Number.parseFloat(getComputedStyle(b).zIndex) || Number.parseFloat(b.style.zIndex) || 0
         return bZ - aZ
-      })[0]
-    if (!expanded || expanded === panel) return true
-    if (expanded.classList.contains('pi-maximized')) return false
-    // Vertical expansion occupies its column; other columns remain uncovered.
-    const expandedRect = expanded.getBoundingClientRect()
+      })
     const panelRect = panel.getBoundingClientRect()
-    return expandedRect.right <= panelRect.left || expandedRect.left >= panelRect.right
+    return !panelExpansionBlocksNativePane(expandedPanels, panel, panelRect)
   }
 
   function waitForRoleGeometryResponse(request, timeoutMs) {
@@ -696,14 +725,18 @@
     if (value.status === 'context-mounted') {
       record.note.textContent = '助手会话已挂载。'
       record.note.dataset.state = 'ready'
+      record.note.hidden = true
       void syncRole(record)
     } else if (value.status === 'unbound') {
+      record.note.hidden = false
       record.note.textContent = '此角色会话尚未绑定；未创建新会话。'
       record.note.dataset.state = 'error'
     } else if (value.status === 'owned-elsewhere') {
+      record.note.hidden = false
       record.note.textContent = record.placement === 'popped-out' ? '此助手已在独立窗口中打开。' : '此助手当前由其他窗口使用。'
       record.note.dataset.state = 'error'
     } else if (value.status === 'error' || value.status === 'unavailable') {
+      record.note.hidden = false
       record.note.textContent = '原生助手暂时不可用。'
       record.note.dataset.state = 'error'
     }
@@ -713,7 +746,20 @@
   function updatePlacementButton(record) {
     const button = record.placementButton
     if (!button) return
-    button.textContent = record.placement === 'popped-out' ? '↙' : '↗'
+    const returning = record.placement === 'popped-out'
+    const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+    icon.setAttribute('viewBox', '0 0 24 24')
+    icon.setAttribute('aria-hidden', 'true')
+    icon.setAttribute('focusable', 'false')
+    icon.setAttribute('fill', 'none')
+    icon.setAttribute('stroke', 'currentColor')
+    icon.setAttribute('stroke-width', '1.8')
+    icon.setAttribute('stroke-linecap', 'round')
+    icon.setAttribute('stroke-linejoin', 'round')
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+    path.setAttribute('d', returning ? 'M18 6 6 18M6 10v8h8' : 'M6 18 18 6M10 6h8v8')
+    icon.append(path)
+    button.replaceChildren(icon)
     button.title = record.placement === 'popped-out' ? '返回主工作台' : '在独立窗口打开助手'
     button.setAttribute('aria-label', button.title)
     button.hidden = !record.created || record.status === 'unbound' || record.status === 'owned-elsewhere'
@@ -764,6 +810,257 @@
       return Promise.resolve({ ok: false, reason: 'unsupported' })
     }
     return requestPlacement(record, intent)
+  }
+
+  function renderAssistantTabBar(record) {
+    const group = record.assistantTabs
+    if (!group || !isCurrentRole(record)) return
+    const panel = record.panel
+    const header = record.panel?.querySelector('.panel-header')
+    const content = record.panel?.querySelector('.panel-content') || record.content
+    if (!panel || !header || !content) return
+    // The scene's original assistant is a permanent tab, including before any
+    // extra assistants have been added.
+    let row = group.row
+    let bar = group.bar
+    if (!row?.isConnected || !bar?.isConnected) {
+      row = document.createElement('div')
+      row.className = 'business-assistant-tab-row'
+      row.setAttribute('role', 'presentation')
+      bar = document.createElement('div')
+      bar.className = 'business-assistant-tabs'
+      bar.setAttribute('role', 'tablist')
+      bar.setAttribute('aria-label', '助手标签')
+      row.append(bar)
+      const title = header.querySelector('.panel-title')
+      const titleParent = title?.parentNode
+      const controls = header.querySelector('.panel-controls')
+      if (titleParent && titleParent !== header) titleParent.insertBefore(row, title.nextSibling)
+      else if (title?.parentNode === header) header.insertBefore(row, title.nextSibling)
+      else if (controls?.parentNode === header) header.insertBefore(row, controls)
+      else header.append(row)
+      group.row = row
+      group.bar = bar
+    }
+    row.hidden = false
+    const panelTitle = header.querySelector('.panel-title')
+    const componentTabs = header.querySelector('.pi-component-tabs')
+    const componentButtons = componentTabs ? [...componentTabs.children] : []
+    const duplicatedComponentTab = componentButtons.length === 1
+      && componentButtons[0].textContent.trim() === group.fixedLabel.trim()
+    const duplicatedTitle = Boolean(panelTitle && panelTitle.textContent.trim() === group.fixedLabel.trim())
+    if (duplicatedTitle) {
+      row.dataset.assistantTitleDuplicate = 'true'
+      panelTitle.setAttribute('aria-hidden', 'true')
+    } else {
+      delete row.dataset.assistantTitleDuplicate
+      panelTitle?.removeAttribute('aria-hidden')
+    }
+    if (duplicatedComponentTab) {
+      row.dataset.assistantComponentDuplicate = 'true'
+      componentTabs.setAttribute('aria-hidden', 'true')
+    } else {
+      delete row.dataset.assistantComponentDuplicate
+      componentTabs?.removeAttribute('aria-hidden')
+    }
+    const makeTabButton = (tab, fixed = false) => {
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.setAttribute('role', 'tab')
+      button.setAttribute('aria-selected', String(tab.roleId === group.activeRoleId))
+      button.dataset.assistantTabRole = tab.roleId
+      if (fixed) button.dataset.assistantFixed = 'true'
+      button.textContent = tab.label
+      button.title = tab.label
+      button.addEventListener('click', event => { event.stopPropagation(); return selectAssistantTab(record, tab.roleId) })
+      return button
+    }
+    const makeCloseButton = tab => {
+      const close = document.createElement('button')
+      close.type = 'button'
+      close.className = 'business-assistant-tab-close'
+      close.setAttribute('aria-label', `关闭${tab.label}`)
+      close.title = `关闭${tab.label}`
+      close.textContent = '×'
+      close.addEventListener('click', event => { event.stopPropagation(); return closeAssistantTab(record, tab.roleId) })
+      return close
+    }
+    const children = [makeTabButton({ roleId: group.fixedRoleId, label: group.fixedLabel }, true)]
+    const active = group.tabs.get(group.activeRoleId)
+    if (active) {
+      const current = document.createElement('div')
+      current.className = 'business-assistant-tab-current'
+      current.append(makeTabButton(active), makeCloseButton(active))
+      children.push(current)
+    }
+    const remaining = [...group.tabs.values()].filter(tab => tab.roleId !== group.activeRoleId)
+    const scroll = document.createElement('div')
+    scroll.className = 'business-assistant-tabs-scroll'
+    scroll.setAttribute('aria-label', '其他已添加助手')
+    for (const tab of remaining) {
+      const item = document.createElement('div')
+      item.className = 'business-assistant-tab'
+      item.append(makeTabButton(tab), makeCloseButton(tab))
+      scroll.append(item)
+    }
+    children.push(scroll)
+    bar.replaceChildren(...children)
+  }
+
+  async function selectAssistantTab(record, roleId) {
+    const group = record.assistantTabs
+    const tab = roleId === group?.fixedRoleId
+      ? { roleId, target: group.fixedTarget }
+      : group?.tabs.get(roleId)
+    if (!tab || !tab.target || !isCurrentRole(record) || state.sceneTransitionPending) return
+    if (group.activeRoleId === roleId && record.target?.panelId === tab.target.panelId) return
+    const generation = ++group.switchGeneration
+    const previous = record.target
+    const hadSurface = record.created && previous && record.placement !== 'popped-out'
+    record.syncRevision++
+    if (hadSurface) {
+      try { await app.harnessSurface.setVisible(previous.sceneId, previous.panelId, false) } catch { /* The next target remains independently selectable. */ }
+    }
+    if (!isCurrentRole(record) || generation !== group.switchGeneration) return
+    record.visible = false
+    record.created = false
+    record.status = 'loading'
+    record.placement = 'docked'
+    record.target = tab.target
+    group.activeRoleId = roleId
+    renderAssistantTabBar(record)
+    record.note.hidden = false
+    record.note.dataset.state = 'loading'
+    record.note.textContent = '正在切换助手会话…'
+    try {
+      const result = await app.harnessSurface.create(tab.target.sceneId, tab.target.panelId)
+      if (!isCurrentRole(record) || generation !== group.switchGeneration) {
+        if (result?.status !== 'owned-elsewhere' && result?.placement !== 'popped-out') {
+          await app.harnessSurface.setVisible(tab.target.sceneId, tab.target.panelId, false).catch(() => {})
+        }
+        return
+      }
+      record.created = result?.status !== 'owned-elsewhere' && typeof result?.status === 'string'
+      record.status = result?.status || 'unavailable'
+      if (result?.placement) record.placement = result.placement
+      onRoleStatus({ ...result, sceneId: tab.target.sceneId, panelId: tab.target.panelId })
+      if (!record.created) return
+      const status = typeof app.harnessSurface.status === 'function'
+        ? await app.harnessSurface.status(tab.target.sceneId, tab.target.panelId).catch(() => undefined) : undefined
+      if (!isCurrentRole(record) || generation !== group.switchGeneration) return
+      if (status?.status) onRoleStatus({ ...status, sceneId: tab.target.sceneId, panelId: tab.target.panelId })
+      if (record.status === 'context-mounted') await syncRole(record)
+    } catch {
+      if (isCurrentRole(record) && generation === group.switchGeneration) {
+        record.status = 'error'
+        record.note.hidden = false
+        record.note.dataset.state = 'error'
+        record.note.textContent = '无法打开此助手会话。'
+      }
+    }
+  }
+
+  async function closeAssistantTab(record, roleId) {
+    const group = record.assistantTabs
+    if (!group || roleId === group.fixedRoleId || !group.tabs.has(roleId) || !isCurrentRole(record)) return
+    const wasActive = group.activeRoleId === roleId
+    group.tabs.delete(roleId)
+    if (!isCurrentRole(record)) return
+    const remaining = [...group.tabs.values()]
+    const nextRoleId = wasActive ? (remaining[0]?.roleId ?? group.fixedRoleId) : group.activeRoleId
+    if (wasActive) group.activeRoleId = nextRoleId
+    renderAssistantTabBar(record)
+    if (wasActive) await selectAssistantTab(record, nextRoleId)
+  }
+
+  async function openAssistantTabChooser(panel) {
+    const record = state.roleRecord
+    const group = record?.assistantTabs
+    if (!group || record.panel !== panel || !isCurrentRole(record)) return
+    const generation = ++group.chooserGeneration
+    let options
+    try {
+      if (typeof app?.harnessSurface?.assistantTabCatalog !== 'function') throw new Error('catalog-unavailable')
+      options = await app.harnessSurface.assistantTabCatalog(group.sceneId, group.hostPanelId)
+    } catch {
+      if (isCurrentRole(record) && generation === group.chooserGeneration) {
+        record.note.hidden = false
+        record.note.dataset.state = 'error'
+        record.note.textContent = '可用助手清单暂不可用。'
+      }
+      return
+    }
+    if (!isCurrentRole(record) || generation !== group.chooserGeneration || !Array.isArray(options)) return
+    const seenRoleIds = new Set([group.fixedRoleId, ...group.tabs.keys()])
+    const seenPanelIds = new Set()
+    const candidates = options.filter(option => {
+      if (!option || typeof option.roleId !== 'string' || !option.roleId.trim()
+        || typeof option.panelId !== 'string' || !option.panelId.trim()
+        || seenRoleIds.has(option.roleId) || seenPanelIds.has(option.panelId)) return false
+      seenRoleIds.add(option.roleId)
+      seenPanelIds.add(option.panelId)
+      return true
+    })
+    const menu = document.createElement('div')
+    menu.className = 'pi-menu business-assistant-menu'
+    menu.setAttribute('role', 'menu')
+    menu.setAttribute('aria-label', '添加助手')
+    menu.setAttribute('popover', 'manual')
+    if (!candidates.length) {
+      const empty = document.createElement('div')
+      empty.className = 'pi-menu-item source-assistant-empty'
+      empty.textContent = '没有其他可用助手'
+      menu.append(empty)
+    } else for (const option of candidates) {
+      const item = document.createElement('button')
+      item.type = 'button'
+      item.className = 'pi-menu-item'
+      item.setAttribute('role', 'menuitem')
+      item.textContent = option.label
+      item.addEventListener('click', () => {
+        const interactions = window.sourcePanelInteractions
+        if (typeof interactions?.dismissMenu === 'function') interactions.dismissMenu(menu)
+        else { try { menu.hidePopover?.() } catch {}; menu.remove() }
+        if (!isCurrentRole(record) || group.tabs.has(option.roleId)) return
+        group.tabs.set(option.roleId, { roleId: option.roleId, panelId: option.panelId,
+          label: typeof option.label === 'string' && option.label ? option.label : option.roleId,
+          target: { sceneId: group.sceneId, panelId: option.panelId, roleId: option.roleId } })
+        renderAssistantTabBar(record)
+        return selectAssistantTab(record, option.roleId)
+      })
+      menu.append(item)
+    }
+    document.body.append(menu)
+    try { menu.showPopover?.() } catch {}
+    const anchor = group.bar?.getBoundingClientRect() ?? record.panel.querySelector('.panel-header')?.getBoundingClientRect() ?? panel.getBoundingClientRect()
+    menu.style.top = `${Math.max(8, Math.min(anchor.bottom + 5, window.innerHeight - menu.offsetHeight - 8))}px`
+    menu.style.left = `${Math.max(8, Math.min(anchor.left, window.innerWidth - menu.offsetWidth - 8))}px`
+    if (candidates.length) menu.querySelector?.('button')?.focus?.()
+    else { menu.setAttribute('tabindex', '-1'); menu.focus?.() }
+    window.sourcePanelInteractions?.adoptMenu?.(menu, group.row || record.panel.querySelector('.panel-header'), panel)
+  }
+
+  function initializeAssistantTabs(record, roleId, target) {
+    const role = state.config?.raw.roles.find(item => item.id === roleId)
+    record.assistantTabs = {
+      sceneId: target.sceneId, hostPanelId: target.panelId, fixedRoleId: roleId,
+      fixedLabel: record.panel?.querySelector('.panel-title')?.textContent?.trim()
+        || (typeof role?.label === 'string' && role.label ? role.label : roleId),
+      fixedTarget: target, activeRoleId: roleId, tabs: new Map(), switchGeneration: 0, chooserGeneration: 0,
+    }
+    renderAssistantTabBar(record)
+  }
+
+  function disposeAssistantTabs(record) {
+    if (record.assistantTabs) record.assistantTabs.switchGeneration++
+    record.assistantTabs?.row?.remove()
+    record.assistantTabs?.bar?.remove()
+    for (const menu of document.querySelectorAll('.business-assistant-menu')) {
+      const interactions = window.sourcePanelInteractions
+      if (typeof interactions?.dismissMenu === 'function') interactions.dismissMenu(menu)
+      else menu.remove()
+    }
+    record.assistantTabs = undefined
   }
 
   function openSceneRotation(panel) {
@@ -872,8 +1169,8 @@
     const button = document.createElement('button')
     button.type = 'button'
     button.className = 'icon-control business-native-skills'
-    button.title = '当前助手技能'
-    button.setAttribute('aria-label', '当前助手技能')
+    button.title = 'DSH Skills（当前会话）'
+    button.setAttribute('aria-label', 'DSH Skills（当前会话）')
     const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
     icon.setAttribute('viewBox', '0 0 24 24')
     icon.setAttribute('width', '16')
@@ -926,6 +1223,7 @@
       state.roleQueue = Promise.resolve(state.roleQueue).catch(() => {}).then(async () => {
         previous.disposed = true
         previous.syncRevision++
+        disposeAssistantTabs(previous)
         try { await app.harnessSurface.setVisible(previous.target.sceneId, previous.target.panelId, false) } catch { /* Preserve existing view; the next owner reports its own state. */ }
         previous.visible = false
       })
@@ -952,6 +1250,7 @@
         return
       }
       record.target = target
+      if (typeof app?.harnessSurface?.assistantTabCatalog === 'function') initializeAssistantTabs(record, roleId, target)
       const result = await app.harnessSurface.create(target.sceneId, target.panelId)
       if (!isCurrentRole(record)) {
         const active = state.roleRecord
@@ -983,9 +1282,10 @@
       if (grid) state.roleObserver.observe(grid)
     }
     if (state.roleObserver) state.roleObserver.observe(content)
-    return () => {
+    const dispose = () => {
       record.disposed = true
       record.syncRevision++
+      disposeAssistantTabs(record)
       state.roleObserver?.unobserve?.(content)
       record.placementButton?.remove()
       record.skillsButton?.remove()
@@ -999,6 +1299,18 @@
       }
       content.replaceChildren()
     }
+    dispose.refresh = () => {
+      const target = record.target
+      if (!target || !isCurrentRole(record) || typeof app?.harnessSurface?.status !== 'function') return
+      const revision = record.assistantTabs?.switchGeneration
+      void app.harnessSurface.status(target.sceneId, target.panelId).then(status => {
+        if (!status?.status || !isCurrentRole(record) || record.target !== target
+            || record.assistantTabs?.switchGeneration !== revision) return
+        onRoleStatus({ ...status, sceneId: target.sceneId, panelId: target.panelId })
+        if (record.status === 'context-mounted') void syncRole(record)
+      }).catch(() => {})
+    }
+    return dispose
   }
 
   function onWorkflowStatus(value) {
@@ -1006,11 +1318,17 @@
     if (!record?.target || value?.componentKey !== 'workflow-canvas-native'
       || value.sceneId !== record.target.sceneId || value.panelId !== record.target.panelId) return
     const placement = typeof value.placement === 'string' ? value.placement : record.placement
-    // Visibility setters echo the current status. Only a status or placement
-    // transition can require another visibility synchronization.
-    if (record.status === value.status && record.placement === placement) return
+    const statusChanged = record.status !== value.status
+    const placementChanged = record.placement !== placement
+    if (typeof value.visible === 'boolean') record.visible = value.visible
     record.status = value.status
     record.placement = placement
+    record.toolbar = value.toolbar && typeof value.toolbar.canStart === 'boolean' && typeof value.toolbar.canRefresh === 'boolean'
+      ? { canStart: value.toolbar.canStart, canRefresh: value.toolbar.canRefresh } : { canStart: false, canRefresh: false }
+    syncWorkflowHeaderActions(record)
+    // Visibility setters echo the current status. Only a status or placement
+    // transition can require another visibility synchronization.
+    if (!statusChanged && !placementChanged) return
     if (record.note && value.status === 'context-mounted') {
       record.note.hidden = true
       void syncWorkflow(record)
@@ -1020,6 +1338,53 @@
       record.note.dataset.state = 'error'
       void syncWorkflow(record)
     }
+  }
+
+  function syncWorkflowHeaderActions(record) {
+    if (!record?.headerActions) return
+    record.headerActions.hidden = !record.active
+    const ready = record.status === 'context-mounted' && record.visible === true && record.placement === 'docked'
+    if (record.startButton) record.startButton.disabled = !ready || record.toolbar?.canStart !== true
+    if (record.refreshButton) record.refreshButton.disabled = !ready || record.toolbar?.canRefresh !== true
+  }
+
+  function installWorkflowHeaderActions(record) {
+    if (!record || record !== state.workflowRecord || record.disposed || record.headerActions
+      || typeof app?.workflowCanvas?.toolbarAction !== 'function') return
+    const panel = record.content.closest('.panel')
+    const header = panel?.querySelector('.panel-header')
+    const componentTabs = header?.querySelector('.pi-component-tabs')
+    const identity = header?.querySelector('.panel-identity')
+    if (!panel || !header || (!componentTabs && !identity)) return
+    record.panel = panel
+    const headerActions = document.createElement('div')
+    headerActions.className = 'workflow-header-actions'
+    headerActions.setAttribute('role', 'toolbar')
+    headerActions.setAttribute('aria-label', '工作流操作')
+    const startButton = document.createElement('button')
+    startButton.type = 'button'; startButton.className = 'workflow-header-start'; startButton.textContent = '▶ 开始'
+    startButton.setAttribute('aria-label', '开始工作流')
+    const refreshButton = document.createElement('button')
+    refreshButton.type = 'button'; refreshButton.textContent = '刷新画布'; refreshButton.setAttribute('aria-label', '刷新工作流画布')
+    const invoke = (action, button) => {
+      if (button.disabled) return
+      if (action === 'start') {
+        record.toolbar = { ...(record.toolbar ?? {}), canStart: false }
+        syncWorkflowHeaderActions(record)
+      }
+      void Promise.resolve(app.workflowCanvas.toolbarAction(action)).catch(async () => {
+        try { onWorkflowStatus(await app.workflowCanvas.status()) } catch { /* status remains unavailable */ }
+      })
+    }
+    startButton.addEventListener('click', () => invoke('start', startButton))
+    refreshButton.addEventListener('click', () => invoke('refresh', refreshButton))
+    headerActions.append(startButton, refreshButton)
+    if (componentTabs) componentTabs.insertAdjacentElement('afterend', headerActions)
+    else identity.insertAdjacentElement('afterend', headerActions)
+    record.headerActions = headerActions
+    record.startButton = startButton
+    record.refreshButton = refreshButton
+    syncWorkflowHeaderActions(record)
   }
 
   async function syncWorkflow(record) {
@@ -1088,12 +1453,17 @@
 
     let planCleanup = independent ? undefined : renderBusinessPanel(meta, plan, '/agent-center')
     const uiSceneId = meta.sceneId ?? state.sceneId
-    const record = { uiSceneId, panel: content.closest('.panel'), host, note, hostObserver: undefined, active: false, visible: false, placement: 'docked', status: 'loading', revision: 0, queue: Promise.resolve() }
+    const record = { uiSceneId, content, panel: content.closest('.panel'), host, note, headerActions: undefined, startButton: undefined, refreshButton: undefined, toolbar: { canStart: false, canRefresh: false }, hostObserver: undefined, active: false, visible: false, placement: 'docked', status: 'loading', revision: 0, queue: Promise.resolve(), disposed: false }
     state.workflowRecord = record
+    if (typeof app?.workflowCanvas?.toolbarAction === 'function') {
+      if (record.panel) installWorkflowHeaderActions(record)
+      else Promise.resolve().then(() => installWorkflowHeaderActions(record))
+    }
     let observer
     const choose = async label => {
       const canvas = label === '工作流画布'
       record.active = canvas
+      syncWorkflowHeaderActions(record)
       plan.style.display = canvas ? 'none' : 'flex'
       host.style.display = canvas ? 'flex' : 'none'
       for (const button of [planButton, canvasButton]) {
@@ -1180,6 +1550,8 @@
       const title = content.closest('.panel')?.querySelector('.panel-title')
       if (title) title.textContent = meta.title
       if (observer) { observer.disconnect(); record.hostObserver = undefined }
+      record.disposed = true
+      record.headerActions?.remove()
       if (state.workflowRecord === record) state.workflowRecord = undefined
       record.active = false
       record.revision++
@@ -1207,7 +1579,14 @@
       if (inherited) return { path: companionPath, panelId: view, sceneId: meta.sceneId, workflowDirectory: true }
     }
     const target = routeForPath(routePath)
-    if (!target) return undefined
+    if (!target?.scene) {
+      if (routePath !== '/artifacts#sources') return undefined
+      const configuredScene = state.config.scenes.get(meta?.sceneId)
+      const configuredPanel = configuredScene?.panelMap.get(view)
+      return configuredPanel?.type === 'business-iframe' && configuredPanel.path === companionPath
+        ? { path: companionPath, panelId: configuredPanel.id, sceneId: configuredScene.id,
+          workflowDirectory: Boolean(workflowTemplateRoute(meta?.sceneId)) } : undefined
+    }
     const panel = target.scene.panels.find(item => item.id === view && item.type === 'business-iframe'
       && item.path === companionPath)
     return panel ? { path: panel.path, panelId: panel.id, sceneId: target.scene.id } : undefined
@@ -1226,6 +1605,26 @@
     return state.fileBridgePromise
   }
 
+  function fileViewMode(sceneId) {
+    return fileViewModes.get(sceneId) || (sceneId === 'agent-center' || workflowTemplateRoute(sceneId) ? 'local' : 'business')
+  }
+
+  function supportsSceneLocalFiles(sceneId) {
+    const scene = state.config?.scenes.get(sceneId)
+    return Boolean(isDesktop() && typeof app?.sceneFiles === 'function' && scene
+      && ['files', 'preview'].every((id, index) => {
+        const panel = scene.panelMap.get(id)
+        return panel?.type === 'business-iframe' && panel.path === (index === 0 ? '/artifacts#files' : '/artifacts#preview')
+      }))
+  }
+
+  function sceneLocalTarget(meta, target) {
+    const uiSceneId = meta?.sceneId || state.sceneId
+    if (fileViewMode(uiSceneId) !== 'local' || !supportsSceneLocalFiles(uiSceneId)
+      || uiSceneId === 'agent-center' || workflowTemplateRoute(uiSceneId)) return target
+    return { ...target, sceneId: uiSceneId, sceneFilesUi: true }
+  }
+
   function releaseFileCompanion(uiSceneId, mounted, content) {
     mounted.refs = Math.max(0, mounted.refs - 1)
     if (mounted.refs === 0) {
@@ -1240,29 +1639,77 @@
     content.replaceChildren()
   }
 
-  function mountWorkflowFiles(workflow, content, view, business, isCurrent = () => true) {
+  function mountWorkflowFiles(workflow, content, view, isCurrent = () => true, requestFiles = app.workflowFiles, uiOnly = false) {
+    // File and directory presentation is adapted from luanyujia-workbench
+    // (MIT, Copyright (c) 2026 淋雨家); see WORKFLOW_FILES_UI_LICENSE.txt.
     const files = view === 'files'
     const area = document.createElement('section')
     area.className = 'tl-workflow-directory'
     area.dataset.directoryView = files ? 'files' : 'preview'
     const header = document.createElement('div')
     header.className = 'tl-workflow-directory-bar'
+    const pathBar = document.createElement('div')
+    pathBar.className = 'tl-workflow-directory-pathbar'
     const body = document.createElement('div')
     body.className = 'tl-workflow-directory-body'
     const status = document.createElement('p')
     status.className = 'tl-workflow-directory-status'
     status.setAttribute('role', 'status')
-    area.append(header, status, body)
+    area.append(header, pathBar, status, body)
     content.prepend(area)
     content.classList.add('tl-workflow-directory-host')
+    let pdfMount
+    const disposePdfMount = () => {
+      const mounted = pdfMount
+      pdfMount = undefined
+      mounted?.dispose?.()
+    }
 
     const button = (label, onClick, disabled = false) => {
       const node = document.createElement('button')
       node.type = 'button'
+      node.className = 'tl-workflow-directory-tool'
       node.textContent = label
       node.disabled = disabled
       node.addEventListener('click', onClick)
       return node
+    }
+    const panelHeader = content.closest('.panel')?.querySelector('.panel-header')
+    const panelTitle = panelHeader?.querySelector('.panel-title')
+    const previousPanelTitle = panelTitle?.textContent
+    panelHeader?.classList.add('tl-file-companion-header')
+    let fileHeaderGroup
+    let fileHeaderPath
+    let fileHeaderOpen
+    let fileHeaderUp
+    let onFileHeaderMenuAction
+    if (files && panelHeader && panelTitle) {
+      fileHeaderGroup = document.createElement('div')
+      fileHeaderGroup.className = 'tl-workflow-file-head-actions'
+      fileHeaderPath = document.createElement('span')
+      fileHeaderPath.className = 'tl-workflow-file-path-badge'
+      const tools = document.createElement('div')
+      tools.className = 'tl-workflow-file-head-tools'
+      fileHeaderOpen = button('📂', () => void request('pick'))
+      fileHeaderOpen.title = '选择并授权一个目录'
+      fileHeaderOpen.setAttribute('aria-label', '打开并授权目录')
+      fileHeaderUp = button('↑', () => void request('up'))
+      fileHeaderUp.title = '返回已授权目录中的上一级'
+      fileHeaderUp.setAttribute('aria-label', '返回已授权目录中的上一级')
+      for (const control of [fileHeaderOpen, fileHeaderUp]) {
+        control.addEventListener('pointerdown', event => event.stopPropagation())
+        control.addEventListener('click', event => event.stopPropagation())
+        tools.append(control)
+      }
+      fileHeaderGroup.append(fileHeaderPath, tools)
+      panelHeader.classList.add('tl-workflow-file-header')
+      panelHeader.insertBefore(fileHeaderGroup, panelHeader.querySelector('.panel-controls'))
+      const panel = content.closest('.panel')
+      onFileHeaderMenuAction = event => {
+        if (event.detail?.action === 'reload') void request('current')
+        else if (event.detail?.action === 'close') void request('revoke')
+      }
+      panel?.addEventListener('workflow-files-menu-action', onFileHeaderMenuAction)
     }
     const download = ({ name, data }) => {
       const url = URL.createObjectURL(new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))]))
@@ -1272,23 +1719,62 @@
       link.click()
       setTimeout(() => URL.revokeObjectURL(url), 30_000)
     }
+    const filePath = (directory, name) => {
+      const separator = /\\/.test(directory.path) ? '\\' : '/'
+      return directory.path.replace(/[\\/]+$/, '') + separator + name
+    }
+    const formatModified = value => {
+      const date = new Date(value)
+      const pad = part => String(part).padStart(2, '0')
+      return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+    }
+    const fileIcon = name => {
+      const value = String(name).toLowerCase()
+      if (/\.(png|jpe?g|webp|gif|bmp|exr|hdr)$/.test(value)) return '🖼️'
+      if (/\.(mp4|mov|mkv|webm|avi|m4v)$/.test(value)) return '🎬'
+      if (/\.(mp3|wav|m4a|flac|aac)$/.test(value)) return '🎵'
+      if (/\.pdf$/.test(value)) return '📕'
+      if (/\.(zip|7z|rar|tar|gz)$/.test(value)) return '🗜️'
+      if (/\.(xls|xlsx|csv)$/.test(value)) return '📊'
+      return '📄'
+    }
+    const copySelectedPath = async () => {
+      try {
+        if (!window.navigator?.clipboard?.writeText || !workflow.directory || !workflow.selected) throw new Error('clipboard unavailable')
+        await window.navigator.clipboard.writeText(filePath(workflow.directory, workflow.selected.name))
+        announce('已复制文件路径。')
+      } catch { announce('无法复制文件路径。') }
+      refresh()
+    }
+    function announce(message) {
+      workflow.error = message
+      if (workflow.noticeTimer) clearTimeout(workflow.noticeTimer)
+      workflow.noticeTimer = setTimeout(() => {
+        if (workflow.error === message) { workflow.error = ''; refresh() }
+      }, 2400)
+    }
     const refresh = () => { for (const render of workflow.panes) render() }
     async function request(operation, id) {
       if (!isCurrent()) return
       if (workflow.busy) {
         if (operation === 'current') workflow.dirty = true
+        else if (operation === 'pick') workflow.queuedPick = true
         return
       }
       workflow.error = ''
       workflow.busy = true
       refresh()
       try {
-        const value = await app.workflowFiles(id ? { operation, id } : { operation })
+        const value = await requestFiles(id ? { operation, id } : { operation })
         if (!isCurrent() || !workflow.panes.size || (operation === 'pick' && value === null)) return
         if (operation === 'download') download(value)
-        else if (operation === 'preview') workflow.selected = { ...value, id }
+        else if (operation === 'preview') { workflow.selected = { ...value, id }; workflow.previewOpen = true }
+        else if (operation === 'open') announce('已请求系统打开所选文件。')
+        else if (operation === 'open-directory') announce('已在资源管理器中打开当前授权目录。')
+        else if (operation === 'reveal') announce('已在文件夹中定位所选文件。')
         else {
           workflow.directory = value
+          if (operation === 'pick' || operation === 'enter' || operation === 'up') workflow.previewOpen = true
           if (!value?.entries.some(item => item.id === workflow.selected?.id)) workflow.selected = null
         }
       } catch {
@@ -1298,10 +1784,10 @@
           workflow.directory = null
           workflow.selected = null
         }
-        workflow.error = '无法访问所选目录或文件。请重新打开目录。'
+        announce('无法访问所选目录或文件。请重新打开目录。')
         if (operation !== 'pick' && operation !== 'current') {
           try {
-            const directory = await app.workflowFiles({ operation: 'current' })
+            const directory = await requestFiles({ operation: 'current' })
             if (isCurrent()) {
               workflow.directory = directory
               workflow.selected = null
@@ -1312,7 +1798,10 @@
         workflow.busy = false
         if (isCurrent()) {
           refresh()
-          if (workflow.dirty && workflow.panes.size) {
+          if (workflow.queuedPick && workflow.panes.size) {
+            workflow.queuedPick = false
+            void request('pick')
+          } else if (workflow.dirty && workflow.panes.size) {
             workflow.dirty = false
             void request('current')
           }
@@ -1323,31 +1812,83 @@
       const directory = workflow.directory
       const showLocal = Boolean(directory)
       const selected = workflow.selected
-      business.hidden = showLocal
-      area.hidden = !files && !showLocal
-      body.hidden = !showLocal
+      area.hidden = !files && workflow.previewOpen === false
+      body.hidden = !files && workflow.previewOpen === false
       status.textContent = workflow.error || (workflow.busy ? '正在读取…' : '')
       status.hidden = !status.textContent
+      if (fileHeaderGroup) {
+        const drive = /^([a-z]):[\\/]/i.exec(directory?.path || '')
+        if (panelTitle) panelTitle.textContent = drive ? `素材管理 · ${drive[1].toUpperCase()}盘` : '素材管理'
+        fileHeaderPath.textContent = directory?.path || '尚未打开本地目录'
+        fileHeaderPath.title = directory?.path || '等待通过系统目录选择器授权'
+        fileHeaderOpen.disabled = workflow.busy
+        fileHeaderUp.disabled = workflow.busy || !showLocal || !directory.canGoUp
+      }
       header.replaceChildren()
+      pathBar.replaceChildren()
       body.replaceChildren()
+      header.hidden = files && Boolean(fileHeaderGroup)
+      pathBar.hidden = files
+      body.dataset.listView = files ? (showLocal ? 'files' : 'files-empty') : !showLocal ? 'preview-empty' : selected ? 'preview' : 'cards'
 
       const title = document.createElement('span')
       title.className = 'tl-workflow-directory-path'
-      title.textContent = (showLocal && !files && selected?.name) || directory?.path || '尚未打开本地目录'
+      const directoryName = directory?.path?.split(/[\\/]+/).filter(Boolean).at(-1) || directory?.path || '尚未打开本地目录'
+      title.textContent = files ? (directory?.path || '尚未打开本地目录') : `📁 项目文件夹 · ${directoryName}`
       title.title = title.textContent
       header.append(title)
       const actions = document.createElement('div')
       actions.className = 'tl-workflow-directory-actions'
       if (files) {
-        actions.append(button('打开', () => void request('pick'), workflow.busy))
+        // The panel header is the canonical picker when this component is
+        // mounted inside a workbench panel. Keep the body fallback for
+        // standalone previews that have no shared panel header.
+        if (!fileHeaderGroup) actions.append(button('打开', () => void request('pick'), workflow.busy))
         actions.append(button('上一级', () => void request('up'), workflow.busy || !showLocal || !directory.canGoUp))
+        if (directory) actions.append(button('重读', () => void request('current'), workflow.busy))
         if (directory) actions.append(button('关闭目录', () => void request('revoke'), workflow.busy))
-      } else if (selected) {
-        actions.append(button('返回目录', () => { workflow.selected = null; refresh() }, workflow.busy))
-        actions.append(button('下载', () => void request('download', selected.id), workflow.busy))
+      } else {
+        const close = button('× 关闭', () => { workflow.previewOpen = false; refresh() }, workflow.busy)
+        close.title = '关闭预览'
+        close.setAttribute('aria-label', '关闭预览')
+        actions.append(close)
       }
       if (actions.childElementCount) header.append(actions)
-      if (!showLocal) return
+      if (!files && showLocal) {
+        const path = document.createElement('span')
+        path.className = 'tl-workflow-directory-fullpath'
+        path.textContent = directory.path
+        path.title = directory.path
+        pathBar.append(path)
+        const tools = document.createElement('div')
+        tools.className = 'tl-workflow-directory-actions'
+        tools.append(button('刷新', () => void request(selected ? 'preview' : 'current', selected?.id), workflow.busy))
+        tools.append(button('📂 用资源管理器打开', () => void request('open-directory'), workflow.busy))
+        pathBar.append(tools)
+        if (selected) {
+          const selectedActions = document.createElement('div')
+          selectedActions.className = 'tl-workflow-directory-selected-actions'
+          selectedActions.append(button('复制路径', () => void copySelectedPath(), workflow.busy))
+          selectedActions.append(button('系统打开', () => void request('open', selected.id), workflow.busy))
+          selectedActions.append(button('在文件夹中显示', () => void request('reveal', selected.id), workflow.busy))
+          selectedActions.append(button('下载', () => void request('download', selected.id), workflow.busy))
+          pathBar.append(selectedActions)
+        }
+      }
+      if (!showLocal) {
+        if (files) body.textContent = '打开本地目录以查看素材。'
+        else {
+          const empty = document.createElement('div')
+          empty.className = 'tl-workflow-directory-preview-empty'
+          const title = document.createElement('strong')
+          title.textContent = '尚未选择文件'
+          const note = document.createElement('p')
+          note.textContent = '在文件面板选择条目后查看可用预览。'
+          empty.append(title, note)
+          body.append(empty)
+        }
+        return
+      }
       if (!files && selected) {
         if (selected.preview?.type === 'text/plain') {
           const text = document.createElement('pre')
@@ -1358,9 +1899,30 @@
           img.alt = selected.name
           img.src = 'data:' + selected.preview.type + ';base64,' + selected.preview.data
           body.append(img)
+        } else if (selected.preview?.type === 'application/pdf') {
+          const sameDocument = pdfMount?.id === selected.id && pdfMount?.data === selected.preview.data
+          if (!sameDocument) {
+            disposePdfMount()
+            const root = document.createElement('div')
+            root.className = 'tl-pdf-preview-host'
+            const mounted = pdfMount = { id: selected.id, data: selected.preview.data, root, dispose: undefined }
+            body.append(root)
+            const ready = window.TradeLoomPdfPreviewReady
+            if (ready?.then) {
+              ready.then(api => {
+                if (pdfMount !== mounted || typeof api?.mount !== 'function') return
+                mounted.dispose = api.mount(root, selected.preview.data, selected.name)
+              }).catch(() => {
+                if (pdfMount === mounted) root.textContent = 'PDF 预览组件加载失败。'
+              })
+            } else root.textContent = 'PDF 预览组件尚未就绪。'
+          } else body.append(pdfMount.root)
+          return
         } else body.textContent = '此文件暂无可用预览。'
+        disposePdfMount()
         return
       }
+      disposePdfMount()
       if (!directory.entries.length) body.textContent = '此目录没有可浏览的条目。'
       else {
         const entries = files ? body : document.createElement('div')
@@ -1374,8 +1936,16 @@
           entry.className = files ? 'tl-workflow-directory-row' : 'tl-workflow-directory-card'
           entry.setAttribute('aria-current', String(item.id === selected?.id))
           const icon = document.createElement('span')
+          icon.className = `tl-workflow-directory-icon${folder ? ' is-folder' : ' is-file'}`
           icon.setAttribute('aria-hidden', 'true')
-          icon.textContent = folder ? '📁' : '📄'
+          const extension = (item.name.match(/\.([a-z0-9]{1,5})$/i)?.[1] || '文件').toUpperCase()
+          if (files) icon.textContent = folder ? '📁' : fileIcon(item.name)
+          else {
+            const badge = document.createElement('span')
+            badge.className = folder ? 'tl-workflow-directory-folder-badge' : 'tl-workflow-directory-type-badge'
+            badge.textContent = folder ? '📁' : extension
+            icon.append(badge)
+          }
           const name = document.createElement('span')
           name.className = 'tl-workflow-directory-name'
           name.textContent = item.name
@@ -1386,6 +1956,14 @@
             kind.className = 'tl-workflow-directory-kind'
             kind.textContent = folder ? '文件夹' : '文件'
             entry.append(kind)
+          } else {
+            const modified = document.createElement('time')
+            modified.className = 'tl-workflow-directory-row-modified'
+            if (Number.isFinite(item.modifiedAt)) {
+              modified.dateTime = new Date(item.modifiedAt).toISOString()
+              modified.textContent = formatModified(item.modifiedAt)
+            }
+            entry.append(modified)
           }
           entries.append(entry)
         }
@@ -1400,18 +1978,188 @@
     workflow.panes.add(render)
     render()
     if (firstPane) {
-      workflow.onFocus = () => { void request('current') }
+      workflow.onFocus = openPreview => { if (openPreview === true) workflow.previewOpen = true; void request('current') }
       window.addEventListener('focus', workflow.onFocus)
-      workflow.offChanged = app.onWorkflowFilesChanged?.(workflow.onFocus)
+      workflow.offChanged = uiOnly ? undefined : app.onWorkflowFilesChanged?.(workflow.onFocus)
       void request('current')
     }
-    return () => {
+    const cleanup = () => {
       workflow.panes.delete(render)
+      disposePdfMount()
       if (!workflow.panes.size) {
+        workflow.queuedPick = false
         window.removeEventListener('focus', workflow.onFocus)
         workflow.offChanged?.()
       }
       content.classList.remove('tl-workflow-directory-host')
+      if (fileHeaderGroup) fileHeaderGroup.remove()
+      panelHeader?.classList.remove('tl-file-companion-header')
+      if (onFileHeaderMenuAction) content.closest('.panel')?.removeEventListener('workflow-files-menu-action', onFileHeaderMenuAction)
+      panelHeader?.classList.remove('tl-workflow-file-header')
+      if (panelTitle && previousPanelTitle !== undefined) panelTitle.textContent = previousPanelTitle
+    }
+    cleanup.openDirectory = () => { void request('pick') }
+    return cleanup
+  }
+
+  function isLocalWorkflowCompanion(meta, target) {
+    const uiSceneId = meta.sceneId || state.sceneId
+    const workflowFolder = target.workflowDirectory === true || (uiSceneId === 'agent-center' && target.sceneId === 'agent-center')
+    const localUiFolder = target.sceneFilesUi === true
+    const api = localUiFolder ? app?.sceneFiles : app?.workflowFiles
+    return (localUiFolder || workflowFolder && fileViewMode(uiSceneId) !== 'business')
+      && state.sceneId === uiSceneId && typeof api === 'function'
+  }
+
+  function mountLocalWorkflowCompanion(meta, content, target, view) {
+    const uiSceneId = meta.sceneId || state.sceneId
+    let mounted = localWorkflowMounts.get(uiSceneId)
+    if (!mounted) {
+      mounted = { refs: 0, workflow: { panes: new Set() } }
+      localWorkflowMounts.set(uiSceneId, mounted)
+    }
+    mounted.refs++
+    const panel = content.closest('.panel')
+    if (panel) panel.dataset.businessRoute = (pathForScene(uiSceneId) || '/').slice(1)
+    content.replaceChildren()
+    content.dataset.fileBridgeView = view
+    content.dataset.fileBridgeReady = 'true'
+    delete content.__businessFileExport
+    delete content.__businessFileFocus
+    const sceneRevision = state.sceneRevision
+    const requestFiles = target.sceneFilesUi ? app.sceneFiles.bind(app) : app.workflowFiles.bind(app)
+    const cleanupFiles = mountWorkflowFiles(mounted.workflow, content, view,
+      () => state.sceneId === uiSceneId && state.sceneRevision === sceneRevision
+        && !state.sceneTransitionPending && !state.tearingDown
+        && (!target.workflowDirectory || Boolean(workflowTemplateRoute(uiSceneId)) || uiSceneId === 'agent-center'), requestFiles, target.sceneFilesUi === true)
+    const cleanup = () => {
+      cleanupFiles?.()
+      mounted.refs = Math.max(0, mounted.refs - 1)
+      if (!mounted.refs) localWorkflowMounts.delete(uiSceneId)
+      delete content.dataset.fileBridgeView
+      delete content.dataset.fileBridgeReady
+      content.replaceChildren()
+    }
+    cleanup.openDirectory = cleanupFiles?.openDirectory
+    return cleanup
+  }
+
+  function mountBusinessFileHeader(panel, frame) {
+    const panelHeader = panel?.querySelector('.panel-header')
+    const panelTitle = panelHeader?.querySelector('.panel-title')
+    if (!panelHeader || !panelTitle || !frame) return () => {}
+
+    const group = document.createElement('div')
+    group.className = 'tl-workflow-file-head-actions tl-business-file-head-actions'
+    const scope = document.createElement('label')
+    scope.className = 'tl-workflow-file-path-badge tl-business-file-scope'
+    const scopeName = document.createElement('span')
+    scopeName.textContent = '资料范围'
+    const scopeSelect = document.createElement('select')
+    scopeSelect.setAttribute('aria-label', '资料范围')
+    scope.append(scopeName, scopeSelect)
+    const tools = document.createElement('div')
+    tools.className = 'tl-workflow-file-head-tools tl-business-file-head-tools'
+    const makeTool = (label, title, action) => {
+      const node = document.createElement('button')
+      node.type = 'button'
+      node.textContent = label
+      node.title = title
+      node.setAttribute('aria-label', title)
+      node.addEventListener('pointerdown', event => event.stopPropagation())
+      node.addEventListener('click', event => { event.stopPropagation(); action() })
+      tools.append(node)
+      return node
+    }
+    const rows = makeTool('☰', '列表视图', () => activateView('rows'))
+    const grid = makeTool('▦', '缩略图视图', () => activateView('grid'))
+    rows.disabled = grid.disabled = true
+    scopeSelect.disabled = true
+    group.append(scope, tools)
+    panelHeader.classList.add('tl-file-companion-header', 'tl-workflow-file-header')
+    panelHeader.insertBefore(group, panelHeader.querySelector('.panel-controls'))
+
+    let connectedDocument
+    let childSelect
+    let childViewButtons = []
+    let onChildScope
+    const documentForFrame = () => {
+      try {
+        const child = frame.contentDocument
+        const actual = new URL(frame.contentWindow.location.href)
+        if (!frame.isConnected || !panel.contains(frame) || !child
+          || actual.origin !== location.origin || actual.pathname !== '/business/artifacts' || actual.hash !== '#files'
+          || child.documentElement?.dataset.businessBrowserMode !== 'files'
+          || child.documentElement?.dataset.businessEmbed !== 'true'
+          || child.querySelector('[data-file-list-pane]')?.hidden !== false
+          || child.querySelector('[data-file-preview-pane]')?.hidden !== true) return undefined
+        return child
+      } catch { return undefined }
+    }
+    const setActive = () => {
+      const [rowsButton, gridButton] = childViewButtons
+      const isRows = rowsButton?.getAttribute('aria-pressed') === 'true'
+      const isGrid = gridButton?.getAttribute('aria-pressed') === 'true'
+      rows.setAttribute('aria-pressed', String(isRows))
+      grid.setAttribute('aria-pressed', String(isGrid))
+    }
+    const disconnectChild = () => {
+      if (childSelect && onChildScope) childSelect.removeEventListener('change', onChildScope)
+      childSelect = undefined
+      childViewButtons = []
+      onChildScope = undefined
+      if (connectedDocument?.documentElement?.dataset.shellFileToolbar === 'true') {
+        delete connectedDocument.documentElement.dataset.shellFileToolbar
+      }
+      connectedDocument = undefined
+      scopeSelect.disabled = true
+      rows.disabled = grid.disabled = true
+    }
+    const connectChild = () => {
+      const child = documentForFrame()
+      if (!child || child === connectedDocument) return
+      disconnectChild()
+      const actualSelect = child.querySelector('[data-file-filter]')
+      const actualViews = [...child.querySelectorAll('[data-file-view]')]
+      if (!actualSelect || actualViews.length !== 2 || !child.querySelector('[data-file-refresh]')) return
+      connectedDocument = child
+      childSelect = actualSelect
+      child.documentElement.dataset.shellFileToolbar = 'true'
+      scopeSelect.replaceChildren(...[...actualSelect.options].map(option => {
+        const copy = document.createElement('option')
+        copy.value = option.value
+        copy.textContent = option.textContent
+        copy.hidden = option.hidden
+        return copy
+      }))
+      scopeSelect.value = actualSelect.value
+      scopeSelect.disabled = false
+      rows.disabled = grid.disabled = false
+      onChildScope = () => { scopeSelect.value = actualSelect.value; setActive() }
+      actualSelect.addEventListener('change', onChildScope)
+      scopeSelect.onchange = () => {
+        if (!childSelect || childSelect !== actualSelect) return
+        childSelect.value = scopeSelect.value
+        childSelect.dispatchEvent(new child.defaultView.Event('change', { bubbles: true }))
+        setActive()
+      }
+      childViewButtons = actualViews
+      setActive()
+    }
+    function activateView(view) {
+      const target = childViewButtons.find(button => button.dataset.fileView === view)
+      target?.click()
+      setActive()
+    }
+    const onFrameLoad = () => { disconnectChild(); connectChild() }
+    frame.addEventListener('load', onFrameLoad)
+    connectChild()
+    return () => {
+      frame.removeEventListener('load', onFrameLoad)
+      disconnectChild()
+      scopeSelect.onchange = null
+      group.remove()
+      panelHeader.classList.remove('tl-workflow-file-header')
     }
   }
 
@@ -1439,38 +2187,37 @@
     mounted.refs++
     const panel = content.closest('.panel')
     if (panel) panel.dataset.businessRoute = (pathForScene(uiSceneId) || '/').slice(1)
-    const directory = target.workflowDirectory === true || (uiSceneId === 'agent-center' && target.sceneId === 'agent-center')
-    const local = directory && state.sceneId === uiSceneId && typeof app?.workflowFiles === 'function'
-    const business = local ? document.createElement('div') : content
-    if (local) {
-      business.className = 'tl-workflow-directory-business'
-      content.replaceChildren(business)
-    }
-    const cleanupFrame = renderBusinessPanel(meta, business, target.path, { sceneId: target.sceneId, panelId: target.panelId })
-    const frame = business.querySelector('iframe')
+    const panelHeader = panel?.querySelector('.panel-header')
+    const panelTitle = panelHeader?.querySelector('.panel-title')
+    const previousPanelTitle = panelTitle?.textContent
+    panelHeader?.classList.add('tl-file-companion-header')
+    if (view === 'files' && panelTitle) panelTitle.textContent = '素材管理'
+    const cleanupFrame = renderBusinessPanel(meta, content, target.path, { sceneId: target.sceneId, panelId: target.panelId })
+    const frame = content.querySelector('iframe')
     if (frame) {
       frame.dataset.tradeloomPanelId = target.panelId
       frame.dataset.tradeloomBusinessSceneId = target.sceneId
       frame.dataset.tradeloomBusinessPath = target.path
       frame.classList.add('business-route-frame')
     }
+    const cleanupFileHeader = view === 'files' ? mountBusinessFileHeader(content.closest('.panel'), frame) : undefined
     content.dataset.fileBridgeView = view
     content.dataset.fileBridgeReady = 'true'
     content.__businessFileExport = mounted.handler.requestFileExport
     content.__businessFileFocus = mounted.handler.requestFileFocus
-    if (local && !mounted.workflow) mounted.workflow = { panes: new Set() }
-    const sceneRevision = state.sceneRevision
-    const cleanupWorkflow = local ? mountWorkflowFiles(mounted.workflow, content, view, business,
-      () => state.sceneId === uiSceneId && state.sceneRevision === sceneRevision
-        && !state.sceneTransitionPending && !state.tearingDown
-        && (!target.workflowDirectory || Boolean(workflowTemplateRoute(uiSceneId)))) : undefined
-    return () => { cleanupWorkflow?.(); cleanupFrame?.(); releaseFileCompanion(uiSceneId, mounted, content) }
+    return () => {
+      cleanupFileHeader?.()
+      cleanupFrame?.()
+      panelHeader?.classList.remove('tl-file-companion-header')
+      if (panelTitle && previousPanelTitle !== undefined) panelTitle.textContent = previousPanelTitle
+      releaseFileCompanion(uiSceneId, mounted, content)
+    }
   }
 
-  function renderCompanion(meta, content, view) {
+  function renderCompanionContent(meta, content, view) {
     if (state.phase === 'idle') void start()
     if (state.phase === 'loading') {
-      const onReady = () => { window.removeEventListener('business-config-ready', onReady); if (content.isConnected) renderCompanion(meta, content, view) }
+      const onReady = () => { window.removeEventListener('business-config-ready', onReady); if (content.isConnected) renderCompanionContent(meta, content, view) }
       window.addEventListener('business-config-ready', onReady)
       stateNode(content, '正在读取文件路由…')
       return () => { window.removeEventListener('business-config-ready', onReady); content.replaceChildren() }
@@ -1483,19 +2230,21 @@
       stateNode(content, state.error || '业务配置不可用。', 'error', () => {
         state.phase = 'loading'; state.error = ''; state.configPromise = undefined
         stateNode(content, '正在重试读取业务配置…')
-        void start().then(() => { if (content.isConnected) renderCompanion(meta, content, view) })
+        void start().then(() => { if (content.isConnected) renderCompanionContent(meta, content, view) })
       })
       return () => content.replaceChildren()
     }
-    const target = findCompanionPath(meta, view)
+    let target = findCompanionPath(meta, view)
     if (!target) {
       stateNode(content, view === 'files' ? '文件服务尚未映射到当前桌面配置。' : '预览服务尚未映射到当前桌面配置。', 'error')
       return () => content.replaceChildren()
     }
+    target = sceneLocalTarget(meta, target)
+    if (isLocalWorkflowCompanion(meta, target)) return mountLocalWorkflowCompanion(meta, content, target, view)
     if (window.TradeLoomBusinessFileBridge?.create) {
       return mountFileCompanion(meta, content, target, view)
     }
-    const onReady = () => { window.removeEventListener('business-file-bridge-ready', onReady); if (content.isConnected) renderCompanion(meta, content, view) }
+    const onReady = () => { window.removeEventListener('business-file-bridge-ready', onReady); if (content.isConnected) renderCompanionContent(meta, content, view) }
     window.addEventListener('business-file-bridge-ready', onReady)
     stateNode(content, view === 'files' ? '文件消息接线正在初始化…' : '预览消息接线正在初始化…')
     void ensureFileBridge().then(helper => {
@@ -1509,9 +2258,82 @@
     return () => { window.removeEventListener('business-file-bridge-ready', onReady); content.replaceChildren() }
   }
 
+  function renderCompanion(meta, content, view) {
+    const uiSceneId = meta?.sceneId || state.sceneId
+    let listeners = fileViewListeners.get(uiSceneId)
+    if (!listeners) { listeners = new Set(); fileViewListeners.set(uiSceneId, listeners) }
+    let innerCleanup
+    const rerender = openDirectory => {
+      innerCleanup?.()
+      innerCleanup = renderCompanionContent(meta, content, view)
+      ensureToolbar()
+      if (openDirectory) queueMicrotask(() => innerCleanup?.openDirectory?.())
+      for (const button of buttonGroup?.querySelectorAll('button') ?? []) {
+        const active = button.dataset.fileMode === fileViewMode(uiSceneId)
+        button.setAttribute('aria-pressed', String(active))
+        if (button.dataset.fileMode === 'local') button.hidden = active
+      }
+    }
+    const refreshScene = openDirectory => {
+      fileViewModes.set(uiSceneId, 'local')
+      for (const callback of [...listeners]) callback(callback.view === 'files' && openDirectory)
+    }
+    const showBusiness = () => {
+      fileViewModes.set(uiSceneId, 'business')
+      for (const callback of [...listeners]) callback(false)
+    }
+    rerender.view = view
+    listeners.add(rerender)
+    let buttonGroup
+    let panelHeader
+    let readyListener
+    const ensureToolbar = () => {
+      if (buttonGroup || view !== 'files' || !supportsSceneLocalFiles(uiSceneId)) return
+      panelHeader = content.closest('.panel')?.querySelector('.panel-header')
+      if (panelHeader) {
+        buttonGroup = document.createElement('div')
+        buttonGroup.className = 'tl-file-view-mode'
+        const makeMode = (mode, label, title, action) => {
+          const button = document.createElement('button')
+          button.type = 'button'
+          button.className = 'tl-workflow-directory-tool'
+          button.dataset.fileMode = mode
+          button.textContent = label
+          button.title = title
+          button.setAttribute('aria-pressed', String(fileViewMode(uiSceneId) === mode))
+          button.addEventListener('pointerdown', event => event.stopPropagation())
+          button.addEventListener('click', event => { event.stopPropagation(); action() })
+          buttonGroup.append(button)
+        }
+        makeMode('local', '📂 打开文件夹', '选择并浏览此场景的本地文件夹', () => refreshScene(true))
+        makeMode('business', '业务资料', '返回当前场景的业务资料与交付物', showBusiness)
+        const panel = content.closest('.panel')
+        if (panel) panel.insertBefore(buttonGroup, content)
+        else panelHeader.after(buttonGroup)
+      }
+    }
+    if (!supportsSceneLocalFiles(uiSceneId)) {
+      readyListener = () => {
+        window.removeEventListener('business-config-ready', readyListener)
+        readyListener = undefined
+        if (content.isConnected) rerender(false)
+      }
+      window.addEventListener('business-config-ready', readyListener)
+    }
+    rerender(false)
+    return () => {
+      if (readyListener) window.removeEventListener('business-config-ready', readyListener)
+      innerCleanup?.()
+      listeners.delete(rerender)
+      if (!listeners.size) fileViewListeners.delete(uiSceneId)
+      buttonGroup?.remove()
+    }
+  }
+
   function onSceneChanged(scene) {
     const next = typeof scene === 'string' ? scene : scene?.id
     if (!next) return
+    if (typeof app?.setActiveScene === 'function') void Promise.resolve(app.setActiveScene(next)).catch(() => {})
     // A scene can be reselected while a hide barrier is pending. That still
     // completes the barrier even though the scene generation stays unchanged.
     state.sceneTransitionPending = false
@@ -1670,6 +2492,11 @@
     if (!isDesktop()) return { ok: false, reason: 'unavailable' }
     try {
       if (name === 'plugins') return { ok: true, value: await app.pluginInventory() }
+      if (name === 'open-plugin-manager') {
+        if (typeof app.openPluginManager !== 'function') return { ok: false, reason: 'unavailable' }
+        const value = await app.openPluginManager()
+        return value?.opened === true ? { ok: true, value } : { ok: false, reason: 'unavailable' }
+      }
       if (name === 'models') return { ok: true, value: await app.modelCatalog() }
       if (name === 'settings') return { ok: true, value: await app.settingsOpen() }
       if (name === 'mobile') return { ok: true, value: await app.mobileLink() }
@@ -1692,21 +2519,224 @@
     } catch { return { ok: false, reason: 'unavailable' } }
   }
 
-  async function openErpNextStatus() {
-    const component = app?.erpNextStatus
-    if (!isDesktop() || typeof component?.mount !== 'function' || typeof component?.status !== 'function'
-      || typeof component?.popOut !== 'function') return { ok: false, reason: 'unavailable' }
+  const erpNextDoctypes = Object.freeze(['Item', 'Customer', 'Supplier', 'Warehouse', 'Bin', 'Sales Order', 'Purchase Order'])
+  const erpNextDoctypeLabels = Object.freeze({
+    Item: '商品', Customer: '客户', Supplier: '供应商', Warehouse: '仓库', Bin: '库存',
+    'Sales Order': '销售订单', 'Purchase Order': '采购订单',
+  })
+  const erpNextListFields = Object.freeze({
+    Item: ['item_code', 'item_name', 'item_group', 'stock_uom', 'disabled'],
+    Customer: ['customer_name', 'customer_type', 'customer_group', 'territory', 'disabled'],
+    Supplier: ['supplier_name', 'supplier_type', 'supplier_group', 'country', 'disabled'],
+    Warehouse: ['warehouse_name', 'company', 'parent_warehouse', 'disabled'],
+    Bin: ['item_code', 'warehouse', 'actual_qty', 'reserved_qty', 'projected_qty', 'stock_uom'],
+    'Sales Order': ['customer', 'customer_name', 'company', 'transaction_date', 'status', 'grand_total', 'currency'],
+    'Purchase Order': ['supplier', 'supplier_name', 'company', 'transaction_date', 'status', 'grand_total', 'currency'],
+  })
+  const erpNextFieldLabels = Object.freeze({
+    name: '编号', modified: '最后修改', item_code: '商品编码', item_name: '商品名称', item_group: '商品组',
+    stock_uom: '库存单位', disabled: '已停用', customer_name: '客户名称', customer_type: '客户类型',
+    customer_group: '客户组', territory: '区域', supplier_name: '供应商名称', supplier_type: '供应商类型',
+    supplier_group: '供应商组', country: '国家/地区', warehouse_name: '仓库名称', company: '公司',
+    parent_warehouse: '上级仓库', actual_qty: '实际库存', reserved_qty: '已预留', projected_qty: '预计库存',
+    transaction_date: '交易日期', status: '状态', grand_total: '总金额', currency: '币种',
+  })
+
+  function safeErpNextSiteUrl(value) {
+    if (typeof value !== 'string' || !value || value.length > 2048) return ''
     try {
-      const mounted = await component.mount()
-      if (mounted?.componentKey !== 'erpnext-status-native' || typeof mounted.sceneId !== 'string' || typeof mounted.panelId !== 'string') {
-        return { ok: false, reason: 'unavailable' }
+      const parsed = new URL(value)
+      const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '')
+      const loopback = hostname === 'localhost' || hostname === '::1' || /^127(?:\.\d{1,3}){3}$/.test(hostname)
+      if (!['https:', 'http:'].includes(parsed.protocol) || (parsed.protocol === 'http:' && !loopback)
+        || parsed.username || parsed.password || parsed.search || parsed.hash) return ''
+      return parsed.href.replace(/\/$/, '')
+    } catch { return '' }
+  }
+
+  function erpNextDisplayValue(value) {
+    if (value === null || value === undefined || value === '') return '—'
+    if (value === true) return '是'
+    if (value === false) return '否'
+    if (typeof value === 'string' || typeof value === 'number') return String(value)
+    return '—'
+  }
+
+  function renderErpNextStatusPanel(panel, content) {
+    if (panel?.type !== 'erpnext-status' || panel.id !== 'business-main' || panel.sceneId !== 'erpnext') {
+      content.textContent = 'ERPNext 状态页面未在当前场景授权。'
+      return () => content.replaceChildren()
+    }
+
+    const root = document.createElement('section')
+    root.className = 'tl-erpnext-panel'
+    const header = document.createElement('header')
+    header.className = 'tl-erpnext-panel-header'
+    const title = document.createElement('h2')
+    title.textContent = 'ERPNext 连接状态'
+    const checkButton = document.createElement('button')
+    checkButton.type = 'button'; checkButton.textContent = '检查连接'
+    header.append(title, checkButton)
+    const status = document.createElement('div')
+    status.className = 'tl-erpnext-panel-state'
+    status.setAttribute('role', 'status')
+    status.setAttribute('aria-live', 'polite')
+    const actions = document.createElement('div')
+    actions.className = 'tl-erpnext-panel-actions'
+    const records = document.createElement('section')
+    records.className = 'tl-erpnext-panel-records'
+    root.append(header, status, actions, records)
+    content.replaceChildren(root)
+
+    let disposed = false
+    let statusRequest = 0
+    let recordsRequest = 0
+    let detailRequest = 0
+    let offset = 0
+    let selectedDoctype = 'Item'
+    const button = (text, onClick) => {
+      const value = document.createElement('button')
+      value.type = 'button'; value.textContent = text; value.addEventListener('click', onClick)
+      return value
+    }
+    const cell = (tagName, text) => {
+      const value = document.createElement(tagName); value.textContent = text; return value
+    }
+    const requestJSON = async path => {
+      const response = await window.fetch(path, {
+        method: 'GET', credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' },
+      })
+      const value = await response.json()
+      if (!response.ok || !value || typeof value !== 'object' || Array.isArray(value)) throw new Error('ERPNext request failed')
+      return value
+    }
+
+    const loadDetails = async name => {
+      const current = ++detailRequest
+      records.querySelector('[data-erpnext-detail]')?.remove()
+      const detail = document.createElement('pre')
+      detail.dataset.erpnextDetail = 'true'; detail.setAttribute('role', 'status'); detail.textContent = '正在读取记录详情…'
+      records.append(detail)
+      try {
+        const query = new URLSearchParams({ doctype: selectedDoctype, name })
+        const value = await requestJSON(`/business-api/erpnext/record?${query}`)
+        if (disposed || current !== detailRequest) return
+        if (value.doctype !== selectedDoctype || !value.data || value.data.name !== name
+          || value.external_ref?.system !== 'erpnext' || value.external_ref.doctype !== selectedDoctype
+          || value.external_ref.name !== name) throw new Error('invalid ERPNext record')
+        detail.setAttribute('role', 'region'); detail.textContent = JSON.stringify(value.data, null, 2)
+      } catch {
+        if (!disposed && current === detailRequest) { detail.setAttribute('role', 'alert'); detail.textContent = '暂时无法读取记录详情。' }
       }
-      const before = await component.status()
-      if (before?.componentKey !== 'erpnext-status-native') return { ok: false, reason: 'unavailable' }
-      const popped = await component.popOut()
-      if (popped?.componentKey !== 'erpnext-status-native') return { ok: false, reason: 'unavailable' }
-      const status = await component.status().catch(() => before)
-      return { ok: true, value: { status: status?.status, placement: status?.placement || popped.placement } }
+    }
+
+    const loadRecords = async (nextOffset = 0) => {
+      const current = ++recordsRequest
+      ++detailRequest; offset = nextOffset
+      records.replaceChildren(cell('p', `正在读取${erpNextDoctypeLabels[selectedDoctype]}…`))
+      try {
+        const query = new URLSearchParams({ doctype: selectedDoctype, limit: '20', offset: String(offset) })
+        const value = await requestJSON(`/business-api/erpnext/records?${query}`)
+        if (disposed || current !== recordsRequest) return
+        if (value.doctype !== selectedDoctype || !Array.isArray(value.records) || value.records.length > 20
+          || !(value.next_offset === null || (Number.isInteger(value.next_offset) && value.next_offset >= 0))
+          || value.records.some(record => !record || record.doctype !== selectedDoctype || !record.data
+            || typeof record.data.name !== 'string' || record.external_ref?.system !== 'erpnext'
+            || record.external_ref.doctype !== selectedDoctype || record.external_ref.name !== record.data.name)) {
+          throw new Error('invalid ERPNext records')
+        }
+        records.replaceChildren()
+        if (!value.records.length) records.append(cell('p', '当前没有可显示的记录。'))
+        else {
+          const tableWrap = document.createElement('div'); tableWrap.className = 'tl-erpnext-panel-table-wrap'
+          const table = document.createElement('table'); const head = document.createElement('thead'); const row = document.createElement('tr')
+          const fields = erpNextListFields[selectedDoctype]
+          for (const field of fields) row.append(cell('th', erpNextFieldLabels[field] ?? field))
+          row.append(cell('th', '操作')); head.append(row); table.append(head)
+          const body = document.createElement('tbody')
+          for (const record of value.records) {
+            const recordRow = document.createElement('tr')
+            for (const field of fields) recordRow.append(cell('td', erpNextDisplayValue(record.data[field])))
+            const action = document.createElement('td'); action.append(button('详情', () => { void loadDetails(record.data.name) }))
+            recordRow.append(action); body.append(recordRow)
+          }
+          table.append(body); tableWrap.append(table); records.append(tableWrap)
+        }
+        const page = document.createElement('nav'); page.className = 'tl-erpnext-panel-pagination'; page.setAttribute('aria-label', 'ERPNext 记录分页')
+        page.append(cell('span', `从第 ${offset + 1} 项开始`))
+        if (offset > 0) page.prepend(button('上一页', () => { void loadRecords(Math.max(0, offset - 20)) }))
+        if (value.next_offset !== null) page.append(button('下一页', () => { void loadRecords(value.next_offset) }))
+        records.append(page)
+      } catch {
+        if (!disposed && current === recordsRequest) records.replaceChildren(cell('p', '暂时无法读取 ERPNext 只读记录。'))
+      }
+    }
+
+    const loadStatus = async () => {
+      const current = ++statusRequest
+      ++recordsRequest; ++detailRequest
+      checkButton.disabled = true
+      status.textContent = '正在检查 ERPNext 连接…'
+      actions.replaceChildren(); records.replaceChildren()
+      try {
+        const value = await requestJSON('/business-api/erpnext/status')
+        if (disposed || current !== statusRequest) return
+        if (typeof value.configured !== 'boolean' || typeof value.connected !== 'boolean'
+          || !['not_configured', 'invalid_configuration', 'connected', 'unavailable'].includes(value.status)) {
+          throw new Error('invalid ERPNext status')
+        }
+        checkButton.disabled = false
+        const siteUrl = safeErpNextSiteUrl(value.site_url)
+        const label = value.status === 'not_configured' ? 'ERPNext 尚未配置'
+          : value.status === 'invalid_configuration' ? 'ERPNext 配置无效'
+            : value.connected ? 'ERPNext 已连接' : 'ERPNext 暂时无法连接'
+        status.textContent = `${label}。${value.connected ? '下方为只读业务记录。' : value.status === 'not_configured' ? '配置授权实例后即可读取业务数据。' : '请检查服务与连接配置。'}`
+        if (siteUrl) {
+          const open = button('打开 ERPNext 工作台', async () => {
+            open.disabled = true
+            try {
+              const result = await app?.openErpNextWorkbench?.()
+              if (!result?.opened) throw new Error('ERPNext workbench unavailable')
+            } catch {
+              status.textContent = 'ERPNext 工作台未能打开，请检查配置后重试。'
+            } finally { if (!disposed) open.disabled = false }
+          })
+          open.dataset.siteUrl = siteUrl
+          actions.append(open)
+        }
+        if (value.connected) {
+          const labelNode = document.createElement('label'); labelNode.textContent = '数据类型 '
+          const selector = document.createElement('select'); selector.setAttribute('aria-label', '选择 ERPNext 数据类型')
+          for (const doctype of erpNextDoctypes) {
+            const option = document.createElement('option'); option.value = doctype; option.textContent = erpNextDoctypeLabels[doctype]
+            selector.append(option)
+          }
+          selector.addEventListener('change', () => { selectedDoctype = selector.value; void loadRecords(0) })
+          labelNode.append(selector)
+          actions.append(labelNode, button('刷新列表', () => { void loadRecords(offset) }))
+          void loadRecords(0)
+        }
+      } catch {
+        if (!disposed && current === statusRequest) {
+          checkButton.disabled = false
+          status.textContent = '暂时无法读取 ERPNext 连接状态。'
+        }
+      }
+    }
+    checkButton.addEventListener('click', () => { void loadStatus() })
+    void loadStatus()
+    return () => { disposed = true; ++statusRequest; ++recordsRequest; ++detailRequest; content.replaceChildren() }
+  }
+
+  async function openErpNextStatus() {
+    const scene = state.config?.scenes.get('erpnext')
+    const panel = scene?.panelMap.get('business-main')
+    if (!isDesktop() || panel?.type !== 'erpnext-status' || typeof app?.win?.openScene !== 'function') {
+      return { ok: false, reason: scene ? 'unsupported' : 'unconfigured' }
+    }
+    try {
+      await app.win.openScene('erpnext')
+      return { ok: true, value: { sceneId: 'erpnext', panelId: 'business-main' } }
     } catch { return { ok: false, reason: 'unavailable' } }
   }
 
@@ -1823,7 +2853,9 @@
     prepareSceneTransition,
     sceneSelected: onSceneChanged,
     renderBusinessPanel,
+    renderErpNextStatusPanel,
     renderRolePanel,
+    openAssistantTabChooser,
     renderWorkflowPanel,
     renderCompanion,
     requestRolePlacement,

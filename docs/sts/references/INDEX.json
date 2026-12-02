@@ -1,0 +1,15 @@
+[
+  {
+    "标题": "淋雨家工作台场景记忆",
+    "类别": "MIT 上游实现",
+    "功能": "场景记忆 §〇 字节计数与五段交接结构",
+    "描述": "apps/tradeloom-launcher/enterprise-dsh/workbench-memory.cjs 复用 sec0Bytes 和五段交接结构，保留 MIT 许可与作者声明。",
+    "来源": {
+      "URL": "https://github.com/mashanglinyu/luanyujia-workbench/blob/873b53f11a7cf73f9e08efe472025ccf589a4c7d/12-%E6%BA%90%E7%A0%81%E7%85%A7%E6%90%AC/%E5%B7%A5%E5%85%B7/%E5%9C%BA%E6%99%AF%E8%AE%B0%E5%BF%86.mjs",
+      "版本": "873b53f11a7cf73f9e08efe472025ccf589a4c7d",
+      "文件": "12-源码照搬/工具/场景记忆.mjs",
+      "章节": "sec0Bytes、SEC0 与 cmdHandover 第 5 段",
+      "Git Blob": "542a29eb01fda21c5de30bcb0755bac72e0857ef"
+    }
+  }
+]

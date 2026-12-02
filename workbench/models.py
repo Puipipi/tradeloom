@@ -359,6 +359,8 @@ class IntakeMappingRevision(AppendOnlyModel):
 
 
 class IntakeCandidate(AppendOnlyModel):
+    ENTERPRISE_CUSTOMER_SOURCE = "enterprise_customer_source"
+
     class Status(models.TextChoices):
         UNCONFIRMED = "unconfirmed", "Unconfirmed"
 

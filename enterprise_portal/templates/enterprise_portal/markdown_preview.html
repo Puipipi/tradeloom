@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>商品目录 Markdown</title>
+  <style>
+    body { margin: 1rem; font-family: system-ui, sans-serif; overflow-wrap: anywhere; }
+    details { border: 1px solid #888; border-radius: .4rem; margin-block: .5rem; padding: .75rem; }
+    summary { cursor: pointer; font-weight: 600; }
+    pre { white-space: pre-wrap; }
+    table { border-collapse: collapse; }
+    td, th { border: 1px solid #888; padding: .35rem .6rem; }
+    img { max-width: min(100%, 24rem); height: auto; }
+  </style>
+</head>
+<body>
+  <main>
+    <details name="markdown-view" open>
+      <summary>阅读</summary>
+      <article>{{ reading }}</article>
+    </details>
+    <details name="markdown-view">
+      <summary>源码</summary>
+      <pre><code>{{ source }}</code></pre>
+    </details>
+  </main>
+</body>
+</html>

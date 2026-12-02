@@ -1,0 +1,252 @@
+'use strict'
+
+const { app, BrowserWindow, Menu, WebContentsView, clipboard, dialog, ipcMain, protocol, session } = require('electron')
+const fs = require('node:fs')
+const { createClientEndpoint } = require('./client-endpoint.cjs')
+const path = require('node:path')
+const { pathToFileURL } = require('node:url')
+const { randomUUID } = require('node:crypto')
+const { localAccountAuthority } = require('./local-account.cjs')
+const { backendConfig, isReady, makeBackend, payloadFor, publicResult, configuredConsoleOrigin, permitsConsoleRequest } = require('./backend.cjs')
+
+const mainPage = path.join(__dirname, 'index.html')
+const pageUrl = pathToFileURL(mainPage).href
+
+function openServerWindow(backend, { show = true, openWorkbench, openClientEndpoint, openConsole } = {}) {
+  const openSignIn = openConsole ?? ((origin, visible) => openLocalConsole(origin, visible, openWorkbench, openClientEndpoint))
+  const win = new BrowserWindow({
+    show, width: 940, height: 710, minWidth: 450, minHeight: 500, title: '织贸企业服务器',
+    autoHideMenuBar: true, webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true,
+      nodeIntegration: false, webviewTag: false, devTools: false,
+      partition: 'tradeloom-enterprise-server-local',
+    },
+  })
+  let busy = false
+  const wc = win.webContents
+  wc.setWindowOpenHandler(() => ({ action: 'deny' }))
+  wc.on('will-navigate', (event) => event.preventDefault())
+  wc.on('will-redirect', (event) => event.preventDefault())
+  wc.on('will-attach-webview', (event) => event.preventDefault())
+  wc.session.setPermissionRequestHandler((_contents, _permission, allow) => allow(false))
+  wc.session.setPermissionCheckHandler(() => false)
+
+  ipcMain.handle('tl-server:invoke', async (event, action, input) => {
+    if (win.isDestroyed() || event.sender !== wc || event.senderFrame !== wc.mainFrame || event.senderFrame.url !== pageUrl) {
+      return { ok: false, message: '当前页面不能管理服务器。' }
+    }
+    try { payloadFor(action, input) }
+    catch { return { ok: false, message: '操作或输入不符合服务器工作台要求。' } }
+    if (busy) return { ok: false, message: '已有操作正在进行。' }
+    busy = true
+    try {
+      if (action.startsWith('manage-') || action.startsWith('company-')) {
+        return { ok: false, message: '请登录工作台后管理服务。' }
+      }
+      if (action === 'open') {
+        let ready
+        try {
+          ready = isReady(publicResult(await backend('status')))
+        } catch {
+          return { ok: false, stage: 'status', message: '无法确认服务器状态。请刷新状态后重试打开登录。' }
+        }
+        if (!ready) {
+          return { ok: false, message: '请先完成 SMTP 和首管理员邮箱验证。' }
+        }
+        let origin
+        try {
+          origin = configuredConsoleOrigin(await backend.consoleTarget())
+        } catch {
+          return { ok: false, stage: 'console-target', message: '无法读取登录地址。请刷新状态后重试打开登录。' }
+        }
+        if (!origin) return { ok: false, message: '无法打开本机登录，请刷新重试。' }
+        try {
+          await openSignIn(origin, show)
+        } catch {
+          return { ok: false, stage: 'login-load', message: '登录页面加载失败。请点击“打开登录”重试。' }
+        }
+        setImmediate(() => { if (!win.isDestroyed()) win.close() })
+        return { ok: true, message: '已打开登录。' }
+      }
+      return publicResult(await backend(action, input))
+    } catch { return { ok: false, message: '服务器操作未确认完成。请刷新状态后再试。' } }
+    finally { busy = false }
+  })
+  win.on('close', (event) => { if (busy) event.preventDefault() })
+  win.on('closed', () => {
+    ipcMain.removeHandler('tl-server:invoke')
+  })
+  win.loadFile(mainPage).catch(() => app.exit(1))
+  return win
+}
+
+function openConfiguredWorkbench(options) {
+  const bundled = path.join(__dirname, 'enterprise-dsh', 'host.cjs')
+  const source = path.join(__dirname, '..', 'tradeloom-launcher', 'enterprise-dsh', 'host.cjs')
+  const host = fs.existsSync(bundled) ? bundled : source
+  if (!fs.existsSync(host)) return null
+  const accountModule = path.join(path.dirname(host), 'account-provider.cjs')
+  const nativeAccount = fs.existsSync(accountModule) && options.nativeAccountAuthority
+    ? require(accountModule).createAccountProvider({
+      origin: options.origin, session: options.session,
+      profileBase: path.join(app.getPath('userData'), 'stage617-native-account'),
+      ...options.nativeAccountAuthority,
+    }) : null
+  return require(host).openEnterpriseWorkbench({
+    ...options, nativeAccount, sessionFromPartition: name => session.fromPartition(name),
+  })
+}
+
+async function openLocalConsole(origin, show, openWorkbench = openConfiguredWorkbench, openClientEndpoint, onActivationResult, backend) {
+  const consoleUrl = origin + '/enterprise/console/'
+  const signInUrl = origin + '/accounts/login/'
+  const homeUrl = origin + '/enterprise/'
+  const win = new BrowserWindow({
+    show, width: 1050, height: 760, title: '织贸企业控制台', autoHideMenuBar: false,
+    webPreferences: {
+      sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false,
+      devTools: false, partition: 'tradeloom-server-console-' + randomUUID(),
+    },
+  })
+  const wc = win.webContents
+  let openingWorkbench = false
+  let shellWindow = null
+  wc.on('did-finish-load', async () => {
+    if (openingWorkbench || shellWindow || wc.getURL() !== homeUrl) return
+    openingWorkbench = true
+    try {
+      const nativeAccountAuthority = localAccountAuthority(origin, win, wc, homeUrl, backend)
+      const openEndpoint = openClientEndpoint && (options => openClientEndpoint({
+        ...options, consoleSession: wc.session, onActivationResult,
+        onActivationStart: () => { if (!win.isDestroyed()) win.destroy() },
+      }))
+      const databaseBackup = typeof backend?.databaseBackup === 'function' && (async (action, authorize) => {
+        if (!await authorize() || configuredConsoleOrigin(await backend.consoleTarget()) !== origin) {
+          return { ok: false, code: 'denied' }
+        }
+        const cookies = await wc.session.cookies.get({ url: homeUrl, name: 'sessionid' })
+        const [cookie] = cookies
+        if (cookies.length !== 1 || !cookie.hostOnly || !cookie.httpOnly || cookie.path !== '/'
+            || cookie.domain !== new URL(origin).hostname || cookie.secure !== origin.startsWith('https:')
+            || typeof cookie.value !== 'string' || !/^[a-z0-9]{32}$/.test(cookie.value)
+            || !await authorize()) {
+          return { ok: false, code: 'denied' }
+        }
+        return backend.databaseBackup(action, cookie.value)
+      })
+      const child = await openWorkbench({ BrowserWindow, WebContentsView, parent: win, origin,
+        session: wc.session, mode: 'server', nativeAccountAuthority, openClientEndpoint: openEndpoint, databaseBackup })
+      if (!child || child.isDestroyed()) return
+      if (win.isDestroyed() || wc.getURL() !== homeUrl) {
+        child.destroy()
+        return
+      }
+      shellWindow = child
+      win.hide()
+      child.once('closed', async () => {
+        shellWindow = null
+        if (win.isDestroyed()) return
+        try {
+          await wc.session.clearStorageData({ origin, storages: ['cookies'] })
+          await win.loadURL(signInUrl)
+          if (show && !win.isDestroyed()) win.show()
+        } catch {
+          if (!win.isDestroyed()) win.destroy()
+        }
+      })
+    } catch {
+      // Keep the authenticated web portal if the optional shell cannot open.
+    } finally {
+      openingWorkbench = false
+    }
+  })
+  win.once('closed', () => {
+    if (shellWindow && !shellWindow.isDestroyed()) shellWindow.destroy()
+  })
+  const allowed = (event, legacyUrl) => {
+    if (!permitsConsoleRequest(origin, event.url ?? legacyUrl)) event.preventDefault()
+  }
+  wc.on('will-navigate', allowed)
+  wc.on('will-redirect', allowed)
+  wc.on('will-attach-webview', (event) => event.preventDefault())
+  wc.setWindowOpenHandler(() => ({ action: 'deny' }))
+  wc.session.webRequest.onBeforeRequest((details, done) => done({ cancel: !permitsConsoleRequest(origin, details.url) }))
+  wc.session.setPermissionRequestHandler((_contents, _permission, allow) => allow(false))
+  wc.session.setPermissionCheckHandler(() => false)
+  win.setMenu(Menu.buildFromTemplate([{
+    id: 'personal-client-address',
+    label: '个人端连接地址',
+    submenu: [
+      { label: origin, enabled: false },
+      { label: origin.startsWith('https:') ? '已配置的 HTTPS 入口' : '仅供本机个人端使用', enabled: false },
+      { id: 'copy-personal-client-address', label: '登录后可在设置中复制公司连接', enabled: false },
+    ],
+  }, {
+    id: 'return-to-enterprise-console',
+    label: '返回企业控制台',
+    accelerator: 'Alt+Left',
+    click: () => { if (!win.isDestroyed()) win.loadURL(consoleUrl).catch(() => {}) },
+  }]))
+  try {
+    await win.loadURL(signInUrl)
+    return win
+  } catch (error) {
+    if (!win.isDestroyed()) win.destroy()
+    throw error
+  }
+}
+
+async function openInstalledSignIn(backend, open = openLocalConsole) {
+  try {
+    let status = await backend('status')
+    if (status.ok && status.installed === true && status.running === false) status = await backend('start')
+    if (!isReady(status)) return false
+    const origin = configuredConsoleOrigin(await backend.consoleTarget())
+    if (!origin) return false
+    await open(origin, true)
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function start() {
+  app.setName('TradeLoom Enterprise Server Workbench')
+  try {
+    const packageRoot = app.isPackaged ? path.resolve(path.dirname(app.getPath('exe')), '..') : path.resolve(__dirname, '..', '..')
+    const options = backendConfig(process.argv.slice(app.isPackaged ? 1 : 2), packageRoot)
+    if (options.ProfileRoot) {
+      fs.mkdirSync(options.ProfileRoot, { recursive: true })
+      app.setPath('userData', options.ProfileRoot)
+      app.setPath('sessionData', options.ProfileRoot)
+    } else {
+      app.setPath('userData', path.join(app.getPath('appData'), 'TradeLoom Enterprise Server Workbench'))
+    }
+    protocol.registerSchemesAsPrivileged([{
+      scheme: 'dsh-app',
+      privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true, codeCache: true },
+    }])
+    await app.whenReady()
+    Menu.setApplicationMenu(null)
+    const backend = makeBackend(packageRoot, options)
+    const dataRoot = options.DataRoot ?? path.join(process.env.LOCALAPPDATA, 'TradeLoomEnterpriseServer')
+    const openClientEndpoint = createClientEndpoint({
+      BrowserWindow, clipboard, dialog, session, backend, configuredConsoleOrigin,
+      dataRoot,
+    })
+    const openWorkbench = params => openConfiguredWorkbench({
+      ...params, themePreferencePath: path.join(dataRoot, 'workbench-theme.json'),
+    })
+    const open = (origin, show) => openLocalConsole(origin, show, openWorkbench, openClientEndpoint, resumeSignIn, backend)
+    async function resumeSignIn() {
+      if (!await openInstalledSignIn(backend, open)) openServerWindow(backend, { openConsole: open })
+    }
+    await resumeSignIn()
+  } catch {
+    dialog.showErrorBox('无法打开织贸企业服务器', '请确认启动参数和服务器包完整，或使用 WinForms 恢复入口。')
+    app.exit(1)
+  }
+  app.on('window-all-closed', () => app.quit())
+}
+
+module.exports = { openInstalledSignIn, openServerWindow, start }

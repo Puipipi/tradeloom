@@ -1,0 +1,38 @@
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#f6f7fa, #161a21);
+  --card: light-dark(#fff, #222833);
+  --ink: light-dark(#202533, #eef1f6);
+  --muted: light-dark(#586270, #a8b2c2);
+  --line: light-dark(#d5dae4, #455064);
+  --accent: light-dark(#2852ba, #a3baff);
+}
+:root[data-scheme="dark"] { color-scheme: dark; }
+:root[data-scheme="light"] { color-scheme: light; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.55 system-ui, sans-serif; }
+header, nav, main, #status { padding-inline: 22px; }
+header { min-height: 82px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+h1 { margin: 0; font-size: 20px; }
+h2 { margin: 0 0 12px; font-size: 17px; }
+h3 { margin: 16px 0 6px; font-size: 15px; }
+p { margin: 4px 0; overflow-wrap: anywhere; }
+#scene, #status, small { color: var(--muted); }
+nav { display: flex; flex-wrap: wrap; gap: 6px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+main { padding-block: 18px 4px; }
+form, section { margin: 0 0 16px; }
+section { padding: 14px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
+button, input, textarea, select { color: inherit; font: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 5px; }
+button { padding: 5px 10px; white-space: nowrap; cursor: pointer; }
+button:disabled { cursor: default; opacity: .55; }
+button[aria-current], button[type="submit"] { color: var(--accent); border-color: var(--accent); }
+label, textarea, input, select { display: block; width: 100%; }
+label { margin-block: 8px; }
+textarea, input, select { padding: 6px 8px; }
+textarea { resize: vertical; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 10px; }
+.entry { padding-block: 8px; border-top: 1px solid var(--line); }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+details > summary { cursor: pointer; overflow-wrap: anywhere; }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; }
+dd { margin: 0; overflow-wrap: anywhere; }

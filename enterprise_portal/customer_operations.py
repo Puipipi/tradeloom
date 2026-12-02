@@ -1,0 +1,557 @@
+"""Enterprise forms for individual customer candidates, aliases and follow-up decisions."""
+import logging
+import re
+from datetime import date
+from decimal import Decimal
+from urllib.parse import urlencode
+
+from django.contrib import messages
+from django.contrib.auth import get_user_model
+from django.contrib.auth.views import redirect_to_login
+from django.core.exceptions import PermissionDenied
+from django.core.paginator import Paginator
+from django.db import connection, transaction
+from django.db.models import F
+from django.http import Http404, HttpResponse
+from django.shortcuts import redirect, render
+from django.urls import reverse
+from django.utils import timezone
+from django.views.decorators.cache import never_cache
+from django.views.decorators.csrf import csrf_protect
+from django.views.decorators.http import require_GET, require_POST, require_http_methods
+
+from workbench.customers.service import (
+    CustomerError,
+    backtest_silence_followup,
+    decide_action,
+    decide_alias,
+    evaluate_silence_followup,
+    merge_customers,
+    reassign_alias,
+    record_event_from_candidate,
+    reconcile_prediction_outcomes,
+    resolve_party_alias,
+)
+from workbench.models import Customer, CustomerAlias, CustomerMerge, CustomerPrediction, IntakeCandidate, WorkbookSnapshot
+
+from .customer_insights import (
+    CUSTOMER_ID, EVENT_LABELS, OUTCOME_LABELS, PREDICTION_LABELS, _family_ids, _filters, _projection_context, _query_string,
+    detail, followup_actions, render_detail,
+)
+from .email_login import is_verified_enterprise_session
+from .policy import capability_policy
+from .models import WorkbookCustomerCandidate, WorkbookImport
+from .workbook_customer_sources import PRIVATE, customer_eligibility, customer_party, source_url
+
+audit = logging.getLogger("tradeloom.operations.audit")
+CANDIDATES_ROUTE = "enterprise-workbench-customer-candidates"
+
+
+def _current_candidates(owner_id):
+    return IntakeCandidate.objects.filter(
+        customer_eligibility(owner_id),
+        schema_version=1, status=IntakeCandidate.Status.UNCONFIRMED,
+        mapping_revision__schema_version=1, mapping_revision__snapshot__status="ready",
+        source_sha256__regex=r"^[a-f0-9]{64}$",
+        source_sha256=F("mapping_revision__source_sha256"),
+        typed_payload__schema_version=1, typed_payload__candidate_type="commercial_source",
+        typed_payload__fields__party_text__0__state="present",
+        typed_payload__fields__party_text__0__type="text",
+    ).filter(source_sha256=F("mapping_revision__snapshot__source__sha256"))
+
+
+def _single_text(fields, name):
+    values = fields.get(name) if isinstance(fields, dict) else None
+    if not isinstance(values, list) or len(values) != 1 or not isinstance(values[0], dict):
+        return None
+    item = values[0]
+    if set(item) != {"state", "type", "value"} or item["state"] != "present" or item["type"] != "text":
+        return None
+    value = item["value"]
+    if not isinstance(value, str) or not value.strip() or len(value) > 200 or any(ord(char) < 32 for char in value):
+        return None
+    return value.strip()
+
+
+def _party(candidate):
+    return customer_party(candidate.typed_payload)
+
+
+def _candidate_projection(candidate, party_name):
+    return {
+        "id": candidate.pk,
+        "created_at": candidate.created_at,
+        "url": _candidate_url(candidate.pk),
+        "party_name": party_name,
+        "document_reference": _single_text(candidate.typed_payload.get("fields"), "document_reference"),
+    }
+
+
+def _locked_candidate(candidate_id, user):
+    if not CUSTOMER_ID.fullmatch(candidate_id):
+        raise CustomerError("candidate_not_found", 404)
+    receipt = IntakeCandidate.objects.filter(pk=candidate_id).values(
+        "candidate_type", "mapping_revision__snapshot_id",
+    ).first()
+    if receipt is None:
+        raise CustomerError("candidate_not_found", 404)
+    if receipt["candidate_type"] == PRIVATE:
+        workbook_id = WorkbookCustomerCandidate.objects.filter(candidate_id=candidate_id).values_list(
+            "source__mapping__workbook_id", flat=True,
+        ).first()
+        # Enterprise mapping and sending both lock the workbook before the snapshot.
+        if not WorkbookImport.objects.select_for_update().filter(pk=workbook_id, owner=user).exists():
+            raise CustomerError("candidate_not_found", 404)
+    # Legacy mapping creation also locks the source snapshot before appending a revision.
+    if not WorkbookSnapshot.objects.select_for_update().filter(pk=receipt["mapping_revision__snapshot_id"]).exists():
+        raise CustomerError("candidate_not_found", 404)
+    candidate = _current_candidates(user.pk).filter(pk=candidate_id).only("id", "candidate_type", "typed_payload").first()
+    if candidate is None:
+        raise CustomerError("candidate_stale", 409)
+    return candidate, _party(candidate)[1]
+
+
+def _candidate_url(candidate_id=None):
+    url = reverse(CANDIDATES_ROUTE)
+    return url + ("?" + urlencode({"candidate": candidate_id}) if candidate_id else "")
+
+
+def _post_caps(request, capability):
+    if not is_verified_enterprise_session(request):
+        raise PermissionDenied
+    caps = capability_policy(request.user)
+    if not caps[capability]:
+        raise PermissionDenied
+    return caps
+
+
+def _fresh_post_caps(request, capability):
+    latest = get_user_model().objects.filter(pk=request.user.pk).first()
+    if latest is None:
+        raise PermissionDenied
+    request.user = latest
+    return _post_caps(request, capability)
+
+
+def _lock_customer_identity():
+    # Candidate writers lock aliases before customers; merges lock customers
+    # before moving aliases. Take this transaction lock before either order.
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_advisory_xact_lock(618, 1402)")
+
+
+def _values(request, required, optional=()):
+    params = request.POST
+    field_names = params.keys() - {"csrfmiddlewaretoken"}
+    if request.FILES or not set(required) <= field_names <= set(required) | set(optional):
+        raise CustomerError("invalid_form", 400)
+    if any(len(params.getlist(name)) != 1 for name in params):
+        raise CustomerError("invalid_form", 400)
+    return params
+
+
+def _error(request, exc, back_url):
+    labels = {
+        "candidate_not_found": "商业候选不存在。",
+        "candidate_stale": "该候选的来源或映射已过期，请重新选择。",
+        "invalid_party_text": "此候选缺少可用的客户方名称。",
+        "party_rejected": "该客户别名已拒绝，无法登记事件。",
+        "idempotency_conflict": "该候选已按此事件类型登记，发生日期与原记录不同。",
+        "alias_create_denied": "该候选尚无客户别名，请由有新增别名权限的人员处理。",
+        "alias_changed": "待确认别名已变更，请重新打开候选。",
+        "confirmed_alias_changed": "已确认别名的归属已变更，请刷新当前客户。",
+        "customer_already_merged": "客户的合并关系已变更，请返回列表重新选择。",
+        "invalid_identity_note": "操作说明不得超过 500 个字符。",
+        "customer_changed": "客户已变更，请返回列表重新选择。",
+        "action_changed": "跟进状态已变更，请刷新后重试。",
+        "action_not_found": "该客户下没有这条跟进建议。",
+        "invalid_action_transition": "当前跟进状态不支持该操作。",
+        "invalid_evaluation_date": "请输入有效的评估日期，日期不能晚于今天。",
+        "invalid_backtest_range": "请输入有效的回测日期和间隔。结束日期不能晚于今天，且最多评估 100 次。",
+        "invalid_reconciliation_date": "请输入有效的观察截止日期，日期不能晚于今天。",
+        "invalid_event_date": "请输入有效的发生日期，日期不能晚于今天。",
+    }
+    return render(request, "workbench/enterprise_customer_operation_error.html", {
+        "message": labels.get(exc.code, "提交的操作无效。"),
+        "back_url": back_url,
+        "business_embed": True,
+        "enterprise_business_pane": True,
+    }, status=exc.status)
+
+
+@never_cache
+@require_GET
+def candidates(request):
+    if not is_verified_enterprise_session(request):
+        return redirect_to_login(request.get_full_path(), reverse("login"))
+    caps = capability_policy(request.user)
+    if not (caps["customer_event_create"] or caps["customer_alias_decide"]):
+        raise PermissionDenied
+    if set(request.GET) - {"page", "candidate", "q"} or any(
+        len(request.GET.getlist(name)) != 1 for name in request.GET
+    ):
+        raise Http404
+    page_number = request.GET.get("page", "1")
+    query = request.GET.get("q", "").strip()
+    if not re.fullmatch(r"[0-9]{1,9}", page_number) or int(page_number) < 1 or len(query) > 200:
+        raise Http404
+    eligible = _current_candidates(request.user.pk).only("id", "candidate_type", "typed_payload", "created_at").order_by("-created_at", "id")
+    candidate_id = request.GET.get("candidate")
+    context = _projection_context(caps)
+    if candidate_id is None:
+        page = Paginator(eligible, 25).get_page(page_number)
+        validated = []
+        for row in page.object_list:
+            try:
+                party_name, normalized = _party(row)
+                validated.append((_candidate_projection(row, party_name), normalized))
+            except CustomerError:
+                continue
+        rejected = set(CustomerAlias.objects.filter(
+            normalized_text__in=[normalized for _, normalized in validated],
+            decision=CustomerAlias.Decision.REJECTED,
+        ).values_list("normalized_text", flat=True))
+        rows = [row for row, normalized in validated if normalized not in rejected]
+        context.update(page=page, candidates=rows)
+    else:
+        if not CUSTOMER_ID.fullmatch(candidate_id):
+            raise Http404
+        candidate = eligible.filter(pk=candidate_id).first()
+        if candidate is None:
+            raise Http404
+        try:
+            party_name, normalized = _party(candidate)
+        except CustomerError:
+            raise Http404 from None
+        alias = CustomerAlias.objects.filter(normalized_text=normalized).only("id", "decision", "raw_text").first()
+        context.update(
+            candidate_id=candidate_id, candidate=_candidate_projection(candidate, party_name),
+            event_types=EVENT_LABELS.items(), today=timezone.localdate(),
+            candidate_source_url=source_url(candidate_id) if candidate.candidate_type == PRIVATE else "",
+        )
+        if alias and alias.decision == CustomerAlias.Decision.SUGGESTED:
+            context["pending_alias"] = {"id": alias.pk, "name": alias.raw_text}
+            if caps["customer_alias_decide"]:
+                customers = Customer.objects.filter(merged_into__isnull=True).order_by("display_name", "id")
+                if query:
+                    customers = customers.filter(display_name__icontains=query)
+                context.update(customers=list(customers.values("id", "display_name")[:50]), query=query)
+        elif alias and alias.decision == CustomerAlias.Decision.REJECTED:
+            context["alias_rejected"] = True
+        context["can_record"] = caps["customer_event_create"] and (alias is not None or caps["customer_alias_create"])
+    return render(request, "workbench/enterprise_customer_candidates.html", context)
+
+
+@never_cache
+@require_POST
+@csrf_protect
+def record_event(request, candidate_id):
+    _post_caps(request, "customer_event_create")
+    try:
+        data = _values(request, ("event_type", "occurred_on"))
+        event_type = data["event_type"]
+        if event_type not in EVENT_LABELS:
+            raise CustomerError("invalid_form", 400)
+        occurred_on = data["occurred_on"]
+        try:
+            if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", occurred_on):
+                raise ValueError
+            day = date.fromisoformat(occurred_on)
+            if day > timezone.localdate():
+                raise ValueError
+        except ValueError:
+            raise CustomerError("invalid_event_date") from None
+        with transaction.atomic():
+            _lock_customer_identity()
+            caps = _fresh_post_caps(request, "customer_event_create")
+            candidate, normalized = _locked_candidate(candidate_id, request.user)
+            # Serialize with an alias decision or reassignment through the existing row.
+            alias = CustomerAlias.objects.select_for_update().filter(normalized_text=normalized).first()
+            if alias is None:
+                if not caps["customer_alias_create"]:
+                    raise CustomerError("alias_create_denied", 403)
+                alias = resolve_party_alias(candidate, allow_enterprise_source=True)
+                CustomerAlias.objects.select_for_update().get(pk=alias.pk)
+            event, _, created = record_event_from_candidate(candidate.pk, event_type, day, allow_enterprise_source=True)
+        if event is None:
+            messages.info(request, "请先处理待确认别名，再选择同一候选登记事件。")
+        elif created:
+            audit.info("customer_event actor_id=%s target_id=%s decision=record", request.user.pk, event.pk)
+            messages.success(request, "事件已登记。")
+        else:
+            messages.info(request, "该事件已登记。")
+    except CustomerError as exc:
+        return _error(request, exc, _candidate_url())
+    return redirect(_candidate_url(candidate_id))
+
+
+@never_cache
+@require_POST
+@csrf_protect
+def resolve_alias(request, candidate_id):
+    caps = _post_caps(request, "customer_alias_decide")
+    try:
+        data = _values(request, ("alias_id", "decision"), ("customer_id", "display_name"))
+        alias_id, decision = data["alias_id"], data["decision"]
+        provided = data.keys() - {"csrfmiddlewaretoken", "alias_id", "decision"}
+        if decision == "reject" and not provided:
+            target = {}
+        elif decision == "confirm" and provided == {"customer_id"} and CUSTOMER_ID.fullmatch(data["customer_id"]):
+            target = {"customer_id": data["customer_id"]}
+        elif decision == "confirm" and provided == {"display_name"}:
+            if not caps["customer_create_from_alias"]:
+                raise PermissionDenied
+            name = data["display_name"].strip()
+            if not name or len(name) > 200 or any(ord(char) < 32 for char in name):
+                raise CustomerError("invalid_form", 400)
+            target = {"display_name": name}
+        else:
+            raise CustomerError("invalid_form", 400)
+        with transaction.atomic():
+            _lock_customer_identity()
+            latest = _fresh_post_caps(request, "customer_alias_decide")
+            if "display_name" in target and not latest["customer_create_from_alias"]:
+                raise PermissionDenied
+            candidate, normalized = _locked_candidate(candidate_id, request.user)
+            alias = CustomerAlias.objects.select_for_update().filter(pk=alias_id, normalized_text=normalized).first()
+            if alias is None or alias.decision != CustomerAlias.Decision.SUGGESTED:
+                raise CustomerError("alias_changed", 409)
+            if "customer_id" in target and not Customer.objects.select_for_update().filter(
+                pk=target["customer_id"], merged_into__isnull=True,
+            ).first():
+                raise CustomerError("customer_changed", 409)
+            decide_alias(alias.pk, decision, allow_enterprise_source=candidate.candidate_type == PRIVATE, **target)
+        audit.info("customer_alias actor_id=%s target_id=%s decision=%s", request.user.pk, alias.pk, decision)
+        if decision == "confirm":
+            messages.success(request, "别名已确认，可以登记此候选的事件。")
+        else:
+            messages.success(request, "别名已拒绝。")
+    except CustomerError as exc:
+        return _error(request, exc, _candidate_url())
+    return redirect(_candidate_url(candidate_id))
+
+
+def _followup_return_url(request, detail_url):
+    query, pages = _filters(request.GET, timeline=True)
+    query_string = _query_string(query, pages["page"])
+    if pages["events"] != 1:
+        query_string += ("&" if query_string else "") + urlencode({"events": pages["events"]})
+    return detail_url + ("?" + query_string if query_string else "")
+
+
+def _history_date(value, error):
+    try:
+        day = date.fromisoformat(value)
+    except ValueError:
+        raise CustomerError(error, 400) from None
+    if day.isoformat() != value or day > timezone.localdate():
+        raise CustomerError(error, 400)
+    return day
+
+
+def _change_customer_identity(request, customer_id, operation):
+    reassigning = operation == "reassign_alias"
+    capability = "customer_alias_reassign" if reassigning else "customer_merge"
+    _post_caps(request, capability)
+    if not CUSTOMER_ID.fullmatch(customer_id):
+        raise Http404
+    detail_url = reverse("enterprise-workbench-customer-detail", args=[customer_id])
+    try:
+        detail_url = _followup_return_url(request, detail_url)
+    except ValueError:
+        return HttpResponse("客户筛选参数无效。", status=400, content_type="text/plain; charset=utf-8")
+    try:
+        other_field = "target_customer_id" if reassigning else "source_customer_id"
+        alias_fields = ("alias_id", "expected_customer_id", "expected_version") if reassigning else ()
+        fields = _values(request, ("operation", other_field, "confirm", *alias_fields), ("note",))
+        other_id = fields[other_field]
+        note = fields.get("note", "")
+        if (fields["confirm"] != "yes" or not CUSTOMER_ID.fullmatch(other_id) or other_id == customer_id
+                or (reassigning and (not CUSTOMER_ID.fullmatch(fields["alias_id"])
+                                     or not CUSTOMER_ID.fullmatch(fields["expected_customer_id"])
+                                     or not 1 <= len(fields["expected_version"]) <= 40))):
+            raise CustomerError("invalid_form", 400)
+        if len(note) > 500 or "\x00" in note:
+            raise CustomerError("invalid_identity_note", 400)
+        note = note.strip()
+        with transaction.atomic():
+            _lock_customer_identity()
+            customers = {
+                row.pk: row for row in Customer.objects.select_for_update()
+                .filter(pk__in=[customer_id, other_id]).order_by("id")
+            }
+            current, other = customers.get(customer_id), customers.get(other_id)
+            _fresh_post_caps(request, capability)
+            if current is None or current.merged_into_id is not None:
+                detail_url = reverse("enterprise-workbench-customers")
+                raise CustomerError("customer_changed", 409)
+            if other is None:
+                raise CustomerError("customer_changed", 409)
+
+            if reassigning:
+                if other.merged_into_id is not None:
+                    raise CustomerError("customer_changed", 409)
+                alias = CustomerAlias.objects.select_for_update().filter(
+                    pk=fields["alias_id"], decision=CustomerAlias.Decision.CONFIRMED,
+                    customer_id=fields["expected_customer_id"], customer_id__in=_family_ids(current.pk),
+                ).first()
+                if alias is None or alias.updated_at.isoformat() != fields["expected_version"]:
+                    raise CustomerError("confirmed_alias_changed", 409)
+                reassign_alias(alias.pk, other.pk, note)
+                audit_kind, target_id = "alias_reassigned", alias.pk
+                success = "别名已改派，之后登记的新事件将归入所选客户。"
+            elif other.merged_into_id is None:
+                merge = merge_customers(other.pk, current.pk, note)
+                audit_kind, target_id = "merged", merge.pk
+                success = "客户已合并，原始历史保留并在当前客户下汇总。"
+            elif other.merged_into_id == current.pk and CustomerMerge.objects.filter(
+                source_customer=other, target_customer=current, note=note,
+            ).exists():
+                messages.info(request, "该客户已按相同方向合并。")
+                return redirect(detail_url)
+            else:
+                raise CustomerError("customer_already_merged", 409)
+        audit.info("customer_identity actor_id=%s target_id=%s decision=%s", request.user.pk, target_id, audit_kind)
+        messages.success(request, success)
+        return redirect(detail_url)
+    except CustomerError as exc:
+        return _error(request, exc, detail_url)
+
+
+def _history_followup(request, customer_id, operation):
+    _post_caps(request, "customer_insights" if operation == "backtest" else "customer_action_decide")
+    if not CUSTOMER_ID.fullmatch(customer_id):
+        raise Http404
+    detail_url = reverse("enterprise-workbench-customer-detail", args=[customer_id])
+    try:
+        detail_url = _followup_return_url(request, detail_url)
+    except ValueError:
+        return HttpResponse("客户筛选参数无效。", status=400, content_type="text/plain; charset=utf-8")
+    try:
+        if operation == "backtest":
+            fields = _values(request, ("operation", "start", "end"), ("step_days",))
+            start = _history_date(fields["start"], "invalid_backtest_range")
+            end = _history_date(fields["end"], "invalid_backtest_range")
+            step_days = fields.get("step_days", "30")
+            if not re.fullmatch(r"[0-9]{1,3}", step_days):
+                raise CustomerError("invalid_backtest_range", 400)
+            if not Customer.objects.filter(pk=customer_id, merged_into__isnull=True).exists():
+                raise CustomerError("customer_changed", 409)
+            result = backtest_silence_followup(customer_id, start, end, int(step_days))
+            if result["customer_id"] != customer_id:
+                raise CustomerError("customer_changed", 409)
+            summary = result["summary"]
+            hit_rate = summary["hit_rate"]
+            return render_detail(request, customer_id, backtest={
+                "summary": summary,
+                "hit_rate": f"{Decimal(hit_rate) * 100:.1f}%" if hit_rate is not None else "—",
+                "rows": [{
+                    "as_of": row["as_of"], "order_count": row["order_count"],
+                    "silence_days": row["silence_days"], "threshold_days": row["threshold_days"],
+                    "result": PREDICTION_LABELS.get(row["result"], "—"),
+                    "outcome": OUTCOME_LABELS.get(row["outcome"], "—"),
+                } for row in result["rows"]],
+            }, backtest_fields={"start": start.isoformat(), "end": end.isoformat(), "step_days": int(step_days)})
+
+        fields = _values(request, ("operation", "as_of", "confirm"))
+        if fields["confirm"] != "yes":
+            raise CustomerError("invalid_form", 400)
+        as_of = _history_date(fields["as_of"], "invalid_reconciliation_date")
+        with transaction.atomic():
+            canonical = Customer.objects.select_for_update().filter(pk=customer_id, merged_into__isnull=True).first()
+            if canonical is None:
+                raise CustomerError("customer_changed", 409)
+            _fresh_post_caps(request, "customer_action_decide")
+            result = reconcile_prediction_outcomes(canonical.pk, as_of)
+        audit.info("customer_followup_reconciled actor_id=%s target_id=%s resolved_count=%s",
+                   request.user.pk, canonical.pk, result["resolved_count"])
+        messages.success(request, "回填完成：已回填 %(resolved)d 条，待观察 %(pending)d 条。" % {
+            "resolved": result["resolved_count"], "pending": result["pending_count"],
+        })
+        return redirect(detail_url)
+    except CustomerError as exc:
+        return _error(request, exc, detail_url)
+
+
+@never_cache
+@require_http_methods(["GET", "POST"])
+@csrf_protect
+def customer_detail(request, customer_id):
+    if request.method == "GET":
+        return detail(request, customer_id)
+
+    operation = request.POST.get("operation")
+    if operation in ("reassign_alias", "merge_customer"):
+        return _change_customer_identity(request, customer_id, operation)
+    if operation in ("backtest", "reconcile"):
+        return _history_followup(request, customer_id, operation)
+
+    _post_caps(request, "customer_action_decide")
+    if not CUSTOMER_ID.fullmatch(customer_id):
+        raise Http404
+    detail_url = reverse("enterprise-workbench-customer-detail", args=[customer_id])
+    try:
+        detail_url = _followup_return_url(request, detail_url)
+    except ValueError:
+        return HttpResponse("客户筛选参数无效。", status=400, content_type="text/plain; charset=utf-8")
+    try:
+        as_of_text = _values(request, ("as_of",))["as_of"]
+        try:
+            as_of = date.fromisoformat(as_of_text)
+        except ValueError:
+            raise CustomerError("invalid_evaluation_date", 400) from None
+        if as_of.isoformat() != as_of_text or as_of > timezone.localdate():
+            raise CustomerError("invalid_evaluation_date", 400)
+        with transaction.atomic():
+            canonical = Customer.objects.select_for_update().filter(pk=customer_id, merged_into__isnull=True).first()
+            if canonical is None:
+                raise CustomerError("customer_changed", 409)
+            _, prediction, _ = evaluate_silence_followup(canonical.pk, as_of)
+    except CustomerError as exc:
+        return _error(request, exc, detail_url)
+
+    audit.info(
+        "customer_followup_evaluated actor_id=%s target_id=%s result=%s",
+        request.user.pk, prediction.pk, prediction.result,
+    )
+    result_messages = {
+        CustomerPrediction.Result.RECOMMENDED: "跟进建议已就绪。",
+        CustomerPrediction.Result.INSUFFICIENT_DATA: "已完成评估，订单数据不足，暂无跟进建议。",
+        CustomerPrediction.Result.NOT_RECOMMENDED: "已完成评估，暂不需要跟进。",
+    }
+    messages.success(request, result_messages[prediction.result])
+    return redirect(detail_url)
+
+
+@never_cache
+@require_POST
+@csrf_protect
+def update_followup(request, customer_id, action_id):
+    _post_caps(request, "customer_action_decide")
+    if not CUSTOMER_ID.fullmatch(customer_id) or not CUSTOMER_ID.fullmatch(action_id):
+        raise Http404
+    detail_url = reverse("enterprise-workbench-customer-detail", args=[customer_id])
+    try:
+        data = _values(request, ("expected_status", "decision"))
+        detail_url = _followup_return_url(request, detail_url)
+        with transaction.atomic():
+            canonical = Customer.objects.select_for_update().filter(pk=customer_id, merged_into__isnull=True).first()
+            if canonical is None:
+                raise CustomerError("customer_changed", 409)
+            action = followup_actions(canonical.pk).filter(pk=action_id).select_for_update(of=("self",)).first()
+            if action is None:
+                raise CustomerError("action_not_found", 404)
+            expected, decision = data["expected_status"], data["decision"]
+            allowed = {"suggested": {"accept", "dismiss"}, "accepted": {"complete", "dismiss"}}
+            if action.status != expected:
+                raise CustomerError("action_changed", 409)
+            if decision not in allowed.get(expected, set()):
+                raise CustomerError("invalid_action_transition", 409)
+            decide_action(action.pk, decision, note=action.note)
+        audit.info("customer_followup actor_id=%s target_id=%s decision=%s", request.user.pk, action.pk, decision)
+        messages.success(request, "跟进状态已更新。")
+    except CustomerError as exc:
+        return _error(request, exc, detail_url)
+    except ValueError:
+        return HttpResponse("客户筛选参数无效。", status=400, content_type="text/plain; charset=utf-8")
+    return redirect(detail_url)

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { runInNewContext } from 'node:vm'
 import { randomUUID } from 'node:crypto'
-import { SCENE_COMPONENT_CATALOG, validateSceneComponentCatalog } from '../scene-layout.js'
+import { SCENE_COMPONENT_CATALOG, validateSceneComponentCatalog, validateSceneConfig } from '../scene-layout.js'
 
 async function openConfiguration(defaults, app) {
   const source = await readFile(new URL('../../../apps/tradeloom-launcher/stage5-source06/asar/renderer/source-shell/replica-ui/renderer.js', import.meta.url), 'utf8')
@@ -37,6 +37,58 @@ async function openConfiguration(defaults, app) {
 }
 
 const defaults = JSON.parse(await readFile(new URL('../scenes.json', import.meta.url), 'utf8'))
+
+test('Windows source maps the order scene to explicit Host panels and the /orders route', async () => {
+  const base = '../../../apps/tradeloom-launcher/stage5-source06/asar/renderer/source-shell/replica-ui/'
+  const [shell, renderer, bridge, fallback] = await Promise.all([
+    readFile(new URL(base + 'scenes-data.js', import.meta.url), 'utf8'),
+    readFile(new URL(base + 'renderer.js', import.meta.url), 'utf8'),
+    readFile(new URL(base + 'business-bridge.js', import.meta.url), 'utf8'),
+    readFile(new URL(base + 'scenes.json', import.meta.url), 'utf8'),
+  ])
+  const context = { window: {} }
+  runInNewContext(shell, context)
+  const templates = context.window.__SCENES__
+  assert.deepEqual(JSON.parse(JSON.stringify(templates)), JSON.parse(fallback))
+  const orderTemplate = templates.scenes.find(scene => scene.id === 'order-production')
+  assert.ok(orderTemplate)
+  assert.equal(orderTemplate.panels.find(panel => panel.id === 'orders-chat').roleId, 'order-production')
+  assert.equal(orderTemplate.panels.find(panel => panel.id === 'orders-main').path, '/orders')
+  assert.deepEqual(JSON.parse(JSON.stringify(orderTemplate.panels.map(panel => [panel.id, panel.hostPanelId]))), [
+    ['orders-main', 'business-main'], ['files', 'files'], ['preview', 'preview'], ['orders-chat', 'native-chat'],
+  ])
+  context.configurationTemplates = templates.scenes
+  const projection = renderer.slice(renderer.indexOf('const hostPanelFor'), renderer.indexOf('function applyTrustedSceneConfiguration'))
+  runInNewContext(projection, context)
+  const hostOrder = defaults.scenes.find(scene => scene.id === 'order-production')
+  assert.equal(hostOrder.roleId, 'order-production')
+  const projected = context.projectTrustedScene(hostOrder)
+  assert.equal(projected.id, 'order-production')
+  assert.equal(projected.panels.find(panel => panel.id === 'orders-main').hostPanelId, 'business-main')
+  assert.equal(projected.panels.find(panel => panel.id === 'orders-main').path, '/orders')
+  const dimensions = id => Object.fromEntries(defaults.scenes.find(scene => scene.id === id).panels.map(panel => [panel.id, [panel.col, panel.row, panel.w, panel.h]]))
+  assert.deepEqual(dimensions('products')['business-main'], [1, 1, 3, 3])
+  assert.deepEqual(dimensions('order-production')['business-main'], [1, 1, 3, 3])
+  // Accepted 9fd303a layout: tall canvas beside plan/files, with preview/chat below.
+  assert.deepEqual(dimensions('agent-center')['business-main'], [1, 1, 2, 3])
+  assert.deepEqual(dimensions('deliverables').preview, [3, 1, 2, 4])
+
+  const routeStart = bridge.indexOf('function routeForPath(path) {')
+  const routeEnd = bridge.indexOf('function workflowTemplateRoute(', routeStart)
+  const routeContext = {
+    allowedRoutes: new Set(['/orders']),
+    state: { config: {
+      raw: { businessRoutes: defaults.businessRoutes },
+      scenes: new Map([[hostOrder.id, { ...hostOrder, panelMap: new Map(hostOrder.panels.map(panel => [panel.id, panel])) }]]),
+    } },
+  }
+  const routeForPath = runInNewContext(`(${bridge.slice(routeStart, routeEnd).trim()})`, routeContext)
+  const resolved = routeForPath('/orders')
+  assert.equal(resolved.scene.id, 'order-production')
+  assert.equal(resolved.panel.id, 'business-main')
+  assert.match(bridge, /'order-production': 'order-production'/)
+  assert.match(bridge, /'\/orders': 'orders'/)
+})
 
 test('component registration rejects ambiguous or unrenderable declarations', () => {
   const files = SCENE_COMPONENT_CATALOG[0]
@@ -126,6 +178,16 @@ test('the current desktop selector and both projections accept a second catalog 
 test('copying a scene uses the configuration form and saves only on explicit apply', async () => {
   const { modal, find, byText, saves, focused } = await openConfiguration(defaults)
   const trigger = byText('button', '复制为新场景')
+  const blankTrigger = byText('button', '新建空白场景')
+  const selector = modal.children.find(element => element.tag === 'select')
+  const actionRow = modal.children.find(element => element.children.includes(trigger))
+  const editableFields = modal.children.find(element => element.tag === 'div' && element.children.some(child => child.tag === 'label'
+    && child.children[0].children?.includes('场景名称')))
+  assert.ok(actionRow.children.includes(blankTrigger), 'copy and blank-scene actions are grouped together')
+  assert.ok(modal.children.indexOf(selector) < modal.children.indexOf(actionRow)
+    && modal.children.indexOf(actionRow) < modal.children.indexOf(editableFields),
+  'creation controls appear beside the scene selector before variable panel fields')
+  assert.ok(byText('button', '保存并应用'), 'save remains available in the dialog')
   trigger.click()
   const label = find(modal, element => element.tag === 'label' && element.children[0].children?.includes('新场景标识'))
   const input = label.children[1]
@@ -133,7 +195,6 @@ test('copying a scene uses the configuration form and saves only on explicit app
   assert.equal(modal.children.find(element => element.children.includes(label)).hidden, false)
   assert.equal(focused(), input)
   const confirm = byText('button', '确认复制')
-  const selector = modal.children.find(element => element.tag === 'select')
   input.value = 'runs'; confirm.click()
   assert.equal(selector.value, 'runs')
   input.value = 'Invalid'; confirm.click()
@@ -169,6 +230,45 @@ test('copying a scene uses the configuration form and saves only on explicit app
   }
 })
 
+test('creating a blank scene saves safely, reopens with its assistant only, and preserves business routes', async () => {
+  const originalRoutes = structuredClone(defaults.businessRoutes)
+  const first = await openConfiguration(defaults)
+  first.byText('button', '新建空白场景').click()
+  const form = first.modal.children.find(item => item.tag === 'div' && item.children.some(child => child.tag === 'label'
+    && child.children[0].children?.includes('新场景名称')))
+  const input = first.find(form, item => item.tag === 'input')
+  input.value = '商品场景工作区'
+  first.byText('button', '确认新建空白场景').click()
+  const selector = first.modal.children.find(item => item.tag === 'select')
+  const newSceneId = selector.value
+  assert.match(newSceneId, /^custom-[a-f0-9-]{36}$/)
+  assert.equal(selector.children.find(option => option.value === newSceneId).children[0], '商品场景工作区')
+  first.byText('button', '保存并应用').click()
+  assert.equal(first.saves.length, 1)
+  const saved = first.saves[0].configuration
+  validateSceneConfig(saved)
+  assert.deepEqual(saved.businessRoutes, originalRoutes)
+  const newScene = saved.scenes.find(scene => scene.id === newSceneId)
+  const blank = newScene
+  assert.deepEqual(Array.from(blank.panels, panel => panel.type), ['native-chat'])
+  assert.equal(blank.roleId, defaults.scenes[0].roleId)
+
+  const base = '../../../apps/tradeloom-launcher/stage5-source06/asar/renderer/source-shell/replica-ui/'
+  const shell = await readFile(new URL(base + 'scenes-data.js', import.meta.url), 'utf8')
+  const projectionSource = await readFile(new URL(base + 'renderer.js', import.meta.url), 'utf8')
+  const projectionContext = { window: {} }
+  runInNewContext(shell, projectionContext)
+  projectionContext.configurationTemplates = projectionContext.window.__SCENES__.scenes
+  runInNewContext(projectionSource.slice(projectionSource.indexOf('const hostPanelFor'), projectionSource.indexOf('function applyTrustedSceneConfiguration')), projectionContext)
+  const reopened = await openConfiguration({ ...defaults, scenes: saved.scenes, configurationRevision: 'reopened' })
+  const reopenedSelector = reopened.modal.children.find(item => item.tag === 'select')
+  reopenedSelector.value = newSceneId; reopenedSelector.change()
+  const savedBlank = saved.scenes.find(scene => scene.id === newSceneId)
+  const uiScene = projectionContext.projectTrustedScene(savedBlank)
+  assert.equal(uiScene.id, newSceneId)
+  assert.deepEqual(Array.from(uiScene.panels, panel => panel.type), ['chat'])
+})
+
 test('a full custom template prompts for space, then adds and moves two independent instances', async () => {
   const copy = structuredClone(defaults.scenes.find(scene => scene.id === 'runs'))
   copy.id = 'runs-instance-fixture'; copy.templateSceneId = 'runs'
@@ -180,7 +280,7 @@ test('a full custom template prompts for space, then adds and moves two independ
   scenePicker.value = copy.id; scenePicker.change()
   byText('button', '添加组件').click()
   assert.match(JSON.stringify(modal), /没有可用位置/)
-  const fields = modal.children[2]
+  const fields = modal.children.find(element => element.tag === 'div' && element.children.some(item => item.tag === 'strong' && item.children[0] === 'business-main'))
   const inputInPanel = (panelId, label) => {
     const begin = fields.children.findIndex(item => item.tag === 'strong' && item.children[0] === panelId)
     const tail = fields.children.slice(begin + 1)

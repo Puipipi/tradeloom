@@ -743,7 +743,8 @@ window.__ModuleLoader__.load({
       const reference = (panel.optional && gridPanels.find(item => item.id === 'native-chat'))
         || gridPanels.find(item => item.id === 'business-main') || gridPanels[0]
       if (!position && reference) position = { referencePanel: reference.id,
-        direction: panel.id === 'business-plan' && (scene.templateSceneId ?? scene.id) === 'agent-center' ? 'left'
+        direction: scene.id === 'center' && panel.id === 'native-chat' ? 'right'
+          : panel.id === 'business-plan' && (scene.templateSceneId ?? scene.id) === 'agent-center' ? 'left'
           : panel.optional ? 'right' : 'within' }
       api.addPanel({
         id: panel.id, component: panel.type,
@@ -1008,7 +1009,9 @@ window.__ModuleLoader__.load({
 
     function defaultDockRecord(scene) {
       const workflow = (scene.templateSceneId ?? scene.id) === 'agent-center'
-      const visiblePanels = scene.panels.filter(panel => panel.optional !== true && (!workflow || panel.id !== 'business-plan'))
+      const visiblePanels = scene.panels.filter(panel => panel.optional !== true
+        && !(scene.id === 'center' && panel.id === 'native-chat')
+        && (!workflow || panel.id !== 'business-plan'))
       const byId = new Map(visiblePanels.map(panel => [panel.id, panel]))
       const hasPlan = byId.has('business-plan')
       const chat = visiblePanels.filter(panel => panel.type === 'native-chat')
@@ -1025,12 +1028,12 @@ window.__ModuleLoader__.load({
         const leaf = (groupId, panelId, size) => makeLeaf(groupId, [byId.get(panelId)], size)
         const row = (size, ...data) => ({ type: 'branch', size, data })
         root = { type: 'branch', size: 100, data: [
-          row(hasPlan ? 50 : 60,
-            ...(hasPlan ? [leaf('top-plan', 'business-plan', 25)] : []),
-            leaf('topa', 'business-main', hasPlan ? 50 : 75), leaf('topb', 'files', 25)),
-          row(hasPlan ? 50 : 40,
-            leaf('bottoma', 'preview', hasPlan ? 25 : workflow ? 50 : 40),
-            leaf('bottomb', 'native-chat', hasPlan ? 75 : workflow ? 50 : 60)),
+          row(hasPlan ? 50 : scene.id === 'deliverables' ? 50 : 65,
+            ...(hasPlan ? [leaf('top-plan', 'business-plan', 20)] : []),
+            leaf('topa', 'business-main', hasPlan ? 60 : 75), leaf('topb', 'files', hasPlan ? 20 : 25)),
+          row(hasPlan ? 50 : scene.id === 'deliverables' ? 50 : 35,
+            leaf('bottoma', 'preview', hasPlan ? 20 : scene.id === 'deliverables' ? 60 : workflow ? 50 : 25),
+            leaf('bottomb', 'native-chat', hasPlan ? 80 : scene.id === 'deliverables' ? 40 : workflow ? 50 : 75)),
         ] }
         orientation = 'VERTICAL'
         activeGroup = 'topa'
@@ -2041,7 +2044,7 @@ window.__ModuleLoader__.load({
       return workflowRequest
     }
 
-    function WorkflowCanvasPane({ refreshRequest } = {}) {
+    function WorkflowCanvasPane({ refreshRequest, nativeToolbar = false } = {}) {
       const modelGroups = useRoleModelGroups('center')
       const [revision, setRevision] = React.useState(0)
       const [module, setModule] = React.useState({ status: 'loading', Component: null })
@@ -2061,7 +2064,7 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'tl-workflow-canvas-pane', 'data-workflow-canvas': 'true' },
         modelGroups.length ? null : h('p', { className: 'tl-workflow-model-hint', role: 'status' },
           '中心助手尚无可用模型目录；请选择已连接的中心助手模型，不会自动创建会话。'),
-        h(module.Component, { modelGroups, refreshRequest }))
+        h(module.Component, { modelGroups, refreshRequest, nativeToolbar }))
     }
 
     function BusinessPaneTabs({ panel, path, proposalHref, refreshKey, sceneId, viewIntent, fitContainer = false }) {
@@ -2493,11 +2496,12 @@ window.__ModuleLoader__.load({
           h('div', { className: 'tl-erpnext-status-heading' }, h('h3', null, title),
             h('button', { type: 'button', onClick: checkConnection, disabled: state.loading }, '检查连接')),
           h('p', null, detail),
-          state.siteUrl ? h('a', { href: state.siteUrl, target: '_blank', rel: 'noopener noreferrer' }, '打开 ERPNext') : null,
           state.connected ? h(ERPNextRecords, { key: refreshKey, refreshKey }) : null,
         ].filter(Boolean)
       return h('section', { className: 'tl-erpnext-status', 'aria-live': 'polite' },
         h(React.Fragment, null, ...statusContent),
+        state.siteUrl ? h('div', { className: 'tl-erpnext-entry-actions' },
+          h('a', { href: `${state.siteUrl}/app`, target: '_blank', rel: 'noopener noreferrer' }, '打开 ERPNext 工作台')) : null,
         h(ERPNextQuotationDraft, { enabled: state.connected }))
     }
 
@@ -2784,21 +2788,27 @@ window.__ModuleLoader__.load({
             try { if (node.matches(':popover-open')) node.hidePopover() } catch { /* Anchor is outside the pane. */ }
             continue
           }
-          const above = Math.max(0, anchorTop - 12)
-          const below = Math.max(0, viewport.innerHeight - anchorBottom - 12)
+          // The provider's cap is measured against the outer window frame.
+          // In a docked guest that can reserve the same chrome twice and leave
+          // only a title plus a sliver of the first row. The owned pane bounds
+          // are the safe viewport here; keep the menu inside them directly.
+          const paneTop = Math.max(8, rootRect.top)
+          const paneBottom = Math.min(viewport.innerHeight - 8, rootRect.bottom)
+          const above = Math.max(0, anchorTop - paneTop - 12)
+          const below = Math.max(0, paneBottom - anchorBottom - 12)
           const placeAbove = above >= Math.min(160, Math.max(40, node.scrollHeight)) || above >= below
           const available = placeAbove ? above : below
-          // React owns the native cap; retain its latest value while applying the owner viewport ceiling.
+          // Track React's latest cap so release restores its value, but use the
+          // pane-local ceiling because the provider measured against outer chrome.
           const currentMax = node.style.getPropertyValue('max-height')
           if (currentMax !== entry.appliedMax) entry.original['max-height'] = [currentMax, node.style.getPropertyPriority('max-height')]
-          const nativeMax = Number.parseFloat(entry.original['max-height'][0])
-          const cap = Math.min(available, Number.isFinite(nativeMax) && nativeMax > 0 ? nativeMax : 400)
+          const cap = Math.min(available, 400)
           const width = Math.min(cardRect.width, Math.max(0, viewport.innerWidth - 16))
           Object.assign(node.style, { position: 'fixed', top: 'auto', right: 'auto', bottom: 'auto', left: `${Math.max(8, Math.min(viewport.innerWidth - width - 8, cardRect.left))}px`, width: `${width}px`, margin: '0', maxHeight: `${cap}px` })
           entry.appliedMax = node.style.getPropertyValue('max-height')
           try { if (!node.matches(':popover-open')) node.showPopover() } catch { continue }
           const height = node.getBoundingClientRect().height
-          node.style.top = `${Math.max(8, Math.min(viewport.innerHeight - height - 8, placeAbove ? anchorTop - height - 4 : anchorBottom + 4))}px`
+          node.style.top = `${Math.max(paneTop, Math.min(paneBottom - height, placeAbove ? anchorTop - height - 4 : anchorBottom + 4))}px`
         }
       }
       function schedule() {
@@ -3369,7 +3379,7 @@ window.__ModuleLoader__.load({
           onClick: runWithoutActivatingGroup(() => context.toggleFloat?.(panel.id)) }, actionIcon('M4 4h16v16H4zM4 10h16M10 10v10'), floatingPanel ? '收回' : '悬浮') : null,
         canFloat && !floatingPanel ? h('button', { type: 'button', 'data-pane-action':'popout', title:`独立窗口${label}`,
           'aria-label':`独立窗口${label}`, onPointerDown:stopGroupActivation, onMouseDown:stopGroupActivation,
-          onClick:runWithoutActivatingGroup(() => context.togglePopout?.(panel.id)) }, actionIcon('M13 4h7v7M20 4l-9 9M10 4H4v16h16v-6'), '独立窗口') : null,
+          onClick:runWithoutActivatingGroup(() => context.togglePopout?.(panel.id)) }, h('span', { className:'tl-dock-popout-arrow', 'aria-hidden':'true' }, '↗'), '独立窗口') : null,
         typeof context.closePanel === 'function' ? h('button', { type:'button', 'data-pane-action':'capabilities',
           title:'助手能力与已保存配置', 'aria-label':'助手能力与已保存配置',
           onPointerDown: stopGroupActivation, onMouseDown: stopGroupActivation,
@@ -5366,6 +5376,9 @@ window.__ModuleLoader__.load({
             .tl-dock-group-actions .tl-dock-overflow-trigger { display:inline-flex; align-items:center; justify-content:center; }
           }
           .tl-dock-group-actions button:hover { background:var(--tl-surface-hover); border-color:var(--tl-border); color:var(--tl-ink); }
+          .tl-dock-inline-actions [data-pane-action="popout"] { border-color:transparent; }
+          .tl-dock-inline-actions [data-pane-action="popout"]:hover { border-color:transparent; }
+          .tl-dock-inline-actions [data-pane-action="popout"] .tl-dock-popout-arrow { display:block; font-size:var(--tl-icon-size); font-weight:400; line-height:1; }
           .tl-dock-group-actions button:focus-visible { outline:2px solid var(--tl-accent); outline-offset:1px; }
           .tl-dock-binding-status { display:inline-flex; flex:0 1 auto; align-items:center; min-width:0; max-width:100%; padding-inline:calc(3px * var(--tl-ui-scale, 1)); overflow:hidden; color:var(--tl-muted); font-size:var(--tl-font-compact); line-height:1.2; white-space:nowrap; text-overflow:ellipsis; }
           .tl-dock-layout-error { color:var(--tl-muted); font-size: var(--tl-font-compact); }
@@ -5711,6 +5724,9 @@ window.__ModuleLoader__.load({
           .tl-erpnext-status-heading h3, .tl-erpnext-detail-heading h4 { flex: 1 1 auto; margin: 0; font-size: var(--tl-font-body); }
           .tl-erpnext-status p, .tl-erpnext-source { margin: 0; color: var(--tl-muted); font-size: var(--tl-font-compact); }
           .tl-erpnext-status a { align-self: flex-start; color: var(--tl-accent); }
+          .tl-erpnext-entry-actions { display:flex; flex:0 0 auto; flex-wrap:wrap; align-items:center; gap:8px; padding:4px 0; }
+          .tl-erpnext-entry-actions a { display:inline-flex; min-height:var(--tl-control-height); align-items:center; padding:0 10px; border:1px solid var(--tl-accent); border-radius:var(--tl-corner-radius); background:var(--tl-accent); color:var(--tl-surface); font-size:var(--tl-font-compact); text-decoration:none; }
+          .tl-erpnext-entry-actions a:focus-visible { outline:2px solid var(--tl-accent); outline-offset:2px; }
           .tl-erpnext-browser { display: flex; flex-direction: column; gap: 8px; min-width: 0; min-height: 0; }
           .tl-erpnext-controls label { display: inline-flex; align-items: center; gap: 6px; color: var(--tl-muted); }
           .tl-erpnext-controls button, .tl-erpnext-controls select, .tl-erpnext-browser button,

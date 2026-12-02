@@ -11,6 +11,7 @@ shortcutsEdit: "dsh-desktop:shortcuts-edit",
 shortcutsChanged: "dsh-desktop:shortcuts-changed",
 shortcutsRecording: "dsh-desktop:shortcuts-recording",
 boot: "dsh-desktop:boot",
+accountLoginCallbackOrigin: "dsh-desktop:account-login-callback-origin",
 enterWorkspace: "dsh-desktop:enter-workspace",
 onboardingActive: "dsh-desktop:onboarding-active",
 onboardingApiKey: "dsh-desktop:onboarding-api-key",
@@ -50,6 +51,8 @@ accountSidebarCommand: "dsh-desktop:account-sidebar-command",
 accountSidebarCommandReceived: "dsh-desktop:account-sidebar-command-received",
 pluginInventoryRequest: "dsh-desktop:plugin-inventory-request",
 pluginInventoryResult: "dsh-desktop:plugin-inventory-result",
+pluginNavigationRequest: "dsh-desktop:plugin-navigation-request",
+pluginNavigationResult: "dsh-desktop:plugin-navigation-result",
 modelCatalogRequest: "dsh-desktop:model-catalog-request",
 modelCatalogResult: "dsh-desktop:model-catalog-result",
 settingsOpenRequest: "dsh-desktop:settings-open-request",
@@ -2102,6 +2105,7 @@ subscribe(listener) {
 			}
 },
 pluginInventoryResult: (request, result) => electron.ipcRenderer.invoke(DESKTOP_IPC.pluginInventoryResult, request, result),
+pluginNavigationResult: (request, result) => electron.ipcRenderer.invoke(DESKTOP_IPC.pluginNavigationResult, request, result),
 modelCatalogResult: (request, result) => electron.ipcRenderer.invoke(DESKTOP_IPC.modelCatalogResult, request, result),
 settingsOpenResult: (request, result) => electron.ipcRenderer.invoke(DESKTOP_IPC.settingsOpenResult, request, result),
 settingsOpenClaim: (request) => electron.ipcRenderer.invoke(DESKTOP_IPC.settingsOpenClaim, request),
@@ -2143,6 +2147,21 @@ onPluginInventoryRequested(listener) {
 				electron.ipcRenderer.off(DESKTOP_IPC.pluginInventoryRequest, handler);
 			};
 		},
+onPluginNavigationRequested(listener) {
+			const handler = (_event, value) => {
+				if (!value || typeof value !== "object" || Array.isArray(value)
+					|| !Number.isSafeInteger(value.requestId) || value.requestId < 0
+					|| !Number.isSafeInteger(value.generation) || value.generation < 0
+					|| !["openList", "openBundle"].includes(value.action)
+					|| (value.action === "openBundle" && (typeof value.packageName !== "string" || !value.packageName || value.packageName.length > 200))
+					|| Object.keys(value).sort().join(",") !== (value.action === "openList" ? "action,generation,requestId" : "action,generation,packageName,requestId")) return;
+				listener(value);
+			};
+			electron.ipcRenderer.on(DESKTOP_IPC.pluginNavigationRequest, handler);
+			return () => {
+				electron.ipcRenderer.off(DESKTOP_IPC.pluginNavigationRequest, handler);
+			};
+		},
 nativeSurfaceDescriptor: () => electron.ipcRenderer.invoke(DESKTOP_IPC.nativeSurfaceDescriptor),
 nativeSurfaceLayout: () => electron.ipcRenderer.invoke(DESKTOP_IPC.nativeSurfaceDescriptor, "layout"),
 nativeAccountOverlayState: () => electron.ipcRenderer.invoke(DESKTOP_IPC.nativeSurfaceDescriptor, "account-overlay-state"),
@@ -2154,6 +2173,44 @@ onNativeAccountOverlayState(listener) {
   };
   electron.ipcRenderer.on('source-shell:account-overlay-state', receive);
   return () => electron.ipcRenderer.off('source-shell:account-overlay-state', receive);
+},
+workflowNodeEditorAvailable: () => true,
+workflowCanvasToolbarState: (value) => electron.ipcRenderer.invoke('source-shell:workflowCanvasToolbarState', value),
+workflowProjectFolder: (request) => {
+	if (!request || typeof request !== "object" || Array.isArray(request)
+		|| Object.keys(request).sort().join(",") !== "operation,workflowId"
+		|| !["pick", "open", "status"].includes(request.operation)
+		|| typeof request.workflowId !== "string" || !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(request.workflowId)) return Promise.reject(new Error("invalid workflow project folder request"));
+	return electron.ipcRenderer.invoke("source-shell:workflowProjectFolder", request);
+},
+onWorkflowCanvasToolbarActionRequested(listener) {
+  const receive = (_event, value) => {
+    const descriptor = value?.descriptor;
+    if (!value || Object.keys(value).sort().join(',') !== 'action,descriptor'
+      || !['start','refresh'].includes(value.action)
+      || !descriptor || !['componentKey,generation,kind,panelId,sceneId','accountGeneration,componentKey,generation,kind,panelId,sceneId'].includes(Object.keys(descriptor).sort().join(','))
+      || descriptor.kind !== 'scene-component' || descriptor.componentKey !== 'workflow-canvas-native'
+      || typeof descriptor.sceneId !== 'string' || !descriptor.sceneId || typeof descriptor.panelId !== 'string' || !descriptor.panelId
+      || !Number.isSafeInteger(descriptor.generation) || descriptor.generation < 0) return;
+    if (descriptor.accountGeneration !== undefined && (!Number.isSafeInteger(descriptor.accountGeneration) || descriptor.accountGeneration < 0)) return;
+    listener(Object.freeze({ action: value.action, descriptor: Object.freeze({ ...descriptor }) }));
+  };
+  electron.ipcRenderer.on('source-shell:workflow-canvas-toolbar-action', receive);
+  return () => electron.ipcRenderer.off('source-shell:workflow-canvas-toolbar-action', receive);
+},
+onWorkflowCanvasToolbarDockStateChanged(listener) {
+  const receive = (_event, value) => {
+    const descriptor = value?.descriptor;
+    if (!value || Object.keys(value).sort().join(',') !== 'available,descriptor' || typeof value.available !== 'boolean'
+      || !descriptor || !['componentKey,generation,kind,panelId,sceneId','accountGeneration,componentKey,generation,kind,panelId,sceneId'].includes(Object.keys(descriptor).sort().join(','))
+      || descriptor.kind !== 'scene-component' || descriptor.componentKey !== 'workflow-canvas-native'
+      || typeof descriptor.sceneId !== 'string' || !descriptor.sceneId || typeof descriptor.panelId !== 'string' || !descriptor.panelId
+      || !Number.isSafeInteger(descriptor.generation) || descriptor.generation < 0
+      || (descriptor.accountGeneration !== undefined && (!Number.isSafeInteger(descriptor.accountGeneration) || descriptor.accountGeneration < 0))) return;
+    listener(Object.freeze({ descriptor: Object.freeze({ ...descriptor }), available: value.available }));
+  };
+  electron.ipcRenderer.on('source-shell:workflow-canvas-toolbar-dock-state', receive);
+  return () => electron.ipcRenderer.off('source-shell:workflow-canvas-toolbar-dock-state', receive);
 },
 nativeSurfaceMounted: (descriptor) => electron.ipcRenderer.invoke(DESKTOP_IPC.nativeSurfaceMounted, descriptor),
 onSceneDraftFlushRequested(listener) {
@@ -2246,6 +2303,7 @@ if (location.protocol === `dsh-app:` && location.hostname === "app") {
 	electron.contextBridge.exposeInMainWorld("__DSH_HOST_PATHS__", { pathFor: (file) => electron.webUtils.getPathForFile(file) });
 	electron.contextBridge.exposeInMainWorld("dshDesktopBoot", {
 		ready: () => electron.ipcRenderer.invoke(DESKTOP_IPC.boot),
+		accountLoginCallbackOrigin: () => electron.ipcRenderer.invoke(DESKTOP_IPC.accountLoginCallbackOrigin),
 		issueSceneMemoryOriginGrant: (request) => electron.ipcRenderer.invoke(DESKTOP_IPC.sceneMemoryOriginGrant, request),
 		failed: (message) => electron.ipcRenderer.invoke(DESKTOP_IPC.bootFailed, message)
 	});

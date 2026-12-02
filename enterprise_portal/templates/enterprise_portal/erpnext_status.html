@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>ERPNext 服务 · 织贸工作台</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body { margin: 0; background: Canvas; color: CanvasText; font: 1rem/1.6 system-ui, sans-serif; }
+    main { width: min(32rem, calc(100% - 3rem)); margin: 3rem auto; }
+    h1 { margin: 0; font-size: 1.35rem; }
+    a { display: inline-block; border: 1px solid; border-radius: .35rem; padding: .35rem .8rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>ERPNext 服务</h1>
+    <p role="status" data-state="{{ state }}">
+      {% if state == "connected" %}ERPNext 已连接。
+      {% elif state == "not_configured" %}ERPNext 尚未配置，请联系服务端管理员。
+      {% elif state == "invalid_configuration" %}ERPNext 配置无效，请联系服务端管理员。
+      {% else %}ERPNext 暂时无法连接。{% endif %}
+    </p>
+    <a href="{% url 'enterprise-erpnext-status' %}">检查连接</a>
+  </main>
+</body>
+</html>

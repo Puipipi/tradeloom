@@ -1,0 +1,40 @@
+<section id="intake-field-preview">
+  <form method="get" class="intake-preview-controls" aria-label="切换工作表和预览区域" data-intake-field-window>
+    <input type="hidden" name="tab" value="fields">
+    {% if candidate_type != "production_instruction" %}<input type="hidden" name="type" value="{{ candidate_type }}">{% endif %}
+    {% if mapping %}<input type="hidden" name="mapping" value="{{ mapping.revision }}">{% endif %}
+    <label>工作表<select name="sheet">
+      {% for option in sheets %}
+      <option value="{{ option.sheet_index }}"{% if option.sheet_index == sheet.sheet_index %} selected{% endif %}>{{ option.title }}</option>
+      {% endfor %}
+    </select></label>
+    <label>起始行<input type="number" name="row" value="{{ preview_row }}" min="1" max="1048576" required></label>
+    <label>起始列<input type="number" name="column" value="{{ preview_column }}" min="1" max="16384" required></label>
+    <button class="button secondary small" type="submit">查看区域</button>
+  </form>
+  {% if not historical_mapping %}
+  <label hidden data-intake-field-picker>目标字段
+    <select data-intake-assign-field>
+      {% for name, label, kind, value in field_inputs %}<option value="{{ name }}">{{ label }}</option>{% endfor %}
+    </select>
+  </label>
+  {% endif %}
+  <p role="status" aria-live="polite" data-intake-field-status></p>
+  <div class="intake-grid-wrap" data-testid="intake-preview-grid" tabindex="0" aria-label="工作簿单元格网格">
+    <table class="intake-grid" aria-label="单元格来源预览">
+      <thead><tr><th scope="col">行 / 列</th>{% for column in columns %}<th scope="col">{{ column }}</th>{% endfor %}</tr></thead>
+      <tbody>{% for number, row in field_rows %}
+        <tr><th scope="row" class="intake-coordinate">{{ number }}</th>
+          {% for coordinate, label in row %}<td>
+            {% if label is not None %}
+              {% if not historical_mapping %}
+              <button type="button" hidden data-intake-map-cell="{{ sheet.sheet_index }}:{{ coordinate }}" aria-label="{{ coordinate }} {{ label }}">{{ label|default:"空白" }}</button>
+              <span data-intake-cell-label>{{ label }}</span>
+              {% else %}{{ label }}{% endif %}
+            {% endif %}
+          </td>{% endfor %}
+        </tr>
+      {% endfor %}</tbody>
+    </table>
+  </div>
+</section>
