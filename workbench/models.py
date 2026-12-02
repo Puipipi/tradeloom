@@ -1508,3 +1508,21 @@ class CustomerERPIdentity(models.Model):
             models.UniqueConstraint(fields=["instance", "name"], name="unique_customer_erp_identity"),
             models.UniqueConstraint(fields=["instance", "customer"], name="one_customer_erp_identity_per_site"),
         ]
+
+
+
+class CustomerMarkScan(models.Model):
+    conversation = models.ForeignKey(CustomerConversation, on_delete=models.PROTECT)
+    version = models.PositiveSmallIntegerField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["conversation", "version"], name="customer_mark_scan_version")]
+
+
+class CustomerEvidenceMark(AppendOnlyModel):
+    scan = models.ForeignKey(CustomerMarkScan, on_delete=models.PROTECT, related_name="marks")
+    key = models.CharField(max_length=24)
+    data = models.JSONField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["scan", "key"], name="customer_evidence_mark_key")]

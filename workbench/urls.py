@@ -81,6 +81,8 @@ urlpatterns = [
     path("api/customers/<str:customer_id>/profile", profile_api.overview),
     path("api/customers/<str:customer_id>/profile/contacts", profile_api.contact),
     path("api/customers/<str:customer_id>/profile/sources", profile_api.upload),
+    path("api/customers/<str:customer_id>/profile/sources/<str:source_id>/marks", profile_api.evidence_marks),
+    path("api/customers/<str:customer_id>/profile/sources/<str:source_id>/marks/<str:mark_id>/propose", profile_api.propose_evidence_mark),
     path("api/customers/<str:customer_id>/profile/sources/<str:source_id>/excerpt", profile_api.passage),
     path("api/customers/<str:customer_id>/profile/observations/<str:observation_id>", profile_api.observation_review),
     path("api/customers/<str:customer_id>/profile/orders/<str:order_id>/erpnext", profile_api.erp_order),

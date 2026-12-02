@@ -17,7 +17,7 @@ from workbench.models import Customer, CustomerAction, CustomerEvent, CustomerOb
 from workbench.tests.test_customer_knowledge import CustomerFixtureMixin
 
 
-class EvidenceTests(CustomerFixtureMixin, TestCase):
+class EvidenceFixtureMixin(CustomerFixtureMixin):
     def setUp(self):
         super().setUp()
         temporary = TemporaryDirectory()
@@ -48,6 +48,8 @@ class EvidenceTests(CustomerFixtureMixin, TestCase):
         row = archive.propose(self.company, self.source, data)
         return archive.review(self.company, row["id"], {**data, "status": "verified"})
 
+
+class EvidenceTests(EvidenceFixtureMixin, TestCase):
     def test_review_traceability_and_retry(self):
         self.assertEqual(self.upload(), self.source)
         first = self.reviewed(self.observation())

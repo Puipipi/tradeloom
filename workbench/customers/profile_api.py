@@ -78,3 +78,18 @@ def task_update(request, customer_id, task_id):
 @require_POST
 def erp_order(request, customer_id, order_id):
     return _result(domain.bind_erp_order, customer_id, order_id)
+
+
+@require_GET
+def evidence_marks(request, customer_id, source_id):
+    try:
+        offset = int(request.GET.get("offset", "0"))
+        limit = int(request.GET.get("limit", "20"))
+    except ValueError:
+        return JsonResponse({"error_code":"invalid_marks_page"}, status=422)
+    return _result(domain.analysis_marks, customer_id, source_id, offset, limit)
+
+
+@require_POST
+def propose_evidence_mark(request, customer_id, source_id, mark_id):
+    return _result(domain.propose_mark, customer_id, source_id, mark_id)

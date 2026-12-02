@@ -1,6 +1,7 @@
 """Reviewed customer evidence. Every read is scoped to a canonical customer family."""
 from datetime import date
 import re
+from itertools import islice
 
 from django.db import IntegrityError, transaction
 from django.utils import timezone
@@ -11,12 +12,13 @@ from workbench.intake.narrative_storage import (
 )
 from workbench.models import (
     Customer, CustomerAction, CustomerContact, CustomerConversation, CustomerERPBinding, CustomerERPIdentity, CustomerEvent,
-    CustomerObservation, CustomerObservationRevision, CustomerPrediction,
+    CustomerObservation, CustomerObservationRevision, CustomerPrediction, CustomerMarkScan, CustomerEvidenceMark,
 )
 from workbench.orders_api import _field_value
 from workbench.erpnext.api import _client_from_settings
 from workbench.erpnext.client import ErpNextError
 
+from . import chinese_evidence
 from .service import ACTION_TRANSITIONS, CustomerError, _hash, action_payload, customer_family_ids, evaluate_silence_followup, resolve_customer
 
 
@@ -72,8 +74,11 @@ def import_chat(customer_id, upload):
     try:
         with transaction.atomic():
             source, _, storage_key = store_narrative(prepared)
-            if not CustomerConversation.objects.filter(customer_id__in=customer_family_ids(customer), source=source).exists():
-                CustomerConversation.objects.get_or_create(customer=customer, source=source)
+            family = customer_family_ids(customer)
+            link = CustomerConversation.objects.filter(customer_id__in=family, source=source).first()
+            if link is None:
+                link, _ = CustomerConversation.objects.get_or_create(customer=customer, source=source)
+            _mark_scan(family, link, prepared["content"].decode("utf8").splitlines())
     except Exception:
         cleanup_unreferenced_narrative(storage_key)
         raise
@@ -191,6 +196,19 @@ def _normalize(customer, source_id, data, verifying=False):
     if sentiment not in ("positive", "negative", "neutral", "mixed"):
         raise CustomerError("invalid_sentiment")
     citations = _citations(customer, source_id, data.get("citations"), verifying)
+    marks = _selected_marks(customer, source_id, data.get("mark_ids", []))
+    for mark in marks:
+        e = mark["evidence"]
+        if not any(c["source_id"] == source_id and c["start"] <= e["line"] <= c["end"] and
+                   c["speaker"] == mark["speaker"] for c in citations):
+            raise CustomerError("mark_citation_mismatch")
+        if verifying:
+            if mark["role"] == "staff" and kind != "commitment":
+                raise CustomerError("buyer_evidence_required")
+            # Seller options are embedded in the buyer's selection mark as related
+            # context; a reported third party's requirement must stay attributed.
+            if mark["details"].get("reported") and mark["decision_maker"] not in str(data.get("statement","")):
+                raise CustomerError("reported_decision_maker_required")
     due = _date(data.get("due_on"))
     outstanding = data.get("outstanding", False)
     if type(outstanding) is not bool:
@@ -219,7 +237,7 @@ def _normalize(customer, source_id, data, verifying=False):
             "statement": _text(data.get("statement", ""), 2000, True), "sentiment": sentiment,
             "recommendation": _text(data.get("recommendation", ""), 1000),
             "uncertainty": _text(data.get("uncertainty", ""), 1000), "due_on": due.isoformat() if due else "",
-            "outstanding": outstanding, "citations": citations}
+            "outstanding": outstanding, "citations": citations, "mark_ids": [m["id"] for m in marks], "marks":marks}
 
 
 def _observation(row):
@@ -235,6 +253,8 @@ def propose(customer_id, source_id, data):
     # location, speaker, observation kind and aspect identify the finding.
     fingerprint = _hash([source_id, data["kind"], data["aspect"].casefold(),
                          sorted((c["source_id"], c["start"], c["end"], c["speaker"].casefold()) for c in data["citations"])])
+    if data["mark_ids"]:
+        fingerprint = _hash([fingerprint, sorted(data["mark_ids"])])
     family = customer_family_ids(customer)
     keys = [_hash([cid, fingerprint]) for cid in family]
     row = CustomerObservation.objects.filter(fingerprint__in=keys).first()
@@ -382,10 +402,73 @@ def _contacts(family):
     return list(CustomerContact.objects.filter(customer_id__in=family).values("id", "name", "reference"))
 
 
+@transaction.atomic
+def _mark_scan(family, link, lines=None):
+    scan, created = CustomerMarkScan.objects.get_or_create(conversation=link, version=chinese_evidence.VERSION)
+    if created:
+        if lines is None:
+            with open_narrative(link.source_id) as stream:
+                lines = stream.read().decode("utf8").splitlines()
+        contacts, orders = {}, {}
+        for row in _contacts(family):
+            for name in {row["name"].casefold(), row["reference"].casefold()} - {""}:
+                contacts.setdefault(name, []).append(row["id"])
+        for row in _orders(family):
+            if row["reference"]:
+                orders.setdefault(row["reference"].upper(), []).append(row["id"])
+        marks = chinese_evidence.extract(link.source_id, lines, contacts, orders)
+        while batch := list(islice(marks, 128)):
+            CustomerEvidenceMark.objects.bulk_create([CustomerEvidenceMark(scan=scan, key=m["id"], data=m) for m in batch])
+    return scan
+
+
+def analysis_marks(customer_id, source_id, offset=0, limit=20):
+    if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 50:
+        raise CustomerError("invalid_marks_page")
+    family = customer_family_ids(customer_id)
+    scan = _mark_scan(family, _within(CustomerConversation, family, source_id=source_id))
+    total = scan.marks.count()
+    if offset > total:
+        raise CustomerError("invalid_marks_page")
+    items = list(scan.marks.order_by("pk").values_list("data", flat=True)[offset:offset+limit])
+    following = offset+len(items)
+    return {"source_id":source_id, "total":total, "offset":offset,
+            "next_offset":following if following < total else None, "items":items}
+
+
+def _selected_marks(customer, source_id, keys):
+    if not isinstance(keys, list) or len(keys)>20 or any(not isinstance(k,str) or not re.fullmatch(r"[0-9a-f]{24}",k) for k in keys):
+        raise CustomerError("invalid_evidence_mark")
+    if not keys:
+        return []
+    family = customer_family_ids(customer)
+    scan = _mark_scan(family, _within(CustomerConversation, family, source_id=source_id))
+    rows = {row.key:row.data for row in scan.marks.filter(key__in=keys)}
+    if len(rows) != len(keys):
+        raise CustomerError("invalid_evidence_mark")
+    return [rows[k] for k in keys]
+
+
+def propose_mark(customer_id, source_id, mark_id):
+    customer = resolve_customer(customer_id)
+    mark, = _selected_marks(customer, source_id, [mark_id])
+    e = mark["evidence"]
+    kind = "order_feedback" if mark["category"] in ("product_feedback", "service_feedback") else "explicit"
+    reported = mark["details"].get("reported")
+    statement = f'{mark["speaker"]}转述{mark["decision_maker"]}的意见：{e["quote"]}' if reported else e["quote"]
+    return propose(customer.pk, source_id, {
+        "kind":kind, "aspect":mark["meaning"], "statement":statement, "mark_ids":[mark_id],
+        "uncertainty":mark["uncertainty"], "sentiment":mark["details"].get("sentiment", "neutral"),
+        "citations":[{"source_id":source_id, "start":e["line"], "end":e["line"],
+                      "speaker":mark["speaker"], "role":mark["role"],
+                      "contact_id":mark["contact_id"], "order_id":mark["order_id"]}]})
+
+
 def analysis_context(customer_id, source_id):
     family = customer_family_ids(customer_id)
-    source = _within(CustomerConversation, family, source_id=source_id).source
-    return {**_source_dict(source), "contacts": _contacts(family), "orders": _orders(family)}
+    link = _within(CustomerConversation, family, source_id=source_id)
+    return {**_source_dict(link.source), "contacts": _contacts(family), "orders": _orders(family),
+            "marks_total": _mark_scan(family,link).marks.count()}
 
 
 def profile(customer_id):
