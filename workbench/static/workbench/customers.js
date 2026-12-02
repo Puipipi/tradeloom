@@ -198,7 +198,7 @@
   }
 
   function bindIdentityOperations() {
-    for (const form of document.querySelectorAll(".identity-operation-form")) {
+    for (const form of document.querySelectorAll(".identity-operation-form[data-url]")) {
       form.addEventListener("submit", async event => {
         event.preventDefault();
         clearError();

@@ -267,7 +267,8 @@ test('multipart source uploads without a length are bounded and preserve their e
   assert.equal(upstreamRequests.length, 1, 'oversized intake body must not reach Django')
 })
 
-test('multipart narrative uploads without a length are bounded and preserve their exact envelope', async t => {
+for (const uploadPath of ['/business-api/intake/narratives', '/business-api/customers/' + 'a'.repeat(32) + '/profile/sources']) {
+test('multipart narrative uploads preserve the bounded envelope at ' + uploadPath, async t => {
   const upstreamRequests = []
   const upstream = createServer((req, res) => {
     const chunks = []
@@ -288,7 +289,7 @@ test('multipart narrative uploads without a length are bounded and preserve thei
   const boundary = '----tradeloom-narrative-fixture'
   const body = Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="note.txt"\r\nContent-Type: text/plain\r\n\r\nsynthetic narrative bytes\r\n--${boundary}--\r\n`)
   const response = await sendChunks(dsh, {
-    path: '/business-api/intake/narratives', method: 'POST', headers: {
+    path: uploadPath, method: 'POST', headers: {
       'content-type': `multipart/form-data; boundary=${boundary}`,
       'idempotency-key': 'synthetic-narrative-request-key',
     },
@@ -302,13 +303,14 @@ test('multipart narrative uploads without a length are bounded and preserve thei
   assert.deepEqual(upstreamRequests[0].body, body)
 
   const oversized = await sendChunks(dsh, {
-    path: '/business-api/intake/narratives', method: 'POST', headers: {
+    path: uploadPath, method: 'POST', headers: {
       'content-type': `multipart/form-data; boundary=${boundary}`,
     },
   }, [Buffer.alloc(2 * 1024 * 1024 + 64 * 1024 + 1, 0x61)])
   assert.equal(oversized.status, 413)
   assert.equal(upstreamRequests.length, 1)
 })
+}
 
 test('interrupted narrative multipart upload is rejected before upstream access', () => {
   const request = new EventEmitter()
