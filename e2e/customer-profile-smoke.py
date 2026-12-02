@@ -370,6 +370,7 @@ def main():
     args = argparse.ArgumentParser()
     args.add_argument("--channel", help="Installed Chromium channel, e.g. msedge")
     args.add_argument("--native", action="store_true", help="Run the packaged DSH loop with the real Django HTTP bridge")
+    args.add_argument("--native-inquiry", action="store_true", help="Run first-inquiry native sessions against real scoped Django reads")
     options = args.parse_args()
     with tempfile.TemporaryDirectory(prefix="tradeloom-customer-e2e-") as folder:
         configure(Path(folder))
@@ -383,6 +384,10 @@ def main():
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
+                if options.native_inquiry:
+                    from customer_inquiry_native import run
+                    run(server.server_port, Path(folder))
+                    return
                 if options.native:
                     joined_native(server.server_port)
                     joined_native_marks(server.server_port)

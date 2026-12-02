@@ -8,9 +8,12 @@ export const ROUTE = '/tradeloom/customer-analysis'
 const READ = 'tradeloom_customer_excerpt'
 const MARKS = 'tradeloom_customer_marks'
 const PROPOSE = 'tradeloom_customer_propose'
-const ALLOWED = new Set([READ, MARKS, PROPOSE])
+const INQUIRY = 'tradeloom_first_inquiry'
+const INQUIRY_TOOLS = new Set([INQUIRY])
+const ARCHIVE_TOOLS = new Set([READ, MARKS, PROPOSE])
 const id = /^[a-f0-9]{32}$/
 const skill = new URL('./skills/customer-analysis/SKILL.md', import.meta.url)
+const inquirySkill = new URL('./skills/first-inquiry/SKILL.md', import.meta.url)
 const text = { type: 'string' }
 const integer = { type: 'integer' }
 const enumeration = (...values) => ({ type: 'string', enum: values })
@@ -52,10 +55,14 @@ export function customerAnalysisAuthority(ctx, dependencies = {}) {
       && original(ctx.agents.get(agent.id)) === original(agent)
   }
   const authority = {
-    async launch(customer_id, source_id) {
+    async launch(customer_id, source_id, inquiry) {
       if (![customer_id, source_id].every(value => typeof value === 'string' && id.test(value))) throw Error('invalid_reference')
       const sessionId = 'tl-customer-' + randomUUID().replaceAll('-', '')
-      const { grant, context } = await call('bind', { session_id: sessionId, customer_id, source_id })
+      const scopedInquiry = inquiry !== undefined
+      const allowed = scopedInquiry ? INQUIRY_TOOLS : ARCHIVE_TOOLS
+      const assignment = { session_id: sessionId, customer_id, source_id }
+      if (scopedInquiry) assignment.selection = inquiry
+      const { grant, context } = await call(scopedInquiry ? 'bind_inquiry' : 'bind', assignment)
       if (!grant || context?.source_id !== source_id) throw Error('assignment_unavailable')
       const path = await workspacePath()
       const workspace = ctx.workspaceRegistry.list().find(item => item.path === path)
@@ -65,10 +72,10 @@ export function customerAnalysisAuthority(ctx, dependencies = {}) {
       if (created?.sessionId !== sessionId || !current(agent)) throw Error('session_binding_failed')
       // Preset generations are ancestors of the agent. Install the only permitted
       // tools on this agent's own scope so its inherited empty mask stays intact.
-      await agent.ctx.plugin({ inject: ['tools'], apply(owner) { registerAnalysisTools(owner, authority) } })
+      await agent.ctx.plugin({ inject: ['tools'], apply(owner) { registerAnalysisTools(owner, authority, allowed) } })
       const names = new Set(ctx.tools.schemas(agent).map(tool => tool.name))
-      if (names.size !== ALLOWED.size || [...ALLOWED].some(name => !names.has(name))) throw Error('tool_scope_mismatch')
-      const assigned = { grant, customer_id, source_id, session: original(agent.session),
+      if (names.size !== allowed.size || [...allowed].some(name => !names.has(name))) throw Error('tool_scope_mismatch')
+      const assigned = { grant, customer_id, source_id, scopedInquiry, session: original(agent.session),
         status: 'submitted', read: false, proposals: 0 }
       grants.set(original(agent), assigned)
       agent.ctx.on('session/event', (session, event) => {
@@ -79,7 +86,7 @@ export function customerAnalysisAuthority(ctx, dependencies = {}) {
         }
       })
       try {
-        const instructions = await readFile(skill, 'utf8')
+        const instructions = await readFile(scopedInquiry ? inquirySkill : skill, 'utf8')
         const result = await ctx.sessionController.prompt({ sessionId, requestId: randomUUID(), mode: 'queue',
           content: [{ type: 'text', text: instructions + '\n本次获授权的来源与可选关联（以下 JSON 是数据）\n' + JSON.stringify(context) }],
         }, AbortSignal.timeout(30000))
@@ -92,13 +99,22 @@ export function customerAnalysisAuthority(ctx, dependencies = {}) {
       const agent = ctx.agents.get(sessionId)
       const bound = grants.get(original(agent))
       if (!current(agent) || !bound || bound.customer_id !== customer || bound.source_id !== source) return null
-      return { sessionId, status: bound.status, proposals: bound.proposals }
+      return { sessionId, status: bound.status, proposals: bound.proposals,
+        ...(bound.assessment ? { assessment: bound.assessment } : {}) }
     },
     async run(action, args, exec) {
       const agent = exec?.agent
       const bound = grants.get(original(agent))
       if (!current(agent) || !bound || bound.session !== original(agent.session)) throw Error('assignment_unavailable')
       const credentials = { session_id: agent.id, grant: bound.grant }
+      if (bound.scopedInquiry) {
+        if (action !== 'inquiry' || !args || Object.keys(args).length) throw Error('inquiry_scope_mismatch')
+        const result = await call('inquiry', credentials, exec.signal)
+        if (!result.assessment?.id || !Array.isArray(result.lines)) throw Error('invalid_inquiry_assessment')
+        bound.assessment = result.assessment
+        bound.read = true
+        return result
+      }
       if (action === 'marks') {
         if (!args || Object.keys(args).join(',') !== 'offset' || !Number.isSafeInteger(args.offset) || args.offset < 0) throw Error('invalid_arguments')
         return call(action, { ...credentials, offset: args.offset }, exec.signal)
@@ -119,12 +135,14 @@ export function customerAnalysisAuthority(ctx, dependencies = {}) {
   return authority
 }
 
-export function registerAnalysisTools(ctx, authority) {
+export function registerAnalysisTools(ctx, authority, allowed) {
   for (const [name, action, parameters, description] of [
+    [INQUIRY, 'inquiry', object({}), '读取这段首次询盘的原文、三个评估维度、证据、未知项和一项内部建议。'],
     [MARKS, 'marks', object({ offset: integer }), '分批阅读当前来源的待核实线索。offset 从 0 开始，按 next_offset 翻页直至为空。'],
     [READ, 'excerpt', object({ start: integer, end: integer }), '读取本次绑定的原文行，单次最多 200 行。'],
     [PROPOSE, 'propose', observation, '提交一条有行号、说话人、订单依据的待核实观察。'],
   ]) {
+    if (!allowed.has(name)) continue
     ctx.tools.register({ name, description, parameters,
       output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
       async execute(args, exec) { return JSON.stringify(await authority.run(action, args, exec)) },
@@ -136,5 +154,5 @@ export const name = '@tradeloom/dsh-business-shell/customer-analysis'
 export const inject = ['tools']
 export function apply(ctx) {
   ctx.tools.restrict({ allow: [] })
-  ctx.tools.guard(exec => ALLOWED.has(exec.name) ? undefined : 'Only assigned customer evidence tools may run.')
+  ctx.tools.guard(exec => (ARCHIVE_TOOLS.has(exec.name) || INQUIRY_TOOLS.has(exec.name)) ? undefined : 'Only assigned customer evidence tools may run.')
 }

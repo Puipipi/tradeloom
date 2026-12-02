@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { createRequire } from 'node:module'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { createRequire, registerHooks } from 'node:module'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { resolve, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -120,7 +122,7 @@ function scriptedChineseAnalysis() {
 }
 
 const runtime = process.env.TRADELOOM_TEST_DSH_MODULES
-test('packaged DSH registers and executes exactly the assigned native tools', { skip: !runtime }, async t => {
+async function packagedContext(t, nextStep) {
   const sdk = name => import(pathToFileURL(resolve(runtime, '@deepseek-ai', name, 'lib/index.js')).href)
   const [{ Context }, { default: Tools }, Native, { default: Prompt },
     { SessionStore }, { SessionProjectionRegistry }, { AgentRegistry }, { AgentLoop }, { default: Controller }, { SessionQueryError },
@@ -130,19 +132,9 @@ test('packaged DSH registers and executes exactly the assigned native tools', { 
      'cordis-plugin-group', 'dsh-agent-preset-registry', 'dsh-persona'].map(sdk))
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
-  const scripted = [
-    { name: 'tradeloom_customer_excerpt', args: { start: 1, end: 1 } },
-    { name: 'tradeloom_customer_propose', args: { kind: 'explicit', aspect: 'price', statement: 'Requests landed price',
-      citations: [{ start: 1, end: 1, speaker: 'Lin', role: 'buyer' }] } },
-  ]
-  const chinese = process.env.TRADELOOM_TEST_CHINESE_MARKS === '1'
-  const chineseStep = scriptedChineseAnalysis()
-  let steps = 0
   ctx.provide('llm', { async prepareCall(config) {
     return { config, adapterDefaults: {}, async *stream(request) {
-      assert.deepEqual(request.tools.map(x => x.name).sort(), ['tradeloom_customer_excerpt', 'tradeloom_customer_marks', 'tradeloom_customer_propose'])
-      const next = chinese ? chineseStep(request) : scripted[steps]
-      steps++
+      const next = nextStep(request)
       const block = next ? { type: 'tool-call', id: randomUUID(), name: next.name, arguments: JSON.stringify(next.args) }
         : { type: 'text', text: 'Synthetic analysis submitted.' }
       yield { type: 'block-start', index: 0, blockType: block.type }
@@ -183,6 +175,30 @@ test('packaged DSH registers and executes exactly the assigned native tools', { 
     sessionQuery: { async observeSession() { throw new SessionQueryError('empty synthetic store', 'SESSION_QUERY_SESSION_NOT_FOUND') } },
   })) ctx.provide(key, value)
   await ctx.plugin(Controller)
+  return { ctx, directory }
+}
+
+function liveAuthority(ctx, directory) {
+  const host = '192.168.99.99', port = Number(process.env.TRADELOOM_DSH_BIND_PORT)
+  ctx.provide('webServer', { protocol: 'http:', host, port, getOrigin: () => 'http://' + host + ':' + port })
+  return customerAnalysisAuthority(ctx, { workspacePath: async () => directory })
+}
+
+test('packaged DSH registers and executes exactly the assigned native tools', { skip: !runtime }, async t => {
+  const scripted = [
+    { name: 'tradeloom_customer_excerpt', args: { start: 1, end: 1 } },
+    { name: 'tradeloom_customer_propose', args: { kind: 'explicit', aspect: 'price', statement: 'Requests landed price',
+      citations: [{ start: 1, end: 1, speaker: 'Lin', role: 'buyer' }] } },
+  ]
+  const chinese = process.env.TRADELOOM_TEST_CHINESE_MARKS === '1'
+  const chineseStep = scriptedChineseAnalysis()
+  let steps = 0
+  const { ctx, directory } = await packagedContext(t, request => {
+    assert.deepEqual(request.tools.map(x => x.name).sort(), ['tradeloom_customer_excerpt', 'tradeloom_customer_marks', 'tradeloom_customer_propose'])
+    const next = chinese ? chineseStep(request) : scripted[steps]
+    steps++
+    return next
+  })
   const liveCompany = process.env.TRADELOOM_TEST_CUSTOMER_ID
   const liveSource = process.env.TRADELOOM_TEST_CUSTOMER_SOURCE
   const customerId = liveCompany || company, sourceId = liveSource || source
@@ -191,9 +207,7 @@ test('packaged DSH registers and executes exactly the assigned native tools', { 
   if (liveCompany) {
     // Only the HTTP Host/Origin represents the synthetic desktop; the production
     // bridge connects to the isolated Django loopback server and obtains real CSRF.
-    const host = '192.168.99.99', port = Number(process.env.TRADELOOM_DSH_BIND_PORT)
-    ctx.provide('webServer', { protocol: 'http:', host, port, getOrigin: () => 'http://' + host + ':' + port })
-    authority = customerAnalysisAuthority(ctx, { workspacePath: async () => directory })
+    authority = liveAuthority(ctx, directory)
   } else {
     ({ authority, requests } = harness({ nativeCtx: ctx, workspace: directory }))
   }
@@ -237,4 +251,71 @@ test('packaged DSH registers and executes exactly the assigned native tools', { 
   assert.equal(result.isError, false, JSON.stringify(result))
   assert.match(result.value, /pending/)
   if (requests) assert.deepEqual(requests.map(r => r.action), ['bind', 'excerpt', 'propose', 'excerpt', 'propose'])
+})
+
+
+test('packaged first inquiry reads only its signed assignment', { skip: !runtime || !process.env.TRADELOOM_TEST_INQUIRIES }, async t => {
+  const cases = JSON.parse(await readFile(process.env.TRADELOOM_TEST_INQUIRIES, 'utf8'))
+  let result, promptContext
+  const { ctx, directory } = await packagedContext(t, request => {
+    assert.deepEqual(request.tools.map(tool => tool.name), ['tradeloom_first_inquiry'])
+    const previous = request.messages.findLast(row => row.role === 'tool')
+    if (!previous) {
+      const prompt = request.messages.findLast(row => row.role === 'user').content[0].text
+      promptContext = JSON.parse(prompt.slice(prompt.lastIndexOf('\n') + 1))
+      assert.deepEqual(Object.keys(promptContext).sort(), ['selection', 'source_id'])
+      return { name: 'tradeloom_first_inquiry', args: {} }
+    }
+    assert.ok(!previous.isError, JSON.stringify(previous))
+    result = JSON.parse(previous.content[0].text)
+    assert.ok(result.assessment.action.kind)
+    return null
+  })
+  const authority = liveAuthority(ctx, directory)
+  // Resolve the installed SDK exactly as the desktop host would, without installing
+  // packages in the checkout. The only stub at the HTTP boundary is the human peer.
+  const require = createRequire(resolve(runtime, '../package.json'))
+  let resolving = false
+  const hooks = registerHooks({ resolve(specifier, context, next) {
+    if (resolving || !specifier.startsWith('@deepseek-ai/')) return next(specifier, context)
+    resolving = true
+    try { return { shortCircuit: true, url: pathToFileURL(require.resolve(specifier)).href } }
+    finally { resolving = false }
+  } })
+  t.after(() => hooks.deregister())
+  const { customerAnalysisHandler } = await import('../host.js')
+  const peer = randomUUID()
+  const handler = customerAnalysisHandler({ connection: { requestRejection: req =>
+    req.headers.authorization === peer ? undefined : 403 } }, authority)
+  const server = createServer(handler)
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => new Promise(resolve => server.close(resolve)))
+  const url = 'http://127.0.0.1:' + server.address().port + '/tradeloom/customer-analysis'
+  const output = []
+  for (const row of cases) {
+    result = promptContext = null
+    const launch = await fetch(url, { method: 'POST', headers: { authorization: peer, 'content-type': 'application/json' },
+      body: JSON.stringify({ customer_id: row.customer, source_id: row.source, inquiry: row.selection }) })
+    assert.equal(launch.status, 200)
+    const { sessionId } = await launch.json()
+    const agent = ctx.agents.get(sessionId)
+    await agent.whenIdle()
+    const params = new URLSearchParams({ customer_id: row.customer, source_id: row.source, session_id: sessionId })
+    const progress = await fetch(url + '?' + params, { headers: { authorization: peer } })
+    assert.equal(progress.status, 200)
+    const status = await progress.json()
+    assert.equal(status.status, 'completed', JSON.stringify(agent.session.snapshotEvents(0).filter(e => e.type === 'turn/end')))
+    assert.equal(status.proposals, 0)
+    assert.deepEqual(status.assessment, result.assessment)
+    assert.equal(promptContext.source_id, row.source)
+    assert.equal(promptContext.selection.end, row.selection.end)
+    for (const name of ['tradeloom_customer_excerpt', 'tradeloom_customer_marks', 'tradeloom_customer_propose', 'tradeloom_first_inquiry']) {
+      const rejected = await ctx.tools.execute({ agent, signal: new AbortController().signal,
+        calls: [{ type: 'tool-call', id: randomUUID(), name, arguments: JSON.stringify({ start: 1, end: 9999, topic: 'spoof' }) }] })
+      assert.equal(rejected.results[0].result.isError, true, name)
+    }
+    output.push({ source: row.source, session: sessionId, ...result })
+  }
+  await writeFile(process.env.TRADELOOM_TEST_INQUIRY_OUTPUT, JSON.stringify(output))
 })

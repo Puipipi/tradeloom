@@ -130,10 +130,10 @@ export function customerAnalysisHandler(ctx, authority) {
     }
     let input
     try { input = JSON.parse(await readBody(req)) } catch { return json(res, 400, { error: 'invalid_request' }) }
-    if (!input || Object.keys(input).sort().join(',') !== 'customer_id,source_id') {
+    if (!input || !['customer_id,source_id', 'customer_id,inquiry,source_id'].includes(Object.keys(input).sort().join(','))) {
       return json(res, 422, { error: 'invalid_request' })
     }
-    try { return json(res, 200, await authority.launch(input.customer_id, input.source_id)) }
+    try { return json(res, 200, await authority.launch(input.customer_id, input.source_id, input.inquiry)) }
     catch (error) {
       const code = /^[a-z_]{1,64}$/.test(error?.message) ? error.message : 'analysis_unavailable'
       return json(res, code === 'invalid_reference' ? 422 : 503, { error: code })

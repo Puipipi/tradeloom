@@ -55,3 +55,21 @@ class NativeCustomerAnalysisTests(SimpleTestCase):
             observation = {"citations": [{"source_id": self.source, "start": 1, "end": 1}]}
             self.assertEqual(self.call("propose", {**assignment, "observation": observation}).status_code, 200)
             propose.assert_called_once_with(self.customer, self.source, observation)
+
+    def test_inquiry_grant_excludes_full_archive_and_cannot_be_retargeted(self):
+        import json
+        selection = {"start": 2, "end": 4, "buyer": "买家", "staff": ["销售"], "topic": "SKU-A"}
+        scope = {"customer_id": self.customer, "source_id": self.source, "selection": selection}
+        with patch.object(native.inquiries, "validate_selection", return_value=selection), patch.object(native.profile, "analysis_context") as archive:
+            grant = json.loads(self.call("bind_inquiry", {"session_id": self.session, **scope}).content)
+            archive.assert_not_called()
+        self.assertEqual(grant["context"], {"source_id": self.source, "selection": selection})
+        args = {"grant":grant["grant"], "session_id":self.session}
+        for action, extra in [("excerpt", {"start":1, "end":4}), ("marks", {"offset":0}), ("propose", {"observation":{}})]:
+            self.assertEqual(self.call(action, {**args, **extra}).status_code, 403)
+        self.assertEqual(self.call("inquiry", {**args, "selection":{**selection, "end":100}}).status_code, 422)
+        self.assertEqual(self.call("inquiry", self.assignment()).status_code, 403)
+        with patch.object(native.inquiries, "assess", return_value={"id":"x"}) as assess, patch.object(native.inquiries, "selected_lines", return_value=[]) as lines:
+            self.assertEqual(self.call("inquiry", args).status_code, 200)
+            assess.assert_called_once_with(self.customer, self.source, selection)
+            lines.assert_called_once_with(self.customer, self.source, selection)
