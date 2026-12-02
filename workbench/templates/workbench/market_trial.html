@@ -1,0 +1,20 @@
+{% extends "workbench/base.html" %}{% load business_urls %}
+{% block page_title %}{{ analysis.cohort }} · {{ analysis.country }}{% endblock %}
+{% block content %}
+<p><a href="{{ '/market-assistant/'|business_url }}">返回市场助手</a></p>
+<h2>试单建议</h2><p>{{ analysis.selected|default:"尚无唯一优先款" }} · {{ analysis.reason }}</p>
+<p>分析时间 {{ analysis.as_of }}。{{ analysis.caveat }}</p>
+{% for p in analysis.products %}<section><h3>{{ p.name }} · {{ p.sku }}</h3>
+<p>采购成本（人民币） {{ p.cost_cny|default_if_none:"待补" }} · 商品毛利率（%） {{ p.margin_pct|default_if_none:"待补" }} · 起订量 {{ p.moq|default_if_none:"待补" }} {{ p.moq_unit }}</p>
+<p>数据来源 {{ p.ledger_source|default:"台账待补" }} · 商品版本 {{ p.revision|default:"待确认" }}{% if p.suggested_duty %} · 税率依据建议编码，需核实{% endif %}</p>
+<ul>{% for v in p.imports %}<li>{{ v.year }} · HS {{ v.hs6 }} · {{ v.usd }} 美元 · {{ v.source }} · 抓取于 {{ v.fetched }}</li>{% empty %}<li>暂无该国该编码年度进口记录</li>{% endfor %}</ul><p>最近连续年度同比（%） {{ p.trend_pct|default_if_none:"未知" }}</p>
+<p>本地询盘有据买家 {{ p.buyers }} 家。{% for e in p.inquiries %}客户事件 {{ e.event }} · {{ e.date }} {% endfor %}</p>
+{% for q in p.supplier_offers %}<p>已确认报价 {{ q.quote }} v{{ q.revision }} · {{ q.supplier }} · {{ q.specification }}（{{ q.mode }}）· {{ q.cost }} {{ q.currency }}/{{ q.unit }} · 最低数量 {{ q.min_quantity }}，单色 {{ q.moq_per_color }} {{ q.unit }} · 有效至 {{ q.valid_until }} · {{ q.source }}。仅适用于上述规格和供应商。</p>{% endfor %}
+<p>待补依据 {{ p.gaps|join:"、"|default:"无" }}</p></section>{% endfor %}
+<h2>买家简报与线索发现</h2>{% for b in briefs %}<p><strong>{{ b.sku }} · {{ b.priority }}</strong> {{ b.criteria }} 核实起订量 {{ b.moq|default_if_none:"待确认" }}。依据 {{ b.source|default:"待补" }}。</p>
+<form method="post" action="{{ '/market-assistant/'|business_url }}{{ id }}/handoff/">{% csrf_token %}<input type="hidden" name="sku" value="{{ b.sku }}"><button>将 {{ b.product }} 交给线索发现</button></form>{% endfor %}
+<h2>批次进展</h2><p>{{ trial.country }} · 批次 {{ trial.cohort }} · {{ trial.created_at|date:"Y-m-d" }} 至今。按实际客户去重。未知表示尚无该阶段凭据。</p>
+{% for p in performance %}<h3>{{ p.sku }} · 有记录买家 {{ p.buyers }} 家</h3><ul>{% for s in p.stages %}<li>{{ s.label }} · 已记录 {{ s.observed }} · 未知 {{ s.unknown }}</li>{% endfor %}</ul>
+{% for e in p.evidence %}<p>{{ e.occurred_on }} · {{ e.customer }} · {{ e.label }} · {{ e.source_type }} · {{ e.evidence }} {{ e.reason }}</p>{% endfor %}{% endfor %}
+<h2>关联本批次的实际结果</h2><form method="post" action="{{ '/market-assistant/'|business_url }}{{ id }}/outcomes/">{% csrf_token %}{{ outcome_form.as_p }}<button>保存结果</button></form>
+{% endblock %}
