@@ -18,7 +18,7 @@ from workbench.orders_api import _field_value
 from workbench.erpnext.api import _client_from_settings
 from workbench.erpnext.client import ErpNextError
 
-from . import chinese_evidence
+from . import chinese_evidence, profile_dimensions
 from .service import ACTION_TRANSITIONS, CustomerError, _hash, action_payload, customer_family_ids, evaluate_silence_followup, resolve_customer
 
 
@@ -179,7 +179,10 @@ def _citations(customer, source_id, raw, verifying):
         cited_date = _date(item.get("date"))
         if verifying:
             cited_date = _verify_attribution(family, lines, speaker, role, contact_id, order_id, cited_date)
-        result.append({"source_id": sid, "start": start, "end": end, "speaker": speaker, "role": role,
+        signal = item.get("signal", "supporting")
+        if signal not in ("supporting", "contrary"):
+            raise CustomerError("invalid_citation_signal")
+        result.append({"signal":signal, "source_id": sid, "start": start, "end": end, "speaker": speaker, "role": role,
                        "contact_id": contact_id, "order_id": order_id, "date": cited_date.isoformat() if cited_date else ""})
     if source_id not in {c["source_id"] for c in result}:
         raise CustomerError("missing_selected_source")
@@ -233,7 +236,22 @@ def _normalize(customer, source_id, data, verifying=False):
                     mentioned_dates.update(re.findall(r"\b\d{4}-\d{2}-\d{2}\b", message))
             if mentioned_dates and due.isoformat() not in mentioned_dates:
                 raise CustomerError("contradictory_commitment_date")
-    return {"kind": kind, "aspect": _text(data.get("aspect", ""), 120, True),
+    marked = [m["details"] for m in marks if "dimension" in m["details"]]
+    dimension = data.get("dimension", marked[0]["dimension"] if marked else "")
+    basis = data.get("basis", marked[0]["basis"] if marked else "assistant_inferred")
+    if not isinstance(dimension,str) or (dimension and dimension not in profile_dimensions.DIMENSIONS):
+        raise CustomerError("invalid_profile_dimension")
+    if not isinstance(basis,str) or basis not in profile_dimensions.BASES:
+        raise CustomerError("invalid_profile_basis")
+    if verifying and dimension and basis != "assistant_inferred":
+        direct = [m for m in marks if m["details"].get("dimension")==dimension and m["details"].get("basis")==basis]
+        if not direct:
+            # Unmarked explicit observations can be transcribed directly from a buyer passage.
+            statement = data.get("statement","")
+            if basis == "observed_choice" or not statement or not any(statement in line["text"] for c in citations
+                if c["role"]=="buyer" and c["signal"]=="supporting" for line in excerpt(customer.pk,c["source_id"],c["start"],c["end"])):
+                raise CustomerError("direct_profile_evidence_required")
+    return {"dimension":dimension,"basis":basis,"kind": kind, "aspect": _text(data.get("aspect", ""), 120, True),
             "statement": _text(data.get("statement", ""), 2000, True), "sentiment": sentiment,
             "recommendation": _text(data.get("recommendation", ""), 1000),
             "uncertainty": _text(data.get("uncertainty", ""), 1000), "due_on": due.isoformat() if due else "",
@@ -449,6 +467,11 @@ def _selected_marks(customer, source_id, keys):
     family = customer_family_ids(customer)
     scan = _mark_scan(family, _within(CustomerConversation, family, source_id=source_id))
     rows = {row.key:row.data for row in scan.marks.filter(key__in=keys)}
+    if len(rows) < len(keys):
+        older = CustomerEvidenceMark.objects.filter(scan__conversation=scan.conversation,
+            scan__version__lt=scan.version, key__in=set(keys)-set(rows)).order_by("-scan__version")
+        for row in older:
+            rows.setdefault(row.key,row.data)
     if len(rows) != len(keys):
         raise CustomerError("invalid_evidence_mark")
     return [rows[k] for k in keys]
@@ -458,12 +481,12 @@ def propose_mark(customer_id, source_id, mark_id):
     customer = resolve_customer(customer_id)
     mark, = _selected_marks(customer, source_id, [mark_id])
     e = mark["evidence"]
-    kind = "order_feedback" if mark["category"] in ("product_feedback", "service_feedback") else "explicit"
+    kind = "order_feedback" if mark["category"] in ("product_feedback", "service_feedback") or mark["details"].get("dimension")=="experience" else "explicit"
     reported = mark["details"].get("reported")
     statement = f'{mark["speaker"]}转述{mark["decision_maker"]}的意见：{e["quote"]}' if reported else e["quote"]
     return propose(customer.pk, source_id, {
         "kind":kind, "aspect":mark["meaning"], "statement":statement, "mark_ids":[mark_id],
-        "uncertainty":mark["uncertainty"], "sentiment":mark["details"].get("sentiment", "neutral"),
+        "recommendation":mark["details"].get("recommendation",""), "uncertainty":mark["uncertainty"], "sentiment":mark["details"].get("sentiment", "neutral"),
         "citations":[{"source_id":source_id, "start":e["line"], "end":e["line"],
                       "speaker":mark["speaker"], "role":mark["role"],
                       "contact_id":mark["contact_id"], "order_id":mark["order_id"]}]})
@@ -485,4 +508,14 @@ def profile(customer_id):
     tasks = CustomerAction.objects.filter(customer_id__in=family).select_related("observation","inquiry")
     return {"customer_id": customer.pk, "contacts": _contacts(family),
             "orders": _orders(family), "sources": [_source_dict(link.source) for link in sources],
-            "observations": observations, "tasks": [_task(row) for row in tasks]}
+            "profile_dimensions":profile_dimensions.overview(observations), "observations": observations, "tasks": [_task(row) for row in tasks]}
+
+
+def reviewed_sequences(customer_id, source_id):
+    family = customer_family_ids(customer_id)
+    _within(CustomerConversation, family, source_id=source_id)
+    rows = [_observation(r) for r in CustomerObservation.objects.filter(customer_id__in=family, status="verified")]
+    contacts = {c["contact_id"] for r in rows for c in r["citations"] if c["source_id"] == source_id and c["role"] == "buyer" and c["contact_id"]}
+    summary = profile_dimensions.overview(rows)["sequences"]
+    return {"sequences":[{k:seq[k] for k in ("sequence_key","contact_id","steps","order_count","contrary_count")}
+                         for seq in summary if seq["contact_id"] in contacts]}

@@ -4,7 +4,7 @@ import hashlib
 import re
 
 
-VERSION = 1
+VERSION = 2
 LABELS = {
     "information_format": "所需资料格式", "option_rejection": "明确排除的选项", "trade_off": "本次可接受的让步", "red_line": "明确提出的限制",
     "negotiation": "议价或报价方式", "shortlist": "请卖方筛选或比较",
@@ -63,7 +63,7 @@ def _scope(clause, fallback):
 
 
 def _key(source, line, start, end, category):
-    return hashlib.sha256(f"{VERSION}/{source}/{line}/{start}/{end}/{category}".encode()).hexdigest()[:24]
+    return hashlib.sha256(f"1/{source}/{line}/{start}/{end}/{category}".encode()).hexdigest()[:24]
 
 
 def _order_mentions(text, order_refs):
@@ -80,7 +80,7 @@ def _quantity(text):
     return match[0] if match else ""
 
 
-def extract(source, lines, contacts, orders):
+def _legacy(source, lines, contacts, orders):
     """Yield chronological marks; lookback is limited to a speaker's recent turns."""
     questions = {}
     offers = deque(maxlen=12)
@@ -256,3 +256,22 @@ def extract(source, lines, contacts, orders):
                         last_opinion[opinion_key] = (sentiment,evidence)
         if role != "staff" and speaker:
             previous_turn = speaker
+
+
+def extract(source, lines, contacts, orders):
+    from . import profile_dimensions
+    from itertools import groupby
+    grouped = iter(groupby(_legacy(source, lines, contacts, orders), key=lambda m: m["evidence"]["line"]))
+    group = next(grouped, None)
+    for number, line in enumerate(lines, 1):
+        choices = {}
+        if group and group[0] == number:
+            for mark in group[1]:
+                e = mark["evidence"]
+                if any(m.start() < e["end"] and e["start"] < m.end() for m in profile_dimensions.QUOTES.finditer(line)):
+                    continue
+                if mark["category"] == "selection":
+                    choices[number] = mark
+                yield mark
+            group = next(grouped, None)
+        yield from profile_dimensions.marks(source, lines, contacts, orders, choices, number)
