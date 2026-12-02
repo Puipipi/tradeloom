@@ -268,7 +268,7 @@ def extract(source, lines, contacts, orders):
         if group and group[0] == number:
             for mark in group[1]:
                 e = mark["evidence"]
-                if any(m.start() < e["end"] and e["start"] < m.end() for m in profile_dimensions.QUOTES.finditer(line)):
+                if not mark["details"].get("reported") and any(m.start() < e["end"] and e["start"] < m.end() for m in profile_dimensions.QUOTES.finditer(line)):
                     continue
                 if mark["category"] == "selection":
                     choices[number] = mark

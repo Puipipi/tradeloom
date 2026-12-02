@@ -53,3 +53,25 @@ class ProfileDimensionTests(EvidenceFixtureMixin, TestCase):
         row_id=seq["support"][0]["observation_ids"][0]
         profile.review(self.company,row_id,{"status":"verified","statement":"撤回先前解释，复核后仅保留原话作为参考。","basis":"assistant_inferred"})
         self.assertEqual(profile.profile(self.company)["profile_dimensions"]["sequences"],[])
+
+    def test_quoted_third_party_and_conditional_context(self):
+        source = self.source_for("Buyer：终端客户说“必须用红色”。\nBuyer：如果项目启动，你先筛两款。\nBuyer：同事说，如果更耐洗，我愿意多付。")
+        marks = profile.analysis_marks(self.company,source,0,50)["items"]
+        red = next(m for m in marks if m["category"]=="red_line")
+        self.assertEqual((red["decision_maker"],red["details"]["reported"]),("终端客户",True))
+        shortlist = next(m for m in marks if m["category"]=="profile_shortlist")
+        self.assertTrue(shortlist["details"]["hypothetical"])
+        self.assertFalse(any(m["category"]=="profile_value_premium" for m in marks))
+
+    def test_only_contrary_or_negated_substring_is_not_customer_assertion(self):
+        from workbench.customers.service import CustomerError
+        source = self.source_for("Buyer：我需要到门价。\nBuyer：我不愿意多付。")
+        mark = self.candidates(source)["single_quote"]
+        row = profile.propose_mark(self.company,source,mark["id"])
+        with self.assertRaisesMessage(CustomerError,"direct_profile_evidence_required"):
+            profile.review(self.company,row["id"],{"status":"verified","statement":"客户要最低价",
+                "citations":[dict(row["citations"][0],signal="contrary")]})
+        candidate = profile.propose(self.company,source,dict(row,mark_ids=[],statement="愿意多付",
+            citations=[dict(row["citations"][0],start=2,end=2)]))
+        with self.assertRaisesMessage(CustomerError,"direct_profile_evidence_required"):
+            profile.review(self.company,candidate["id"],{"status":"verified"})

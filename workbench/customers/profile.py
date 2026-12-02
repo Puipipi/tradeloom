@@ -244,12 +244,25 @@ def _normalize(customer, source_id, data, verifying=False):
     if not isinstance(basis,str) or basis not in profile_dimensions.BASES:
         raise CustomerError("invalid_profile_basis")
     if verifying and dimension and basis != "assistant_inferred":
-        direct = [m for m in marks if m["details"].get("dimension")==dimension and m["details"].get("basis")==basis]
+        statement = _text(data.get("statement", ""),2000,True)
+        supporting = [c for c in citations if c["role"]=="buyer" and c["signal"]=="supporting"]
+        direct = [m for m in marks if m["details"].get("dimension")==dimension and m["details"].get("basis")==basis
+                  and any(c["source_id"]==m["evidence"]["source_id"] and c["speaker"]==m["speaker"]
+                          and c["start"]<=m["evidence"]["line"]<=c["end"] for c in supporting)]
         if not direct:
-            # Unmarked explicit observations can be transcribed directly from a buyer passage.
-            statement = data.get("statement","")
-            if basis == "observed_choice" or not statement or not any(statement in line["text"] for c in citations
-                if c["role"]=="buyer" and c["signal"]=="supporting" for line in excerpt(customer.pk,c["source_id"],c["start"],c["end"])):
+            # Match a complete assertion. A substring may reverse a negation or
+            # detach a quotation from the person to whom it was attributed.
+            literal = False
+            if not marks and basis == "customer_stated":
+                for c in supporting:
+                    for line in excerpt(customer.pk,c["source_id"],c["start"],c["end"]):
+                        text = line["text"]
+                        prefix = chinese_evidence.PREFIX.match(text)
+                        if prefix and prefix["speaker"].strip() == c["speaker"]:
+                            body = text[prefix.end():].strip().rstrip("。.")
+                            literal |= (statement.rstrip("。.")==body and not profile_dimensions.REPORT.search(body)
+                                        and not profile_dimensions.QUOTES.search(body) and not re.search(r"[?？]|吗$",body))
+            if not literal:
                 raise CustomerError("direct_profile_evidence_required")
     return {"dimension":dimension,"basis":basis,"kind": kind, "aspect": _text(data.get("aspect", ""), 120, True),
             "statement": _text(data.get("statement", ""), 2000, True), "sentiment": sentiment,

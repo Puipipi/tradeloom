@@ -59,6 +59,7 @@ def marks(source, lines, contacts, orders, menus, n):
                     group_id=f"{source}:{n}",related=list(related),evidence=evidence,details=data,uncertainty="；".join(problems))
     buy_clauses = []
     condition = ""
+    reported = False
     previous_end = prefix.end()
     for i,raw in ce._clauses(line,prefix.end()):
         clause = raw.strip()
@@ -66,10 +67,13 @@ def marks(source, lines, contacts, orders, menus, n):
         end = start+len(clause)
         if re.search(r"[。！？!?；;]",line[previous_end:start]):
             condition = ""
+            reported = False
         previous_end = end
         if re.search(r"如果|假如|要是|假设|视情况",clause):
             condition = clause
-        if not clause or any(a<end and start<b for a,b in quoted) or REPORT.search(clause):
+        if REPORT.search(clause):
+            reported = True
+        if reported or not clause or any(a<end and start<b for a,b in quoted) or REPORT.search(clause):
             continue
         buy_clauses.append((start,end,clause))
         for dim,signal,label,regex,advice in RULES:
