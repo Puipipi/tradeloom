@@ -66,11 +66,63 @@
     const caption = [source?.display_name, "第 " + c.start + "–" + c.end + " 行", c.speaker, who && contactLabel(who), order && orderLabel(order), c.date].filter(Boolean).join(" · ");
     return '<button type="button" class="button secondary small profile-excerpt" data-source="' + escape(c.source_id) + '" data-start="' + escape(c.start) + '" data-end="' + escape(c.end) + '">' + escape(caption) + '</button>';
   }
+  const scopes = {utterance:"本次表达", order_only:"仅限本单", future:"未来安排"};
+  let markOffset = 0, nextMarkOffset = null, markRequest = 0;
+  function quoteReference(turn, label) {
+    const attrs = 'data-source="' + escape(turn.source_id) + '" data-start="' + escape(turn.line) +
+      '" data-end="' + escape(turn.line) + '" data-from="' + escape(turn.start) + '" data-to="' + escape(turn.end) + '"';
+    return '<p><strong>' + escape(label) + '</strong> ' + escape(turn.speaker || "发言人未定") + ' · ' +
+      '<q>' + escape(turn.quote) + '</q> ' + button('查看第 ' + escape(turn.line) + ' 行',attrs) + '</p>';
+  }
+  const detailLabels = {reported:"转述", criteria:"比较条件", quantity:"数量", required:"必备条件",
+    choices:"给出的选项", choice:"选中内容", action:"动作", resolved:"已对应到选项", sentiment:"反馈方向", topic:"涉及事项"};
+  function markDetails(details) {
+    return Object.entries(details || {}).flatMap(([key,value]) => {
+      if (!(key in detailLabels) || value == null || value === "") return [];
+      const format = item => typeof item === "boolean" ? (item ? "是" : "否")
+        : typeof item === "object" ? Object.values(item).map(format).join(" · ") : (sentiments[item] || String(item));
+      return ["<p>" + detailLabels[key] + " · " + escape(format(value)) + "</p>"];
+    }).join("");
+  }
+  function markCard(mark, allowProposal) {
+    const order = state.orders.find(o=>o.id === mark.order_id);
+    const association = order ? orderLabel(order) : mark.order_reference ? mark.order_reference + "（档案订单待匹配）" : "未确定具体订单";
+    const linked = allowProposal && state.observations.find(o=>o.mark_ids?.includes(mark.id));
+    return '<article class="alias-resolve-card" data-mark="' + escape(mark.id) + '"><strong>' + escape(mark.meaning) + '</strong>' +
+      '<p>' + escape(scopes[mark.scope] || "适用范围待核对") + ' · ' + escape(roles[mark.role] || "身份待确认") + ' · ' + escape(association) + '</p>' +
+      quoteReference(mark.evidence,"标注原话") + (mark.related || []).map(turn=>quoteReference(turn,"关联上下文")).join("") +
+      markDetails(mark.details) +
+      (mark.decision_maker ? '<p>话中提及的决策人 · ' + escape(mark.decision_maker) + '</p>' : "") +
+      (mark.uncertainty ? '<p>待核对 · ' + escape(mark.uncertainty) + '</p>' : "") +
+      (linked ? '<a href="#profile-observation-' + escape(linked.id) + '">查看关联观察（' + escape(reviews[linked.status] || linked.status) + '）</a>' :
+        allowProposal ? button("生成待复核观察",'data-propose-mark="' + escape(mark.id) + '"') : "") + '</article>';
+  }
+  async function loadMarks(offset=0) {
+    const sequence = ++markRequest, source = selectedSource;
+    const list = $("#profile-mark-list");
+    $("#profile-marks-prev").disabled = $("#profile-marks-next").disabled = true;
+    list.textContent = "";
+    if (!$("#profile-marks").open) return;
+    if (!source) { list.textContent = "请先选择聊天记录。"; return; }
+    list.textContent = "正在读取标注…";
+    try {
+      const page = await request("/sources/" + encodeURIComponent(source) + "/marks?offset=" + offset + "&limit=20");
+      if (sequence !== markRequest || source !== selectedSource) return;
+      markOffset = page.offset;
+      nextMarkOffset = page.next_offset;
+      list.innerHTML = page.items.length ? '<p>第 ' + (page.offset+1) + '–' + (page.offset+page.items.length) + ' 条，共 ' + page.total +
+        ' 条</p>' + page.items.map(mark=>markCard(mark,true)).join("") : '<p>这份聊天尚无匹配标注。</p>';
+      $("#profile-marks-prev").disabled = markOffset === 0;
+      $("#profile-marks-next").disabled = nextMarkOffset == null;
+    } catch (error) { if (sequence === markRequest) list.textContent = error.message; }
+  }
   function observation(o) {
-    return '<article class="customer-action-card"><span class="status-pill">' + escape(reviews[o.status] || o.status) + '</span><h4>' + escape(o.aspect) + ' · ' + escape(sentiments[o.sentiment]) + '</h4><p>' + escape(kinds[o.kind]) + ' · ' + escape(o.statement) + '</p>' +
+    return '<article class="customer-action-card" id="profile-observation-' + escape(o.id) + '"><span class="status-pill">' + escape(reviews[o.status] || o.status) + '</span><h4>' + escape(o.aspect) + ' · ' + escape(sentiments[o.sentiment]) + '</h4><p>' + escape(kinds[o.kind]) + ' · ' + escape(o.statement) + '</p>' +
       (o.uncertainty ? '<p>待确认事项 · ' + escape(o.uncertainty) + '</p>' : '') +
       (o.recommendation ? '<p>下次联系建议 · ' + escape(o.recommendation) + '</p>' : '') +
       o.citations.map(evidence).join(" ") + '<details><summary>核对、修正与确认</summary><form class="identity-operation-form" data-observation="' + escape(o.id) + '" data-testid="profile-observation-' + escape(o.id) + '">' +
+      (o.marks || []).map(mark=>'<fieldset><legend>关联规则证据</legend>' + markCard(mark,false) +
+        '<label><input type="checkbox" name="mark_id" value="' + escape(mark.id) + '" checked>保留此证据关联</label></fieldset>').join("") +
       select("依据类型","kind",Object.entries(kinds),o.kind) + input("方面","aspect",o.aspect,"text","required") + text("观察","statement",o.statement) +
       select("反馈方向","sentiment",Object.entries(sentiments),o.sentiment) + text("下一步建议","recommendation",o.recommendation) + text("不确定或冲突之处","uncertainty",o.uncertainty) +
       input("约定回访日期","due_on",o.due_on,"date") + '<label><input type="checkbox" name="outstanding" ' + (o.outstanding ? "checked" : "") + '>订单反馈尚待跟进</label><div data-citations>' +
@@ -133,6 +185,7 @@
   function selectSource(value) {
     if (value !== selectedSource) {
       monitoredSession = null;
+      markOffset = 0;
       $("#profile-run").textContent = "";
     }
     selectedSource = value;
@@ -156,17 +209,26 @@
         contactFilter.innerHTML = options([["","所有联系人"],...state.contacts.map(c=>[c.id,contactLabel(c)])],contactFilter.value);
         orderFilter.innerHTML = options([["","所有订单"],...state.orders.map(o=>[o.id,orderLabel(o)])],orderFilter.value);
         renderObservations();
+        loadMarks(markOffset);
       }
       renderTasks(next.tasks, tasksOnly);
     } finally { refreshing = false; }
   }
-  async function openPassage(id,start,end) {
+  async function openPassage(id,start,end,from=null,to=null) {
     const source = state.sources.find(s=>s.id === id);
     if (!source) throw Error("请选择聊天来源。");
     const lines = await request("/sources/" + encodeURIComponent(id) + "/excerpt?start=" + start + "&end=" + end);
     passage = {id,start,end,total:source.line_count};
     $("#profile-passage-label").textContent = sourceLabel(source);
     $("#profile-lines").textContent = lines.map(line=>line.line + "  " + line.text).join("\n");
+    if (lines.length === 1 && Number.isInteger(from) && Number.isInteger(to) && from >= 0 && to > from) {
+      const chars = Array.from(lines[0].text);
+      if (to <= chars.length) {
+        const highlight = document.createElement("mark");
+        highlight.textContent = chars.slice(from,to).join("");
+        $("#profile-lines").replaceChildren(start + "  " + chars.slice(0,from).join(""),highlight,chars.slice(to).join(""));
+      }
+    }
     $("#profile-prev").disabled = start <= 1;
     $("#profile-next").disabled = end >= source.line_count;
     if (!$("#profile-passage").open) $("#profile-passage").showModal();
@@ -180,7 +242,8 @@
   });
   $("#profile-filter-contact").addEventListener("change",renderObservations);
   $("#profile-filter-order").addEventListener("change",renderObservations);
-  control("source").addEventListener("change", ev=>selectSource(ev.target.value));
+  $("#profile-marks").addEventListener("toggle",()=>loadMarks());
+  control("source").addEventListener("change", ev=>{ selectSource(ev.target.value); loadMarks(); });
   root.addEventListener("submit", async ev => {
     const form = ev.target;
     if (form.method === "dialog") return;
@@ -200,6 +263,11 @@
         const data = {status:submit.value};
         if (data.status === "verified") {
           for (const key of ["kind","aspect","statement","sentiment","recommendation","uncertainty","due_on"]) data[key] = form.elements.namedItem(key).value;
+          const original = state.observations.find(o=>o.id === form.dataset.observation);
+          if (original?.mark_ids?.length) {
+            const removed = new Set([...form.querySelectorAll('[name="mark_id"]:not(:checked)')].map(el=>el.value));
+            data.mark_ids = original.mark_ids.filter(id=>!removed.has(id));
+          }
           data.outstanding = form.elements.outstanding.checked;
           data.citations = [...form.querySelectorAll(".profile-citation")].map(el=>{
             const c = Object.fromEntries([...el.querySelectorAll("[name]")].map(f=>[f.name,f.value]));
@@ -225,6 +293,15 @@
         if (!run.sessionId || run.status !== "submitted") throw Error("未收到客户助手的提交回执。");
         $("#profile-run").textContent = "已提交给客户助手。会话 " + run.sessionId;
         monitorAnalysis(run.sessionId, source).catch(err=>message(err.message));
+      } else if (b === $("#profile-marks-prev")) await loadMarks(Math.max(0,markOffset-20));
+      else if (b === $("#profile-marks-next")) await loadMarks(nextMarkOffset);
+      else if (b.dataset.proposeMark) {
+        const source = selectedSource;
+        b.disabled = true;
+        try {
+          await request("/sources/" + encodeURIComponent(source) + "/marks/" + encodeURIComponent(b.dataset.proposeMark) + "/propose",{});
+          if (source === selectedSource) { await refresh(); message("已生成待复核观察，请核对后确认。"); }
+        } finally { b.disabled = false; }
       } else if (b.dataset.order) {
         await request("/orders/" + b.dataset.order + "/erpnext",{}); await refresh(); message("已核对 ERPNext 订单。");
       } else if (b === $("#profile-preview")) {
@@ -232,7 +309,7 @@
         await openPassage(s.id,1,Math.min(30,s.line_count));
       } else if (b === $("#profile-prev")) await openPassage(passage.id,Math.max(1,passage.start-30),passage.start-1);
       else if (b === $("#profile-next")) await openPassage(passage.id,passage.end+1,Math.min(passage.total,passage.end+30));
-      else if (b.dataset.source) await openPassage(b.dataset.source,Number(b.dataset.start),Number(b.dataset.end));
+      else if (b.dataset.source) await openPassage(b.dataset.source,Number(b.dataset.start),Number(b.dataset.end),Number(b.dataset.from),Number(b.dataset.to));
       else if (b.hasAttribute("data-excerpt")) {
         const c = b.closest("fieldset");
         await openPassage($("[name=source_id]",c).value,Number($("[name=start]",c).value),Number($("[name=end]",c).value));

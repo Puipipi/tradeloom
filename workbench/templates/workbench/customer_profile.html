@@ -13,6 +13,12 @@
       <div class="button-row"><button class="button secondary" type="button" id="profile-preview">浏览原文</button><button class="button primary" type="button" data-testid="profile-analyze">交给客户助手分析</button></div>
       <p id="profile-run" role="status"></p></section>
   </div>
+  <details id="profile-marks"><summary>查看所选聊天的中文规则标注</summary>
+    <p>核对原话与上下文后，可将标注加入待复核观察。</p>
+    <div id="profile-mark-list" aria-live="polite"></div>
+    <div class="button-row"><button type="button" class="button secondary small" id="profile-marks-prev" disabled>上一页标注</button>
+    <button type="button" class="button secondary small" id="profile-marks-next" disabled>下一页标注</button></div>
+  </details>
   <p id="profile-message" role="status"></p>
   <h3>沟通偏好与订单反馈</h3>
   <div class="filter-form"><label>按联系人查看<select id="profile-filter-contact"></select></label>
