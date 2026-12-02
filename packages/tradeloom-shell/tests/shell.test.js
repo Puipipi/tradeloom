@@ -145,8 +145,8 @@ test('role workspace creation is contained and role mapping is closed', async t 
   assert.equal(path, join(home, 'tradeloom-workspaces', 'center'))
   await assert.rejects(roleWorkspacePath('../outside', env), /unknown TradeLoom role/)
   assert.deepEqual(Object.keys(ROLE_PRESETS), Object.keys(ROLE_LABELS))
-  assert.equal(BUSINESS_MENUS.length, 6)
-  assert.deepEqual(BUSINESS_MENUS.map(menu => menu.path), ['/home', '/products', '/orders', '/agent-center', '/artifacts', '/runs'])
+  assert.equal(BUSINESS_MENUS.length, 7)
+  assert.deepEqual(BUSINESS_MENUS.map(menu => menu.path), ['/home', '/products', '/orders', '/customers', '/agent-center', '/artifacts', '/runs'])
   assert.deepEqual(Object.keys(BUSINESS_ALIASES), ['business', 'business-api', 'business-static', 'business-media'])
 })
 
@@ -156,8 +156,8 @@ test('shell role IDs, presets, and labels are derived from the single stable reg
   assert.deepEqual(roles.ROLE_DEFINITIONS, [
     { id: 'center', preset: 'tradeloom-center', label: '中心', assistantLabel: '中心助手' },
     { id: 'product', preset: 'tradeloom-product', label: '商品专家', assistantLabel: '商品助手' },
-    { id: 'market', preset: 'tradeloom-market-placeholder', label: '市场研究（占位）', assistantLabel: '市场助手' },
-    { id: 'quote', preset: 'tradeloom-quote-placeholder', label: '询报价（占位）', assistantLabel: '询报价助手' },
+    { id: 'market', preset: 'tradeloom-market-placeholder', label: '市场研究', assistantLabel: '市场助手' },
+    { id: 'quote', preset: 'tradeloom-quote-placeholder', label: '询报价', assistantLabel: '询报价助手' },
     { id: 'delivery', preset: 'tradeloom-delivery', label: '交付协同', assistantLabel: '交付助手' },
     { id: 'user-profile', preset: 'tradeloom-user-profile-demo', label: '用户资料（演示）', assistantLabel: '资料助手' },
   ])

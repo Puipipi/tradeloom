@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from django.urls import path
+from django.urls import include, path
 
 from . import api, views, workflow_views, product_fact_restore_api
 from .customers import api as customer_api
 from .customers import views as customer_views
+from .customers import profile_api
 from .erpnext import api as erpnext_api
 from .intake import api as intake_api
 from .requirements import api as requirement_api
@@ -12,10 +13,14 @@ from .execution_plans import api as execution_plan_api
 from .procurement import api as procurement_api
 from .materials import api as material_api
 from . import canvas_workflow_api, native_artifact_api, dispatch_api, canvas_workflow_definition_api
+from .prospecting.views import discovery
 from . import orders_api
 
 
 urlpatterns = [
+    path("market-assistant/ledger/", include("workbench.commercial_ledger")),
+    path("quotes/", include("workbench.quotation.urls")),
+    path("market-assistant/", include("workbench.market_assistant.urls")),
     path("api/native-artifacts", native_artifact_api.register),
     path("api/native-artifacts/<uuid:run_id>/<uuid:version_id>/<str:action>", native_artifact_api.read),
     path("api/canvas-workflow-runs", canvas_workflow_api.runs),
@@ -29,6 +34,8 @@ urlpatterns = [
     path("products", views.products, name="products"),
     path("orders", views.orders, name="orders"),
     path("customers", customer_views.customer_list, name="customer-list"),
+    path("customers/new", profile_api.create_company),
+    path("customers/discover", discovery, name="prospect-discovery"),
     path("customers/<str:customer_id>", customer_views.customer_detail, name="customer-detail"),
     path("agent-center", views.agent_center, name="agent-center"),
     path("workflow-tasks/<str:workflow_id>", workflow_views.workflow_detail, name="workflow-detail"),
@@ -76,6 +83,17 @@ urlpatterns = [
     path("api/documents/<str:doc_type>", procurement_api.list_documents_view),
     path("api/documents/<str:doc_type>/<str:document_id>/confirm", procurement_api.confirm_document_view),
     path("api/agents", api.list_agents),
+    path("api/customers/<str:customer_id>/profile", profile_api.overview),
+    path("api/customers/<str:customer_id>/profile/contacts", profile_api.contact),
+    path("api/customers/<str:customer_id>/profile/sources", profile_api.upload),
+    path("api/customers/<str:customer_id>/profile/sources/<str:source_id>/marks", profile_api.evidence_marks),
+    path("api/customers/<str:customer_id>/profile/sources/<str:source_id>/marks/<str:mark_id>/propose", profile_api.propose_evidence_mark),
+    path("api/customers/<str:customer_id>/profile/sources/<str:source_id>/inquiries/assess", profile_api.inquiry_assess),
+    path("api/customers/<str:customer_id>/profile/sources/<str:source_id>/inquiries/<str:assessment_id>/followup", profile_api.inquiry_followup),
+    path("api/customers/<str:customer_id>/profile/sources/<str:source_id>/excerpt", profile_api.passage),
+    path("api/customers/<str:customer_id>/profile/observations/<str:observation_id>", profile_api.observation_review),
+    path("api/customers/<str:customer_id>/profile/orders/<str:order_id>/erpnext", profile_api.erp_order),
+    path("api/customers/<str:customer_id>/profile/tasks/<str:task_id>", profile_api.task_update),
     path("api/customers", customer_api.customer_collection),
     path("api/customers/<str:customer_id>", customer_api.customer_detail),
     path("api/customers/<str:customer_id>/analysis", customer_api.customer_analysis),

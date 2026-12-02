@@ -6,7 +6,7 @@ export const name = '@tradeloom/dsh-business-shell/business-tools'
 export const inject = ['tools', 'webServer', 'agents', 'sceneMemoryOriginAuthority', 'workflowFileAuthority']
 
 const DJANGO_HOST = '127.0.0.1'
-function djangoPort() {
+export function djangoPort() {
   const raw = process.env.TRADELOOM_DJANGO_PORT
   if (raw === undefined) return 3090
   if (!/^[1-9][0-9]*$/.test(raw) || Number(raw) > 65535) throw new TypeError('invalid Django port')
@@ -65,7 +65,24 @@ const INTAKE_MAX_PAGE_SIZE = 50
 const INTAKE_MAX_NESTED = 20
 const INTAKE_MAX_FIELD_VALUES = 10
 const INTAKE_MAX_TEXT = 160
+// These local business endpoints require a verified workspace for reads and writes.
+const COMMERCIAL_ACCESS = {
+  tradeloom_quote_history: new Set([ROLE_PRESETS.quote, ROLE_PRESETS.center]),
+  tradeloom_quote_detail: new Set([ROLE_PRESETS.quote, ROLE_PRESETS.center]),
+  tradeloom_quote_customer_draft: new Set([ROLE_PRESETS.quote, ROLE_PRESETS.center]),
+  tradeloom_quote_create: new Set([ROLE_PRESETS.quote]),
+  tradeloom_quote_revise: new Set([ROLE_PRESETS.quote]),
+  tradeloom_quote_reply: new Set([ROLE_PRESETS.quote]),
+  tradeloom_quote_outcome: new Set([ROLE_PRESETS.quote]),
+  tradeloom_quote_price: new Set([ROLE_PRESETS.quote]),
+  tradeloom_quote_erp_handoff: new Set([ROLE_PRESETS.center]),
+  tradeloom_market_trials: new Set([ROLE_PRESETS.market]),
+  tradeloom_market_compare: new Set([ROLE_PRESETS.market]),
+  tradeloom_market_detail: new Set([ROLE_PRESETS.market]),
+  tradeloom_market_discover: new Set([ROLE_PRESETS.market]),
+}
 const TOOL_ACCESS = Object.freeze({
+  ...COMMERCIAL_ACCESS,
   tradeloom_read_products: new Set([ROLE_PRESETS.center, ROLE_PRESETS.product]),
   tradeloom_read_workflow_task: new Set([ROLE_PRESETS.center, ROLE_PRESETS.product, ROLE_PRESETS.delivery]),
   tradeloom_read_deliverables: new Set([ROLE_PRESETS.center, ROLE_PRESETS.delivery]),
@@ -218,7 +235,7 @@ export function requestBusinessJson({ path, method, body, authority: trusted, po
 
 const requestJson = requestBusinessJson
 
-function csrfCookie(setCookies) {
+export function csrfCookie(setCookies) {
   const cookies = Array.isArray(setCookies) ? setCookies : [setCookies]
   const value = cookies.find(item => typeof item === 'string' && /^csrftoken=[^;]+(?:;|$)/i.test(item))
   if (!value) throw new Error('Django did not issue a CSRF cookie')
@@ -230,7 +247,7 @@ async function djangoRequest(ctx, toolName, exec, path, method = 'GET', body, de
   if (!exec?.agent?.session?.header) return failure('agent_session_required')
   const preset = exec.agent.session.header.agentPreset
   if (!TOOL_ACCESS[toolName]?.has(preset)) return failure('role_not_authorized')
-  const needsNativeBridge = method === 'POST' && NATIVE_BRIDGE_TOOLS.has(toolName)
+  const needsNativeBridge = Object.hasOwn(COMMERCIAL_ACCESS, toolName) || (method === 'POST' && NATIVE_BRIDGE_TOOLS.has(toolName))
   const nativeBridgeKey = needsNativeBridge
     ? dependencies.nativeBridgeKey ?? process.env.TRADELOOM_NATIVE_BRIDGE_KEY
     : undefined
@@ -1248,7 +1265,91 @@ export function registerBusinessTools(ctx, config = {}, dependencies = {}) {
   const preset = config?.preset
   const allowedTools = KNOWN_PRESETS.has(preset) ? TOOL_ACCESS : null
   if (!allowedTools) return () => {}
+  // The role registry and djangoRequest both verify the actual execution preset.
+  const id = { type: 'string', pattern: '^[0-9a-f]{32}$' }
+  const shortText = { type: 'string', minLength: 1, maxLength: 120 }
+  const quantity = { type: 'integer', minimum: 1, maximum: 1000000000 }
+  const units = {type:'string',enum:['yd','m','pc']}
+  const amount = {oneOf:[{type:'integer',minimum:1,maximum:1000000000000},{type:'string',pattern:'^[0-9]{1,13}(?:\\.[0-9]{1,8})?$'}]}
+  const tiers = {type:'array',minItems:1,maxItems:20,items:amount}
+  const revisionInput = {quote_id:id,expected_revision:quantity,reason:{type:'string',maxLength:800}}
+  const quotePath = a => `/quotes/api/${a.quote_id}/`
+  const revisionBody = (a, action) => {
+    const {quote_id, ...body} = a
+    return {...body, action}
+  }
+  const wireField = field => {
+    if (field.oneOf) return {oneOf:field.oneOf.map(wireField)}
+    if (field.type === 'array') return {type:'array',items:wireField(field.items)}
+    if (field.enum) return {type:field.type,enum:field.enum}
+    return {type:field.type}
+  }
+  const commercialTool = (name, description, fields, endpoint, method = 'GET', body = args => args, required = Object.keys(fields)) => ({
+    name, description, parameters: schema(Object.fromEntries(Object.entries(fields).map(([key,field]) => [key,wireField(field)])), required),
+    async execute(args, exec) {
+      const valid = (value, field) => {
+        if (field.oneOf) return field.oneOf.some(option => valid(value,option)) && Number(value) > 0 && Number(value) <= 1e12
+        if (field.type === 'integer') return Number.isSafeInteger(value) && value >= field.minimum && value <= field.maximum
+        if (field.type === 'array') return Array.isArray(value) && value.length >= field.minItems && value.length <= field.maxItems
+          && value.every(item => valid(item, field.items))
+        return typeof value === 'string' && value.trim() !== '' && (!field.maxLength || value.length <= field.maxLength)
+          && (!field.enum || field.enum.includes(value)) && (!field.pattern || new RegExp(field.pattern).test(value))
+      }
+      if (!args || typeof args !== 'object' || Array.isArray(args) || !required.every(k => Object.hasOwn(args, k))
+        || !Object.keys(args).every(k => Object.hasOwn(fields, k) && valid(args[k], fields[k]))) return failure('invalid_arguments')
+      if (name === 'tradeloom_quote_price' && (args.quantities.length !== args.reply_ids.length
+        || new Set(args.quantities).size !== args.quantities.length)) return failure('invalid_arguments')
+      const result = await djangoRequest(ctx, name, exec, endpoint(args), method, method === 'GET' ? undefined : body(args), dependencies)
+      if (result?.ok === false) return failure(result.error_code)
+      return success(result)
+    },
+  })
   const tools = [
+    commercialTool('tradeloom_quote_history', 'List local quotations and their latest revisions, or search for current customer IDs by customer name before opening an inquiry.', {customer_name:shortText}, a => '/quotes/api/' + (a.customer_name ? '?customer=' + encodeURIComponent(a.customer_name) : ''), 'GET', undefined, []),
+    commercialTool('tradeloom_quote_detail', 'Read the internal quote, inquiry evidence, tiers and revision details. Internal only.', {quote_id: id}, a => `/quotes/api/${a.quote_id}/`),
+    commercialTool('tradeloom_quote_customer_draft', 'Read the server-generated buyer-facing draft. Only these returned fields may be shared with the buyer after review.', {quote_id: id}, a => `/quotes/api/${a.quote_id}/customer/`),
+    commercialTool('tradeloom_quote_create', 'Open one local inquiry draft for the selected customer with the requested quantity tiers.', {
+      customer_id: id, inquiry: {type:'string', maxLength:2000}, product:shortText, unit:{type:'string',enum:['yd','m','pc']},
+      quantities:tiers, inquiry_id:id, market_trial_id:id, market_sku:shortText, market_candidate_id:quantity, specification:shortText, mode:{type:'string',enum:['stock','dye','undecided']},
+    }, () => '/quotes/api/', 'POST', a => a, ['customer_id','inquiry','product','unit','quantities','mode']),
+    commercialTool('tradeloom_quote_revise', 'Save a local specification or quantity revision with its reason and expected version.', {
+      ...revisionInput, specification:shortText, color_code:shortText, quantities:tiers, mode:{type:'string',enum:['stock','dye','undecided']},
+    }, quotePath, 'POST', a => revisionBody(a,'revise'), Object.keys(revisionInput)),
+    commercialTool('tradeloom_quote_reply', 'Record sourced supplier terms in the internal quote. Missing terms remain unknown.', {
+      ...revisionInput, supplier:shortText,source:{type:'string',maxLength:4000},unit:units,currency:{type:'string',pattern:'^[A-Z]{3}$'},
+      mode:{type:'string',enum:['stock','dye']},unit_price:shortText,min_quantity:shortText,moq_per_color:shortText,sample_fee:shortText,
+      freight:shortText,tax_rate:shortText,tax_basis:{type:'string',enum:['included','excluded','unknown']},lead_time:shortText,
+      sample_terms:shortText,public_sample_terms:shortText,applies_to:tiers,valid_until:{type:"string",maxLength:10},source_date:{type:"string",maxLength:10},extension_until:{type:"string",maxLength:10},extension_reference:shortText,
+    }, quotePath, 'POST', a => {
+      const {quote_id, expected_revision, reason, ...reply} = a
+      return {expected_revision,reason,action:'reply',reply}
+    }, [...Object.keys(revisionInput),'supplier','source','unit','currency','mode']),
+    commercialTool('tradeloom_quote_price', 'Calculate internal tiered pricing from the named approved rule and selected supplier reply IDs, stock_sku, pending or retain. Customer approval remains a staff action.', {
+      ...revisionInput, rule_id:shortText, valid_until:{type:'string',pattern:'^[0-9]{4}-[0-9]{2}-[0-9]{2}$'},
+      quantities:tiers, reply_ids:{type:'array',minItems:1,maxItems:20,items:shortText},
+    }, quotePath, 'POST', a => ({
+      expected_revision:a.expected_revision, reason:a.reason, action:'price',rule_id:a.rule_id,valid_until:a.valid_until,
+      reply_by_quantity:Object.fromEntries(a.quantities.map((qty,i) => [qty,a.reply_ids[i]])),
+    })),
+
+    commercialTool('tradeloom_quote_outcome', 'Record an already observed sent quote, buyer confirmation, sample, order or abandonment. The evidence must identify the actual event. Recording a sent quote never sends one.', {
+      ...revisionInput, action:{type:'string',enum:['sent','buyer_confirm','sample','order','abandon']},
+      sent_reference:shortText,buyer_confirmation_reference:shortText,sample_reference:shortText,abandon_reference:shortText,
+      order_event_id:id,order_document_reference:shortText,order_quantity:amount,order_line_id:shortText,
+      order_review_reference:shortText,order_review_reason:{type:'string',maxLength:500},
+    }, quotePath,'POST',a => revisionBody(a,a.action),[...Object.keys(revisionInput),'action']),
+    commercialTool('tradeloom_quote_erp_handoff', 'Prepare a confirmed, selected tier for the center ERP draft operation. If blocked ask for verified mappings. Use the returned stable idempotency key and payload only on user authorization.', {
+      quote_id:id, revision:quantity, quantity:amount, company:shortText, item_code:shortText, sample_item_code:shortText,
+    }, a => `/quotes/api/${a.quote_id}/erp-draft/?${new URLSearchParams({revision:a.revision, quantity:a.quantity, company:a.company, item_code:a.item_code, ...(a.sample_item_code ? {sample_item_code:a.sample_item_code} : {})})}`, 'GET', undefined, ['quote_id','revision','quantity','company','item_code']),
+    commercialTool('tradeloom_market_trials', 'List saved market comparisons.', {}, () => '/market-assistant/api/'),
+    commercialTool('tradeloom_market_compare', 'Compare product demand and own margin with source, HS scope and period limitations. Save selected buyer cohort.', {
+      country:{type:'string',pattern:'^[A-Z]{2}$'}, skus:{type:'array',minItems:1,maxItems:12,items:shortText}, cohort:shortText,
+      mode:{type:'string',enum:['retailer','intermediary']}, evidence_start:{type:'string',maxLength:10},
+      evidence_end:{type:'string',maxLength:10}, followup_days:{type:'integer',minimum:1,maximum:366},
+    }, () => '/market-assistant/api/', 'POST', a => a, ['country','skus','cohort','mode']),
+    commercialTool('tradeloom_market_detail', 'Read a saved comparison, sourced evidence and observed inquiry/quotation/sample/order outcomes.', {id}, a => `/market-assistant/api/${a.id}/`),
+    commercialTool('tradeloom_market_discover', 'Prepare a sourced prospect discovery search for one SKU in a saved trial.', {id,sku:shortText},
+      a => `/market-assistant/api/${a.id}/discover/`, 'POST', a => ({sku:a.sku})),
     {
       name: 'tradeloom_workflow_files',
       description: 'Browse the desktop workflow directory authorized by the user. Use current to list entries, enter with a returned folder ID, or up to return to its parent within the authorized root. Ask the user to open a directory in the workflow files panel if access is unavailable.',

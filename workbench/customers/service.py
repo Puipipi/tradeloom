@@ -15,6 +15,7 @@ from workbench.models import (
     CustomerAction,
     CustomerAlias,
     CustomerAliasDecision,
+    CustomerERPIdentity,
     CustomerEvent,
     CustomerMerge,
     CustomerMetricSnapshot,
@@ -432,6 +433,12 @@ def merge_customers(source_customer_id: str, target_customer_id: str, note: str 
         target = locked[target.pk]
         if source.merged_into_id is not None or target.merged_into_id is not None:
             raise CustomerError("customer_already_merged", 409)
+        family = customer_family_ids(source) + customer_family_ids(target)
+        identities = {}
+        for instance, name in CustomerERPIdentity.objects.filter(customer_id__in=family).values_list("instance", "name"):
+            if instance in identities and identities[instance] != name:
+                raise CustomerError("erpnext_customer_conflict", 409)
+            identities[instance] = name
         merge = CustomerMerge.objects.create(
             source_customer=source,
             target_customer=target,
@@ -568,6 +575,7 @@ def compute_customer_metrics(customer_id: str, as_of: date) -> dict[str, Custome
 
 
 def evaluate_silence_followup(customer_id: str, as_of: date):
+    customer_id = resolve_customer(customer_id).pk
     metrics = compute_customer_metrics(customer_id, as_of)
     interval = metrics[CustomerMetricSnapshot.Kind.ORDER_INTERVAL_MEDIAN_DAYS]
     silence = metrics[CustomerMetricSnapshot.Kind.SILENCE_DAYS]
@@ -617,15 +625,24 @@ def evaluate_silence_followup(customer_id: str, as_of: date):
             f"历史下单间隔中位数 {_days_text(interval.value)} 天，覆盖 {order_count} 笔订单。"
         )
         action, _ = CustomerAction.objects.get_or_create(
-            prediction=prediction,
-            action_type=CustomerAction.Kind.FOLLOW_UP,
+            episode=silence.coverage["last_order_event_id"],
             defaults={
+                "prediction": prediction,
+                "action_type": CustomerAction.Kind.FOLLOW_UP,
                 "customer_id": customer_id,
                 "suggestion": suggestion,
                 "due_on": as_of + timedelta(days=7),
             },
         )
     return list(metrics.values()), prediction, action
+
+
+ACTION_TRANSITIONS = {
+    CustomerAction.Status.SUGGESTED: [CustomerAction.Status.ACCEPTED, CustomerAction.Status.DISMISSED],
+    CustomerAction.Status.ACCEPTED: [CustomerAction.Status.COMPLETED, CustomerAction.Status.DISMISSED],
+    CustomerAction.Status.COMPLETED: [],
+    CustomerAction.Status.DISMISSED: [],
+}
 
 
 def decide_action(action_id: str, decision: str, note: str = "") -> CustomerAction:
@@ -637,14 +654,6 @@ def decide_action(action_id: str, decision: str, note: str = "") -> CustomerActi
     target = targets.get(decision)
     if target is None or not isinstance(note, str) or len(note) > 1000:
         raise CustomerError("invalid_action_decision")
-    allowed = {
-        CustomerAction.Status.ACCEPTED: {CustomerAction.Status.SUGGESTED},
-        CustomerAction.Status.COMPLETED: {CustomerAction.Status.ACCEPTED},
-        CustomerAction.Status.DISMISSED: {
-            CustomerAction.Status.SUGGESTED,
-            CustomerAction.Status.ACCEPTED,
-        },
-    }
     with transaction.atomic():
         action = CustomerAction.objects.select_for_update().filter(pk=action_id).first()
         if action is None:
@@ -653,7 +662,7 @@ def decide_action(action_id: str, decision: str, note: str = "") -> CustomerActi
             if note and note != action.note:
                 raise CustomerError("idempotency_conflict", 409)
             return action
-        if action.status not in allowed[target]:
+        if target not in ACTION_TRANSITIONS[action.status]:
             raise CustomerError("invalid_action_transition", 409)
         action.status = target
         action.note = note

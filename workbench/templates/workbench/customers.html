@@ -1,8 +1,9 @@
 {% extends "workbench/base.html" %}
 {% load business_urls %}
-{% block page_eyebrow %}客户知识 / 事实与判断{% endblock %}
-{% block page_title %}客户洞察{% endblock %}
+{% block page_eyebrow %}客户 / 事实与判断{% endblock %}
+{% block page_title %}客户{% endblock %}
 {% block content %}
+<nav aria-label="商业助手"><a href="{% business_path '/market-assistant/ledger/' %}">SKU 成本与贸易数据</a> · <a href="{% business_path '/market-assistant/' %}">市场助手</a> · <a href="{% business_path '/quotes/' %}">询报价助手</a></nav>
 <div class="page-stack" id="customer-list-page">
   <section class="panel">
     <div class="panel-heading">
@@ -10,6 +11,7 @@
         <h2>客户与跟进建议</h2>
         <p>{{ customer_total }} 个客户 · {{ open_action_total }} 条待处理或已采纳建议 · {{ pending_alias_total }} 个别名待归并。</p>
       </div>
+      <a class="button primary" href="{% business_path '/customers/discover' %}">寻找新客户</a>
       <a class="button secondary" href="{% business_path '/customers' %}">刷新</a>
     </div>
     <form class="filter-form" method="get" action="{% business_path '/customers' %}" data-testid="customer-filter">
@@ -22,6 +24,11 @@
         <a class="button secondary" href="{% business_path '/customers' %}">清空</a>
       </div>
     </form>
+    <details><summary>手动建立公司档案</summary>
+      <form method="post" action="{% business_path '/customers/new' %}" class="filter-form">
+        {% csrf_token %}<label>公司全称<input name="display_name" required maxlength="200"></label>
+        <button class="button secondary" type="submit">确认建立独立档案</button>
+      </form></details>
     {% if customers %}
     <div class="table-wrap">
       <table data-testid="customers-table">
@@ -73,9 +80,9 @@
     {% else %}<div class="empty-state"><h3>没有可入账的商业候选</h3><p>先通过现有资料导入流程生成 commercial_source 候选。</p></div>{% endif %}
   </section>
 
-  {% if pending_aliases %}
-  <section class="panel">
+  <section class="panel" data-testid="pending-aliases-panel">
     <div class="panel-heading"><div><h2>待归并别名</h2><p>确认到已有客户或建立新客户；拒绝只表示该名称不归入客户台账。</p></div></div>
+    {% if pending_aliases %}
     <div class="alias-resolve-list">
     {% for alias in pending_aliases %}
       <article class="alias-resolve-card" data-testid="alias-{{ alias.id }}">
@@ -92,8 +99,13 @@
       </article>
     {% endfor %}
     </div>
+    {% else %}
+    <div class="empty-state" data-testid="pending-alias-empty">
+      <h3>没有待归并别名</h3>
+      <p>候选单据里出现的新名称会先落到这里；确认归属后才写入客户台账。</p>
+    </div>
+    {% endif %}
   </section>
-  {% endif %}
   <p id="customer-page-error" class="inline-alert error" role="alert" hidden></p>
 </div>
 {% endblock %}
