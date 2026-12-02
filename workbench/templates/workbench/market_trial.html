@@ -13,9 +13,8 @@
 <p>待补依据 {{ p.gaps|join:"、"|default:"无" }}</p></section>{% endfor %}
 <h2>买家简报与线索发现</h2>{% for b in briefs %}<p><strong>{{ b.sku }} · {{ b.priority }}</strong> {{ b.criteria }} 核实起订量 {{ b.moq|default_if_none:"待确认" }}。依据 {{ b.source|default:"待补" }}。</p>
 <form method="post" action="{{ '/market-assistant/'|business_url }}{{ id }}/handoff/">{% csrf_token %}<input type="hidden" name="sku" value="{{ b.sku }}"><button>将 {{ b.product }} 交给线索发现</button></form>{% endfor %}
-<h2>批次进展</h2><p>按实际客户去重。未知表示尚无该阶段凭据。</p>
+<h2>批次进展</h2><p>{{ trial.country }} · 批次 {{ trial.cohort }} · {{ trial.created_at|date:"Y-m-d" }} 至今。按实际客户去重。未知表示尚无该阶段凭据。</p>
 {% for p in performance %}<h3>{{ p.sku }} · 有记录买家 {{ p.buyers }} 家</h3><ul>{% for s in p.stages %}<li>{{ s.label }} · 已记录 {{ s.observed }} · 未知 {{ s.unknown }}</li>{% endfor %}</ul>
 {% for e in p.evidence %}<p>{{ e.occurred_on }} · {{ e.customer }} · {{ e.label }} · {{ e.source_type }} · {{ e.evidence }} {{ e.reason }}</p>{% endfor %}{% endfor %}
 <h2>关联本批次的实际结果</h2><form method="post" action="{{ '/market-assistant/'|business_url }}{{ id }}/outcomes/">{% csrf_token %}{{ outcome_form.as_p }}<button>保存结果</button></form>
 {% endblock %}
-

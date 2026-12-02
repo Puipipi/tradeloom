@@ -11,4 +11,3 @@ urlpatterns = [
     path("<str:pk>/outcomes/", views.outcome),
     path("<str:pk>/handoff/", views.handoff),
 ]
-

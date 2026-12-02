@@ -100,6 +100,5 @@ def briefs(trial):
                     f"优先核实覆盖{COUNTRIES[trial.country]}、代理{product}相关品类且服务零售买家的公司，查看品牌代理清单。")
         result.append(dict(sku=r["sku"], product=product, market=trial.country, mode=trial.snapshot["mode"],
                            criteria=criteria, moq=r["moq"], source=r["revision"] or r["ledger_source"],
-                           priority="优先试单" if r["ready"] else "先补验证依据"))
+                           priority=("优先试单" if r["ready"] else "优先验证当地需求") if trial.snapshot["selected"] == r["sku"] else "并行验证" if r["viable"] else "先补验证依据"))
     return result
-

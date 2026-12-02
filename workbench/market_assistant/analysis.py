@@ -101,29 +101,46 @@ def compare(country, skus, cohort, mode, owner):
         offers = supplier_terms(owner, sku)
         gaps = []
         for known, label in ((rev, "已确认商品版本"), (cost is not None, "台账采购成本"),
-                             (margin is not None, "目标市场毛利率"), (moq, "已确认起订量"),
+                             (margin is not None, "目标市场毛利率"), (moq and spec.get("moq_unit"), "已确认起订量与单位"),
                              (series, "同一 HS6 年度进口额"), (refs, "明确关联国家和 SKU 的询盘")):
             if not known:
                 gaps.append(label)
         trend = None
         if len(series) >= 2 and series[-1]["year"] == series[-2]["year"] + 1 and series[-2]["usd"] > 0:
             trend = round(100 * (series[-1]["usd"] / series[-2]["usd"] - 1), 2)
-        ready = bool(rev and moq and cost is not None and margin is not None and margin > 0
-                     and not ledger_row.get("duty_hs_from_suggest") and refs)
+        viable = bool(rev and moq and spec.get("moq_unit") and cost is not None and margin is not None and margin > 0
+                      and not ledger_row.get("duty_hs_from_suggest"))
+        ready = bool(viable and refs)
         rows.append(dict(sku=sku, name=(rev.product.name if rev else ledger_row.get("name")) or sku,
                          supplier_offers=offers, revision=rev.pk if rev else None, cost_cny=cost, margin=margin,
                          margin_pct=None if margin is None else round(margin * 100, 2),
                          moq=moq, moq_unit=spec.get("moq_unit", ""), hs=hs, imports=series, trend_pct=trend,
-                         inquiries=refs, buyers=len({r["buyer"] for r in refs}), gaps=gaps, ready=ready,
+                         inquiries=refs, buyers=len({r["buyer"] for r in refs}), gaps=gaps, ready=ready, viable=viable,
                          ledger_source=f"SKU 台账 / {sku} / {ledger_row.get('market', '—')}" if ledger_row else "",
                          suggested_duty=bool(ledger_row.get("duty_hs_from_suggest"))))
-    candidates = [r for r in rows if r["ready"]]
-    selection = candidates[0] if len(candidates) == 1 else None
-    reason = ("仅此款同时有本地目标市场询盘、已确认起订量及正商品毛利，可小范围试单。"
-              if selection else "多款具备试单依据，分别验证买家需求。" if candidates
-              else "现有证据不足以选定优先试单款，先核实缺项。")
+    candidates = [r for r in rows if r["viable"]]
+    selection = None
+    if len(candidates) == 1:
+        selection = candidates[0]
+    elif candidates:
+        # Prefer a single Pareto-dominant option without inventing channel weights.
+        # HS imports are contextual, never per-SKU demand or another popularity vote.
+        for item in candidates:
+            others = [r for r in candidates if r is not item]
+            if all(item["margin"] >= r["margin"] and item["buyers"] >= r["buyers"]
+                   and (item["margin"] > r["margin"] or item["buyers"] > r["buyers"]) for r in others):
+                selection = item
+                break
+    if selection:
+        reason = (f"{selection['sku']} 有已确认的起订量和单位、台账成本及正毛利。"
+                  if len(candidates) == 1 else
+                  f"{selection['sku']} 在可核算款中，目标市场毛利率及已见询盘买家数均不低于其他款，且至少一项更高。")
+        reason += ("已有询盘支持小范围验证起订量与规格。" if selection["buyers"] else
+                   "尚无当地询盘，先向目标买家验证需求与起订量，再决定是否备货。")
+    elif candidates:
+        reason = "可行款在毛利与询盘证据上相同或各有优势，分别验证买家需求和可接受起订量。"
+    else:
+        reason = "现有证据不足以选定优先试单款，先核实缺项。"
     return dict(country=country, cohort=cohort, mode=mode, products=rows, reason=reason,
                 selected=selection["sku"] if selection else None, as_of=timezone.now().isoformat(),
                 caveat="HS6 包含多种商品，年度进口变化不能代表该 SKU 的销量或买家意向。")
-
-

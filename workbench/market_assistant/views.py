@@ -93,5 +93,3 @@ def handoff(request, pk, api=False):
     MarketHandoff.objects.get_or_create(trial=trial,sku=brief["sku"],defaults={"search_key":search.criteria})
     url = public_url("/customers/discover") + "?search=" + search.criteria
     return JsonResponse(dict(search_id=search.pk, search_key=search.criteria, url=url)) if api else redirect(url)
-
-

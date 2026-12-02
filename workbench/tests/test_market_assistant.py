@@ -72,3 +72,24 @@ class MarketAssistantTest(TestCase):
             other = compare("GB",["BOW"],"Other","retailer","staff:A")
             self.assertIsNone(other["products"][0]["margin"])
             self.assertIsNone(other["selected"])
+
+    def test_two_viable_products_and_new_market(self):
+        now = timezone.now()
+        task = Task.objects.create(title="目录",mode="csv",status="confirmed",created_at=now,updated_at=now)
+        for sku in self.input["skus"]:
+            product = Product.objects.create(task=task,position=1,sku=sku,name=sku,created_at=now,updated_at=now)
+            ProductRevision.objects.create(product=product,version=1,status="confirmed",snapshot={"moq":50,"moq_unit":"件"})
+        self.ledger.return_value = [
+            dict(sku="ROLL",cost_cny=4,market="US",margin=.20,status="可算"),
+            dict(sku="BOW",cost_cny=5,market="US",margin=.30,status="可算")]
+        trial = self.create_trial()
+        self.assertEqual(trial["analysis"]["selected"],"BOW")
+        self.assertIn("尚无当地询盘",trial["analysis"]["reason"])
+        self.post_outcome(trial["id"],sku="ROLL")
+        self.post_outcome(trial["id"],sku="BOW")
+        self.post_outcome(trial["id"],sku="BOW",customer_id=Customer.objects.create(display_name="Second buyer").pk)
+        supported = self.create_trial()["analysis"]
+        self.assertEqual(supported["selected"],"BOW")
+        self.assertEqual([p["buyers"] for p in supported["products"]],[1,2])
+        self.ledger.return_value[0]["margin"] = .40
+        self.assertIsNone(self.create_trial()["analysis"]["selected"])
