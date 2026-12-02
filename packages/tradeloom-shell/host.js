@@ -1,3 +1,4 @@
+import { customerAnalysisAuthority, PRESET as CUSTOMER_PRESET, ROUTE as CUSTOMER_ANALYSIS } from './customer-analysis.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { isIPv4 } from 'node:net'
@@ -105,11 +106,33 @@ function assistantPresetRoster(ctx, dependencies = {}) {
     // Then omit TradeLoom's roles, already represented by configured role tabs.
     const rolePresets = new Set(Object.values(ROLE_PRESETS))
     return rows.filter(row => row && typeof row.id === 'string' && row.id.trim()
+      && row.id !== CUSTOMER_PRESET
       && !(row.name === undefined && operationModePresetIds.has(row.id)) && !rolePresets.has(row.id) && row.broken === undefined)
       .map(({ id, name, description }) => ({ id,
         ...(typeof name === 'string' && name.trim() ? { name: name.trim().slice(0, 120) } : {}),
         ...(typeof description === 'string' && description.trim() ? { description: description.trim().slice(0, 240) } : {}),
       }))
+  }
+}
+
+export function customerAnalysisHandler(ctx, authority) {
+  return async (req, res) => {
+    const denied = ctx.connection.requestRejection(req)
+    if (denied !== undefined) return json(res, denied, { error: 'request_forbidden' })
+    if (req.method !== 'POST') return json(res, 405, { error: 'method_not_allowed' })
+    if (req.headers?.['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+      return json(res, 415, { error: 'json_required' })
+    }
+    let input
+    try { input = JSON.parse(await readBody(req)) } catch { return json(res, 400, { error: 'invalid_request' }) }
+    if (!input || Object.keys(input).sort().join(',') !== 'customer_id,source_id') {
+      return json(res, 422, { error: 'invalid_request' })
+    }
+    try { return json(res, 200, await authority.launch(input.customer_id, input.source_id)) }
+    catch (error) {
+      const code = /^[a-z_]{1,64}$/.test(error?.message) ? error.message : 'analysis_unavailable'
+      return json(res, code === 'invalid_reference' ? 422 : 503, { error: code })
+    }
   }
 }
 
@@ -1118,6 +1141,7 @@ export function apply(ctx, config = {}) {
       if (resolvedOriginAuthority) resolvedOriginAuthority.dispose()
     },
   })
+  const customerAnalysis = customerAnalysisAuthority(ctx)
   ctx.provide('sceneMemoryOriginAuthority', sceneMemoryOriginAuthority)
   ctx.provide('workflowFileAuthority', createWorkflowFileAuthority(ctx))
   // Public lazy lookup does not make legacy Host/read routes depend on task
@@ -1129,6 +1153,7 @@ export function apply(ctx, config = {}) {
   } })
   applyBusinessProxy(ctx, { businessProxyEnabled: enabled })
   ctx.effect(() => {
+    const stopAnalysis = ctx.webServer.register({ kind: 'exact', path: CUSTOMER_ANALYSIS, handler: customerAnalysisHandler(ctx, customerAnalysis) })
     const disposeSceneMemory = ctx.webServer.register({ kind: 'exact', path: SCENE_MEMORY_ROUTE, handler: createSceneMemoryHandler(ctx, sceneMemoryOriginAuthority) })
     const sessionAudio = createSessionAudioHandler(ctx, sceneMemoryOriginAuthority)
     const disposeSessionAudio = ctx.webServer.register({ kind: 'exact', path: SESSION_AUDIO_ROUTE, handler: sessionAudio.handle })
@@ -1175,6 +1200,7 @@ export function apply(ctx, config = {}) {
       let listenerDisposalError
       try { await listenerIdentityRoute.dispose() } catch (error) { listenerDisposalError = error }
       try {
+        stopAnalysis()
         disposeSceneMemory()
         disposeMcpRuntime()
         disposeSessionAudio()

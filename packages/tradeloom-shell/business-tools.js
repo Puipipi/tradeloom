@@ -6,7 +6,7 @@ export const name = '@tradeloom/dsh-business-shell/business-tools'
 export const inject = ['tools', 'webServer', 'agents', 'sceneMemoryOriginAuthority', 'workflowFileAuthority']
 
 const DJANGO_HOST = '127.0.0.1'
-function djangoPort() {
+export function djangoPort() {
   const raw = process.env.TRADELOOM_DJANGO_PORT
   if (raw === undefined) return 3090
   if (!/^[1-9][0-9]*$/.test(raw) || Number(raw) > 65535) throw new TypeError('invalid Django port')
@@ -218,7 +218,7 @@ export function requestBusinessJson({ path, method, body, authority: trusted, po
 
 const requestJson = requestBusinessJson
 
-function csrfCookie(setCookies) {
+export function csrfCookie(setCookies) {
   const cookies = Array.isArray(setCookies) ? setCookies : [setCookies]
   const value = cookies.find(item => typeof item === 'string' && /^csrftoken=[^;]+(?:;|$)/i.test(item))
   if (!value) throw new Error('Django did not issue a CSRF cookie')
