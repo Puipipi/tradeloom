@@ -1448,6 +1448,7 @@ class MaterialItem(models.Model):
 
 
 class ProspectSearch(models.Model):
+    site = models.JSONField(default=dict)
     criteria = models.CharField(max_length=64, unique=True)
     mode = models.CharField(max_length=16)
     product = models.CharField(max_length=100)

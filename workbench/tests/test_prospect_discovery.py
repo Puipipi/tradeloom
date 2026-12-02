@@ -233,34 +233,26 @@ class PublicPipelineTests(TestCase):
             self.assertEqual([call.args[0] for call in fetch.call_args_list], [directory, first, unseen])
         self.assertEqual(q.companies.count(), 2)
 
-    def test_published_directory_keyword_search_discovers_previously_unknown_firm(self):
-        source = routes.UK_SHOPS
-        first = "https://first.example"
-        query = "https://www.020.co.uk/cgi-bin/search.cgi?q=petersham+ribbon"
-        new = "https://newshop.example/retail"
+    def test_directory_disallowed_query_is_never_scheduled(self):
         q = self.search(
-            [routes.task(source, "directory", 100, "名录"), routes.task(first, "shop", 90, "商店")]
+            [
+                routes.task(routes.UK_SHOPS, "directory", 100, "名录"),
+                routes.task("https://first.example", "shop", 90, "商店"),
+            ]
         )
 
         def load(u):
-            if u == source:
+            if u == routes.UK_SHOPS:
                 return doc(
                     u, "<form method='get' action='/cgi-bin/search.cgi'><input type='search' name='q'></form>"
                 )
-            if u == query:
-                return doc(
-                    u,
-                    "<a href='/cgi-bin/redirect3.cgi?url=https%3A%2F%2Fnewshop.example%2Fretail&amp;id=23'>Petersham Ribbon Shop</a>",
-                )
             return doc(u, retail() + "<a href='/petersham'>Petersham Ribbon</a>")
 
-        with patch.object(service, "BATCH", 1), patch.object(pages, "fetch", side_effect=load) as fetch:
-            service.advance(q.pk)
-            self.assertEqual(service.advance(q.pk).receipt["next_url"], query)
+        with patch.object(pages, "fetch", side_effect=load) as fetch:
             service.advance(q.pk)
             q.refresh_from_db()
-            self.assertIn(new, [t["url"] for t in q.frontier])
-            self.assertEqual(fetch.call_args_list[2].args[0], query)
+            self.assertFalse(any("/cgi-bin/" in t["url"] for t in q.frontier))
+            self.assertFalse(any("/cgi-bin/" in c.args[0] for c in fetch.call_args_list))
 
     def test_no_minimum_order_and_verified_redirect_contact(self):
         origin = "https://oldshop.example/"
@@ -380,11 +372,11 @@ class ModelBoundaryTests(SimpleTestCase):
         self.assertFalse(pages.safe_url("https://host.example/api/search"))
         with (
             patch.object(pages.socket, "getaddrinfo", return_value=[(2, 1, 6, "", ("127.0.0.1", 80))]),
-            patch.object(pages, "build_opener") as opener,
+            patch.object(pages.http.client, "HTTPSConnection") as connection,
         ):
             with self.assertRaises(pages.SourceError):
                 pages.fetch("https://public.example/page")
-            opener.return_value.open.assert_not_called()
+            connection.return_value.request.assert_not_called()
 
 
 from concurrent.futures import ThreadPoolExecutor

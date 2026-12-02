@@ -3,9 +3,8 @@
 from html import unescape
 from html.parser import HTMLParser
 from ipaddress import ip_address
-from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+import http.client
 import hashlib
 import posixpath
 import re
@@ -34,6 +33,7 @@ def safe_url(value):
             or p.password
             or p.port not in (None, 443 if p.scheme == "https" else 80)
             or not re.fullmatch(r"(?:[a-z0-9-]+\.)+[a-z]{2,63}", host)
+            or (host.removeprefix("www.") == "020.co.uk" and p.path.lower().startswith("/cgi-bin/"))
             or host.endswith((".local", ".localhost", ".internal", ".invalid", ".test"))
         ):
             return ""
@@ -72,11 +72,6 @@ def canonical(url):
     return urlunsplit(("https", host(url), posixpath.normpath(path).rstrip("/") or "/", urlencode(query), ""))
 
 
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, *args):
-        return None
-
-
 def text(value):
     return " ".join(unescape(value).split())
 
@@ -100,6 +95,8 @@ class PageParser(HTMLParser):
         self.heading = ""
         self.heading_data = []
         self.emails = []
+        self.footer = 0
+        self.footer_links = []
 
     def flush(self):
         line = text(" ".join(self.buffer))[:500]
@@ -109,6 +106,8 @@ class PageParser(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
+        if tag in {"footer", "header", "nav"}:
+            self.footer += 1
         if tag in {"script", "style", "noscript", "svg", "template"}:
             self.hidden += 1
         if self.hidden:
@@ -124,6 +123,8 @@ class PageParser(HTMLParser):
             self.name = text(a.get("content") or "")[:200]
         if tag == "a":
             href = a.get("href") or ""
+            if self.footer:
+                self.footer_links.append(urljoin(self.url, href))
             if href.startswith("mailto:"):
                 self.emails.append(href[7:].split("?")[0])
             self.anchor = (
@@ -155,6 +156,8 @@ class PageParser(HTMLParser):
             self.heading_data.append(data)
 
     def handle_endtag(self, tag):
+        if tag in {"footer", "header", "nav"}:
+            self.footer = max(0, self.footer - 1)
         if tag in {"script", "style", "noscript", "svg", "template"}:
             self.hidden = max(0, self.hidden - 1)
             return
@@ -185,29 +188,57 @@ class PageParser(HTMLParser):
             headings=self.headings[:500],
             form=self.search_form,
             emails=self.emails[:30],
+            footer_links=self.footer_links[:250],
         )
 
 
-def fetch(url):
-    opener = build_opener(NoRedirect())
+def fetch(url, allowed_hosts=()):
     for _ in range(3):
         url = safe_url(url)
         if not url:
             raise SourceError("不是可读取的公开网页")
+        if allowed_hosts and host(url) not in allowed_hosts:
+            raise SourceError("公司资料页重定向到其他域名")
+        parts = urlsplit(url)
+        port = 443 if parts.scheme == "https" else 80
+        transport = (http.client.HTTPSConnection if port == 443 else http.client.HTTPConnection)(
+            parts.hostname, port, timeout=6
+        )
         try:
-            addresses = socket.getaddrinfo(urlsplit(url).hostname, None, type=socket.SOCK_STREAM)
+            addresses = socket.getaddrinfo(parts.hostname, port, type=socket.SOCK_STREAM)
             if not addresses or not all(ip_address(a[4][0]).is_global for a in addresses):
                 raise SourceError("目标不是公网地址")
-            with opener.open(
-                Request(
-                    url,
-                    headers={
-                        "Accept": "text/html,application/xhtml+xml",
-                        "User-Agent": "TradeLoom/1.0 (public business research)",
-                    },
-                ),
-                timeout=6,
-            ) as r:
+
+            # Dial a validated numeric address; HTTPS still authenticates the original hostname.
+            def connect_public(_address, timeout, source_address=None):
+                last = None
+                for family, kind, proto, _, address in addresses[:3]:
+                    sock = socket.socket(family, kind, proto)
+                    try:
+                        sock.settimeout(timeout)
+                        sock.connect(address)
+                        return sock
+                    except OSError as exc:
+                        sock.close()
+                        last = exc
+                raise last
+
+            transport._create_connection = connect_public
+            target = parts.path + (("?" + parts.query) if parts.query else "")
+            transport.request(
+                "GET",
+                target,
+                headers={
+                    "Accept": "text/html,application/xhtml+xml",
+                    "User-Agent": "TradeLoom/1.0 (public business research)",
+                },
+            )
+            with transport.getresponse() as r:
+                if r.status in {301, 302, 303, 307, 308} and r.headers.get("Location"):
+                    url = urljoin(url, r.headers["Location"])
+                    continue
+                if r.status != 200:
+                    raise SourceError(f"来源返回 HTTP {r.status}", status=r.status)
                 if r.headers.get_content_type() not in {"text/html", "application/xhtml+xml"}:
                     raise SourceError("来源不是 HTML")
                 body = r.read(2_000_001)
@@ -216,11 +247,8 @@ def fetch(url):
                 parser = PageParser(url)
                 parser.feed(body.decode(r.headers.get_content_charset() or "utf8", errors="replace"))
                 return parser.document()
-        except HTTPError as exc:
-            if exc.code in {301, 302, 303, 307, 308} and exc.headers.get("Location"):
-                url = urljoin(url, exc.headers["Location"])
-                continue
-            raise SourceError(f"来源返回 HTTP {exc.code}", status=exc.code) from exc
-        except (OSError, URLError, ValueError, LookupError) as exc:
+        except (OSError, http.client.HTTPException, ValueError, LookupError) as exc:
             raise SourceError("来源无法读取") from exc
+        finally:
+            transport.close()
     raise SourceError("来源重定向次数超限")

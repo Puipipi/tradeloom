@@ -26,6 +26,9 @@ COUNTRIES = {
     "ca": "CA",
 }
 TRANSLATE = {
+    "带铁丝边的": "wired",
+    "丝绒": "velvet",
+    "手绑礼品蝴蝶结": "hand tied gift bows",
     "蝴蝶结": "gift bows",
     "彩带": "ribbon",
     "丝带": "ribbon",
@@ -202,6 +205,8 @@ def listing_tasks(page, kind, pattern):
                         continue
                     u = wrapped[1]
             local_text = " ".join(page["lines"][max(0, n - 1) : n + 3])
+            if host(url) == host(US_SHOPS):
+                local_text = page["lines"][n] if n < len(page["lines"]) else t
             if (
                 not safe_url(u)
                 or host(u) == host(url)
@@ -316,13 +321,46 @@ def inspect(page, job, mode, words, country):
             ],
             B2B,
         )
+    manufacturer = first(
+        lines,
+        re.compile(
+            r"\b(?:(?:we are|is|as) (?:an? |the )?(?:(?:professional|leading|specialist|ribbon|bow|and) ){0,5}manufacturer"
+            r"|our (?:own )?(?:factory|production lines?)|we (?:own|operate) (?:a |our )?factory"
+            r"|OEM(?:/ODM)? (?:manufacturer|factory|production|services?)|manufacturer and exporter)\b",
+            re.I,
+        ),
+    )
+    direct_agency = first(
+        lines,
+        re.compile(
+            r"brands we represent|we represent (?:brands|manufacturers)|we (?:are|act as) (?:an? )?(?:sales|buying|sourcing) (?:rep|agen)",
+            re.I,
+        ),
+    )
+    if direct_agency:
+        facts.append(fact("agency_identity", direct_agency, url))
+    if manufacturer:
+        facts.append(fact("manufacturer", manufacturer, url))
+    physical = first(
+        lines,
+        re.compile(
+            r"open to the public|visit our (?:shop|store)|available (?:to buy )?in our shop|retail shop|shop opening hours",
+            re.I,
+        ),
+    )
+    if mode == "retailer" and physical:
+        facts.append(fact("channel", physical, url))
+        facts.append(fact("individual", physical, url))
     if mode == "retailer" and trade:
         facts.append(fact("exclude", trade, url))
     if mode == "retailer" and re.search(r"archery|compound bow|violin bow", page["title"], re.I):
         facts.append(fact("exclude", page["title"], url))
     if official and host(url) == host(official):
         for address in page["emails"] + EMAIL.findall(" ".join(lines)):
-            if EMAIL.fullmatch(address) and address.split("@")[-1].lower() == host(url):
+            if (
+                EMAIL.fullmatch(address)
+                or (address in page["emails"] and re.fullmatch(r"[a-z0-9._+-]+@[a-z0-9.-]+", address, re.I))
+            ) and address.split("@")[-1].lower() == host(url):
                 facts.append(fact("contact", address, url))
                 break
         phone = next(
@@ -343,6 +381,10 @@ def inspect(page, job, mode, words, country):
 
 def assess(mode, evidence, words=""):
     by_kind = {f["kind"]: f for f in evidence}
+    if "manufacturer" in by_kind and not (
+        ("individual" in by_kind) if mode == "retailer" else ("agency_identity" in by_kind)
+    ):
+        return "排除", "公司自述生产或经营工厂，缺少独立的目标渠道证据"
     if "exclude" in by_kind:
         return "排除", "来源明确属于上游、招聘或无关品类"
     if (
