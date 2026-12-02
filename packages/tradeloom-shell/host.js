@@ -119,6 +119,11 @@ export function customerAnalysisHandler(ctx, authority) {
   return async (req, res) => {
     const denied = ctx.connection.requestRejection(req)
     if (denied !== undefined) return json(res, denied, { error: 'request_forbidden' })
+    if (req.method === 'GET') {
+      const params = new URL(req.url, 'http://localhost').searchParams
+      const status = authority.status(params.get('session_id'), params.get('customer_id'), params.get('source_id'))
+      return json(res, status ? 200 : 404, status ?? { error: 'assignment_unavailable' })
+    }
     if (req.method !== 'POST') return json(res, 405, { error: 'method_not_allowed' })
     if (req.headers?.['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
       return json(res, 415, { error: 'json_required' })

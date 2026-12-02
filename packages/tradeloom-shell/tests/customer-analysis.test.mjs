@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { resolve } from 'node:path'
+import { createRequire } from 'node:module'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { resolve, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { PRESET, customerAnalysisAuthority, apply as restrictAnalysis } from '../customer-analysis.js'
@@ -10,19 +13,18 @@ const company = 'b'.repeat(32)
 function harness(dependencies = {}) {
   const agents = new Map()
   const requests = [], prompt = []
-  const ctx = { agents, tools: dependencies.tools ?? { schemas: () => [{ name: 'tradeloom_customer_excerpt' }, { name: 'tradeloom_customer_propose' }] }, workspaceRegistry: { list: () => [{ path: 'synthetic', id: 'w' }] },
+  const ctx = { agents, tools: { schemas: () => [{ name: 'tradeloom_customer_excerpt' }, { name: 'tradeloom_customer_propose' }] }, workspaceRegistry: { list: () => [{ path: 'synthetic', id: 'w' }] },
     sessionController: {
       async create({ sessionId, agentPreset }) {
-        const agent = dependencies.create ? await dependencies.create(sessionId, agentPreset)
-          : { id: sessionId, ctx: { plugin: async () => {} }, session: { id: sessionId, header: { agentPreset } } }
+        const agent = { id: sessionId, ctx: { on: () => {}, plugin: async () => {} }, session: { id: sessionId, header: { agentPreset } } }
         agents.set(sessionId, agent)
         return { sessionId, agentPreset }
       },
       async prompt(value) { prompt.push(value); return { accepted: true } },
     },
   }
-  const authority = customerAnalysisAuthority(ctx, {
-    workspacePath: async () => 'synthetic',
+  const authority = customerAnalysisAuthority(dependencies.nativeCtx ?? ctx, {
+    workspacePath: async () => dependencies.workspace ?? 'synthetic',
     async bridge(action, body) {
       requests.push({ action, body })
       if (action === 'bind') return { grant: 'synthetic-assignment', context: { source_id: source, line_count: 1 } }
@@ -52,28 +54,78 @@ test('launch uses a fresh session and only its live agent may use the assignment
 const runtime = process.env.TRADELOOM_TEST_DSH_MODULES
 test('packaged DSH registers and executes exactly the assigned native tools', { skip: !runtime }, async t => {
   const sdk = name => import(pathToFileURL(resolve(runtime, '@deepseek-ai', name, 'lib/index.js')).href)
-  const [{ Context }, { createScope }, { default: Tools }, Native, { default: Prompt }] = await Promise.all(
-    ['cordis', 'dsh-scope', 'dsh-tools', 'dsh-tool-executor-native', 'dsh-system-prompt'].map(sdk))
+  const [{ Context }, { default: Tools }, Native, { default: Prompt },
+    { SessionStore }, { SessionProjectionRegistry }, { AgentRegistry }, { AgentLoop }, { default: Controller }, { SessionQueryError },
+    { default: Loader }, { default: Group }, { default: Presets }, Persona] = await Promise.all(
+    ['cordis', 'dsh-tools', 'dsh-tool-executor-native', 'dsh-system-prompt',
+     'dsh-session', 'dsh-session-projection', 'dsh-agent', 'dsh-agent-loop', 'dsh-api-session-controller', 'dsh-session-query', 'cordis-plugin-loader',
+     'cordis-plugin-group', 'dsh-agent-preset-registry', 'dsh-persona'].map(sdk))
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
+  const scripted = [
+    { name: 'tradeloom_customer_excerpt', args: { start: 1, end: 1 } },
+    { name: 'tradeloom_customer_propose', args: { kind: 'explicit', aspect: 'price', statement: 'Requests landed price',
+      citations: [{ start: 1, end: 1, speaker: 'Lin', role: 'buyer' }] } },
+  ]
+  let steps = 0
+  ctx.provide('llm', { async prepareCall(config) {
+    return { config, adapterDefaults: {}, async *stream(request) {
+      assert.deepEqual(request.tools.map(x => x.name).sort(), ['tradeloom_customer_excerpt', 'tradeloom_customer_propose'])
+      const next = scripted[steps++]
+      const block = next ? { type: 'tool-call', id: randomUUID(), name: next.name, arguments: JSON.stringify(next.args) }
+        : { type: 'text', text: 'Synthetic analysis submitted.' }
+      yield { type: 'block-start', index: 0, blockType: block.type }
+      yield { type: 'block-end', index: 0, block }
+      yield { type: 'finish', reason: { kind: next ? 'tool-calls' : 'stop' } }
+    } }
+  } })
+  await ctx.plugin(SessionStore)
+  await ctx.plugin(SessionProjectionRegistry)
+  await ctx.plugin(AgentRegistry)
   await ctx.plugin(Prompt)
   await ctx.plugin(Tools)
-  const generation = {}
-  const presetScope = createScope(ctx, generation)
-  await presetScope.ctx.plugin({ inject: ['tools'], apply: restrictAnalysis })
-  await presetScope.ctx.plugin(Native)
-  const { agents, authority, requests } = harness({ tools: ctx.tools, async create(sessionId, preset) {
-    const agent = { id: sessionId, session: { id: sessionId, header: { agentPreset: preset } } }
-    agent.ctx = createScope(ctx, agent, { parent: generation }).ctx
-    return agent
-  } })
+  await ctx.plugin(AgentLoop, { agents: [], maxParallelToolCalls: 1 })
+  await ctx.plugin(Loader)
+  ctx.loader.builtins.group = Group
+  const fixturePlugins = { persona: Persona, 'native-executor': Native,
+    'customer-analysis': { inject: ['tools'], apply: restrictAnalysis } }
+  const { parse } = createRequire(resolve(runtime, '../package.json'))('yaml')
+  const patch = parse(await readFile(new URL('../cordis.patch.yml', import.meta.url), 'utf8'))
+  const preset = patch.flatMap(row => row.insert ?? []).find(row => row.config?.id === PRESET).config
+  await ctx.plugin(Presets, { default: PRESET })
+  const plugins = preset.plugins.map(({ id, config }) => {
+    assert.ok(fixturePlugins[id], id)
+    ctx.loader.builtins[id] = fixturePlugins[id]
+    return { id, name: 'cordis:' + id, ...(config ? { config } : {}) }
+  })
+  await ctx.get('agentPresets').register({ ...preset, plugins })
+  const directory = await mkdtemp(join(tmpdir(), 'tl-customer-synthetic-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const workspace = { id: 'synthetic', path: directory, sessionIds: [], async attachSession(id) { this.sessionIds.push(id) } }
+  const noop = () => {}
+  for (const [key, value] of Object.entries({
+    agentDefaultModel: { currentSelection: () => ({ provider: 'synthetic', model: 'scripted' }) },
+    workspaceRegistry: { list: () => [workspace], get: () => workspace, archivedSessionIds: [] },
+    attachments: { admitPromptContent: content => content }, fs: {}, typertGateway: {}, remoteAccess: {},
+    typert: { resources: { register: noop }, lookups: { configure: noop }, contexts: { configureHost: noop } },
+    fileUploads: { registerAgentResolver: () => noop, bindPrompt: () => ({ commit: noop, [Symbol.dispose]: noop }) },
+    sessionQuery: { async observeSession() { throw new SessionQueryError('empty synthetic store', 'SESSION_QUERY_SESSION_NOT_FOUND') } },
+  })) ctx.provide(key, value)
+  await ctx.plugin(Controller)
+  const { authority, requests } = harness({ nativeCtx: ctx, workspace: directory })
   const ambient = ['bash', 'read', 'tradeloom_narrative_sources', 'subagent', 'unknown_plugin']
   for (const name of ambient) ctx.tools.register({ name, description: 'synthetic ambient capability',
     parameters: { type: 'object', properties: {} }, output: { schema: { type: 'string' }, render: () => [] },
     async execute() { throw Error('ambient tool unexpectedly dispatched') },
   })
   const { sessionId } = await authority.launch(company, source)
-  const agent = agents.get(sessionId)
+  const agent = ctx.agents.get(sessionId)
+  await agent.whenIdle()
+  assert.deepEqual(authority.status(sessionId, company, source), { sessionId, status: 'completed', proposals: 1 })
+  assert.equal(authority.status(sessionId, source, company), null)
+  const events = agent.session.snapshotEvents(0)
+  assert.equal(steps, 3, JSON.stringify(events.filter(row => row.type === 'agent/error' || row.type === 'turn/end')))
+  assert.deepEqual(requests.map(r => r.action), ['bind', 'excerpt', 'propose'])
   const run = async (name, args) => {
     const result = await ctx.tools.execute({ agent, signal: new AbortController().signal,
       calls: [{ type: 'tool-call', id: randomUUID(), name, arguments: JSON.stringify(args) }] })
@@ -89,5 +141,5 @@ test('packaged DSH registers and executes exactly the assigned native tools', { 
     aspect: 'price', citations: [{ start: 1, end: 1, speaker: 'Lin', role: 'buyer' }] })
   assert.equal(result.isError, false, JSON.stringify(result))
   assert.match(result.value, /pending/)
-  assert.deepEqual(requests.map(r => r.action), ['bind', 'excerpt', 'propose'])
+  assert.deepEqual(requests.map(r => r.action), ['bind', 'excerpt', 'propose', 'excerpt', 'propose'])
 })

@@ -66,7 +66,16 @@ export function customerAnalysisAuthority(ctx, dependencies = {}) {
       await agent.ctx.plugin({ inject: ['tools'], apply(owner) { registerAnalysisTools(owner, authority) } })
       const names = new Set(ctx.tools.schemas(agent).map(tool => tool.name))
       if (names.size !== ALLOWED.size || [...ALLOWED].some(name => !names.has(name))) throw Error('tool_scope_mismatch')
-      grants.set(original(agent), { grant, session: original(agent.session) })
+      const assigned = { grant, customer_id, source_id, session: original(agent.session),
+        status: 'submitted', read: false, proposals: 0 }
+      grants.set(original(agent), assigned)
+      agent.ctx.on('session/event', (session, event) => {
+        if (original(session) !== assigned.session) return
+        if (event.type === 'turn/start') assigned.status = 'running'
+        if (event.type === 'turn/end') {
+          assigned.status = event.data.reason?.kind === 'completed' && assigned.read ? 'completed' : 'failed'
+        }
+      })
       try {
         const instructions = await readFile(skill, 'utf8')
         const result = await ctx.sessionController.prompt({ sessionId, requestId: randomUUID(), mode: 'queue',
@@ -76,6 +85,13 @@ export function customerAnalysisAuthority(ctx, dependencies = {}) {
         return { sessionId, status: 'submitted' }
       } catch (error) { grants.delete(original(agent)); throw error }
     },
+    status(sessionId, customer, source) {
+      if (typeof sessionId !== 'string' || !/^tl-customer-[0-9a-f]{32}$/.test(sessionId)) return null
+      const agent = ctx.agents.get(sessionId)
+      const bound = grants.get(original(agent))
+      if (!current(agent) || !bound || bound.customer_id !== customer || bound.source_id !== source) return null
+      return { sessionId, status: bound.status, proposals: bound.proposals }
+    },
     async run(action, args, exec) {
       const agent = exec?.agent
       const bound = grants.get(original(agent))
@@ -84,10 +100,14 @@ export function customerAnalysisAuthority(ctx, dependencies = {}) {
       if (action === 'excerpt') {
         if (!args || Object.keys(args).sort().join(',') !== 'end,start'
           || !Number.isInteger(args.start) || !Number.isInteger(args.end)) throw Error('invalid_arguments')
-        return call(action, { ...credentials, start: args.start, end: args.end }, exec.signal)
+        const result = await call(action, { ...credentials, start: args.start, end: args.end }, exec.signal)
+        bound.read = true
+        return result
       }
       if (action !== 'propose') throw Error('unknown_action')
-      return call(action, { ...credentials, observation: args }, exec.signal)
+      const result = await call(action, { ...credentials, observation: args }, exec.signal)
+      bound.proposals++
+      return result
     },
   }
   return authority
