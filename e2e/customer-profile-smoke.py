@@ -141,6 +141,15 @@ def exercise(page, base, today, companies):
         received.append(route.request.post_data_json)
         route.fulfill(json={"status":"submitted","sessionId":"tl-customer-" + f"{len(received):032x}"})
     page.route("**/tradeloom/customer-analysis", submission)
+    completed_sessions = set()
+    def poll(route):
+        from urllib.parse import parse_qs
+        query = parse_qs(urlsplit(route.request.url).query)
+        assert query["customer_id"] == [customer] and query["source_id"] == [src]
+        sid = query["session_id"][0]
+        status = "completed" if sid in completed_sessions else "running"
+        route.fulfill(json={"sessionId":sid,"status":status,"proposals":len(proposals) if status == "completed" else 0})
+    page.route("**/tradeloom/customer-analysis?*", poll)
     for attempt in (1, 2):
         page.get_by_test_id("profile-analyze").click()
         sid = f"tl-customer-{attempt:032x}"
@@ -157,8 +166,9 @@ def exercise(page, base, today, companies):
                 recommendation=recommendation, citations=[citation(index,speaker)], **extra)
             response = native("propose", {**scope, "observation":observation})
             assert response.ok, response.text()
+        completed_sessions.add(sid)
     assert len(state()["observations"]) == len(proposals)
-    page.get_by_test_id("profile-refresh").click()
+    expect(page.locator("#profile-run")).to_contain_text("分析完成")
     expect(page.locator("#profile-observations article")).to_have_count(len(proposals))
     for row in state()["observations"]:
         aspect = row["aspect"]

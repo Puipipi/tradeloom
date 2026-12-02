@@ -105,7 +105,36 @@
     list.querySelector("[data-empty]")?.remove();
     if (!rows.length) list.innerHTML = '<p data-empty>暂无回访任务。</p>';
   }
+  let monitoredSession = null;
+  async function monitorAnalysis(sessionId, source) {
+    monitoredSession = sessionId;
+    const path = "/tradeloom/customer-analysis?" + new URLSearchParams({
+      session_id:sessionId, customer_id:customer, source_id:source});
+    const label = $("#profile-run");
+    for (let attempt=0; attempt<120; attempt++) {
+      await new Promise(resolve=>setTimeout(resolve, attempt < 8 ? 1000 : 5000));
+      if (monitoredSession !== sessionId || selectedSource !== source) return;
+      let run;
+      try { run = await request(path, undefined, true); }
+      catch { label.textContent = "暂时无法查询分析进度，可刷新档案查看已生成的观察。会话 " + sessionId; return; }
+      if (monitoredSession !== sessionId || selectedSource !== source) return;
+      if (run.status === "failed" || run.status === "completed") {
+        const editing = root.querySelector("form[data-observation][data-dirty], [data-task-card][data-dirty], details[open] form[data-observation]");
+        const complete = run.status === "completed";
+        label.textContent = (complete ? "分析完成" : "分析未完成，请检查客户助手后重试") +
+          "，成功提交观察 " + run.proposals + " 次。" + (editing ? "保存当前编辑后可刷新档案。" : "") + " 会话 " + sessionId;
+        if (!editing) await refresh();
+        return;
+      }
+      label.textContent = "客户助手正在分析。会话 " + sessionId;
+    }
+    label.textContent = "客户助手仍在处理，可刷新档案查看结果。会话 " + sessionId;
+  }
   function selectSource(value) {
+    if (value !== selectedSource) {
+      monitoredSession = null;
+      $("#profile-run").textContent = "";
+    }
     selectedSource = value;
     const loc = new URL(location.href);
     if (value) loc.searchParams.set("source", value); else loc.searchParams.delete("source");
@@ -146,6 +175,8 @@
   root.addEventListener("input", ev => {
     const card = ev.target.closest("[data-task-card]");
     if (card) card.dataset.dirty = "true";
+    const observationForm = ev.target.closest("form[data-observation]");
+    if (observationForm) observationForm.dataset.dirty = "true";
   });
   $("#profile-filter-contact").addEventListener("change",renderObservations);
   $("#profile-filter-order").addEventListener("change",renderObservations);
@@ -188,9 +219,12 @@
       if (b === control("refresh")) { await refresh(); message("档案已刷新。"); }
       else if (b === control("analyze")) {
         b.disabled = true;
-        const run = await request("/tradeloom/customer-analysis",{customer_id:customer,source_id:selectedSource},true);
+        const source = selectedSource;
+        const run = await request("/tradeloom/customer-analysis",{customer_id:customer,source_id:source},true);
+        if (source !== selectedSource) return;
         if (!run.sessionId || run.status !== "submitted") throw Error("未收到客户助手的提交回执。");
-        $("#profile-run").textContent = "已提交给客户助手。分析完成后点击“刷新档案”核对结果。会话 " + run.sessionId;
+        $("#profile-run").textContent = "已提交给客户助手。会话 " + run.sessionId;
+        monitorAnalysis(run.sessionId, source).catch(err=>message(err.message));
       } else if (b.dataset.order) {
         await request("/orders/" + b.dataset.order + "/erpnext",{}); await refresh(); message("已核对 ERPNext 订单。");
       } else if (b === $("#profile-preview")) {
