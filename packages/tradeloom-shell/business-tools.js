@@ -65,7 +65,20 @@ const INTAKE_MAX_PAGE_SIZE = 50
 const INTAKE_MAX_NESTED = 20
 const INTAKE_MAX_FIELD_VALUES = 10
 const INTAKE_MAX_TEXT = 160
+// These local business endpoints require a verified workspace for reads and writes.
+const COMMERCIAL_ACCESS = {
+  tradeloom_quote_history: new Set([ROLE_PRESETS.quote, ROLE_PRESETS.center]),
+  tradeloom_quote_detail: new Set([ROLE_PRESETS.quote, ROLE_PRESETS.center]),
+  tradeloom_quote_customer_draft: new Set([ROLE_PRESETS.quote, ROLE_PRESETS.center]),
+  tradeloom_quote_create: new Set([ROLE_PRESETS.quote]),
+  tradeloom_quote_erp_handoff: new Set([ROLE_PRESETS.center]),
+  tradeloom_market_trials: new Set([ROLE_PRESETS.market]),
+  tradeloom_market_compare: new Set([ROLE_PRESETS.market]),
+  tradeloom_market_detail: new Set([ROLE_PRESETS.market]),
+  tradeloom_market_discover: new Set([ROLE_PRESETS.market]),
+}
 const TOOL_ACCESS = Object.freeze({
+  ...COMMERCIAL_ACCESS,
   tradeloom_read_products: new Set([ROLE_PRESETS.center, ROLE_PRESETS.product]),
   tradeloom_read_workflow_task: new Set([ROLE_PRESETS.center, ROLE_PRESETS.product, ROLE_PRESETS.delivery]),
   tradeloom_read_deliverables: new Set([ROLE_PRESETS.center, ROLE_PRESETS.delivery]),
@@ -230,7 +243,7 @@ async function djangoRequest(ctx, toolName, exec, path, method = 'GET', body, de
   if (!exec?.agent?.session?.header) return failure('agent_session_required')
   const preset = exec.agent.session.header.agentPreset
   if (!TOOL_ACCESS[toolName]?.has(preset)) return failure('role_not_authorized')
-  const needsNativeBridge = method === 'POST' && NATIVE_BRIDGE_TOOLS.has(toolName)
+  const needsNativeBridge = Object.hasOwn(COMMERCIAL_ACCESS, toolName) || (method === 'POST' && NATIVE_BRIDGE_TOOLS.has(toolName))
   const nativeBridgeKey = needsNativeBridge
     ? dependencies.nativeBridgeKey ?? process.env.TRADELOOM_NATIVE_BRIDGE_KEY
     : undefined
@@ -1248,7 +1261,46 @@ export function registerBusinessTools(ctx, config = {}, dependencies = {}) {
   const preset = config?.preset
   const allowedTools = KNOWN_PRESETS.has(preset) ? TOOL_ACCESS : null
   if (!allowedTools) return () => {}
+  // The role registry and djangoRequest both verify the actual execution preset.
+  const id = { type: 'string', pattern: '^[0-9a-f]{32}$' }
+  const shortText = { type: 'string', minLength: 1, maxLength: 120 }
+  const quantity = { type: 'integer', minimum: 1, maximum: 1000000000 }
+  const commercialTool = (name, description, fields, endpoint, method = 'GET', body = args => args, required = Object.keys(fields)) => ({
+    name, description, parameters: schema(fields, required),
+    async execute(args, exec) {
+      const valid = (value, field) => {
+        if (field.type === 'integer') return Number.isSafeInteger(value) && value >= field.minimum && value <= field.maximum
+        if (field.type === 'array') return Array.isArray(value) && value.length >= field.minItems && value.length <= field.maxItems
+          && value.every(item => valid(item, field.items))
+        return typeof value === 'string' && value.trim() !== '' && (!field.maxLength || value.length <= field.maxLength)
+          && (!field.enum || field.enum.includes(value)) && (!field.pattern || new RegExp(field.pattern).test(value))
+      }
+      if (!args || typeof args !== 'object' || Array.isArray(args) || !required.every(k => Object.hasOwn(args, k))
+        || !Object.keys(args).every(k => Object.hasOwn(fields, k) && valid(args[k], fields[k]))) return failure('invalid_arguments')
+      const result = await djangoRequest(ctx, name, exec, endpoint(args), method, method === 'GET' ? undefined : body(args), dependencies)
+      if (result?.ok === false) return failure(result.error_code)
+      return success(result)
+    },
+  })
   const tools = [
+    commercialTool('tradeloom_quote_history', 'List local quotations and their latest revisions in this workspace.', {}, () => '/quotes/api/'),
+    commercialTool('tradeloom_quote_detail', 'Read the internal quote, inquiry evidence, tiers and revision details. Internal only.', {quote_id: id}, a => `/quotes/api/${a.quote_id}/`),
+    commercialTool('tradeloom_quote_customer_draft', 'Read the server-generated buyer-facing draft. Only these returned fields may be shared with the buyer after review.', {quote_id: id}, a => `/quotes/api/${a.quote_id}/customer/`),
+    commercialTool('tradeloom_quote_create', 'Open one local inquiry draft for the selected customer with the requested quantity tiers.', {
+      customer_id: id, inquiry: {type:'string', maxLength:2000}, product:shortText, unit:{type:'string',enum:['yd','m','pc']},
+      quantities:{type:'array',minItems:1,maxItems:12,items:quantity}, mode:{type:'string',enum:['stock','dye','undecided']},
+    }, () => '/quotes/api/', 'POST'),
+    commercialTool('tradeloom_quote_erp_handoff', 'Prepare a confirmed, selected tier for the center ERP draft operation. If blocked ask for verified mappings. Use the returned stable idempotency key and payload only on user authorization.', {
+      quote_id:id, revision:quantity, quantity, company:shortText, item_code:shortText,
+    }, a => `/quotes/api/${a.quote_id}/erp-draft/?${new URLSearchParams({revision:a.revision, quantity:a.quantity, company:a.company, item_code:a.item_code})}`),
+    commercialTool('tradeloom_market_trials', 'List saved market comparisons.', {}, () => '/market-assistant/api/'),
+    commercialTool('tradeloom_market_compare', 'Compare product demand and own margin with source, HS scope and period limitations. Save selected buyer cohort.', {
+      country:{type:'string',pattern:'^[A-Z]{2}$'}, skus:{type:'array',minItems:1,maxItems:20,items:shortText}, cohort:shortText,
+      mode:{type:'string',enum:['retailer','intermediary']},
+    }, () => '/market-assistant/api/', 'POST'),
+    commercialTool('tradeloom_market_detail', 'Read a saved comparison, sourced evidence and observed inquiry/quotation/sample/order outcomes.', {id}, a => `/market-assistant/api/${a.id}/`),
+    commercialTool('tradeloom_market_discover', 'Prepare a sourced prospect discovery search for one SKU in a saved trial.', {id,sku:shortText},
+      a => `/market-assistant/api/${a.id}/discover/`, 'POST', a => ({sku:a.sku})),
     {
       name: 'tradeloom_workflow_files',
       description: 'Browse the desktop workflow directory authorized by the user. Use current to list entries, enter with a returned folder ID, or up to return to its parent within the authorized root. Ask the user to open a directory in the workflow files panel if access is unavailable.',

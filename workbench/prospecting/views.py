@@ -51,6 +51,17 @@ class SearchForm(forms.Form):
 def discovery(request):
     key = request.GET.get("search", "")
     selected = get_object_or_404(ProspectSearch, criteria=key) if key else None
+    trial_id = selected.site.get("market_trial_id") if selected else None
+    if trial_id:
+        from workbench.commercial_access import commercial_actor
+        from workbench.market_assistant.models import MarketTrial
+
+        get_object_or_404(MarketTrial, pk=trial_id, owner=commercial_actor(request))
+        if request.method == "POST":
+            if request.POST.get("action") == "retry":
+                service.retry(selected.pk)
+            service.advance(selected.pk)
+            return redirect(public_url("/customers/discover") + "?search=" + selected.criteria)
     form = SearchForm(
         request.POST if request.method == "POST" else None,
         initial=(
@@ -76,7 +87,7 @@ def discovery(request):
     ctx = {
         "form": form,
         "selected": selected,
-        "history": Paginator(ProspectSearch.objects.order_by("-updated", "-pk"), 20).get_page(
+        "history": Paginator(ProspectSearch.objects.exclude(site__has_key="market_trial_id").order_by("-updated", "-pk"), 20).get_page(
             request.GET.get("history_page")
         ),
     }

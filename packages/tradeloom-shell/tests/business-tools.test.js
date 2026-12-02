@@ -111,6 +111,7 @@ test('registers bounded business tools with native ToolRuntime definitions and n
   const ctx = { webServer: TRUSTED_WEB_SERVER, tools: { register(definition) { tools.set(definition.name, definition); return () => tools.delete(definition.name) } } }
   registerBusinessTools(ctx, { preset: 'tradeloom-center' })
   assert.deepEqual([...tools.keys()], [
+    'tradeloom_quote_history', 'tradeloom_quote_detail', 'tradeloom_quote_customer_draft', 'tradeloom_quote_erp_handoff',
     'tradeloom_workflow_files', 'tradeloom_scene_memory_read', 'tradeloom_scene_memory_write',
     'tradeloom_read_products', 'tradeloom_read_workflow_task', 'tradeloom_read_deliverables',
     'tradeloom_preview_workflow_intent', 'tradeloom_dispatch_workflow_subtask',
@@ -144,13 +145,14 @@ test('registers bounded business tools with native ToolRuntime definitions and n
       }
       assert.equal(typeof ToolRuntime.prototype.register.call(runtime, definition), 'function')
     }
-    assert.equal(registrations.length, 26)
+    assert.equal(registrations.length, 30)
   }
 })
 
 test('preset configuration limits registered tools to the center, product, and delivery sets', () => {
   const expected = {
     'tradeloom-center': [
+      'tradeloom_quote_history', 'tradeloom_quote_detail', 'tradeloom_quote_customer_draft', 'tradeloom_quote_erp_handoff',
       'tradeloom_workflow_files', 'tradeloom_scene_memory_read', 'tradeloom_scene_memory_write',
       'tradeloom_read_products', 'tradeloom_read_workflow_task', 'tradeloom_read_deliverables',
       'tradeloom_preview_workflow_intent', 'tradeloom_dispatch_workflow_subtask',
@@ -164,6 +166,8 @@ test('preset configuration limits registered tools to the center, product, and d
     ],
     'tradeloom-product': ['tradeloom_scene_memory_read', 'tradeloom_scene_memory_write', 'tradeloom_read_products', 'tradeloom_read_workflow_task', 'tradeloom_submit_native_workflow_advice', 'tradeloom_intake_sources', 'tradeloom_intake_candidates', 'tradeloom_intake_candidate', 'tradeloom_erpnext_status', 'tradeloom_erpnext_list', 'tradeloom_erpnext_detail', 'tradeloom_dispatch_create', 'tradeloom_dispatch_list', 'tradeloom_dispatch_claim', 'tradeloom_dispatch_receipt'],
     'tradeloom-delivery': ['tradeloom_scene_memory_read', 'tradeloom_scene_memory_write', 'tradeloom_read_workflow_task', 'tradeloom_read_deliverables', 'tradeloom_submit_native_workflow_advice', 'tradeloom_intake_sources', 'tradeloom_intake_candidates', 'tradeloom_intake_candidate', 'tradeloom_read_execution_plan', 'tradeloom_erpnext_status', 'tradeloom_erpnext_list', 'tradeloom_erpnext_detail', 'tradeloom_dispatch_create', 'tradeloom_dispatch_list', 'tradeloom_dispatch_claim', 'tradeloom_dispatch_receipt'],
+    'tradeloom-quote-placeholder': ['tradeloom_quote_history', 'tradeloom_quote_detail', 'tradeloom_quote_customer_draft', 'tradeloom_quote_create'],
+    'tradeloom-market-placeholder': ['tradeloom_market_trials', 'tradeloom_market_compare', 'tradeloom_market_detail', 'tradeloom_market_discover'],
     'tradeloom-order-production': ['tradeloom_read_order_followup'],
   }
   for (const [preset, names] of Object.entries(expected)) {
@@ -177,8 +181,6 @@ test('preset configuration limits registered tools to the center, product, and d
   const unknown = []
   apply({ tools: { register(definition) { unknown.push(definition.name); return () => {} } } }, { preset: 'tradeloom-unknown' })
   apply({ tools: { register(definition) { unknown.push(definition.name); return () => {} } } }, {})
-  apply({ tools: { register(definition) { unknown.push(definition.name); return () => {} } } }, { preset: 'tradeloom-market-placeholder' })
-  apply({ tools: { register(definition) { unknown.push(definition.name); return () => {} } } }, { preset: 'tradeloom-quote-placeholder' })
   apply({ tools: { register(definition) { unknown.push(definition.name); return () => {} } } }, { preset: 'tradeloom-user-profile-demo' })
   assert.deepEqual(unknown, [])
 })

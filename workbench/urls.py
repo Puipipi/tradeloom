@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from django.urls import path
+from django.urls import include, path
 
 from . import api, views, workflow_views, product_fact_restore_api
 from .customers import api as customer_api
@@ -18,6 +18,9 @@ from . import orders_api
 
 
 urlpatterns = [
+    path("market-assistant/ledger/", include("workbench.commercial_ledger")),
+    path("quotes/", include("workbench.quotation.urls")),
+    path("market-assistant/", include("workbench.market_assistant.urls")),
     path("api/native-artifacts", native_artifact_api.register),
     path("api/native-artifacts/<uuid:run_id>/<uuid:version_id>/<str:action>", native_artifact_api.read),
     path("api/canvas-workflow-runs", canvas_workflow_api.runs),

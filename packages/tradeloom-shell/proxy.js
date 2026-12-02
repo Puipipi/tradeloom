@@ -119,7 +119,7 @@ export function createBusinessProxyHandler(ctx, alias, dependencies = {}) {
 
     const headers = forwardedHeaders(req)
     const commercialKey = dependencies.nativeBridgeKey ?? process.env.TRADELOOM_NATIVE_BRIDGE_KEY
-    if (route.alias === 'business' && /^\/business\/(?:quotes|market-assistant)(?:\/|$)/.test(String(req.url).split('?')[0])
+    if (route.alias === 'business' && /^\/business\/(?:quotes|market-assistant|customers\/discover)(?:\/|$)/.test(String(req.url).split('?')[0])
       && /^[0-9a-f]{64}$/.test(commercialKey ?? '')) {
       headers['x-tradeloom-commercial-ui'] = createHmac('sha256', commercialKey).update('commercial-workspace-ui-v1').digest('hex')
     }

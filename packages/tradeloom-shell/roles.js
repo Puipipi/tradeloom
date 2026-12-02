@@ -1,8 +1,8 @@
 export const ROLE_DEFINITIONS = Object.freeze([
   Object.freeze({ id: 'center', preset: 'tradeloom-center', label: '中心', assistantLabel: '中心助手' }),
   Object.freeze({ id: 'product', preset: 'tradeloom-product', label: '商品专家', assistantLabel: '商品助手' }),
-  Object.freeze({ id: 'market', preset: 'tradeloom-market-placeholder', label: '市场研究（占位）', assistantLabel: '市场助手' }),
-  Object.freeze({ id: 'quote', preset: 'tradeloom-quote-placeholder', label: '询报价（占位）', assistantLabel: '询报价助手' }),
+  Object.freeze({ id: 'market', preset: 'tradeloom-market-placeholder', label: '市场研究', assistantLabel: '市场助手' }),
+  Object.freeze({ id: 'quote', preset: 'tradeloom-quote-placeholder', label: '询报价', assistantLabel: '询报价助手' }),
   Object.freeze({ id: 'delivery', preset: 'tradeloom-delivery', label: '交付协同', assistantLabel: '交付助手' }),
   Object.freeze({ id: 'order-production', preset: 'tradeloom-order-production', label: '订单与生产', assistantLabel: '订单跟进助手' }),
   Object.freeze({ id: 'user-profile', preset: 'tradeloom-user-profile-demo', label: '用户资料（演示）', assistantLabel: '资料助手' }),

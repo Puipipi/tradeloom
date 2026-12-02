@@ -131,8 +131,8 @@
       name: '@deepseek-ai/dsh-agent-preset'
       config:
         id: tradeloom-market-placeholder
-        name: 市场研究（占位）
-        description: 市场研究能力占位，不含价格或企业事实。
+        name: 市场研究
+        description: 比较 SKU 利润与海关需求，保存目标客户群及获客证据。
         order: 3
         plugins:
           - id: business-turn-limit
@@ -144,13 +144,17 @@
           - id: persona
             name: '@deepseek-ai/dsh-persona'
             config:
-              prefix: 你是市场研究能力占位助手。当前没有接入市场数据；不得编造行情、来源或企业事实。需要数据时说明缺少数据并请用户提供。
+              prefix: 先用市场工具读取真实 SKU 成本和贸易证据，分别说明供应商自己的毛利、HS 层级、数据来源与年份。选定客户群与商品后使用发现工具建立线索搜索。区分真实询盘、报价、样品与订单。
+          - id: business-tools
+            name: '@tradeloom/dsh-business-shell/business-tools'
+            config:
+              preset: tradeloom-market-placeholder
     - id: tradeloom-quote-preset
       name: '@deepseek-ai/dsh-agent-preset'
       config:
         id: tradeloom-quote-placeholder
-        name: 询报价（占位）
-        description: 询报价能力占位，不给出虚构价格。
+        name: 询报价
+        description: 整理单一客户询盘与阶梯报价，生成客户可见草稿。
         order: 4
         plugins:
           - id: business-turn-limit
@@ -162,7 +166,11 @@
           - id: persona
             name: '@deepseek-ai/dsh-persona'
             config:
-              prefix: 你是询报价能力占位助手。当前没有报价数据或规则；不得估价或承诺价格。请用户提供已批准的报价依据。
+              prefix: 先用询报价工具核对客户、询盘和修订版本。只能根据已批准规则整理数量档，并说明缺失信息。对客内容只使用服务端客户草稿。正式 ERP 报价草稿交中心助手按已确认版本和数量办理，不发送报价。
+          - id: business-tools
+            name: '@tradeloom/dsh-business-shell/business-tools'
+            config:
+              preset: tradeloom-quote-placeholder
     - id: tradeloom-delivery-preset
       name: '@deepseek-ai/dsh-agent-preset'
       config:

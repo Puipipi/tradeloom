@@ -13,7 +13,7 @@ DIRECTORIES = {"rep", "brand", "gca", "directory"}
 
 
 @transaction.atomic
-def start(mode, product, market, usage="", url="", notes=""):
+def start(mode, product, market, usage="", url="", notes="", *, market_trial_id=None):
     key, words, country = routes.criteria(mode, product, market)
     frontier = routes.seed(mode, country)
     site = {}
@@ -29,6 +29,9 @@ def start(mode, product, market, usage="", url="", notes=""):
                 source=url,
             )
         ]
+    if market_trial_id is not None:
+        key = pages.digest("|".join((key, "market-trial", str(market_trial_id))))
+        site["market_trial_id"] = str(market_trial_id)
     search, _ = ProspectSearch.objects.select_for_update().get_or_create(
         criteria=key,
         defaults={"mode": mode, "product": product, "market": market, "frontier": frontier, "site": site},
@@ -249,7 +252,7 @@ def advance(search_id):
             allowed_hosts = tuple(search.site["aliases"]) if same_site_child else ()
             page, cached = cached_page(job["url"], allowed_hosts)
         except pages.SourceError as exc:
-            if job["kind"] == "reference" or (search.site and key == pages.canonical(search.site["url"])):
+            if job["kind"] == "reference" or (search.site.get("url") and key == pages.canonical(search.site["url"])):
                 search.site["status"] = str(exc)
                 if exc.status in {401, 403}:
                     receipt["errors"].append(f"{job['url']} · {exc}")
@@ -395,8 +398,8 @@ def advance(search_id):
     search.frontier.sort(key=lambda t: -ranking(search, t))
     margin, next_index, model_note = (
         local_model.assess(companies, search.frontier)
-        if companies
-        else ({}, None, "无新增公司证据，未重复评估")
+        if companies and not search.site.get("market_trial_id")
+        else ({}, None, "公开来源规则评估" if companies else "无新增公司证据，未重复评估")
     )
     for c in companies:
         if c.pk in margin:
