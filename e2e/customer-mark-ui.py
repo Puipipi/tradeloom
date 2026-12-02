@@ -33,6 +33,18 @@ def exercise(page):
                aspect="选项",statement="选乙",sentiment="neutral",recommendation="",uncertainty="",due_on="",
                outstanding=False,citations=[citation])
     review_payloads, requests, errors = [], [], []
+    assessments, reminders, native_runs = [], [], []
+    assessment = {
+        "id": "inquiry-fixture", "selection": {},
+        "axes": {key: {"status_label":"待确认", "summary":summary,
+                       "findings":[{"label":label,"value":value,"citations":[mark["evidence"]]}],"unknowns":[]}
+                 for key, summary, label, value in [
+                     ("project","选型","讨论对象","乙"),("fit","资料待补","供货条件","未知"),
+                     ("progress","买方选乙","买方表达","选择乙")]},
+        "unknowns": ["数量尚待确认"],
+        "action": {"kind":"clarify","label":"澄清数量","reason":"买方只确认了选项。","citations":[mark["evidence"]],
+                   "question":"需要多少件？","window":"下周","due_on":"","followup_allowed":True}
+    }
     page.on("pageerror",lambda error: errors.append(str(error)))
     def respond(route):
         req = route.request
@@ -41,10 +53,17 @@ def exercise(page):
         if path == "/customers/" + COMPANY:
             template = (ROOT/"workbench/templates/workbench/customer_profile.html").read_text("utf-8")
             template = template.replace("{{ customer.id }}",COMPANY).replace("{{ customer.display_name }}","合成客户")
-            route.fulfill(content_type="text/html; charset=utf-8",body=template+'<script src="/customer-profile.js"></script>')
+            route.fulfill(content_type="text/html; charset=utf-8",body=template+'<script src="/customer-inquiry.js"></script><script src="/customer-profile.js"></script>')
             return
-        if path == "/customer-profile.js":
-            route.fulfill(content_type="text/javascript",path=ROOT/"workbench/static/workbench/customer-profile.js")
+        if path in ("/customer-profile.js","/customer-inquiry.js"):
+            route.fulfill(content_type="text/javascript",path=ROOT/"workbench/static/workbench"/path[1:])
+            return
+        if path == "/tradeloom/customer-analysis":
+            if req.method == "POST":
+                native_runs.append(req.post_data_json)
+                route.fulfill(json={"sessionId":"native-fixture","status":"submitted"})
+            else:
+                route.fulfill(json={"status":"completed","assessment":assessment})
             return
         base = "/api/customers/" + COMPANY + "/profile"
         assert path.startswith(base),path
@@ -56,7 +75,16 @@ def exercise(page):
             items = [mark] if SOURCE in suffix else []
             result = dict(items=items,next_offset=None,offset=0,total=len(items))
         elif suffix.endswith("/excerpt"):
-            n = int(parse_qs(parsed.query)["start"][0]); result = [dict(line=n,text=lines[n-1])]
+            q = parse_qs(parsed.query)
+            result = [dict(line=n,text=lines[n-1]) for n in range(int(q["start"][0]),int(q["end"][0])+1)]
+        elif suffix.endswith("/inquiries/assess"):
+            selected = req.post_data_json
+            assessments.append(selected)
+            assessment["selection"] = selected
+            result = assessment
+        elif suffix.endswith("/inquiries/inquiry-fixture/followup"):
+            reminders.append(suffix)
+            result = {"id":"internal-task-fixture"}
         elif suffix.endswith("/marks/" + MARK + "/propose"):
             state["observations"] = [row]
             result = row
@@ -93,6 +121,27 @@ def exercise(page):
     form.get_by_role("button",name="确认入档").click()
     page.wait_for_function("document.querySelector('form[data-observation]').closest('details').open === false")
     assert review_payloads[-1]["mark_ids"] == []
+    page.locator("#customer-inquiry summary").click()
+    expect(page.locator("#inquiry-buyer")).to_have_value("林")
+    page.locator("#inquiry-staff").get_by_label("小王").check()
+    page.locator("#inquiry-topic").fill("乙")
+    page.locator("#inquiry-assess").click()
+    result = page.locator("#inquiry-result")
+    expect(result).to_contain_text("与书面供货条件的匹配")
+    expect(result).to_contain_text("数量尚待确认")
+    expect(result).to_contain_text("需要多少件？")
+    assert assessments[-1] == dict(start=1,end=2,buyer="林",staff=["小王"],topic="乙")
+    result.get_by_role("button",name="建立内部跟进任务").click()
+    expect(result.get_by_role("button",name="已建立内部任务")).to_be_disabled()
+    assert len(reminders) == 1
+    page.locator("#inquiry-native").click()
+    expect(page.locator("#inquiry-native-status")).to_have_text("客户助手已读取所选询盘的证据评估。")
+    assert native_runs == [dict(customer_id=COMPANY,source_id=SOURCE,inquiry=assessments[-1])]
+    page.locator("#inquiry-start").fill("2")
+    expect(result).to_be_empty()
+    page.locator("#inquiry-assess").click()
+    expect(page.locator("#inquiry-status")).to_contain_text("请先读取")
+    page.locator("#customer-inquiry summary").click()
     page.get_by_test_id("profile-source").select_option(OTHER)
     expect(page.locator("#profile-mark-list")).to_have_text("这份聊天尚无匹配标注。")
     assert requests[-1] == "/sources/" + OTHER + "/marks"
@@ -109,4 +158,4 @@ if __name__ == "__main__":
             exercise(browser.new_page())
         finally:
             browser.close()
-    print("PASS Chinese evidence UI: attributed clauses, astral character offsets, pending conversion, reviewed link retention/removal, source switch.")
+    print("PASS Chinese evidence UI: attributed clauses, astral character offsets, pending conversion, review links, source switch; scoped inquiry axes, internal reminder and native selection (HTTP fixtures).")

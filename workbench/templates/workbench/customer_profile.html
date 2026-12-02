@@ -13,6 +13,22 @@
       <div class="button-row"><button class="button secondary" type="button" id="profile-preview">浏览原文</button><button class="button primary" type="button" data-testid="profile-analyze">交给客户助手分析</button></div>
       <p id="profile-run" role="status"></p></section>
   </div>
+  <details id="customer-inquiry"><summary>评估一段早期询盘</summary>
+    <p>从上方选择聊天，圈定同一位买方讨论同一项目的消息。</p>
+    <div class="filter-form">
+      <label>起始行<input id="inquiry-start" type="number" min="1" step="1"></label>
+      <label>结束行<input id="inquiry-end" type="number" min="1" step="1"></label>
+      <button id="inquiry-read" type="button" class="button secondary small">读取这段原文</button>
+    </div>
+    <pre id="inquiry-lines" style="white-space:pre-wrap;max-height:16em;overflow:auto"></pre>
+    <label>买方原文署名<select id="inquiry-buyer"></select></label>
+    <fieldset id="inquiry-staff"><legend>我方发言人（可多选）</legend></fieldset>
+    <label>讨论对象（同段有多个项目时，填原文里的货号或主题）<input id="inquiry-topic" maxlength="120"></label>
+    <div class="button-row"><button id="inquiry-assess" type="button" class="button primary">评估所选询盘</button>
+      <button id="inquiry-native" type="button" class="button secondary">请客户助手分析此询盘</button></div>
+    <p id="inquiry-status" role="status"></p><p id="inquiry-native-status" role="status"></p>
+    <div id="inquiry-result"></div>
+  </details>
   <details id="profile-marks"><summary>查看所选聊天的中文规则标注</summary>
     <p>核对原话与上下文后，可将标注加入待复核观察。</p>
     <div id="profile-mark-list" aria-live="polite"></div>

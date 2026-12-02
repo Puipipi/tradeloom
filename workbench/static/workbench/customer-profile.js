@@ -189,6 +189,7 @@
       $("#profile-run").textContent = "";
     }
     selectedSource = value;
+    inquiryPanel?.setSource(state?.sources.find(s=>s.id === value));
     const loc = new URL(location.href);
     if (value) loc.searchParams.set("source", value); else loc.searchParams.delete("source");
     history.replaceState(history.state, "", loc);
@@ -204,6 +205,7 @@
         $("#profile-orders").innerHTML = state.orders.map(o=>"<li>" + escape(orderLabel(o)) + ' ' + (Object.keys(o.erpnext || {}).length ? escape([o.erpnext.customer?.name,o.erpnext.sales_order?.name].filter(Boolean).join(" · ")) : button("核对 ERPNext",'data-order="' + escape(o.id) + '"')) + "</li>").join("") || "<li>尚无已入账订单</li>";
         control("source").innerHTML = options(state.sources.map(s=>[s.id,sourceLabel(s)]), selectedSource);
         selectedSource = control("source").value;
+        inquiryPanel?.setSource(state.sources.find(s=>s.id === selectedSource));
         $("#profile-preview").disabled = control("analyze").disabled = !selectedSource;
         const contactFilter = $("#profile-filter-contact"), orderFilter = $("#profile-filter-order");
         contactFilter.innerHTML = options([["","所有联系人"],...state.contacts.map(c=>[c.id,contactLabel(c)])],contactFilter.value);
@@ -233,6 +235,10 @@
     $("#profile-next").disabled = end >= source.line_count;
     if (!$("#profile-passage").open) $("#profile-passage").showModal();
   }
+  const inquiryPanel = globalThis.TradeLoomCustomerInquiry?.({
+    root:$("#customer-inquiry"), customer, request, openPassage,
+    refreshTasks:()=>refresh(true), contacts:()=>state?.contacts || []
+  });
   const readFields = form => Object.fromEntries(new FormData(form));
   root.addEventListener("input", ev => {
     const card = ev.target.closest("[data-task-card]");
