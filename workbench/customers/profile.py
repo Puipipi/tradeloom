@@ -17,7 +17,7 @@ from workbench.orders_api import _field_value
 from workbench.erpnext.api import _client_from_settings
 from workbench.erpnext.client import ErpNextError
 
-from .service import CustomerError, _hash, action_payload, customer_family_ids, evaluate_silence_followup, resolve_customer
+from .service import ACTION_TRANSITIONS, CustomerError, _hash, action_payload, customer_family_ids, evaluate_silence_followup, resolve_customer
 
 
 def _text(value, limit, required=False):
@@ -125,18 +125,23 @@ def _verify_attribution(family, lines, speaker, role, contact_id, order_id, cite
 
 
 def _multiple_interactions(customer_id, citations):
-    for i, first in enumerate(citations):
-        for second in citations[i+1:]:
-            if first["source_id"] != second["source_id"]:
-                if first["date"] and second["date"] and first["date"] != second["date"]:
+    passages = {}
+    for index, citation in enumerate(citations):
+        for previous in citations[:index]:
+            if citation["source_id"] == previous["source_id"]:
+                if not citation["date"] or not previous["date"] or citation["date"] == previous["date"]:
+                    continue
+                if citation["end"] < previous["start"] or previous["end"] < citation["start"]:
                     return True
-                def passage(c):
-                    lines = excerpt(customer_id, c["source_id"], c["start"], c["end"])
-                    return " ".join(row["text"].strip().casefold() for row in lines)
-                if passage(first) != passage(second):
+            else:
+                if citation["date"] and previous["date"] and citation["date"] != previous["date"]:
                     return True
-            if first["date"] and second["date"] and first["date"] != second["date"]:
-                if first["end"] < second["start"] or second["end"] < first["start"]:
+                keys = [(c["source_id"], c["start"], c["end"]) for c in (citation, previous)]
+                for key in keys:
+                    if key not in passages:
+                        lines = excerpt(customer_id, *key)
+                        passages[key] = " ".join(row["text"].strip().casefold() for row in lines)
+                if passages[keys[0]] != passages[keys[1]]:
                     return True
     return False
 
@@ -252,6 +257,7 @@ def review(customer_id, observation_id, data):
     status = data["status"]
     normalized = _normalize(customer, row.source_id, {**row.data, **data}, status == "verified")
     if row.data != normalized or row.status != status:
+        prior_due = row.data.get("due_on")
         row.data, row.status = normalized, status
         row.save(update_fields=["data", "status", "updated_at"])
         CustomerObservationRevision.objects.create(observation=row, status=status, data=normalized)
@@ -262,7 +268,8 @@ def review(customer_id, observation_id, data):
                 "due_on": _date(normalized["due_on"]), "owner": _text(data.get("owner", ""), 200)})
             if not created:
                 task.suggestion = normalized["recommendation"] or normalized["statement"]
-                task.due_on = _date(normalized["due_on"])
+                if prior_due != normalized["due_on"]:
+                    task.due_on = _date(normalized["due_on"])
                 if task.status == "dismissed" and task.outcome == "依据已由复核人员修订":
                     task.status, task.outcome = "suggested", ""
                 task.save(update_fields=["suggestion", "due_on", "status", "outcome", "updated_at"])
@@ -275,7 +282,7 @@ def _task(row):
     return {**action_payload(row), "owner": row.owner, "outcome": row.outcome or row.note, "observation_id": row.observation_id,
             "reason": row.observation.data["statement"] if row.observation_id else row.suggestion,
             "citations": row.observation.data["citations"] if row.observation_id else [],
-            "order_event_id": row.episode}
+            "order_event_id": row.episode, "allowed_statuses": [row.status, *ACTION_TRANSITIONS[row.status]]}
 
 
 @transaction.atomic
@@ -288,8 +295,9 @@ def update_task(customer_id, task_id, data):
     status = data.get("status", row.status)
     if status not in CustomerAction.Status.values:
         raise CustomerError("invalid_followup_status")
-    if status != row.status and row.status in ("completed", "dismissed"):
-        raise CustomerError("followup_already_closed", 409)
+    if status != row.status and status not in ACTION_TRANSITIONS[row.status]:
+        code = "followup_already_closed" if row.status in ("completed", "dismissed") else "invalid_action_transition"
+        raise CustomerError(code, 409)
     row.owner = _text(data.get("owner", row.owner), 200)
     row.outcome = _text(data.get("outcome", row.outcome), 1000)
     if "due_on" in data:

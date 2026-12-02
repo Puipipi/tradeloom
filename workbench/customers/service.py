@@ -637,6 +637,14 @@ def evaluate_silence_followup(customer_id: str, as_of: date):
     return list(metrics.values()), prediction, action
 
 
+ACTION_TRANSITIONS = {
+    CustomerAction.Status.SUGGESTED: [CustomerAction.Status.ACCEPTED, CustomerAction.Status.DISMISSED],
+    CustomerAction.Status.ACCEPTED: [CustomerAction.Status.COMPLETED, CustomerAction.Status.DISMISSED],
+    CustomerAction.Status.COMPLETED: [],
+    CustomerAction.Status.DISMISSED: [],
+}
+
+
 def decide_action(action_id: str, decision: str, note: str = "") -> CustomerAction:
     targets = {
         "accept": CustomerAction.Status.ACCEPTED,
@@ -646,14 +654,6 @@ def decide_action(action_id: str, decision: str, note: str = "") -> CustomerActi
     target = targets.get(decision)
     if target is None or not isinstance(note, str) or len(note) > 1000:
         raise CustomerError("invalid_action_decision")
-    allowed = {
-        CustomerAction.Status.ACCEPTED: {CustomerAction.Status.SUGGESTED},
-        CustomerAction.Status.COMPLETED: {CustomerAction.Status.ACCEPTED},
-        CustomerAction.Status.DISMISSED: {
-            CustomerAction.Status.SUGGESTED,
-            CustomerAction.Status.ACCEPTED,
-        },
-    }
     with transaction.atomic():
         action = CustomerAction.objects.select_for_update().filter(pk=action_id).first()
         if action is None:
@@ -662,7 +662,7 @@ def decide_action(action_id: str, decision: str, note: str = "") -> CustomerActi
             if note and note != action.note:
                 raise CustomerError("idempotency_conflict", 409)
             return action
-        if action.status not in allowed[target]:
+        if target not in ACTION_TRANSITIONS[action.status]:
             raise CustomerError("invalid_action_transition", 409)
         action.status = target
         action.note = note

@@ -1,4 +1,7 @@
 from datetime import date
+from importlib import import_module
+
+from django.apps import apps
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -128,3 +131,21 @@ class EvidenceTests(CustomerFixtureMixin, TestCase):
             self.reviewed(self.observation(kind="pattern", citations=[anchor, {**anchor, "date": "2026-01-08"}]))
         valid = self.reviewed(self.observation(kind="pattern", citations=[anchor, {**anchor, "start": 2, "end": 2}]))
         self.assertEqual([c["date"] for c in valid["citations"]], ["2026-01-04", "2026-01-08"])
+
+    def test_action_transition_routes_agree_and_legacy_episode_is_adopted(self):
+        archive.auto_followup(self.company, date(2026, 2, 6))
+        episode = CustomerAction.objects.get(episode__isnull=False)
+        CustomerAction.objects.filter(pk=episode.pk).update(episode=None)
+        migration = import_module("workbench.migrations.0021_customer_profile")
+        migration.preserve_previous_followups(apps, None)
+        archive.auto_followup(self.company, date(2026, 2, 7))
+        self.assertEqual(CustomerAction.objects.count(), 1)
+        old = f"/api/customer-actions/{episode.pk}/decision"
+        new = f"/api/customers/{self.company}/profile/tasks/{episode.pk}"
+        self.assertEqual(self.client.post(old, {"decision": "complete"}, content_type="application/json").status_code, 409)
+        self.assertEqual(self.client.post(new, {"status": "completed"}, content_type="application/json").status_code, 409)
+        task = self.client.post(new, {"status": "accepted"}, content_type="application/json").json()
+        self.assertEqual(task["allowed_statuses"], ["accepted", "completed", "dismissed"])
+        self.assertEqual(self.client.post(new, {"status": "suggested"}, content_type="application/json").status_code, 409)
+        self.assertEqual(self.client.post(old, {"decision": "complete"}, content_type="application/json").status_code, 200)
+        self.assertEqual(self.client.post(new, {"status": "accepted"}, content_type="application/json").status_code, 409)

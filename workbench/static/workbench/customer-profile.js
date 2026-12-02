@@ -90,7 +90,7 @@
     const orderEvidence = order ? '<p>最近订单 · ' + escape(orderLabel(order)) + '</p>' : '';
     return '<article class="customer-action-card" data-task-card="' + id + '"><strong>' + escape(row.suggestion) + '</strong><p>依据 · ' + escape(row.reason) + '</p>' + orderEvidence +
       row.citations.map(evidence).join(" ") + '<form class="identity-operation-form" data-task="' + id + '" data-testid="profile-task-' + id + '">' +
-      input("负责人","owner",row.owner) + input("截止日期","due_on",row.due_on,"date") + select("状态","status",Object.entries(statuses),row.status) +
+      input("负责人","owner",row.owner) + input("截止日期","due_on",row.due_on,"date") + select("状态","status",row.allowed_statuses.map(status=>[status,statuses[status]]),row.status) +
       text("跟进结果","outcome",row.outcome) + '<button class="button secondary small">保存任务</button></form></article>';
   }
   function renderTasks(rows, keepDrafts) {
