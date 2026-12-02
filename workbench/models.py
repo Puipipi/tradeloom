@@ -1411,6 +1411,8 @@ class CustomerAction(models.Model):
     customer = models.ForeignKey(Customer, on_delete=models.PROTECT, related_name="actions")
     prediction = models.ForeignKey(CustomerPrediction, null=True, blank=True, on_delete=models.PROTECT, related_name="actions")
     observation = models.OneToOneField("CustomerObservation", null=True, blank=True, on_delete=models.PROTECT)
+    inquiry = models.ForeignKey("CustomerInquiryAssessment", null=True, blank=True, on_delete=models.PROTECT)
+    inquiry_key = models.CharField(max_length=64, unique=True, null=True, blank=True)
     episode = models.CharField(max_length=64, unique=True, null=True, blank=True)
     owner = models.CharField(max_length=200, blank=True)
     outcome = models.TextField(blank=True)
@@ -1526,3 +1528,12 @@ class CustomerEvidenceMark(AppendOnlyModel):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["scan", "key"], name="customer_evidence_mark_key")]
+
+
+class CustomerInquiryAssessment(AppendOnlyModel):
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    customer = models.ForeignKey(Customer, on_delete=models.PROTECT)
+    source = models.ForeignKey(NarrativeSourceVersion, on_delete=models.PROTECT)
+    inquiry_key = models.CharField(max_length=64)
+    fingerprint = models.CharField(max_length=64, unique=True)
+    data = models.JSONField()

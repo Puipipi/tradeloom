@@ -299,9 +299,14 @@ def review(customer_id, observation_id, data):
 
 
 def _task(row):
+    inquiry = row.inquiry.data["action"] if row.inquiry_id else None
+    citations = row.observation.data["citations"] if row.observation_id else []
+    if inquiry:
+        citations = [{**c, "char_start":c["start"], "char_end":c["end"], "start":c["line"], "end":c["line"]}
+                     for c in inquiry["citations"]]
     return {**action_payload(row), "owner": row.owner, "outcome": row.outcome or row.note, "observation_id": row.observation_id,
-            "reason": row.observation.data["statement"] if row.observation_id else row.suggestion,
-            "citations": row.observation.data["citations"] if row.observation_id else [],
+            "reason": inquiry["reason"] if inquiry else row.observation.data["statement"] if row.observation_id else row.suggestion,
+            "citations": citations, "inquiry_id":row.inquiry_id, "window":inquiry["window"] if inquiry else "",
             "order_event_id": row.episode, "allowed_statuses": [row.status, *ACTION_TRANSITIONS[row.status]]}
 
 
@@ -477,7 +482,7 @@ def profile(customer_id):
     auto_followup(customer.pk)
     sources = CustomerConversation.objects.filter(customer_id__in=family).select_related("source")
     observations = [_observation(row) for row in CustomerObservation.objects.filter(customer_id__in=family).order_by("-updated_at")]
-    tasks = CustomerAction.objects.filter(customer_id__in=family).select_related("observation")
+    tasks = CustomerAction.objects.filter(customer_id__in=family).select_related("observation","inquiry")
     return {"customer_id": customer.pk, "contacts": _contacts(family),
             "orders": _orders(family), "sources": [_source_dict(link.source) for link in sources],
             "observations": observations, "tasks": [_task(row) for row in tasks]}

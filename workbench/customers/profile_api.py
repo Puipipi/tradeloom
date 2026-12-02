@@ -93,3 +93,15 @@ def evidence_marks(request, customer_id, source_id):
 @require_POST
 def propose_evidence_mark(request, customer_id, source_id, mark_id):
     return _result(domain.propose_mark, customer_id, source_id, mark_id)
+
+
+@require_POST
+def inquiry_assess(request, customer_id, source_id):
+    from .inquiries import assess_for_staff
+    return _result(lambda: assess_for_staff(customer_id, source_id, _body(request)))
+
+
+@require_POST
+def inquiry_followup(request, customer_id, source_id, assessment_id):
+    from .inquiries import followup
+    return _result(followup, customer_id, source_id, assessment_id)
