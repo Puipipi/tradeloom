@@ -6,6 +6,18 @@ const { pathToFileURL } = require('node:url')
 const { COMPANY_CHECK_FALLBACK, CompanyCheckError, CompanyMismatchError, parseCompanyAddress, checkCompany, PERSONAL_OVERVIEW_PATH, isPersonalNavigation, enterpriseUrl, isSameOriginRequest, workbenchSurfaces, availableWorkbenchSurfaces } = require('./security.cjs')
 const { createLocalProviderStore } = require('./local-provider-store.cjs')
 const { signIn, signOut, verifyCode, resendCode, sessionPolicy } = require('./login.cjs')
+const { startupPresentation } = require('./startup-presentation.cjs')
+const presentation = startupPresentation(process.argv, () => require('electron').screen)
+if (presentation) {
+  app.on('browser-window-focus', () => presentation.setInteractive(true))
+  app.on('browser-window-blur', () => presentation.setInteractive(false))
+}
+
+function showClientWindow(win, focus = false) {
+  if (presentation) return presentation.show(win, focus)
+  win.show()
+  if (focus) win.focus()
+}
 
 app.setName('TradeLoom Enterprise Client')
 protocol.registerSchemesAsPrivileged([{
@@ -223,6 +235,7 @@ function localSettingsWindow(show = true) {
     show: false,
     minWidth: 430,
     minHeight: 560,
+    ...presentation?.options(500, 600, 430, 560),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -256,7 +269,7 @@ function localSettingsWindow(show = true) {
         win.destroy()
       }
       const close = () => { if (current()) win.destroy() }
-      void dialog.showMessageBox({
+      const prompt = () => { if (current()) void dialog.showMessageBox({
         type: 'error',
         title: '无法打开织贸登录',
         message: '登录页面未能加载。',
@@ -264,13 +277,16 @@ function localSettingsWindow(show = true) {
         buttons: ['重试', '关闭'],
         defaultId: 0,
         cancelId: 1,
-      }).then(({ response }) => { if (response === 0) retry(); else close() }, close)
+      }).then(({ response }) => { if (response === 0) retry(); else close() }, close) }
+      if (presentation?.inactive) {
+        win.once('focus', prompt)
+        presentation.show(win)
+      } else prompt()
       return
     }
     if (!loaded || !painted) return
     clearTimeout(deadline)
-    win.show()
-    win.focus()
+    showClientWindow(win, true)
   }
   requestSettingsPresentation = () => {
     if (!requested) {
@@ -377,7 +393,7 @@ async function restoreWorkbenchForContext(context, productSession) {
   const fallback = policyContext()
   if (!currentContext(context) && !(fallback?.win === context.win && fallback.origin === context.origin
       && fallback.url === enterpriseUrl(context.origin))) return false
-  context.win.show()
+  showClientWindow(context.win)
   return true
 }
 
@@ -468,6 +484,7 @@ async function openSharedWorkbench(parent, origin, productSession, restoreContex
       }
     }
     const shellWindow = await openEnterpriseWorkbench({ BrowserWindow, WebContentsView, parent, origin,
+      startupPresentation: presentation,
       canShow: restoreContext ? () => currentContext(restoreContext) : undefined,
       localFilePlatform: { dialog, shell },
       session: productSession, mode: 'personal', nativeAssistant, nativeAccount,
@@ -499,7 +516,9 @@ async function openSharedWorkbench(parent, origin, productSession, restoreContex
     return true
   } catch {
     if (restoreContext && !currentContext(restoreContext)) return false
-    dialog.showErrorBox('无法打开织贸工作台', '当前连接可继续使用企业门户。请检查工作台程序是否完整。')
+    const report = () => dialog.showErrorBox('无法打开织贸工作台', '当前连接可继续使用企业门户。请检查工作台程序是否完整。')
+    if (presentation?.inactive) parent.once('focus', report)
+    else report()
     return false
   }
 }
@@ -513,6 +532,7 @@ async function connect(company, settingsWindow) {
     height: 850,
     minWidth: 900,
     minHeight: 600,
+    ...presentation?.options(1280, 850, 900, 600),
     show: false,
     webPreferences: {
       contextIsolation: true,
@@ -559,7 +579,7 @@ async function connect(company, settingsWindow) {
     await refreshLocalMenu()
     if (!SMOKE_ENTERPRISE && !candidate.isDestroyed()) {
       const opened = await openSharedWorkbench(candidate, serverOrigin, ses)
-      if (!opened && candidate === productWindow && !candidate.isDestroyed()) candidate.show()
+      if (!opened && candidate === productWindow && !candidate.isDestroyed()) showClientWindow(candidate)
     }
     if (settingsWindow && !settingsWindow.isDestroyed()) setTimeout(() => {
       if (candidate === productWindow && !settingsWindow.isDestroyed()) settingsWindow.close()

@@ -13,7 +13,7 @@ if (Test-Path -LiteralPath $outputRoot) { Remove-Item -LiteralPath $outputRoot -
 New-Item -ItemType Directory -Path $outputRoot,$appRoot | Out-Null
 Copy-Item -Path (Join-Path $electronRoot '*') -Destination $outputRoot -Recurse -Force
 Copy-Item -LiteralPath (Join-Path $clientRoot 'package.json') -Destination (Join-Path $appRoot 'package.json')
-foreach ($file in @('main.cjs','preload.cjs','renderer.js','index.html','security.cjs','login.cjs','local-provider-store.cjs')) { Copy-Item -LiteralPath (Join-Path $clientRoot $file) -Destination (Join-Path $appRoot $file) }
+foreach ($file in @('main.cjs','startup-presentation.cjs','preload.cjs','renderer.js','index.html','security.cjs','login.cjs','local-provider-store.cjs')) { Copy-Item -LiteralPath (Join-Path $clientRoot $file) -Destination (Join-Path $appRoot $file) }
 & (Join-Path $PSScriptRoot 'stage-enterprise-dsh.ps1') -ApplicationRoot $appRoot -OriginalDshArchive $OriginalDshArchive -OriginalStage617Archive $OriginalStage617Archive
 if ($Edition -ne 'generic') { [IO.File]::WriteAllText((Join-Path $appRoot 'edition.json'), ('{"edition":"' + $Edition + '"}'), (New-Object Text.UTF8Encoding($false))) }
 Move-Item -LiteralPath (Join-Path $outputRoot 'electron.exe') -Destination (Join-Path $outputRoot 'TradeLoom 企业服务器客户端.exe')

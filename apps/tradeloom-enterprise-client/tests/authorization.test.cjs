@@ -67,7 +67,8 @@ async function harness(edition, argv = [], openEnterpriseWorkbench, savedConfig,
     return true
   }, readFileSync: file => { if (edition && file.endsWith('edition.json')) return JSON.stringify({ edition }); if (config && file.endsWith('enterprise-client.json')) return config; throw Object.assign(Error('empty config'), { code: 'ENOENT' }) }, mkdirSync() {}, writeFileSync(_path, value) { config = value }, renameSync() {} }
   vm.runInNewContext(fs.readFileSync(path.join(root, 'main.cjs'), 'utf8'), {
-    require: name => name === './local-provider-store.cjs' ? { createLocalProviderStore: () => localProviderStore }
+    require: name => name === './startup-presentation.cjs' ? require('../startup-presentation.cjs')
+      : name === './local-provider-store.cjs' ? { createLocalProviderStore: () => localProviderStore }
       : name.endsWith('account-provider.cjs') ? { createAccountProvider(options) {
       if (failAccountInitialization) throw new Error('Account runtime unavailable')
       accountOptions = options

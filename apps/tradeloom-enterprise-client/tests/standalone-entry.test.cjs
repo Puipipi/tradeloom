@@ -23,7 +23,7 @@ test('remote window has no preload or Node and enables browser isolation', () =>
   assert.doesNotMatch(remote, /preload:/)
 })
 
-function loginWindowHarness() {
+function loginWindowHarness(presentation = null) {
   const { EventEmitter } = require('node:events')
   const { runInNewContext } = require('node:vm')
   const main = read('apps/tradeloom-enterprise-client/main.cjs')
@@ -45,7 +45,9 @@ function loginWindowHarness() {
     destroy() { this.closed = true; this.emit('closed') }
     loadFile() { return new Promise((resolve, reject) => { this.resolveLoad = resolve; this.rejectLoad = reject }) }
   }
-  const begin = runInNewContext('let settingsWindow = null, requestSettingsPresentation;\n' + block + '\nlocalSettingsWindow', {
+  const show = main.slice(main.indexOf('function showClientWindow('), main.indexOf("app.setName("))
+  const begin = runInNewContext('let settingsWindow = null, requestSettingsPresentation;\n' + show + block + '\nlocalSettingsWindow', {
+    presentation,
     BrowserWindow: Window, path, __dirname, session: { fromPartition: () => ({}) }, SETTINGS_PARTITION: 'isolated',
     settingsWindows: new Set(), pendingSignIns: new Set(), emailChallenges: new Map(), SMOKE_STANDALONE: false,
     setTimeout: callback => { timers.add(callback); return callback },
@@ -73,6 +75,21 @@ test('a visible login request waits for both load and first paint and reuses a r
   assert.equal(windows.length, 1)
   win.destroy()
   assert.notEqual(begin(), win)
+})
+
+test('cooperative delayed login is placed before construction and shown without focus', async () => {
+  const calls = []
+  const presentation = {inactive:true, options:()=>({x:-900,y:50}),
+    show(win) { calls.push(win); assert.equal(win.shows,0); assert.equal(win.focuses,0) }}
+  const {begin} = loginWindowHarness(presentation)
+  const win = begin(false)
+  assert.deepEqual([win.options.x,win.options.y],[-900,50])
+  win.emit('ready-to-show')
+  begin()
+  assert.equal(calls.length,0)
+  win.resolveLoad()
+  await Promise.resolve()
+  assert.deepEqual(calls,[win])
 })
 
 test('login load failure or missing first paint offers retry without revealing a white window', async () => {

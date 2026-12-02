@@ -107,7 +107,7 @@ function panelBounds(rect, win) {
 }
 
 async function openEnterpriseWorkbench({
-  BrowserWindow, WebContentsView, parent, origin, session, mode, sceneId, canShow = () => true,
+  BrowserWindow, WebContentsView, parent, origin, session, mode, sceneId, canShow = () => true, startupPresentation,
   nativeAssistant, nativeAccount, sessionFromPartition, providerWindows, openPersonalConnection, localFilePlatform, openClientEndpoint, databaseBackup,
   themePreferencePath, workflowFolderPath,
   panelThemeState = { colorScheme: 'dark', variables: {}, listeners: new Set() },
@@ -139,6 +139,7 @@ async function openEnterpriseWorkbench({
     title: '织贸工作台',
     width: 1440, height: 920,
     minWidth: 900, minHeight: 620,
+    ...startupPresentation?.options(1440, 920, 900, 620),
     frame: false, show: false, autoHideMenuBar: true,
     webPreferences: {
       partition: `persist:tradeloom-enterprise-dsh-${mode}`,
@@ -1446,7 +1447,8 @@ async function openEnterpriseWorkbench({
       win.destroy()
       return null
     }
-    win.show()
+    if (startupPresentation) startupPresentation.show(win)
+    else win.show()
     return win
   } catch (error) {
     if (stillCurrent()) win.destroy()
