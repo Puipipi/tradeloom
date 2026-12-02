@@ -99,6 +99,10 @@ globalThis.TradeLoomCustomerInquiry = function ({root, customer, request, openPa
       const section = node("section"); section.append(node("h4",title + (axis.status_label ? " · " + axis.status_label : "")),node("p",axis.summary));
       for (const f of axis.findings) {
         const line = node("p",f.label + " · " + f.value); section.append(line); cite(section,f.citations);
+        if (f.catalog_ref) {
+          const ref = f.catalog_ref;
+          section.append(node("p","商品依据 · " + ref.sku + " · " + ref.field + " · " + (ref.revision_id || ref.product_id)));
+        }
       }
       unknowns(section,axis.unknowns); out.append(section);
     }
@@ -107,7 +111,7 @@ globalThis.TradeLoomCustomerInquiry = function ({root, customer, request, openPa
     const next = node("section");
     next.append(node("h4","下一步 · " + a.label),node("p",a.reason));
     cite(next,a.citations);
-    if (a.question) next.append(node("p","建议先问 · " + a.question));
+    if (a.question) next.append(node("p",(a.question.endsWith("？") ? "建议先问 · " : "建议任务 · ") + a.question));
     if (a.window || a.due_on) next.append(node("p","联系时间 · " + [a.window,a.due_on].filter(Boolean).join(" · ")));
     if (a.followup_allowed && a.kind !== "stop_quote") {
       const button = node("button","建立内部跟进任务");

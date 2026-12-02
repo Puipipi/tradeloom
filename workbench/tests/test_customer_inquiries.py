@@ -1,9 +1,10 @@
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
+from django.utils import timezone
 
 from workbench.customers import inquiries, profile
 from workbench.customers.service import CustomerError
-from workbench.models import Customer, CustomerAction, CustomerEvent
+from workbench.models import Customer, CustomerAction, CustomerEvent, Product, ProductRevision, Task
 from workbench.tests.test_customer_evidence import EvidenceFixtureMixin
 
 
@@ -84,3 +85,18 @@ class InquiryTests(EvidenceFixtureMixin, TestCase):
         self.assertNotEqual(row["id"],other["id"])
         with self.assertRaises(CustomerError):
             inquiries.followup(self.company,sid,row["id"])
+
+    def test_catalog_assessment_uses_exact_sku_revision_and_field(self):
+        now=timezone.now()
+        task=Task.objects.create(title="测试目录",mode="csv",status="confirmed",created_at=now,updated_at=now)
+        product=Product.objects.create(task=task,position=0,sku="SKU-A",name="缎带",category="织带",size="10mm",color="红色",material="涤纶",created_at=now,updated_at=now)
+        rev=ProductRevision.objects.create(product=product,version=1,status="confirmed",snapshot={"size":"10mm","color":"红色","material":"涤纶"})
+        row=self.run_case("买家：SKU-A，需要蓝色，材质要涤纶。",topic="SKU-A")
+        facts={f["catalog_ref"]["field"]:f for f in row["axes"]["fit"]["findings"] if "catalog_ref" in f}
+        self.assertEqual(facts["color"]["comparison"],"different")
+        self.assertEqual(facts["material"]["comparison"],"matched")
+        self.assertEqual(facts["color"]["catalog_ref"]["revision_id"],rev.pk)
+        self.assertIn("卖方适用于此款的起订量",row["unknowns"])
+        self.assertNotEqual(row["action"]["kind"],"stop_quote")
+        unrelated=self.run_case("买家：SKU-B，需要蓝色。",topic="SKU-B")
+        self.assertFalse(any("catalog_ref" in f for f in unrelated["axes"]["fit"]["findings"]))

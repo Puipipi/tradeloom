@@ -6,7 +6,7 @@ import re
 
 from django.db import transaction
 
-from workbench.models import CustomerAction, CustomerContact, CustomerInquiryAssessment, Product
+from workbench.models import Customer, CustomerAction, CustomerContact, CustomerInquiryAssessment, Product
 from .chinese_evidence import BUYERS, PREFIX, STAFF
 from .profile import _task, excerpt
 from .service import CustomerError, _hash, customer_family_ids, resolve_customer
@@ -144,7 +144,10 @@ def _window(text,anchor):
             delta = 1 if literal=="明天" else 2
         else:
             delta = int(literal[:-2])
-        return literal,(anchor+timedelta(days=delta)).isoformat()
+        try:
+            return literal,(anchor+timedelta(days=delta)).isoformat()
+        except OverflowError:
+            return literal,""
     month = match["month"]
     month = int(month) if month.isdigit() else "一 二 三 四 五 六 七 八 九 十 十一 十二".split().index(month)+1
     year = int(match["year"]) if match["year"] else None
@@ -182,7 +185,7 @@ def _catalog(topic,chat_citation,specs):
         comparisons = []
         for item in specs:
             text = item["value"]
-            if str(value).casefold() in text.casefold():
+            if str(value).casefold() in text.casefold() and not re.search(r"不要|不接受|不能用|不喜欢|不用",text):
                 comparisons.append(("matched",item))
             elif not QUESTION.search(text) and re.search({"color":r"颜色|指定.{0,4}色|需要.{0,4}色|要.{0,3}色|色号",
                     "material":r"材质|面料|材料", "size":r"宽度|厚度|规格|尺寸"}[key],text):
@@ -197,6 +200,7 @@ def _catalog(topic,chat_citation,specs):
 def _analyze(source,sel,rows):
     project,fit,progress = [],[],[]
     amounts,minima = [],[]
+    confirmed_exceptions = set()
     anchor = None
     window = None
     first_buyer = None
@@ -222,7 +226,9 @@ def _analyze(source,sel,rows):
                              re.search(r'未确认|还没定|暂未|不一定|未必|待定|前提|我猜|估计|建议|要不|也许|应该|大概|可能|不需要|不用|无需|不是',phrase))
             amount = AMOUNT.search(phrase)
             if row["role"]=="staff":
-                if not (question or tentative) and MOQ.search(phrase) and amount and "不设" not in phrase and "不起订" not in phrase:
+                if not question and not tentative and amount and re.search(r"可以(?:定制|做)|能做|可以破例|可以特批|同意特批",phrase):
+                    confirmed_exceptions.add((Decimal(amount[1].replace(",","")),amount[2].lower().replace("m","米")))
+                if not (question or tentative or re.search(r"具体(?:还)?待|未核实|未确认|尚未确定|需再核对",row["body"])) and MOQ.search(phrase) and amount and "不设" not in phrase and "不起订" not in phrase:
                     if not re.search(r"现货.{0,9}起订|样品.{0,9}起订|试单.{0,9}起订|不(?:需|用|是).{0,12}起订",phrase):
                         minima.append((Decimal(amount[1].replace(",","")),amount[2].lower().replace("m","米"),cite))
                     found(fit,"moq",phrase,cite)
@@ -233,7 +239,7 @@ def _analyze(source,sel,rows):
                 elif re.search(r"建议|要不|可以先|是否先|可以.{0,8}打样|给您寄|给你寄|先寄|先给",phrase):
                     found(progress,"seller_suggestion",phrase,cite)
                 continue
-            conditional = tentative or bool(re.search(r"暂不|暂时不|还没|尚未|没有|没发|未发|能否|是否",phrase))
+            conditional = tentative or bool(re.search(r"暂不|暂时不|还没|尚未|没有|没发|未发|能否|是否|不评审|不打样|不确认|已取消|取消了",phrase))
             if MONEY.search(phrase):
                 found(project,"price_question",phrase,cite)
             if USE.search(phrase):
@@ -291,7 +297,7 @@ def _analyze(source,sel,rows):
     distinct_quantities = {(q,u) for q,u,_ in amounts}
     distinct_minima = {(q,u) for q,u,_ in minima}
     incompatible = (len(distinct_quantities)==len(distinct_minima)==1 and amounts[0][1]==minima[0][1]
-                    and amounts[0][0]<minima[0][0])
+                    and amounts[0][0]<minima[0][0] and (amounts[0][0],amounts[0][1]) not in confirmed_exceptions)
     stop = incompatible and items(project,"custom") and stock_rejected
     completed,committed = items(progress,"buyer_completed"),items(progress,"buyer_commitment")
     ready = (items(project,"use") and items(project,"problem") and (committed or items(project,"deadline"))
@@ -308,14 +314,16 @@ def _analyze(source,sel,rows):
         evidence=[f["citations"][0] for f in items(project,"use","problem","deadline","sample_question")+completed+committed]
     else:
         kind,label,reason = "clarify","回应询问并补充一项信息","可先回应买方当前问题，再补足准备报价所需的信息。"
-        question=("您这次预计需要多少米？" if not amounts else
+        quantity_question = "您这次预计需要多少米？" if any("米" in r["body"] for r in rows if r["role"]=="buyer") else "您这次预计需要多少数量？"
+        question=(quantity_question if not amounts else
                   "这批材料主要用在哪里？" if not items(project,"use") else "您希望何时收到报价或样品？")
         if items(project,"price_question"):
             label = "回复每米单价并核实需求"
             reason = "买方正在询价。回复已核实的每米单价；缺少价格时，先说明正在核价。"
         if incompatible:
             question="您是否可以考虑现货替代方案？"
-        evidence=[first_buyer]
+        questions = items(project,"price_question")
+        evidence = [questions[0]["citations"][0] if questions else first_buyer]
     unique = { (c["line"],c["start"],c["end"]):c for c in evidence }
     project_unknown=[label for key,label in (("use","实际用途"),("quantity","采购数量"),("spec","所需规格"),("deadline","时间要求")) if not items(project,key)]
     fit_unknown = [] if minima else ["卖方适用于此款的起订量"]
@@ -335,7 +343,7 @@ def assess(customer_id,source_id,selection):
     customer = resolve_customer(customer_id)
     sel,rows = _source_scope(customer.pk,source_id,selection)
     result = _analyze(source_id,sel,rows)
-    key = _hash([source_id,sel["start"],sel["buyer"],sel["topic"].casefold()])
+    key = _hash([source_id,sel["start"],sel["buyer"],sel["staff"],sel["topic"].casefold()])
     fingerprint = _hash([customer.pk,key,result])
     row,_ = CustomerInquiryAssessment.objects.get_or_create(fingerprint=fingerprint,
                     defaults={"customer":customer,"source_id":source_id,"inquiry_key":key,"data":result})
@@ -347,6 +355,7 @@ def assess_for_staff(customer_id,source_id,selection):
     result = assess(customer_id,source_id,selection)
     if result["action"]["kind"]=="stop_quote":
         current = CustomerInquiryAssessment.objects.get(pk=result["id"])
+        Customer.objects.select_for_update().get(pk=resolve_customer(customer_id).pk)
         tasks = CustomerAction.objects.select_for_update().filter(
             inquiry_key=_hash([current.customer_id,current.inquiry_key]),status__in=["suggested","accepted"])
         for task in tasks:
@@ -360,7 +369,9 @@ def assess_for_staff(customer_id,source_id,selection):
 
 @transaction.atomic
 def followup(customer_id,source_id,assessment_id):
-    family = customer_family_ids(customer_id)
+    customer = resolve_customer(customer_id)
+    Customer.objects.select_for_update().get(pk=customer.pk)
+    family = customer_family_ids(customer)
     row = CustomerInquiryAssessment.objects.filter(pk=assessment_id,customer_id__in=family,source_id=source_id).first()
     if not row:
         raise CustomerError("inquiry_not_found",404)
