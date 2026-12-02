@@ -535,13 +535,13 @@ test('ERPNext tools serialize object-root parameters in the pinned provider wire
   const { ToolRuntime } = await import(pathToFileURL(toolsLibrary).href)
   const runtime = {
     ctx: {},
-    layers: { effect(_ctx, install) { return install({ tools: { insert(name, definition) { definitions.set(name, definition); return () => {} } } }) } },
+    layers: { effect(_ctx, install) { return install({ tools: { insert(name, definition) { definitions.set(name, definition.definition ?? definition); return () => {} } } }) } },
   }
   registerBusinessTools({ webServer: TRUSTED_WEB_SERVER, tools: { register(definition) {
     return ToolRuntime.prototype.register.call(runtime, definition)
   } } }, { preset: 'tradeloom-center' })
 
-  const packagesRoot = resolve(dirname(toolsLibrary), '../../../llm/llm-pi-ai/node_modules/@earendil-works/pi-ai/dist')
+  const packagesRoot = process.env.TRADELOOM_TEST_PI_AI_DIST ?? resolve(dirname(toolsLibrary), '../../../llm/llm-pi-ai/node_modules/@earendil-works/pi-ai/dist')
   const [{ stream }, { getBuiltinModels }, { normalizeContext }] = await Promise.all([
     import(pathToFileURL(resolve(packagesRoot, 'api/openai-completions.js')).href),
     import(pathToFileURL(resolve(packagesRoot, 'providers/all.js')).href),
