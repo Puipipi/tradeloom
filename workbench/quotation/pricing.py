@@ -71,11 +71,34 @@ def currency(value):
     return value
 
 
+def basis_date(value):
+    if value in (None,""):
+        return ""
+    try:
+        return date.fromisoformat(value).isoformat()
+    except (TypeError,ValueError):
+        raise QuoteError("请填写有效的成本依据日期。") from None
+
+
+def check_basis_validity(tier, quote_valid_until):
+    cutoff = tier.get("basis_valid_until")
+    if cutoff and (cutoff < timezone.localdate().isoformat() or cutoff < quote_valid_until):
+        raise QuoteError("成本依据已过期或早于报价有效期，请补充更新的依据。",409)
+
+
 def normalized_reply(data, quote_unit):
     if not isinstance(data, dict):
         raise QuoteError("供应商回复格式不正确。")
     result = {key: word(data.get(key), label, limit) for key, label, limit in
               [("supplier", "供应商", 120), ("source", "供应商原始回复或凭据", 4000)]}
+    result["source_date"] = basis_date(data.get("source_date"))
+    result["valid_until"] = basis_date(data.get("valid_until"))
+    result["extension_until"] = basis_date(data.get("extension_until"))
+    result["extension_reference"] = word(data.get("extension_reference"),"供应商或获批延期依据",500,False)
+    if result["extension_until"] and not result["extension_reference"]:
+        raise QuoteError("延长成本有效期需要新凭据。")
+    if result["source_date"] and result["source_date"] > timezone.localdate().isoformat():
+        raise QuoteError("成本依据日期不能晚于今天。")
     result["unit"] = unit(data.get("unit"))
     result["currency"] = currency(data.get("currency"))
     result["mode"] = data.get("mode")
@@ -138,7 +161,7 @@ def pricing(state, data):
     selected = data.get("reply_by_quantity", {})
     if not isinstance(selected, dict) or set(selected) - set(state["quantities"]):
         raise QuoteError("请为每个数量档选择供应商回复。")
-    if not state["specification"] or state["mode"] == "undecided":
+    if not state.get("specification_reviewed") or not state["specification"] or state["mode"] == "undecided":
         raise QuoteError("请先确认规格及现货或染色方案。")
     if state["mode"] == "dye" and not state["color_code"]:
         raise QuoteError("染色报价需要已确认的色号。")
@@ -148,10 +171,13 @@ def pricing(state, data):
     for qty in state["quantities"]:
         prior = state.get("pricing") or {}
         previous = next((t for t in prior.get("tiers",[]) if t["quantity"] == qty),None)
-        choice = selected.get(qty, "retain" if previous else "stock_sku")
+        choice = selected.get(qty, "retain" if previous else "pending")
+        if choice in ("pending",""):
+            continue
         if choice == "retain":
             if not previous or prior.get("approved_rule") != rule or prior.get("sku_evidence") != (sku[1] if sku else None) or prior["valid_until"] != valid.isoformat():
                 raise QuoteError("规则、有效期或成本依据已变化，请重新核算该档。")
+            check_basis_validity(previous,valid.isoformat())
             tiers.append(previous)
             continue
         if choice == "stock_sku":
@@ -169,6 +195,11 @@ def pricing(state, data):
             reply = next((r for r in state["replies"] if r["id"] == choice), None)
         if not reply or reply["mode"] != state["mode"] or (reply["applies_to"] and qty not in reply["applies_to"]):
             raise QuoteError("所选供应商回复不适用于该档数量或方案。")
+        basis = {"basis_source_date":reply.get("source_date",""),
+                 "basis_valid_until":reply.get("extension_until") or reply.get("valid_until",""),
+                 "basis_review":word(data.get("reason"),"本档核价依据",800),
+                 "basis_source":reply["source"],"basis_extension_reference":reply.get("extension_reference","")}
+        check_basis_validity(basis,valid.isoformat())
         needed = ["unit_price", "min_quantity", "moq_per_color", "sample_fee", "freight", "lead_time","sample_terms"]
         if reply["tax_basis"] == "unknown" or reply["tax_basis"] == "excluded" and reply["tax_rate"] is None or any(reply[k] in (None, "") for k in needed):
             raise QuoteError("供应商单价、数量门槛、单色起订量、打样、税费、运费或交期尚未核实。")
@@ -188,10 +219,12 @@ def pricing(state, data):
         if sku:
             unit_cost = max(unit_cost, sku[0] / rate(out))
         price = (unit_cost / (1-margin)).quantize(Decimal(1).scaleb(-precision), rounding=ROUND_CEILING)
-        tiers.append({"quantity":qty, "unit_price":format(price, "f"), "total":format(price*amount,"f"),
+        tiers.append({**basis,"quantity":qty, "unit_price":format(price, "f"), "total":format(price*amount,"f"),
                       "sample_extra": format((sample * exchange if rule["sample_policy"]=="separate" else Decimal(0)).quantize(Decimal(".01"), rounding=ROUND_CEILING),"f"),
                       "sample_terms":reply["public_sample_terms"] or ("样费已含" if rule["sample_policy"]=="included" else "样费另列"),
                       "tax_terms":"货价已计入已核实的供应端税费","freight_terms":"已含本档核实的运费",
                       "margin_percent":format(((price-unit_cost)/price*100).quantize(Decimal(".0001")),"f"),
                       "lead_time":reply["lead_time"], "reply_id":reply["id"], "cost":format(unit_cost*amount,"f")})
+    if not tiers:
+        raise QuoteError("请明确选择至少一个已可核算的档位。")
     return {"rule_id":rule_id, "approved_rule":rule, "sku_evidence":sku[1] if sku else None, "currency":out, "valid_until":valid.isoformat(), "tiers":tiers}
