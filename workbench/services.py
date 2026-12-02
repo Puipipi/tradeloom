@@ -3,7 +3,6 @@ from __future__ import annotations
 import csv
 import io
 import json
-import logging
 import uuid
 from pathlib import Path
 from typing import Iterable
@@ -19,16 +18,7 @@ from .agents.registry import (
     build_default_registry,
 )
 from .business_urls import public_url
-from .models import AgentRun, Product, Task, TaskFile
-from .products.versions import (
-    LEGACY_API_ACTOR,
-    LEGACY_CSV_ACTOR,
-    confirm_batch_revisions,
-    sync_revision_from_product,
-)
-
-
-logger = logging.getLogger(__name__)
+from .models import AgentRun, BatchItem, Task, TaskFile
 
 
 CSV_FIELDS = (
@@ -87,30 +77,6 @@ def _iso(value) -> str | None:
     return value.isoformat() if value is not None else None
 
 
-def confirm_task_record(task_id: str, *, reviewer: str) -> None:
-    """Confirm the batch and synchronize its current product revisions."""
-    with transaction.atomic():
-        try:
-            task = Task.objects.select_for_update().get(id=task_id)
-        except Task.DoesNotExist as exc:
-            raise WorkbenchNotFoundError("任务不存在") from exc
-        if task.status != "confirmed":
-            products = list(task.products.all())
-            if not products:
-                raise WorkbenchConflictError("任务中没有产品，不能确认")
-            pending = [product for product in products if product.missing_fields]
-            if pending:
-                parts = [
-                    f"{product.name}：{'、'.join(product.missing_fields)}"
-                    for product in pending
-                ]
-                raise WorkbenchConflictError("存在待确认项：" + "；".join(parts))
-            task.status = "confirmed"
-            task.updated_at = _now()
-            task.save(update_fields=["status", "updated_at"])
-        confirm_batch_revisions(task.id, reviewer=reviewer)
-
-
 class WorkbenchService:
     def __init__(self) -> None:
         self.registry = build_default_registry()
@@ -121,7 +87,7 @@ class WorkbenchService:
 
     def get_task(self, task_id: str) -> dict:
         try:
-            task = Task.objects.prefetch_related("products", "files").get(
+            task = Task.objects.prefetch_related("batch_items", "files").get(
                 id=task_id
             )
         except Task.DoesNotExist as exc:
@@ -158,7 +124,6 @@ class WorkbenchService:
         rows: list[dict[str, str]],
         images: Iterable[tuple[str, bytes]],
         mode: str = "upload",
-        task_id: str | None = None,
     ) -> dict:
         clean_title = title.strip()
         if not clean_title:
@@ -166,65 +131,52 @@ class WorkbenchService:
         if not rows:
             raise UploadValidationError("CSV 至少需要一行产品")
         now = _now()
-        written_paths = []
-        try:
-            with transaction.atomic():
-                fields = {
-                    "title": clean_title, "mode": mode, "status": "awaiting_confirmation",
-                    "created_at": now, "updated_at": now,
-                }
-                if task_id is None:
-                    task = Task.objects.create(**fields)
-                else:
-                    task, created = Task.objects.get_or_create(pk=task_id, defaults=fields)
-                    if not created:
-                        return self.get_task(task.id)
-                self._store_file(task, "source_csv", csv_name, csv_bytes, ".csv", now, written_paths)
-                stored_images: dict[str, TaskFile] = {}
-                for original_name, content in images:
-                    clean_name = Path(original_name).name
-                    suffix = Path(clean_name).suffix.lower()
-                    if suffix not in IMAGE_EXTENSIONS:
-                        raise UploadValidationError(f"不支持的图片格式：{clean_name}")
-                    if len(content) > MAX_IMAGE_BYTES:
-                        raise UploadValidationError(f"图片超过 5MB：{clean_name}")
-                    record = self._store_file(
-                        task, "image", clean_name, content, suffix, now, written_paths
-                    )
-                    stored_images[Path(clean_name).stem] = record
-                for position, row in enumerate(rows):
-                    matched = stored_images.get(row["sku"])
-                    image_filename = matched.original_name if matched else ""
-                    stored_name = matched.stored_name if matched else ""
-                    missing = self._missing_fields(row, bool(matched))
-                    product = Product.objects.create(
-                        task=task,
-                        position=position,
-                        sku=row["sku"],
-                        name=row["name"],
-                        category=row["category"],
-                        material=row["material"],
-                        size=row["size"],
-                        color=row["color"],
-                        image_filename=image_filename,
-                        image_stored_name=stored_name,
-                        missing_fields=missing,
-                        created_at=now,
-                        updated_at=now,
-                    )
-                    sync_revision_from_product(product, actor=LEGACY_CSV_ACTOR)
-        except Exception:
-            for written_path in written_paths:
-                try:
-                    written_path.unlink(missing_ok=True)
-                except OSError:
-                    logger.error("Failed to remove an incomplete batch upload file")
-            raise
+        with transaction.atomic():
+            task = Task.objects.create(
+                title=clean_title,
+                mode=mode,
+                status="awaiting_confirmation",
+                created_at=now,
+                updated_at=now,
+            )
+            source = self._store_file(
+                task, "source_csv", csv_name, csv_bytes, ".csv", now
+            )
+            stored_images: dict[str, TaskFile] = {}
+            for original_name, content in images:
+                clean_name = Path(original_name).name
+                suffix = Path(clean_name).suffix.lower()
+                if suffix not in IMAGE_EXTENSIONS:
+                    raise UploadValidationError(f"不支持的图片格式：{clean_name}")
+                if len(content) > MAX_IMAGE_BYTES:
+                    raise UploadValidationError(f"图片超过 5MB：{clean_name}")
+                record = self._store_file(
+                    task, "image", clean_name, content, suffix, now
+                )
+                stored_images[Path(clean_name).stem] = record
+            for position, row in enumerate(rows):
+                matched = stored_images.get(row["sku"])
+                image_filename = matched.original_name if matched else ""
+                stored_name = matched.stored_name if matched else ""
+                missing = self._missing_fields(row, bool(matched))
+                BatchItem.objects.create(
+                    task=task,
+                    position=position,
+                    sku=row["sku"],
+                    name=row["name"],
+                    category=row["category"],
+                    material=row["material"],
+                    size=row["size"],
+                    color=row["color"],
+                    image_filename=image_filename,
+                    image_stored_name=stored_name,
+                    missing_fields=missing,
+                    created_at=now,
+                    updated_at=now,
+                )
         return self.get_task(task.id)
 
-    def update_product(
-        self, product_id: str, changes: dict[str, str], *, actor: str = LEGACY_API_ACTOR,
-    ) -> dict:
+    def update_batch_item(self, item_id: str, changes: dict[str, str]) -> dict:
         allowed = {"sku", "name", "category", "material", "size", "color"}
         unexpected = set(changes) - allowed
         if unexpected:
@@ -233,65 +185,82 @@ class WorkbenchService:
             )
         with transaction.atomic():
             task_id = (
-                Product.objects.filter(id=product_id)
+                BatchItem.objects.filter(id=item_id)
                 .values_list("task_id", flat=True)
                 .first()
             )
             if task_id is None:
-                raise WorkbenchNotFoundError("产品不存在")
+                raise WorkbenchNotFoundError("产品行不存在")
             try:
                 task = Task.objects.select_for_update().get(id=task_id)
             except Task.DoesNotExist as exc:
                 raise WorkbenchNotFoundError("任务不存在") from exc
             try:
-                product = Product.objects.select_for_update().get(id=product_id)
-            except Product.DoesNotExist as exc:
-                raise WorkbenchNotFoundError("产品不存在") from exc
-            if product.task_id != task.id:
-                raise WorkbenchConflictError("产品所属任务已变化，请重试")
-            product.task = task
+                item = BatchItem.objects.select_for_update().get(id=item_id)
+            except BatchItem.DoesNotExist as exc:
+                raise WorkbenchNotFoundError("产品行不存在") from exc
+            if item.task_id != task.id:
+                raise WorkbenchConflictError("产品行所属任务已变化，请重试")
+            item.task = task
             for field, value in changes.items():
-                setattr(product, field, str(value).strip())
+                setattr(item, field, str(value).strip())
             if "sku" in changes:
-                matched = self._find_task_image(product.task, product.sku)
+                matched = self._find_task_image(item.task, item.sku)
                 if matched is None:
-                    product.image_filename = ""
-                    product.image_stored_name = ""
+                    item.image_filename = ""
+                    item.image_stored_name = ""
                 else:
-                    product.image_filename = matched.original_name
-                    product.image_stored_name = matched.stored_name
-            product.missing_fields = self._missing_fields(
+                    item.image_filename = matched.original_name
+                    item.image_stored_name = matched.stored_name
+            item.missing_fields = self._missing_fields(
                 {
-                    "sku": product.sku,
-                    "name": product.name,
-                    "category": product.category,
-                    "material": product.material,
-                    "size": product.size,
-                    "color": product.color,
+                    "sku": item.sku,
+                    "name": item.name,
+                    "category": item.category,
+                    "material": item.material,
+                    "size": item.size,
+                    "color": item.color,
                 },
-                bool(product.image_stored_name),
+                bool(item.image_stored_name),
             )
-            product.updated_at = _now()
-            product.save()
+            item.updated_at = _now()
+            item.save()
             task.status = "awaiting_confirmation"
-            task.updated_at = product.updated_at
+            task.updated_at = item.updated_at
             task.save(update_fields=["status", "updated_at"])
-            sync_revision_from_product(product, actor=actor)
-        return self._product_dict(product)
+        return self._product_dict(item)
 
-    def get_product(self, product_id: str) -> dict:
+    def get_batch_item(self, item_id: str) -> dict:
         try:
-            return self._product_dict(Product.objects.get(id=product_id))
-        except Product.DoesNotExist as exc:
-            raise WorkbenchNotFoundError("产品不存在") from exc
+            return self._product_dict(BatchItem.objects.get(id=item_id))
+        except BatchItem.DoesNotExist as exc:
+            raise WorkbenchNotFoundError("产品行不存在") from exc
 
     def confirm_task(self, task_id: str) -> dict:
-        confirm_task_record(task_id, reviewer=LEGACY_API_ACTOR)
+        with transaction.atomic():
+            try:
+                task = Task.objects.select_for_update().get(id=task_id)
+            except Task.DoesNotExist as exc:
+                raise WorkbenchNotFoundError("任务不存在") from exc
+            if task.status != "confirmed":
+                items = list(task.batch_items.all())
+                if not items:
+                    raise WorkbenchConflictError("任务中没有产品，不能确认")
+                pending = [item for item in items if item.missing_fields]
+                if pending:
+                    parts = [
+                        f"{item.name}：{'、'.join(item.missing_fields)}"
+                        for item in pending
+                    ]
+                    raise WorkbenchConflictError("存在待确认项：" + "；".join(parts))
+                task.status = "confirmed"
+                task.updated_at = _now()
+                task.save(update_fields=["status", "updated_at"])
         return self.get_task(task_id)
 
     def export_csv(self, task_id: str) -> str:
         try:
-            task = Task.objects.prefetch_related("products").get(id=task_id)
+            task = Task.objects.prefetch_related("batch_items").get(id=task_id)
         except Task.DoesNotExist as exc:
             raise WorkbenchNotFoundError("任务不存在") from exc
         if task.status != "confirmed":
@@ -303,48 +272,39 @@ class WorkbenchService:
             lineterminator="\n",
         )
         writer.writeheader()
-        for product in task.products.all():
+        for item in task.batch_items.all():
             writer.writerow(
                 {
-                    "sku": product.sku,
-                    "name": product.name,
-                    "category": product.category,
-                    "material": product.material,
-                    "size": product.size,
-                    "color": product.color,
-                    "image_filename": product.image_filename,
+                    "sku": item.sku,
+                    "name": item.name,
+                    "category": item.category,
+                    "material": item.material,
+                    "size": item.size,
+                    "color": item.color,
+                    "image_filename": item.image_filename,
                 }
             )
         return buffer.getvalue()
 
-    def parse_csv(self, csv_bytes: bytes, *, strict: bool = False, max_rows: int | None = None) -> list[dict[str, str]]:
+    def parse_csv(self, csv_bytes: bytes) -> list[dict[str, str]]:
         try:
             text = csv_bytes.decode("utf-8-sig")
         except UnicodeDecodeError as exc:
             raise UploadValidationError("CSV 必须使用 UTF-8 编码") from exc
-        if strict and "\0" in text:
-            raise UploadValidationError("CSV 含有无效字符")
-        reader = csv.DictReader(io.StringIO(text, newline=""), strict=strict)
-        try:
-            headers = reader.fieldnames
-            if headers is None:
-                raise UploadValidationError("CSV 缺少表头")
-            if strict and len(headers) != len(set(headers)):
-                raise UploadValidationError("CSV 表头含有重复列")
-            missing_headers = [field for field in CSV_FIELDS if field not in headers]
-            if missing_headers:
-                raise UploadValidationError("CSV 缺少表头：" + "、".join(missing_headers))
-            rows = []
-            for row in reader:
-                if max_rows is not None and len(rows) >= max_rows:
-                    raise UploadValidationError(f"CSV 最多允许 {max_rows} 行商品")
-                if strict and (None in row or None in row.values()):
-                    raise UploadValidationError("CSV 行中的列数与表头不一致")
-                rows.append({field: (row.get(field) or "").strip() for field in CSV_FIELDS})
-        except csv.Error as exc:
-            if not strict:
-                raise
-            raise UploadValidationError("CSV 格式无效") from exc
+        reader = csv.DictReader(io.StringIO(text))
+        if reader.fieldnames is None:
+            raise UploadValidationError("CSV 缺少表头")
+        missing_headers = [
+            field for field in CSV_FIELDS if field not in reader.fieldnames
+        ]
+        if missing_headers:
+            raise UploadValidationError(
+                "CSV 缺少表头：" + "、".join(missing_headers)
+            )
+        rows = [
+            {field: (row.get(field) or "").strip() for field in CSV_FIELDS}
+            for row in reader
+        ]
         if not rows:
             raise UploadValidationError("CSV 至少需要一行产品")
         return rows
@@ -518,15 +478,11 @@ class WorkbenchService:
         content: bytes,
         suffix: str,
         now,
-        written_paths: list[Path],
     ) -> TaskFile:
         stored_name = f"{task.id}-{uuid.uuid4().hex}{suffix}"
         media_root = Path(settings.MEDIA_ROOT)
         media_root.mkdir(parents=True, exist_ok=True)
-        target = media_root / stored_name
-        with target.open("xb") as stream:
-            written_paths.append(target)
-            stream.write(content)
+        (media_root / stored_name).write_bytes(content)
         return TaskFile.objects.create(
             task=task,
             kind=kind,
@@ -552,7 +508,7 @@ class WorkbenchService:
         return missing
 
     def _task_summary(self, task: Task) -> dict:
-        products = list(task.products.all())
+        products = list(task.batch_items.all())
         return {
             "id": task.id,
             "title": task.title,
@@ -565,7 +521,7 @@ class WorkbenchService:
         }
 
     def _task_detail(self, task: Task) -> dict:
-        products = [self._product_dict(item) for item in task.products.all()]
+        products = [self._product_dict(item) for item in task.batch_items.all()]
         files = [
             {
                 "id": item.id,
@@ -583,22 +539,22 @@ class WorkbenchService:
         summary.update({"products": products, "files": files})
         return summary
 
-    def _product_dict(self, product: Product) -> dict:
+    def _product_dict(self, item: BatchItem) -> dict:
         return {
-            "id": product.id,
-            "task_id": product.task_id,
-            "sku": product.sku,
-            "name": product.name,
-            "category": product.category,
-            "material": product.material,
-            "size": product.size,
-            "color": product.color,
-            "image_filename": product.image_filename,
+            "id": item.id,
+            "task_id": item.task_id,
+            "sku": item.sku,
+            "name": item.name,
+            "category": item.category,
+            "material": item.material,
+            "size": item.size,
+            "color": item.color,
+            "image_filename": item.image_filename,
             "image_url": (
-                public_url(f"{settings.MEDIA_URL}{product.image_stored_name}")
-                if product.image_stored_name
+                public_url(f"{settings.MEDIA_URL}{item.image_stored_name}")
+                if item.image_stored_name
                 else None
             ),
-            "missing_fields": product.missing_fields,
-            "updated_at": _iso(product.updated_at),
+            "missing_fields": item.missing_fields,
+            "updated_at": _iso(item.updated_at),
         }
