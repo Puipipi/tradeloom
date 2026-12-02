@@ -176,4 +176,8 @@
   // 那次 pd:show 是同步派发的，可能早于这里注册监听——兜一次。
   const visible = !panel.hidden
   if (visible) load(false)
+
+  // 台账改了成本或汇率后，建议需要重算。这里只做失效标记，
+  // 等用户切回本 tab（pd:show）再算——每敲一格就重跑七个市场太贵。
+  globalThis.TradeLoomAdvice = { invalidate: () => { loaded = false } }
 })()

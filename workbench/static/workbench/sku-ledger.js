@@ -390,6 +390,14 @@
     }
   }
 
+  // 选品建议是独立模块（advice-panel.js），台账只负责告诉它「数据变了」，
+  // 真正重算留到用户切到建议页时。早先这里直接调 scheduleAdvice()，
+  // 但该函数在拆分模块时被删掉，任何 applyState 都会抛 ReferenceError，
+  // 再被各调用方的 catch 包装成「取汇率失败 / 保存失败 / 切换月份失败」。
+  const scheduleAdvice = () => {
+    globalThis.TradeLoomAdvice?.invalidate?.()
+  }
+
   const applyState = (payload, force) => {
     const state = payload?.state || payload
     if (!state || !state.rows) return
