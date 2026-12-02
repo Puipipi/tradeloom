@@ -143,3 +143,22 @@ test('Host accepts only custom template instances and preserves built-ins and la
   assert.deepEqual(state.sceneWorkbench.layouts[copy.id], { expandedPanel: '', panels: { [product.id]: { visible: false } } })
   assert.equal(state.sceneWorkbench.roleByScene[copy.id], 'center')
 })
+
+test('saved pre-customer scenes gain the archive while preserving staff layout and custom IDs', () => {
+  for (const keepOrders of [true, false]) {
+    const saved = structuredClone(defaults)
+    saved.scenes = saved.scenes.filter(scene => scene.id !== 'customers' && (keepOrders || scene.id !== 'order-production'))
+    delete saved.businessRoutes['/customers']
+    if (!keepOrders) delete saved.businessRoutes['/orders']
+    const custom = {...structuredClone(saved.scenes[0]), id:'customers', label:'Staff workspace', templateSceneId:'center'}
+    delete custom.defaultBusinessRoute
+    saved.scenes.push(custom)
+    const migrated = resolveSceneConfiguration(defaults, {sceneConfiguration:{value:saved}})
+    assert.equal(migrated.scenes.find(scene => scene.id === 'customers').label, 'Staff workspace')
+    const archive = migrated.scenes.find(scene => scene.id === migrated.businessRoutes['/customers'].sceneId)
+    assert.equal(archive.panels.find(panel => panel.id === 'business-main').path, '/customers')
+    assert.equal(archive.templateSceneId, 'customers')
+    assert.deepEqual(resolveSceneConfiguration(defaults,{sceneConfiguration:{value:migrated}}),migrated)
+    assert.equal(saved.businessRoutes['/customers'], undefined)
+  }
+})

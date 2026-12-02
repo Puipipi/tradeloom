@@ -6,7 +6,8 @@ import { ROLE_IDS } from './roles.js'
 // overwrite each other; role/session bindings remain separate state.
 export function resolveSceneConfiguration(defaults, state) {
   const saved = structuredClone(state?.sceneConfiguration?.value ?? defaults)
-  return validateSceneConfig(migrateLegacyOrderScene(saved, defaults))
+  const withOrders = migrateLegacyOrderScene(saved, defaults)
+  return validateSceneConfig(migrateCustomerScene(withOrders, defaults))
 }
 
 export function sceneConfigurationRevision(config) {
@@ -57,6 +58,25 @@ function migrateLegacyOrderScene(config, defaults) {
   } else if (!ROLE_ID_SET.has(scene.roleId)) scene.roleId = defaultScene.roleId
   migrated.businessRoutes['/orders'] = structuredClone(defaults.businessRoutes['/orders'])
   return migrated
+}
+
+function migrateCustomerScene(config, defaults) {
+  const routes = config?.businessRoutes
+  const previousRoutes = BUSINESS_ROUTE_PATHS.filter(path => path !== '/customers')
+  if (!object(routes) || !Array.isArray(config.scenes) || Object.keys(routes).length !== previousRoutes.length
+    || !previousRoutes.every(path => Object.hasOwn(routes, path))) return config
+  const template = defaults.scenes.find(scene => scene.id === 'customers')
+  if (!template) return config
+  // A user-created scene could already have the newly reserved ID.
+  const scene = structuredClone(template)
+  for (let suffix = 1; config.scenes.some(item => item.id === scene.id); suffix++) {
+    scene.id = 'customers-' + suffix
+    scene.templateSceneId = template.id
+  }
+  const orderIndex = config.scenes.findIndex(item => item.id === 'order-production')
+  config.scenes.splice(orderIndex < 0 ? config.scenes.length : orderIndex + 1, 0, scene)
+  routes['/customers'] = { ...defaults.businessRoutes['/customers'], sceneId: scene.id }
+  return config
 }
 
 export function validateSceneComponentCatalog(catalog, defaults) {
