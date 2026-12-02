@@ -20,6 +20,7 @@ from workbench.models import (
 )
 from workbench.views import _page_context
 
+from .profile import auto_followup
 from .service import (
     CustomerError,
     analyze_customer,
@@ -104,6 +105,7 @@ def customer_list(request):
         ).distinct()
     customers = list(customers[:100])
     for customer in customers:
+        auto_followup(customer.pk)
         family_ids = customer_family_ids(customer)
         customer.event_count = CustomerEvent.objects.filter(customer_id__in=family_ids).count()
         customer.open_action_count = CustomerAction.objects.filter(
@@ -182,7 +184,7 @@ def customer_detail(request, customer_id: str):
     for prediction in predictions:
         prediction.result_label = PREDICTION_LABELS[prediction.result]
         prediction.outcome_label = OUTCOME_LABELS[prediction.outcome]
-    actions = list(CustomerAction.objects.filter(customer_id__in=family_ids).select_related(
+    actions = list(CustomerAction.objects.filter(customer_id__in=family_ids, prediction__isnull=False).select_related(
         "prediction"
     ).order_by("-created_at", "id")[:30])
     for action in actions:

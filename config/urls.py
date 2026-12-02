@@ -5,7 +5,11 @@ from django.conf.urls.static import static
 from django.urls import include, path
 
 
+from workbench.customers.native_analysis import native_analysis
+
+
 urlpatterns = [
+    path("api/customer-analysis/native/<str:action>", native_analysis),
     path("", include("workbench.urls")),
 ]
 

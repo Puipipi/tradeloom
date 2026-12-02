@@ -9296,7 +9296,7 @@ async function forwardWebRequest(request, host, cookie, writeWhaleRequestReceipt
 		"PUT",
 		"PATCH",
 		"DELETE"
-	].includes(request.method) || source.pathname === "/tradeloom/skills/open" && request.method === "POST") headers.set("origin", target.origin);
+	].includes(request.method) || ["/tradeloom/skills/open", "/tradeloom/customer-analysis"].includes(source.pathname) && request.method === "POST") headers.set("origin", target.origin);
 	const init = {
 		method: request.method,
 		headers,
