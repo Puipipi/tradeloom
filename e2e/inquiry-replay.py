@@ -130,6 +130,7 @@ def run(cases):
                 assert action["question"] and any(v in action["question"] for v in ("数量", "用途", "多少", "用量"))
                 assert action["label"] != action["question"] and action["question"].count("？") == 1
                 assert result["axes"]["fit"]["status"] == "unknown"
+                assert "单价" in action["label"] + action["reason"] and "核价" in action["reason"]
             axes = result["axes"]
             progress = axes["progress"]
             if name == "ambiguous":
@@ -174,6 +175,14 @@ def run(cases):
     assert validate(result, source, lines) == "clarify"
     assert all(c["line"] in {1, 2} for c in citations(result))
     print("Mixed speaker and SKU control: only selected SKU-A, lines 1–2.")
+    for buyer, seller in (
+        ("买家: 我们确认 SKU-A 定制 50 米。", "销售: 我们的最低起订量不是 500 米，具体还待核对。"),
+        ("买家: 我们不是要定制 50 米，数量待确认。", "销售: SKU-A 定制最低起订量为 500 米。"),
+    ):
+        lines = [buyer, seller, "买家: 现货替代方案不能用，只接受这款定制。"]
+        result, source, _ = replay(lines)
+        assert validate(result, source, lines) != "stop_quote", (lines, result["action"])
+    print("Explicitly negated buyer quantity and supplier MOQ both stay open.")
 
 
 
@@ -213,6 +222,20 @@ def browser(cases, channel):
                         expect(page.locator("#inquiry-lines")).to_contain_text(lines[-1])
                         page.locator("#inquiry-buyer").select_option("买家")
                         page.locator("#inquiry-staff input[value=销售]").check()
+                        if case == "incompatible":
+                            page.locator("#inquiry-end").fill("2")
+                            page.locator("#inquiry-read").click()
+                            expect(page.locator("#inquiry-lines")).not_to_contain_text(lines[-1])
+                            page.locator("#inquiry-buyer").select_option("买家")
+                            page.locator("#inquiry-staff input[value=销售]").check()
+                            page.locator("#inquiry-assess").click()
+                            page.get_by_role("button", name="建立内部跟进任务").click()
+                            expect(page.get_by_role("button", name="已建立内部任务")).to_be_visible()
+                            page.locator("#inquiry-end").fill(str(len(lines)))
+                            page.locator("#inquiry-read").click()
+                            expect(page.locator("#inquiry-lines")).to_contain_text(lines[-1])
+                            page.locator("#inquiry-buyer").select_option("买家")
+                            page.locator("#inquiry-staff input[value=销售]").check()
                         with page.expect_response(lambda r: r.url.endswith("/inquiries/assess")) as reply:
                             page.locator("#inquiry-assess").click()
                         data = reply.value.json()
@@ -232,6 +255,9 @@ def browser(cases, channel):
                             assert len(profile["tasks"]) == 1
                         elif case == "incompatible":
                             expect(follow).to_have_count(0)
+                            tasks = page.request.get(base + f"/api/customers/{customer.pk}/profile").json()["tasks"]
+                            assert sorted(t["status"] for t in tasks) == ["dismissed", "suggested"], tasks
+                            assert next(t for t in tasks if t["status"] == "suggested")["due_on"] == "2026-09-01"
                     assert not errors, errors
                 finally:
                     chromium.close()
