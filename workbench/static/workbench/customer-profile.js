@@ -11,7 +11,16 @@
   const roles = {buyer:"买方联系人", staff:"我方人员", other:"其他 / 待确认"};
   const statuses = {suggested:"待处理", accepted:"进行中", completed:"已完成", dismissed:"已放弃"};
   const reviews = {pending:"待核对", proposed:"待核对", verified:"已核实", rejected:"已驳回"};
-  const errors = {invalid_line_range:"请核对原文的起止行号。", speaker_review_required:"请标明发言人并选择对应买方联系人。", contradictory_speaker_label:"发言人与原文署名不符，请重新核对。", buyer_evidence_required:"此类观察需要买方本人的发言。", multiple_interactions_required:"请补充另一次互动的引用，或改为单次表达。", order_selection_required:"请为本条订单反馈选择同一笔订单。", commitment_date_required:"请填写约定日期。", mixed_contact_evidence:"请将不同联系人的观察分开核对。", invalid_buyer_attribution:"只有买方发言可以关联买方联系人。", contact_reference_conflict:"此标识已用于其他联系人。", followup_already_closed:"此任务已关闭。"};
+  const errors = {
+    contradictory_contact:"所选联系人与原文发言人不符。",
+    contradictory_interaction_date:"发言日期与引用原文不符。",
+    contradictory_order_reference:"原文中出现的订单号与所选订单不符，请缩小引用行范围或重新选单。",
+    contradictory_commitment_date:"回访日期与原文中的约定不符。",
+    missing_selected_source:"请保留至少一处来自所选聊天的引用。",
+    erpnext_not_configured:"尚未配置 ERPNext，无法核对订单。",
+    erpnext_customer_conflict:"该 ERPNext 客户与现有公司档案关联冲突，请检查公司和订单。",
+    erpnext_order_conflict:"该 ERPNext 订单与已有归属冲突。",
+    invalid_line_range:"请核对原文的起止行号。", speaker_review_required:"请标明发言人并选择对应买方联系人。", contradictory_speaker_label:"发言人与原文署名不符，请重新核对。", buyer_evidence_required:"此类观察需要买方本人的发言。", multiple_interactions_required:"请补充另一次互动的引用，或改为单次表达。", order_selection_required:"请为本条订单反馈选择同一笔订单。", commitment_date_required:"请填写约定日期。", mixed_contact_evidence:"请将不同联系人的观察分开核对。", invalid_buyer_attribution:"只有买方发言可以关联买方联系人。", contact_reference_conflict:"此标识已用于其他联系人。", followup_already_closed:"此任务已关闭。"};
   let state, passage, refreshing = false;
   let selectedSource = new URL(location.href).searchParams.get("source") || "";
   const message = value => { $("#profile-message").textContent = value; };
@@ -77,7 +86,9 @@
   }
   function task(row) {
     const id = escape(row.id);
-    return '<article class="customer-action-card" data-task-card="' + id + '"><strong>' + escape(row.suggestion) + '</strong><p>依据 · ' + escape(row.reason) + '</p>' +
+    const order = state.orders.find(o => o.id === row.order_event_id);
+    const orderEvidence = order ? '<p>最近订单 · ' + escape(orderLabel(order)) + '</p>' : '';
+    return '<article class="customer-action-card" data-task-card="' + id + '"><strong>' + escape(row.suggestion) + '</strong><p>依据 · ' + escape(row.reason) + '</p>' + orderEvidence +
       row.citations.map(evidence).join(" ") + '<form class="identity-operation-form" data-task="' + id + '" data-testid="profile-task-' + id + '">' +
       input("负责人","owner",row.owner) + input("截止日期","due_on",row.due_on,"date") + select("状态","status",Object.entries(statuses),row.status) +
       text("跟进结果","outcome",row.outcome) + '<button class="button secondary small">保存任务</button></form></article>';
