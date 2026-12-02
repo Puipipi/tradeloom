@@ -18,6 +18,51 @@ from workbench.models import CustomerERPIdentity, Customer, Product, ProductRevi
     "sample_policy":"included", "erp":{"company":"Example Company","item_code":"BOW","product":"BOW"}
 }}, ALLOWED_HOSTS=["localhost", "127.0.0.1", "192.168.100.9", "testserver"])
 class CommercialIntegrationTests(LiveServerTestCase):
+    def test_rendered_assets_and_ledger_tab_controls(self):
+        from html.parser import HTMLParser
+        from urllib.parse import urlsplit
+        from django.contrib.staticfiles import finders
+        from django.test import Client
+
+        class Markup(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.elements = []
+
+            def handle_starttag(self, tag, attrs):
+                self.elements.append((tag,dict(attrs)))
+
+        key = "8" * 64
+        self.enterContext(patch.dict(os.environ, TRADELOOM_NATIVE_BRIDGE_KEY=key))
+        client = Client(HTTP_X_TRADELOOM_NATIVE_BRIDGE=key)
+        buyer = Customer.objects.create(display_name="UI fixture")
+        trial = client.post("/market-assistant/api/", {"country":"US","skus":["BOW"],"cohort":"UI","mode":"retailer"},content_type="application/json").json()["id"]
+        quote = client.post("/quotes/api/", {"customer_id":buyer.pk,"product":"BOW","inquiry":"100 pieces","quantities":[100],"unit":"pc","mode":"stock"},content_type="application/json").json()["quote_id"]
+        ledger = "/market-assistant/ledger/"
+        for url in [ledger,"/market-assistant/",f"/market-assistant/{trial}/","/quotes/",f"/quotes/{quote}/"]:
+            page = client.get(url)
+            self.assertEqual(page.status_code,200,url)
+            dom = Markup()
+            dom.feed(page.content.decode())
+            assets = [urlsplit(attrs[key]).path for tag,attrs in dom.elements
+                      for key in ["href" if tag == "link" else "src"]
+                      if tag in ("link","script") and key in attrs]
+            self.assertTrue(assets,url)
+            for asset in assets:
+                self.assertTrue(asset.startswith("/static/"),asset)
+                self.assertTrue(finders.find(asset.removeprefix("/static/")),f"{url} references {asset}")
+            if url == ledger:
+                ids = {attrs["id"]:attrs for _,attrs in dom.elements if "id" in attrs}
+                tabs = [attrs for _,attrs in dom.elements if attrs.get("role") == "tab"]
+                self.assertEqual([t["data-pd-tab"] for t in tabs],["sku","trade","advice"])
+                for tab in tabs:
+                    panel = ids[tab["aria-controls"]]
+                    self.assertEqual((panel["role"],panel["aria-labelledby"]),("tabpanel",tab["id"]))
+                script = Path(__file__).parent / "js" / "test_commercial_tabs.mjs"
+                run = subprocess.run(["node",str(script)],input=json.dumps([a for _,a in dom.elements]),
+                                     text=True,capture_output=True,timeout=15)
+                self.assertEqual(run.returncode,0,run.stderr)
+
     def test_normal_roles_use_real_ledger_and_scoped_discovery(self):
         key = "7" * 64
         self.enterContext(patch.dict(os.environ, TRADELOOM_NATIVE_BRIDGE_KEY=key))

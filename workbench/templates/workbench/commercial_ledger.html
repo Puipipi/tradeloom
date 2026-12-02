@@ -18,16 +18,16 @@
 {% block content %}
 {# 三个模块各自一块，切换只改 hidden 不重载：SKU 表格有 144 行，重载一次很贵 #}
 <div class="pd-tabs" role="tablist" aria-label="产品资料模块">
-  <button type="button" class="pd-tab is-on" role="tab" data-pd-tab="sku"
+  <button type="button" class="pd-tab is-on" role="tab" id="sku-tab" data-pd-tab="sku"
           aria-controls="sku-panel" aria-selected="true" data-testid="pd-tab-sku">SKU 成本台账</button>
-  <button type="button" class="pd-tab" role="tab" data-pd-tab="trade"
+  <button type="button" class="pd-tab" role="tab" id="trade-tab" data-pd-tab="trade"
           aria-controls="trade-panel" aria-selected="false" data-testid="pd-tab-trade">UN Comtrade</button>
-  <button type="button" class="pd-tab" role="tab" data-pd-tab="advice"
+  <button type="button" class="pd-tab" role="tab" id="advice-tab" data-pd-tab="advice"
           aria-controls="advice-panel" aria-selected="false" data-testid="pd-tab-advice">选品建议</button>
 </div>
 <div class="page-stack">
   {% if sku_ledger %}
-  <section class="panel sku-panel pd-view" id="sku-panel" data-pd-view="sku" data-testid="sku-panel" data-api="{% business_path '/market-assistant/ledger/api/sku' %}">
+  <section class="panel sku-panel pd-view" id="sku-panel" role="tabpanel" aria-labelledby="sku-tab" data-pd-view="sku" data-testid="sku-panel" data-api="{% business_path '/market-assistant/ledger/api/sku' %}">
 
     <div class="panel-heading sku-head">
       <div>
@@ -316,7 +316,7 @@
 
   </section>
   {% else %}
-  <section class="panel pd-view" data-pd-view="sku">
+  <section class="panel pd-view" id="sku-panel" role="tabpanel" aria-labelledby="sku-tab" data-pd-view="sku">
     <div class="panel-heading">
       <div>
         <h2>SKU 成本台账</h2>
@@ -331,7 +331,7 @@
   表格由 trade-ledger.js 用注入的 JSON 渲染——单元格要按「市场 × 编码」取，
   Django 模板做不了动态键，硬塞会变成一堆 if 标签。
   {% endcomment %}
-  <section class="panel pd-view" id="trade-panel" data-pd-view="trade"
+  <section class="panel pd-view" id="trade-panel" role="tabpanel" aria-labelledby="trade-tab" data-pd-view="trade"
            data-testid="trade-panel" data-api="{% business_path '/market-assistant/ledger/api/trade' %}" hidden>
     <div class="panel-heading sku-head">
       <div>
@@ -405,7 +405,7 @@
   从 SKU 台账里搬出来独立成页：它读两份数据（成本 + 需求），
   和台账的「一行一个 SKU」不是一回事，混在一起会让人以为它只是台账的附注。
   {% endcomment %}
-  <section class="panel pd-view" id="advice-panel" data-pd-view="advice"
+  <section class="panel pd-view" id="advice-panel" role="tabpanel" aria-labelledby="advice-tab" data-pd-view="advice"
            data-testid="advice-panel" data-api="{% business_path '/market-assistant/ledger/api/advice' %}" hidden>
     <div class="panel-heading sku-head">
       <div>
