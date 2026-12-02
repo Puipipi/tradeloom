@@ -1,0 +1,32 @@
+{% extends "workbench/base.html" %}
+{% load business_urls %}
+{% block page_title %}寻找新客户{% endblock %}
+{% block content %}
+<div class="page-stack">
+<section class="panel"><a href="{% business_path '/customers' %}">返回客户洞察</a><h2>寻找新客户</h2>
+<p>零售商需有目标商品和面向消费者销售的证据；中间人需有代理品类及下游零售买家证据。缺少地区或渠道依据的线索标为待核实。只做批发的供应商从零售结果中排除。</p>
+<p>美国和英国均有多公司行业名录。加拿大的中间人来源为代理名录和代理官网，零售商来源为一家礼品包装店的公开目录；其他市场目前没有自动入口。</p>
+<form method="post">{% csrf_token %}{{ form.as_p }}<button class="button primary">查找公开网页 / 继续下一批</button></form>
+</section>
+{% if selected %}<section class="panel"><h2>{{ selected.product }} · {{ selected.market }}</h2>
+{% if selected.site %}<p>指定网站 · {{ selected.site.url }} · {{ selected.site.status }}</p>{% if recheck_pass %}<form method="post">{% csrf_token %}<input type="hidden" name="pass_id" value="{{ recheck_pass }}"><button name="action" value="recheck_site">重新检查此网站一次</button></form>{% endif %}{% for f in operator_facts %}<p>操作员转录（尚待官网核实） · {{ f.label }} · {{ f.quote }}</p>{% endfor %}{% for note in selected.site.notes %}<p>操作员提供的文字 · <span style="white-space:pre-wrap">{{ note }}</span></p>{% endfor %}{% if selected.site.usage == "reference" %}<p>网页不可读时，可在上方补充公开产品说明，再继续同一搜索。</p>{% for t in selected.site.terms %}<p>{{ t.term }} · {{ t.source }}</p>{% endfor %}{% endif %}{% endif %}
+{% for run in runs %}<details {% if forloop.first %}open{% endif %}><summary>{{ run.created|date:"Y-m-d H:i:s" }} · 批量评估 {{ run.receipt.assessed }} 家</summary>
+<p>直接读取 {{ run.receipt.fetched }} 页，复用缓存 {{ run.receipt.cached }} 页，跳过重复入口 {{ run.receipt.duplicates }} 个。{{ run.receipt.model }}</p>
+{% for step in run.receipt.steps %}<p><a href="{{ step.url }}" target="_blank" rel="noopener noreferrer">{{ step.url }}</a> · {{ step.reason }} · {{ step.outcome }}</p>{% endfor %}
+{% if run.receipt.terms %}<p>从实际页面提取的细分词 · {{ run.receipt.terms|join:"、" }}</p>{% endif %}
+{% for e in run.receipt.expansions %}<p>从「{{ e.term }}」扩展 · <a href="{{ e.url }}" target="_blank" rel="noopener noreferrer">{{ e.url }}</a></p>{% endfor %}
+{% for error in run.receipt.errors %}<p>{{ error }}</p>{% endfor %}
+<p><strong>下一步</strong> · {{ run.receipt.next }} {% if run.receipt.next_url %}<input readonly aria-label="下一页网址" value="{{ run.receipt.next_url }}">{% endif %}</p>
+{% if run.receipt.retry_urls and not run.receipt.retried %}<form method="post">{% csrf_token %}<button name="action" value="retry">重新尝试不可用来源</button></form>{% endif %}
+</details>{% endfor %}{% if runs.has_next %}<a href="?search={{ selected.criteria }}&amp;runs_page={{ runs.next_page_number }}">更早批次</a>{% endif %}
+</section>
+<section class="panel"><h2>候选公司</h2>
+{% for c in companies %}<article><h3>{{ c.name }} · {{ c.assessment.status }}</h3><p>{{ c.assessment.reason }}</p>
+{% if c.assessment.model %}<p>本机模型跟进优先级 · {{ c.assessment.model.priority }}</p>{% endif %}
+{% if c.website %}<a href="{{ c.website }}" target="_blank" rel="noopener noreferrer">公司网站</a> <input readonly aria-label="公司网址" value="{{ c.website }}">{% else %}<p>官网待核实</p>{% endif %}
+<ul>{% for f in c.evidence %}<li>{% if f.kind == "product" %}目标产品{% elif f.kind == "role" %}代理职能{% elif f.kind == "channel" %}销售渠道{% elif f.kind == "phone" %}业务电话{% elif f.kind == "contact" %}业务邮箱{% elif f.kind == "contact_page" %}联系页面{% elif f.kind == "territory" %}覆盖地区{% elif f.kind == "sector" %}经营品类{% elif f.kind == "pack" %}包装形式{% elif f.kind == "agency_identity" %}代理业务自述{% elif f.kind == "wholesale" %}批发销售定位{% elif f.kind == "manufacturer" %}自有生产证据{% elif f.kind == "individual" %}面向个人销售{% elif f.kind == "exclude" %}排除原因{% else %}名录条目{% endif %} · {{ f.quote }} · <a href="{{ f.url }}" target="_blank" rel="noopener noreferrer">来源</a> <input readonly aria-label="证据网址" value="{{ f.url }}"></li>{% endfor %}</ul>
+{% if not c.assessment.contact %}<p>尚未核实公开联系方式。</p>{% endif %}</article>{% empty %}<p>尚未取得公司证据。</p>{% endfor %}
+{% if companies.has_next %}<a href="?search={{ selected.criteria }}&amp;companies_page={{ companies.next_page_number }}">下一页公司</a>{% endif %}</section>{% endif %}
+{% if history %}<section class="panel"><h2>最近搜索</h2>{% for s in history %}<p><a href="?search={{ s.criteria }}">{{ s.product }} · {{ s.market }} · {% if s.mode == "retailer" %}零售商{% else %}中间人{% endif %}{% if s.site %} · {% if s.site.usage == "reference" %}产品参考{% else %}核实公司{% endif %} · {{ s.site.url }}{% endif %}</a></p>{% endfor %}{% if history.has_next %}<a href="?history_page={{ history.next_page_number }}">更早搜索</a>{% endif %}</section>{% endif %}
+</div>
+{% endblock %}

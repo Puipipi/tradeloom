@@ -12,6 +12,7 @@ from .execution_plans import api as execution_plan_api
 from .procurement import api as procurement_api
 from .materials import api as material_api
 from . import canvas_workflow_api, native_artifact_api, dispatch_api, canvas_workflow_definition_api
+from .prospecting.views import discovery
 from . import orders_api
 
 
@@ -29,6 +30,7 @@ urlpatterns = [
     path("products", views.products, name="products"),
     path("orders", views.orders, name="orders"),
     path("customers", customer_views.customer_list, name="customer-list"),
+    path("customers/discover", discovery, name="prospect-discovery"),
     path("customers/<str:customer_id>", customer_views.customer_detail, name="customer-detail"),
     path("agent-center", views.agent_center, name="agent-center"),
     path("workflow-tasks/<str:workflow_id>", workflow_views.workflow_detail, name="workflow-detail"),

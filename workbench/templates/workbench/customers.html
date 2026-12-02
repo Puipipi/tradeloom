@@ -10,6 +10,7 @@
         <h2>客户与跟进建议</h2>
         <p>{{ customer_total }} 个客户 · {{ open_action_total }} 条待处理或已采纳建议 · {{ pending_alias_total }} 个别名待归并。</p>
       </div>
+      <a class="button primary" href="{% business_path '/customers/discover' %}">寻找新客户</a>
       <a class="button secondary" href="{% business_path '/customers' %}">刷新</a>
     </div>
     <form class="filter-form" method="get" action="{% business_path '/customers' %}" data-testid="customer-filter">
