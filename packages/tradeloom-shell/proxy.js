@@ -129,7 +129,12 @@ export function createBusinessProxyHandler(ctx, alias, dependencies = {}) {
       && mediaType === 'multipart/form-data' && !hasContentLength) {
       bufferLimit = MAX_INTAKE_MULTIPART_BODY_BYTES
       oversizedMessage = 'TradeLoom intake upload body is too large'
-    } else if (route.alias === 'business-api' && method === 'POST' && pathname === '/business-api/intake/narratives'
+    } else if (route.alias === 'business' && method === 'POST' && pathname === '/business/customers/new'
+      && mediaType === 'application/x-www-form-urlencoded' && !hasContentLength) {
+      bufferLimit = 4096
+      oversizedMessage = 'TradeLoom customer form is too large'
+    } else if (route.alias === 'business-api' && method === 'POST'
+      && (pathname === '/business-api/intake/narratives' || /^\/business-api\/customers\/[a-f0-9]{32}\/profile\/sources$/.test(pathname))
       && mediaType === 'multipart/form-data' && !hasContentLength) {
       bufferLimit = MAX_NARRATIVE_MULTIPART_BODY_BYTES
       oversizedMessage = 'TradeLoom narrative upload body is too large'

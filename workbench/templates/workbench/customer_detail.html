@@ -1,6 +1,6 @@
 {% extends "workbench/base.html" %}
 {% load business_urls %}
-{% block page_eyebrow %}客户洞察 / 可追溯分析{% endblock %}
+{% block page_eyebrow %}客户 / 可追溯分析{% endblock %}
 {% block page_title %}{{ customer.display_name }}{% endblock %}
 {% block content %}
 <div class="page-stack" id="customer-detail-page" data-customer-id="{{ customer.id }}">
@@ -25,6 +25,8 @@
       <div class="stat-card"><span class="stat-label">下单间隔中位数</span><strong class="stat-value">{{ analysis.order_intervals.median_days|default:"—" }}</strong><span class="stat-note">范围 {{ analysis.order_intervals.min_days|default:"—" }}–{{ analysis.order_intervals.max_days|default:"—" }} 天</span></div>
     </div>
   </section>
+
+  {% include "workbench/customer_profile.html" %}
 
   <section class="panel">
     <div class="panel-heading"><div><h2>身份与客户合并</h2><p>别名改派只影响新事件；客户合并保留原记录，并在当前客户下汇总整个客户族的历史视图。</p></div></div>
@@ -143,4 +145,4 @@
   <p id="customer-page-error" class="inline-alert error" role="alert" hidden></p>
 </div>
 {% endblock %}
-{% block scripts %}<script src="{{ '/static/workbench/customers.js'|business_url }}" defer></script>{% endblock %}
+{% block scripts %}<script src="{{ '/static/workbench/customers.js'|business_url }}" defer></script><script src="{{ '/static/workbench/customer-inquiry.js'|business_url }}" defer></script><script src="{{ '/static/workbench/customer-profile.js'|business_url }}" defer></script>{% endblock %}
