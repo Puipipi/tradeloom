@@ -26,6 +26,40 @@ function safeRegularFile(file) {
     && samePath(fs.realpathSync.native(file), file)
 }
 
+function safeConfigRecord(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+    && value.schemaVersion === 2
+    && typeof value.dataDirectory === 'string' && value.dataDirectory.trim() === value.dataDirectory
+    && value.dataDirectory.length > 0
+}
+
+function inside(root, target) {
+  const relative = path.relative(root, target)
+  return relative !== '' && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative)
+}
+
+function resolveLegacyLayoutLocalAppData(launcherConfigPath) {
+  try {
+    if (typeof launcherConfigPath !== 'string' || !path.isAbsolute(launcherConfigPath)
+        || path.basename(launcherConfigPath).toLowerCase() !== 'launcher.json') return null
+    const configPath = path.resolve(launcherConfigPath)
+    const programDirectory = path.dirname(configPath)
+    if (path.basename(programDirectory).toLowerCase() !== 'program' || !safeDirectory(programDirectory)) return null
+    const packageRoot = path.dirname(programDirectory)
+    if (!safeDirectory(packageRoot) || !safeRegularFile(configPath)) return null
+    const info = fs.lstatSync(configPath)
+    if (info.size <= 0 || info.size > 16 * 1024) return null
+    const config = JSON.parse(fs.readFileSync(configPath, 'utf8'))
+    if (!safeConfigRecord(config) || path.isAbsolute(config.dataDirectory)
+        || path.win32.isAbsolute(config.dataDirectory) || /^[a-z][a-z\d+.-]*:/iu.test(config.dataDirectory)) return null
+    const dataRoot = path.resolve(programDirectory, config.dataDirectory)
+    if (!inside(packageRoot, dataRoot) || !safeDirectory(dataRoot)) return null
+    const localAppData = path.join(dataRoot, 'local-appdata')
+    if (!safeDirectory(localAppData)) return null
+    return localAppData
+  } catch { return null }
+}
+
 function sourceInfo(localAppData = process.env.LOCALAPPDATA) {
   if (typeof localAppData !== 'string' || !path.isAbsolute(localAppData)) return null
   let directory = path.resolve(localAppData)
@@ -43,8 +77,8 @@ function sourceInfo(localAppData = process.env.LOCALAPPDATA) {
   } catch { return null }
 }
 
-function legacyLayoutAvailable() {
-  return sourceInfo() !== null
+function legacyLayoutAvailable(localAppData = process.env.LOCALAPPDATA) {
+  return sourceInfo(localAppData) !== null
 }
 
 function fileFingerprint(file) {
@@ -144,8 +178,8 @@ function safePayload(value) {
     && !Array.isArray(value['uiGridTrackWeights:v1'].scenes)
 }
 
-async function readLegacyLayout(electronPath = process.execPath) {
-  const source = sourceInfo()
+async function readLegacyLayout(electronPath = process.execPath, localAppData = process.env.LOCALAPPDATA) {
+  const source = sourceInfo(localAppData)
   if (!source) return { ok: false, reason: 'no_source' }
   let tempRoot
   let childClosed = true
@@ -162,7 +196,7 @@ async function readLegacyLayout(electronPath = process.execPath) {
     for (const name of source.files) {
       fs.copyFileSync(path.join(source.directory, name), path.join(levelDbCopy, name), fs.constants.COPYFILE_EXCL)
     }
-    const afterInfo = sourceInfo()
+    const afterInfo = sourceInfo(localAppData)
     if (!afterInfo || !samePath(source.directory, afterInfo.directory)
         || JSON.stringify(source.files) !== JSON.stringify(afterInfo.files)) throw new Error('source_moving')
     const after = await fingerprintSource(afterInfo)
@@ -189,4 +223,4 @@ async function readLegacyLayout(electronPath = process.execPath) {
   }
 }
 
-module.exports = { legacyLayoutAvailable, readLegacyLayout }
+module.exports = { legacyLayoutAvailable, readLegacyLayout, resolveLegacyLayoutLocalAppData }

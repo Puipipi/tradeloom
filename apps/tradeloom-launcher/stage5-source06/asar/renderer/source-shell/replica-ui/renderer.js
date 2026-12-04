@@ -1926,16 +1926,24 @@ function mergeLegacyLayout(payload) {
   return { ok: true, closedScenes, gridScenes }
 }
 
-function importLegacyLayout() {
+function importLegacyLayout(fromLauncher = false) {
   const bridge = window.enterpriseWorkbench
   const body = $('#modal-body')
+  const pending = el('div', 'modal-note', '正在读取旧版布局…')
   const current = () => $('#modal-mask').style.display !== 'none' && $('#modal-title').textContent === '工作台工具'
-  body.replaceChildren(el('div', 'modal-note', '正在读取旧版布局…'))
-  void bridge.readLegacyLayout().then(result => {
+    && body.contains(pending)
+  body.replaceChildren(pending)
+  const read = fromLauncher ? bridge.readLegacyLayoutFromLauncher : bridge.readLegacyLayout
+  if (typeof read !== 'function') {
+    body.replaceChildren(el('div', 'modal-note', '旧版布局读取入口暂不可用。'))
+    return
+  }
+  void read().then(result => {
     if (!current()) return
+    if (result?.reason === 'cancelled') { showTools(); return }
     if (!result?.ok) {
       const message = result?.reason === 'source_busy' ? '旧版布局数据正在变化或使用中，请关闭旧版工作台后重试。'
-        : result?.reason === 'no_source' ? '旧版布局来源当前不可用。'
+        : ['no_source', 'invalid_source'].includes(result?.reason) ? '未找到有效的旧版布局来源；请选取随旧版安装提供的 program\\launcher.json。'
           : '旧版布局暂时无法读取；当前布局未更改。'
       body.replaceChildren(el('div', 'modal-note', message)); return
     }
@@ -1961,7 +1969,8 @@ function showTools() {
   ]
   openModal('工作台工具', body => {
     const list = el('div', 'preview-action-list')
-    const current = () => $('#modal-mask').style.display !== 'none' && $('#modal-title').textContent === '工作台工具'
+    const current = () => $('#modal-mask').style.display !== 'none'
+      && $('#modal-title').textContent === '工作台工具' && body.contains(list)
     const addEntry = (name, description, activate, buttonLabel = '打开') => {
       const row = el('div', 'mdl-row preview-action-row', el('div', 'mdl-badge', '•'),
         el('div', null, el('div', 'mdl-name', name), el('div', 'mdl-desc', description)))
@@ -1977,12 +1986,35 @@ function showTools() {
       row.append(button)
       list.append(row)
     }
+    const addLegacyEntry = defaultAvailable => {
+      if (!current() || typeof window.enterpriseWorkbench?.readLegacyLayoutFromLauncher !== 'function') return
+      const row = el('div', 'mdl-row preview-action-row', el('div', 'mdl-badge', '•'),
+        el('div', null, el('div', 'mdl-name', '导入旧版布局'),
+          el('div', 'mdl-desc', '保留当前布局；可读默认旧版数据或选择便携安装中的 program\\launcher.json。')))
+      const actions = el('div', 'mdl-right')
+      const addAction = (label, accessibleName, activate) => {
+        const button = make('button', 'preview-action-open', label)
+        button.type = 'button'
+        button.setAttribute('aria-label', accessibleName)
+        button.addEventListener('click', () => {
+          toolModalBack = showTools
+          activate()
+        })
+        actions.append(button)
+      }
+      addAction('选择旧版配置', '选择旧版 Stage 6.17 launcher.json', () => importLegacyLayout(true))
+      if (defaultAvailable) addAction('导入默认', '导入默认位置的旧版布局', () => importLegacyLayout(false))
+      row.append(actions)
+      list.append(row)
+    }
     for (const [name, description, activate] of entries) addEntry(name, description, activate)
     body.append(list)
-    if (typeof window.enterpriseWorkbench?.legacyLayoutAvailable === 'function') {
-      void window.enterpriseWorkbench.legacyLayoutAvailable().then(available => {
-        if (!current() || available !== true) return
-        addEntry('导入旧版布局', '仅读取旧版关闭面板和网格比例；保留当前已保存布局。', importLegacyLayout, '导入')
+    if (typeof window.enterpriseWorkbench?.legacyLayoutImportEligible === 'function') {
+      void window.enterpriseWorkbench.legacyLayoutImportEligible().then(eligible => {
+        if (!current() || eligible !== true) return
+        return window.enterpriseWorkbench.legacyLayoutAvailable().then(available => {
+          if (current()) addLegacyEntry(available === true)
+        })
       }).catch(() => {})
     }
   })

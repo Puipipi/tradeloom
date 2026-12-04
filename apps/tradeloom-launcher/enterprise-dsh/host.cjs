@@ -10,7 +10,7 @@ const { createLocalFiles } = require('./local-files.cjs')
 const { createProviderWindows } = require('./provider-windows.cjs')
 const { panelThemeVariables, isThemePreference, createAccountThemeStore } = require('./panel-theme.cjs')
 const { workflowTicketURL, workflowTicket, previewWorkflowTicket } = require('./workflow-start.cjs')
-const { legacyLayoutAvailable, readLegacyLayout } = require('./legacy-layout-import.cjs')
+const { legacyLayoutAvailable, readLegacyLayout, resolveLegacyLayoutLocalAppData } = require('./legacy-layout-import.cjs')
 
 const themedPanePaths = new Set(Object.values(originalPaneRoutes).filter(route => route !== originalPaneRoutes.credentials))
 const themedServerPaths = new Set(['/enterprise/console/', '/enterprise/console/login-security/'])
@@ -306,6 +306,10 @@ async function openEnterpriseWorkbench({
     localSender(event) && memoryAvailable() && memory ? memory.open() : false)
   const legacyLayoutRequestAllowed = event => mode === 'personal' && sceneId === undefined
     && !accountVisible && localSender(event)
+  contents.ipc.handle('enterprise-dsh:legacy-layout-import-eligible', async event => {
+    if (!legacyLayoutRequestAllowed(event) || !await authorize() || !legacyLayoutRequestAllowed(event)) return false
+    return true
+  })
   contents.ipc.handle('enterprise-dsh:legacy-layout-available', async event => {
     if (!legacyLayoutRequestAllowed(event) || !await authorize() || !legacyLayoutRequestAllowed(event)) return false
     return legacyLayoutAvailable()
@@ -317,6 +321,34 @@ async function openEnterpriseWorkbench({
     try {
       if (!await authorize() || !legacyLayoutRequestAllowed(event)) return { ok: false, reason: 'forbidden' }
       const result = await readLegacyLayout()
+      if (!legacyLayoutRequestAllowed(event) || !await authorize() || !legacyLayoutRequestAllowed(event)) {
+        return { ok: false, reason: 'forbidden' }
+      }
+      return result
+    } catch { return { ok: false, reason: 'reader_failed' } }
+    finally { readingLegacyLayout = false }
+  })
+  contents.ipc.handle('enterprise-dsh:read-legacy-layout-from-launcher', async event => {
+    if (!legacyLayoutRequestAllowed(event) || readingLegacyLayout) return { ok: false, reason: 'forbidden' }
+    readingLegacyLayout = true
+    try {
+      if (!await authorize() || !legacyLayoutRequestAllowed(event)) return { ok: false, reason: 'forbidden' }
+      const chooser = localFilePlatform?.dialog?.showOpenDialog
+      if (typeof chooser !== 'function') return { ok: false, reason: 'unavailable' }
+      const choice = await chooser.call(localFilePlatform.dialog, win, {
+        title: '选择旧版 Stage 6.17 launcher.json',
+        buttonLabel: '选择配置',
+        properties: ['openFile'],
+        filters: [{ name: 'launcher.json', extensions: ['json'] }],
+      })
+      if (!legacyLayoutRequestAllowed(event) || !await authorize() || !legacyLayoutRequestAllowed(event)) {
+        return { ok: false, reason: 'forbidden' }
+      }
+      if (choice?.canceled === true) return { ok: false, reason: 'cancelled' }
+      if (!Array.isArray(choice?.filePaths) || choice.filePaths.length !== 1) return { ok: false, reason: 'invalid_source' }
+      const localAppData = resolveLegacyLayoutLocalAppData(choice.filePaths[0])
+      if (!localAppData) return { ok: false, reason: 'invalid_source' }
+      const result = await readLegacyLayout(undefined, localAppData)
       if (!legacyLayoutRequestAllowed(event) || !await authorize() || !legacyLayoutRequestAllowed(event)) {
         return { ok: false, reason: 'forbidden' }
       }
