@@ -114,11 +114,14 @@ async function harness(edition, argv = [], openEnterpriseWorkbench, savedConfig,
   setCompanyGate: value => { companyGate = value }, setCompanyOffline: value => { companyOffline = value },
   clears: () => [storageClears, cacheClears],
   async check(serverOrigin) {
-    await handlers['enterprise:check-company'](event, serverOrigin)
+    const result = await handlers['enterprise:check-company'](event, serverOrigin)
+    if (result?.ok === false) return { ok: false, message: result.message }
     handlers['enterprise:confirm-company'](event, serverOrigin)
+    return result
   },
   async connect(serverOrigin = 'https://example.invalid') {
-    await this.check(serverOrigin)
+    const checked = await this.check(serverOrigin)
+    if (checked?.ok === false) throw new Error(checked.message)
     await handlers['enterprise:sign-in'](event, { serverOrigin, username: 'synthetic', password: 'synthetic' })
     await handlers['enterprise:verify-code'](event, '123456')
     await flush()
@@ -390,9 +393,16 @@ test('company confirmation fences credentials, OTP and persisted company identit
   const other = '12345678-1234-4321-9876-123456789abd'
   const credentials = { serverOrigin, username: 'fixture', password: 'fixture' }
   await assert.rejects(invoke('sign-in', credentials), /先检查/)
-  await assert.rejects(invoke('check-company', serverOrigin + '/#company=' + other), /不一致/)
+  assert.deepEqual(await h.check(serverOrigin + '/#company=' + other), {
+    ok: false, message: '服务器的公司标识与已确认的信息不一致。',
+  })
+  await assert.rejects(invoke('sign-in', credentials), /先检查并确认/)
   h.setProduct('unrelated')
-  await assert.rejects(invoke('check-company', serverOrigin), /核对端口和服务分流/)
+  assert.deepEqual(await h.check(serverOrigin), {
+    ok: false, message: '已连接到该地址，但未找到织贸企业服务。请联系公司管理员核对端口和服务分流。',
+  })
+  await assert.rejects(invoke('sign-in', credentials), /先检查并确认/)
+  assert.deepEqual(h.secretsSent, [])
   h.setProduct('tradeloom-enterprise')
   let release
   h.setCompanyGate(new Promise(resolve => { release = resolve }))
@@ -400,7 +410,9 @@ test('company confirmation fences credentials, OTP and persisted company identit
   h.setCompanyGate(null)
   await h.check('https://another.invalid')
   release()
-  await assert.rejects(oldCheck, /地址已更改/)
+  const staleResult = await oldCheck
+  assert.equal(staleResult.ok, false)
+  assert.equal(staleResult.message, '连接地址已更改，请重新检查。')
   await assert.rejects(invoke('sign-in', credentials), /先检查/)
   assert.deepEqual(h.secretsSent, [])
   await h.check(serverOrigin)
@@ -411,7 +423,9 @@ test('company confirmation fences credentials, OTP and persisted company identit
   h.setCompany('12345678-1234-4321-9876-123456789abc')
   await invoke('verify-code', '123456')
   h.setCompany(other)
-  await assert.rejects(invoke('check-company', serverOrigin), /不一致/)
+  assert.deepEqual(await h.check(serverOrigin), {
+    ok: false, message: '服务器的公司标识与已确认的信息不一致。',
+  })
 })
 
 test('legacy origin and mismatched saved company cannot restore a session', async () => {
@@ -479,7 +493,8 @@ test('A and B keep separate stored company identities when returning to the firs
   assert.notEqual(appearanceFiles[1], appearanceFiles[0])
   assert.equal(await folder(0), null)
   assert.notEqual(await folder(1), folderA)
-  await assert.rejects(h.check(a), /不一致/)
+  assert.deepEqual(await h.check(a), { ok: false, message: '服务器的公司标识与已确认的信息不一致。' })
+  assert.deepEqual(h.secretsSent, ['password', 'otp', 'password', 'otp'])
   const config = h.handlers['enterprise:get-config'](h.event)
   assert.deepEqual(Array.from(config.recentOrigins), [b, a])
   h.setCompany('12345678-1234-4321-9876-123456789abc')
@@ -498,18 +513,27 @@ test('active company mismatch closes only that workbench and clears its session 
   const mismatch = '12345678-1234-4321-9876-123456789abd'
   await h.connect(origin)
   const win = h.window()
-  const invoke = (name, value) => h.handlers['enterprise:' + name](h.event, value)
+  const secretsBeforeChecks = [...h.secretsSent]
   h.setCompanyOffline(true)
-  await assert.rejects(invoke('check-company', origin), /无法确认/)
+  assert.deepEqual(await h.check(origin), {
+    ok: false, message: '无法确认织贸企业服务，请检查地址、网络和 HTTPS 证书。',
+  })
   h.setCompanyOffline(false)
-  await assert.rejects(invoke('check-company', 'https://another.invalid/#company=' + mismatch), /不一致/)
-  await assert.rejects(invoke('check-company', origin + '/#company=' + mismatch), /不一致/)
+  assert.deepEqual(await h.check('https://another.invalid/#company=' + mismatch), {
+    ok: false, message: '服务器的公司标识与已确认的信息不一致。',
+  })
+  assert.deepEqual(await h.check(origin + '/#company=' + mismatch), {
+    ok: false, message: '地址中的公司标识与已确认的信息不一致。',
+  })
   assert.equal(win.isDestroyed(), false)
   assert.deepEqual(h.clears(), [0, 0])
+  assert.deepEqual(h.secretsSent, secretsBeforeChecks)
   h.setCompany(mismatch)
-  await assert.rejects(invoke('check-company', origin), /不一致/)
+  assert.deepEqual(await h.check(origin), {
+    ok: false, message: '服务器的公司标识与已确认的信息不一致。',
+  })
   assert.equal(win.isDestroyed(), true)
-  assert.equal(invoke('get-config').connected, false)
+  assert.equal(h.handlers['enterprise:get-config'](h.event).connected, false)
   assert.equal(h.settings.isDestroyed(), false)
   assert.deepEqual(h.clears(), [1, 1])
   assert.deepEqual(h.signedOutOrigins, [])
