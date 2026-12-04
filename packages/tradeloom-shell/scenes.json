@@ -38,7 +38,7 @@
         "minimumWidth": 960,
         "minimumHeight": 560
       },
-      "label": "总览",
+      "label": "工作总览",
       "icon": "⌂",
       "roleId": "center",
       "defaultBusinessRoute": "/home",
@@ -470,7 +470,7 @@
         "minimumWidth": 960,
         "minimumHeight": 560
       },
-      "label": "交付",
+      "label": "资料与交付",
       "icon": "⇩",
       "roleId": "delivery",
       "defaultBusinessRoute": "/artifacts",
