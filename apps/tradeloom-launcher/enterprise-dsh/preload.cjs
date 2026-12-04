@@ -14,6 +14,8 @@ contextBridge.exposeInMainWorld('enterpriseWorkbench', {
     return () => ipcRenderer.removeListener('enterprise-dsh:delivery-preview', receive)
   },
   scenes: () => ipcRenderer.invoke('enterprise-dsh:scenes'),
+  legacyLayoutAvailable: () => ipcRenderer.invoke('enterprise-dsh:legacy-layout-available'),
+  readLegacyLayout: () => ipcRenderer.invoke('enterprise-dsh:read-legacy-layout'),
   openMemory: () => ipcRenderer.invoke('enterprise-dsh:workbench-memory'),
   openErpNextStatus: () => ipcRenderer.invoke('enterprise-dsh:open-erpnext-status'),
   databaseBackup: action => ipcRenderer.invoke('enterprise-dsh:database-backup', action),

@@ -11,5 +11,15 @@
       "章节": "sec0Bytes、SEC0 与 cmdHandover 第 5 段",
       "Git Blob": "542a29eb01fda21c5de30bcb0755bac72e0857ef"
     }
+  },
+  {
+    "标题": "Electron Session API",
+    "类别": "官方文档",
+    "功能": "读取 Stage 6.17 布局偏好",
+    "描述": "个人端布局迁移使用 session.fromPath 打开独立的 Chromium Local Storage 副本，选取两个允许的布局偏好键，并在读完后清理副本。隔离读取已在 Electron 45.4.1 复现。",
+    "来源": {
+      "URL": "https://www.electronjs.org/docs/latest/api/session#sessionfrompathpath-options",
+      "版本": "Electron 45.4.1 实测"
+    }
   }
 ]

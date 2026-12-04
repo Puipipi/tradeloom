@@ -1,6 +1,7 @@
 const { net, app, BrowserWindow, WebContentsView, ipcMain, session, Menu, dialog, shell, protocol, safeStorage } = require('electron')
 const fs = require('node:fs')
 const path = require('node:path')
+const os = require('node:os')
 const { createHash, randomUUID } = require('node:crypto')
 const { pathToFileURL } = require('node:url')
 const { COMPANY_CHECK_FALLBACK, CompanyCheckError, CompanyMismatchError, parseCompanyAddress, checkCompany, PERSONAL_OVERVIEW_PATH, isPersonalNavigation, enterpriseUrl, isSameOriginRequest, workbenchSurfaces, availableWorkbenchSurfaces } = require('./security.cjs')
@@ -28,23 +29,62 @@ const SETTINGS_PARTITION = 'persist:tradeloom-enterprise-settings'
 const PRODUCT_PARTITION = 'persist:tradeloom-enterprise-web'
 const SMOKE_STANDALONE = process.argv.includes('--smoke-standalone')
 const SMOKE_ENTERPRISE = process.argv.includes('--smoke-enterprise')
-// The edition is a build-time local constant, never a server role assertion.
+const LEGACY_LAYOUT_READER = process.argv.includes('--tradeloom-legacy-layout-reader')
+let LEGACY_LAYOUT_WORKER_ARGS = null
+if (LEGACY_LAYOUT_READER) {
+  const rootArgument = process.argv.find(value => value.startsWith('--tradeloom-legacy-layout-root='))?.slice('--tradeloom-legacy-layout-root='.length)
+  const tempBase = path.resolve(os.tmpdir())
+  const tempRoot = typeof rootArgument === 'string' && path.isAbsolute(rootArgument) ? path.resolve(rootArgument) : ''
+  const samePath = (left, right) => path.resolve(left).replace(/[\\/]+$/u, '').toLowerCase() === path.resolve(right).replace(/[\\/]+$/u, '').toLowerCase()
+  const safeDirectory = value => {
+    const stat = fs.lstatSync(value)
+    return stat.isDirectory() && !stat.isSymbolicLink() && samePath(fs.realpathSync.native(value), value)
+  }
+  if (!tempRoot || !samePath(path.dirname(tempRoot), tempBase)
+      || !path.basename(tempRoot).startsWith('tradeloom-layout-import-')
+      || !safeDirectory(tempRoot)) throw new Error('Invalid internal layout worker root')
+  const profileDir = path.join(tempRoot, 'profile')
+  const userDataDir = path.join(tempRoot, 'reader-user-data')
+  const localStorageDir = path.join(profileDir, 'Local Storage')
+  const levelDbDir = path.join(localStorageDir, 'leveldb')
+  const outputPath = path.join(tempRoot, 'result.json')
+  if (JSON.stringify(fs.readdirSync(tempRoot).sort()) !== JSON.stringify(['profile', 'reader-user-data'])
+      || !safeDirectory(profileDir) || !safeDirectory(userDataDir)
+      || JSON.stringify(fs.readdirSync(profileDir).sort()) !== JSON.stringify(['Local Storage'])
+      || !safeDirectory(localStorageDir) || JSON.stringify(fs.readdirSync(localStorageDir).sort()) !== JSON.stringify(['leveldb'])
+      || !safeDirectory(levelDbDir) || fs.readdirSync(userDataDir).length !== 0
+      || fs.existsSync(outputPath)) throw new Error('Invalid internal layout worker files')
+  const names = fs.readdirSync(levelDbDir)
+  const allowedLevelDbName = /^(?:CURRENT|LOCK|LOG(?:\.old)?|MANIFEST-\d+|OPTIONS-\d+|\d+\.(?:ldb|log))$/u
+  if (names.length < 2 || names.some(name => !allowedLevelDbName.test(name)
+      || !fs.lstatSync(path.join(levelDbDir, name)).isFile()
+      || fs.lstatSync(path.join(levelDbDir, name)).isSymbolicLink())
+      || !names.includes('CURRENT') || !names.some(name => /^MANIFEST-\d+$/u.test(name))) {
+    throw new Error('Invalid internal layout snapshot')
+  }
+  LEGACY_LAYOUT_WORKER_ARGS = { profileDir, userDataDir, outputPath }
+  app.commandLine.appendSwitch('user-data-dir', userDataDir)
+  app.setPath('userData', userDataDir)
+  app.setPath('sessionData', userDataDir)
+}
 let edition = 'generic'
-try {
-  const marker = JSON.parse(fs.readFileSync(path.join(__dirname, 'edition.json'), 'utf8'))
-  if (!['owner', 'factory'].includes(marker.edition)) throw new Error('Invalid client edition')
-  edition = marker.edition
-} catch (error) { if (error.code !== 'ENOENT') throw error }
+if (!LEGACY_LAYOUT_READER) {
+  try {
+    const marker = JSON.parse(fs.readFileSync(path.join(__dirname, 'edition.json'), 'utf8'))
+    if (!['owner', 'factory'].includes(marker.edition)) throw new Error('Invalid client edition')
+    edition = marker.edition
+  } catch (error) { if (error.code !== 'ENOENT') throw error }
+}
 const qaRootArgument = process.argv.find(value => value.startsWith('--enterprise-qa-root='))
 const qaRoot = (SMOKE_STANDALONE || SMOKE_ENTERPRISE) && qaRootArgument ? qaRootArgument.slice('--enterprise-qa-root='.length) : null
 if (qaRoot !== null && !path.isAbsolute(qaRoot)) throw new Error('QA root must be absolute')
-if (edition !== 'generic') {
+if (!LEGACY_LAYOUT_READER && edition !== 'generic') {
   const base = qaRoot || ((SMOKE_STANDALONE || SMOKE_ENTERPRISE) ? path.join(app.getPath('temp'), 'TradeLoomEnterpriseSmoke', String(process.pid)) : app.getPath('appData'))
   const profile = path.join(base, 'TradeLoom', `Enterprise-${edition}`)
   fs.mkdirSync(profile, { recursive: true })
   app.setPath('userData', profile)
   app.setPath('sessionData', profile)
-} else if (SMOKE_STANDALONE || SMOKE_ENTERPRISE) {
+} else if (!LEGACY_LAYOUT_READER && (SMOKE_STANDALONE || SMOKE_ENTERPRISE)) {
   const profile = qaRoot ? path.join(qaRoot, 'TradeLoom Enterprise Client') : path.join(app.getPath('temp'), 'TradeLoomEnterpriseSmoke', String(process.pid))
   fs.mkdirSync(profile, { recursive: true })
   app.setPath('userData', profile)
@@ -794,6 +834,10 @@ ipcMain.handle('enterprise:restart-login', event => {
 })
 
 app.whenReady().then(async () => {
+  if (LEGACY_LAYOUT_READER) {
+    await require('./enterprise-dsh/legacy-layout-reader.cjs').runLegacyLayoutReader(LEGACY_LAYOUT_WORKER_ARGS)
+    return
+  }
   installLocalMenu()
   const { serverOrigin, companyId } = readConfig()
   if (companyId && serverOrigin && !SMOKE_STANDALONE) {

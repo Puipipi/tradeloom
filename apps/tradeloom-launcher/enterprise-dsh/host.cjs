@@ -10,6 +10,7 @@ const { createLocalFiles } = require('./local-files.cjs')
 const { createProviderWindows } = require('./provider-windows.cjs')
 const { panelThemeVariables, isThemePreference, createAccountThemeStore } = require('./panel-theme.cjs')
 const { workflowTicketURL, workflowTicket, previewWorkflowTicket } = require('./workflow-start.cjs')
+const { legacyLayoutAvailable, readLegacyLayout } = require('./legacy-layout-import.cjs')
 
 const themedPanePaths = new Set(Object.values(originalPaneRoutes).filter(route => route !== originalPaneRoutes.credentials))
 const themedServerPaths = new Set(['/enterprise/console/', '/enterprise/console/login-security/'])
@@ -303,6 +304,26 @@ async function openEnterpriseWorkbench({
   }
   contents.ipc.handle('enterprise-dsh:workbench-memory', event =>
     localSender(event) && memoryAvailable() && memory ? memory.open() : false)
+  const legacyLayoutRequestAllowed = event => mode === 'personal' && sceneId === undefined
+    && !accountVisible && localSender(event)
+  contents.ipc.handle('enterprise-dsh:legacy-layout-available', async event => {
+    if (!legacyLayoutRequestAllowed(event) || !await authorize() || !legacyLayoutRequestAllowed(event)) return false
+    return legacyLayoutAvailable()
+  })
+  let readingLegacyLayout = false
+  contents.ipc.handle('enterprise-dsh:read-legacy-layout', async event => {
+    if (!legacyLayoutRequestAllowed(event) || readingLegacyLayout) return { ok: false, reason: 'forbidden' }
+    readingLegacyLayout = true
+    try {
+      if (!await authorize() || !legacyLayoutRequestAllowed(event)) return { ok: false, reason: 'forbidden' }
+      const result = await readLegacyLayout()
+      if (!legacyLayoutRequestAllowed(event) || !await authorize() || !legacyLayoutRequestAllowed(event)) {
+        return { ok: false, reason: 'forbidden' }
+      }
+      return result
+    } catch { return { ok: false, reason: 'reader_failed' } }
+    finally { readingLegacyLayout = false }
+  })
   const localFiles = mode === 'personal' && localFilePlatform
     ? createLocalFiles({
       platform: localFilePlatform, win, authorize, localSender,
