@@ -1,4 +1,4 @@
-param(
+﻿param(
   [Parameter(Mandatory)][string]$ApplicationRoot,
   [string]$OriginalDshArchive,
   [string]$OriginalStage617Archive
