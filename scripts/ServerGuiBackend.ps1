@@ -185,6 +185,9 @@ function Invoke-StandardServerStart($Config, [string]$DataRoot, [switch]$Recover
   if (-not (Test-Path -LiteralPath $powershell -PathType Leaf) -or -not (Test-Path -LiteralPath $startScript -PathType Leaf)) {
     throw '无法找到本机服务启动组件。请检查安装文件后重试。'
   }
+  if ($null -eq $Config -or [string]::IsNullOrWhiteSpace([string]$Config.install_root)) {
+    throw '无法确认本机服务配置。请刷新服务状态后重试。'
+  }
   if ([IO.Path]::GetFullPath([string]$Config.install_root).TrimEnd('\') -ine [IO.Path]::GetFullPath($DataRoot).TrimEnd('\')) {
     throw '服务启动目录与已验证安装不一致。未启动其他数据目录。'
   }
@@ -392,7 +395,9 @@ try {
   }
   if ($operation -in @('start','restart')) {
     $databaseOnly = $operation -eq 'start' -and $state.running -and -not $state.database_running
-    Invoke-StandardServerStart $state.config $root -RecoverDatabaseOnly:$databaseOnly
+    $startConfig = $state.config
+    if ($null -eq $startConfig) { $startConfig = Read-OwnedConfiguration }
+    Invoke-StandardServerStart $startConfig $root -RecoverDatabaseOnly:$databaseOnly
     $state = Get-OwnedState
   }
   if ($operation -in @('company-read','company-save')) {
