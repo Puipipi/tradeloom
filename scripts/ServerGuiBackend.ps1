@@ -158,6 +158,70 @@ function Invoke-AdminHelper($State, [string]$Operation, [string]$Payload = '') {
   $process.Dispose()
   try { return ($output | ConvertFrom-Json) } catch { throw '管理员助手未返回有效结果；未输出账号信息。' }
 }
+function ConvertTo-WindowsProcessArgument([string]$Value) {
+  $slash = [string][char]92
+  $builder = New-Object Text.StringBuilder
+  [void]$builder.Append([char]34)
+  $slashes = 0
+  foreach ($character in $Value.ToCharArray()) {
+    if ($character -eq [char]92) { $slashes++; continue }
+    if ($character -eq [char]34) {
+      if ($slashes -gt 0) { [void]$builder.Append($slash, (2 * $slashes)) }
+      [void]$builder.Append($slash)
+      [void]$builder.Append([char]34)
+    } else {
+      if ($slashes -gt 0) { [void]$builder.Append($slash, $slashes) }
+      [void]$builder.Append($character)
+    }
+    $slashes = 0
+  }
+  if ($slashes -gt 0) { [void]$builder.Append($slash, (2 * $slashes)) }
+  [void]$builder.Append([char]34)
+  return $builder.ToString()
+}
+function Invoke-StandardServerStart($Config, [string]$DataRoot, [switch]$RecoverDatabaseOnly) {
+  $powershell = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
+  $startScript = Join-Path $PSScriptRoot 'Start-EnterpriseServer.ps1'
+  if (-not (Test-Path -LiteralPath $powershell -PathType Leaf) -or -not (Test-Path -LiteralPath $startScript -PathType Leaf)) {
+    throw '无法找到本机服务启动组件。请检查安装文件后重试。'
+  }
+  if ([IO.Path]::GetFullPath([string]$Config.install_root).TrimEnd('\') -ine [IO.Path]::GetFullPath($DataRoot).TrimEnd('\')) {
+    throw '服务启动目录与已验证安装不一致。未启动其他数据目录。'
+  }
+  $arguments = @('-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','RemoteSigned','-File',$startScript,'-DataRoot',$DataRoot)
+  if ($RecoverDatabaseOnly) { $arguments += '-RecoverDatabaseOnly' }
+  $quotedArguments = @($arguments | ForEach-Object { ConvertTo-WindowsProcessArgument ([string]$_) })
+  $info = New-Object Diagnostics.ProcessStartInfo
+  $info.FileName = $powershell
+  $info.Arguments = $quotedArguments -join ' '
+  $info.WorkingDirectory = [string]$Config.app_root
+  $info.UseShellExecute = $false
+  $info.CreateNoWindow = $true
+  $info.RedirectStandardOutput = $true
+  $info.RedirectStandardError = $true
+  $process = New-Object Diagnostics.Process
+  $process.StartInfo = $info
+  $startTimedOut = $false
+  try {
+    if (-not $process.Start()) { throw 'process start returned false' }
+    # Drain asynchronously without collecting logs or waiting on descendant-held
+    # pipe handles after the PowerShell child itself exits.
+    $stdoutDrain = $process.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null)
+    $stderrDrain = $process.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
+    if (-not $process.WaitForExit(540000)) {
+      $startTimedOut = $true
+      try { $process.Kill() } catch { }
+      throw '等待本机服务启动超时。请刷新服务状态并检查本机日志后重试。'
+    }
+    $childExitCode = $process.ExitCode
+  } catch {
+    if ($startTimedOut) { throw }
+    throw '本机服务启动进程无法完成。请检查安装文件和本机日志后重试。'
+  } finally {
+    $process.Dispose()
+  }
+  if ($childExitCode -ne 0) { throw "本机服务启动失败（启动进程退出代码 $childExitCode）。请检查本机日志后重试。" }
+}
 function Read-NativeAccountScope($InputPayload) {
   if ($InputPayload.origin -isnot [string] -or $InputPayload.sessionKey -isnot [string] -or
       $InputPayload.sessionKey -cnotmatch '^[a-z0-9]{32}$' -or $InputPayload.identity -isnot [string]) { return @{} }
@@ -328,7 +392,7 @@ try {
   }
   if ($operation -in @('start','restart')) {
     $databaseOnly = $operation -eq 'start' -and $state.running -and -not $state.database_running
-    & (Join-Path $PSScriptRoot 'Start-EnterpriseServer.ps1') -DataRoot $root -RecoverDatabaseOnly:$databaseOnly *> $null
+    Invoke-StandardServerStart $state.config $root -RecoverDatabaseOnly:$databaseOnly
     $state = Get-OwnedState
   }
   if ($operation -in @('company-read','company-save')) {
