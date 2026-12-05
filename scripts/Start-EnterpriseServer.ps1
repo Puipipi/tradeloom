@@ -158,6 +158,118 @@ function Ensure-EnterprisePostgres {
   }
 }
 
+function Repair-InterruptedEnterpriseBootstrap {
+  # This is deliberately a migration-failure recovery only. Never repair a
+  # database that already exists: its schema and credentials belong to it.
+  $expectedPaths = @(
+    @('install_root', $root),
+    @('app_root', (Join-Path $root 'app')),
+    @('runtime_root', (Join-Path $root 'runtime')),
+    @('postgres_data', (Join-Path $root 'postgres-data'))
+  )
+  foreach ($pair in $expectedPaths) {
+    if ([IO.Path]::GetFullPath([string]$config.($pair[0])).TrimEnd('\') -ine [IO.Path]::GetFullPath([string]$pair[1]).TrimEnd('\')) {
+      throw 'Interrupted database bootstrap recovery requires the standard installation paths.'
+    }
+  }
+  if ([string]$secrets.database_user -cne 'tradeloom_enterprise' -or [string]$secrets.database_name -cne 'tradeloom_enterprise') {
+    throw 'Interrupted database bootstrap recovery requires the expected application database identity.'
+  }
+
+  $adminPasswordFile = Join-Path $root 'secrets\postgres-admin-password.txt'
+  $secretDirectory = Join-Path $root 'secrets'
+  if (-not (Test-Path -LiteralPath $adminPasswordFile -PathType Leaf) -or
+      ((Get-Item -LiteralPath $secretDirectory -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+      ((Get-Item -LiteralPath $adminPasswordFile -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+      ((Get-Item -LiteralPath $secretsFile -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+    throw 'Interrupted database bootstrap recovery requires the protected local PostgreSQL administrator credential.'
+  }
+  $identitySid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  $secretAcl = Get-Acl -LiteralPath $secretDirectory -ErrorAction Stop
+  if (-not $secretAcl.AreAccessRulesProtected -or $secretAcl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $identitySid) {
+    throw 'The local secret directory owner or ACL is not protected; recovery was not attempted.'
+  }
+  $secretRules = @($secretAcl.GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier]))
+  if ($secretRules.Count -ne 1 -or $secretRules[0].IdentityReference.Value -ne $identitySid -or
+      $secretRules[0].AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or
+      ($secretRules[0].FileSystemRights -band [Security.AccessControl.FileSystemRights]::FullControl) -ne [Security.AccessControl.FileSystemRights]::FullControl) {
+    throw 'The local secret directory ACL is not limited to the current installation account; recovery was not attempted.'
+  }
+  foreach ($secretFile in @($adminPasswordFile, $secretsFile)) {
+    $fileAcl = Get-Acl -LiteralPath $secretFile -ErrorAction Stop
+    $inheritedFileRules = @($fileAcl.GetAccessRules($false, $true, [Security.Principal.SecurityIdentifier]))
+    $explicitFileRules = @($fileAcl.GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier]))
+    if ($fileAcl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $identitySid -or
+        $fileAcl.AreAccessRulesProtected -or $explicitFileRules.Count -ne 0 -or $inheritedFileRules.Count -ne 1 -or
+        $inheritedFileRules[0].IdentityReference.Value -ne $identitySid -or
+        $inheritedFileRules[0].AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or
+        ($inheritedFileRules[0].FileSystemRights -band [Security.AccessControl.FileSystemRights]::FullControl) -ne [Security.AccessControl.FileSystemRights]::FullControl) {
+      throw 'A local bootstrap credential file has an unexpected owner or ACL; recovery was not attempted.'
+    }
+  }
+
+  $postmasterFile = Join-Path $pgData 'postmaster.pid'
+  $serverPid = 0
+  if (-not [int]::TryParse((Get-Content -LiteralPath $postmasterFile -TotalCount 1), [ref]$serverPid) -or $serverPid -le 0) {
+    throw 'Cannot verify the local PostgreSQL owner; interrupted bootstrap recovery was not attempted.'
+  }
+  $postmasterLines = @(Get-Content -LiteralPath $postmasterFile -TotalCount 2)
+  if ($postmasterLines.Count -lt 2 -or [IO.Path]::GetFullPath([string]$postmasterLines[1]).TrimEnd('\') -ine [IO.Path]::GetFullPath($pgData).TrimEnd('\')) {
+    throw 'The PostgreSQL process data directory does not match this installation; recovery was not attempted.'
+  }
+  $serverProcess = Get-CimInstance Win32_Process -Filter "ProcessId=$serverPid" -ErrorAction Stop
+  $owner = if ($serverProcess) { Invoke-CimMethod -InputObject $serverProcess -MethodName GetOwnerSid -ErrorAction Stop }
+  $listeners = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object LocalPort -eq $pgPort)
+  if (-not $serverProcess -or $serverProcess.ExecutablePath -ine (Join-Path $pgBin 'postgres.exe') -or
+      $owner.ReturnValue -ne 0 -or $owner.Sid -ne $identitySid -or $listeners.Count -ne 1 -or
+      $listeners[0].LocalAddress -ne '127.0.0.1' -or $listeners[0].OwningProcess -ne $serverPid) {
+    throw 'The PostgreSQL listener is not the owned local installation; interrupted bootstrap recovery was not attempted.'
+  }
+
+  $lockPath = Join-Path $root 'logs\bootstrap-recovery.lock'
+  $lock = $null
+  try { $lock = [IO.File]::Open($lockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) }
+  catch { throw 'Another database bootstrap recovery is active; no database change was made.' }
+  try {
+    $psql = Join-Path $pgBin 'psql.exe'
+    $savedEnvironment = @{}
+    foreach ($name in @('PGPASSWORD', 'PGCONNECT_TIMEOUT', 'PGOPTIONS', 'TRADELOOM_BOOTSTRAP_DB_PASSWORD')) { $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
+    $env:PGPASSWORD = [string](Get-Content -LiteralPath $adminPasswordFile -Raw -Encoding ASCII).Trim()
+    $env:PGCONNECT_TIMEOUT = '5'
+    $env:PGOPTIONS = '-c statement_timeout=5000'
+    $env:TRADELOOM_BOOTSTRAP_DB_PASSWORD = [string]$secrets.database_password
+    try {
+      $state = @(& $psql -X -w -q -A -t -h 127.0.0.1 -p "$pgPort" -U postgres -d postgres -c "SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname='tradeloom_enterprise') THEN 't' ELSE 'f' END || '|' || CASE WHEN EXISTS (SELECT 1 FROM pg_database WHERE datname='tradeloom_enterprise') THEN 't' ELSE 'f' END" 2>$null)
+      if ($LASTEXITCODE -ne 0 -or $state.Count -ne 1) { throw 'Protected local PostgreSQL credentials could not verify the interrupted bootstrap state.' }
+      $stateText = ([string]$state[0]).Trim()
+      if ($stateText -eq 't|t' -or $stateText -eq 'f|t') { return $false }
+      if ($stateText -eq 'f|f') {
+        $roleSql = @("\getenv bootstrap_password TRADELOOM_BOOTSTRAP_DB_PASSWORD", "CREATE ROLE tradeloom_enterprise LOGIN PASSWORD :'bootstrap_password';") -join "`n"
+        $roleSql | & $psql -X -w -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$pgPort" -U postgres -d postgres 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'The private PostgreSQL role could not be created; no existing role was changed.' }
+        $stateText = 't|f'
+      }
+      if ($stateText -eq 't|f') {
+        $env:PGPASSWORD = [string]$secrets.database_password
+        $roleCheck = @(& $psql -X -w -q -A -t -h 127.0.0.1 -p "$pgPort" -U tradeloom_enterprise -d postgres -c 'SELECT current_user' 2>$null)
+        if ($LASTEXITCODE -ne 0 -or $roleCheck.Count -ne 1 -or ([string]$roleCheck[0]).Trim() -cne 'tradeloom_enterprise') {
+          throw 'The existing application role did not authenticate with the saved application credential; no database change was made.'
+        }
+        $env:PGPASSWORD = [string](Get-Content -LiteralPath $adminPasswordFile -Raw -Encoding ASCII).Trim()
+        & $psql -X -w -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$pgPort" -U postgres -d postgres -c 'CREATE DATABASE tradeloom_enterprise OWNER tradeloom_enterprise' 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'The missing private application database could not be created; no existing database was changed.' }
+        return $true
+      }
+      throw 'The private PostgreSQL state did not match a supported interrupted-bootstrap state; no database change was made.'
+    } finally {
+      foreach ($name in $savedEnvironment.Keys) {
+        if ($null -eq $savedEnvironment[$name]) { Remove-Item "Env:$name" -ErrorAction SilentlyContinue }
+        else { [Environment]::SetEnvironmentVariable($name, [string]$savedEnvironment[$name], 'Process') }
+      }
+    }
+  } finally { if ($lock) { $lock.Dispose() } }
+}
+
 function Assert-RecoveryWeb($ExpectedProcess) {
   $currentPid = (Get-Content -LiteralPath $pidFile -Raw).Trim()
   if ($currentPid -cne [string]$ExpectedProcess.ProcessId) { throw 'The saved web PID changed.' }
@@ -236,7 +348,12 @@ try {
   & $python -B manage.py prepare_enterprise_intake
   if ($LASTEXITCODE -ne 0) { throw 'Enterprise private workbook storage initialization failed.' }
   & $python -B manage.py migrate --noinput
-  if ($LASTEXITCODE -ne 0) { throw 'Enterprise database migration failed.' }
+  if ($LASTEXITCODE -ne 0) {
+    if (Repair-InterruptedEnterpriseBootstrap) {
+      & $python -B manage.py migrate --noinput
+      if ($LASTEXITCODE -ne 0) { throw 'Enterprise database migration failed after resuming the interrupted local bootstrap.' }
+    } else { throw 'Enterprise database migration failed.' }
+  }
   & $python -B manage.py collectstatic --noinput
   if ($LASTEXITCODE -ne 0) { throw 'Enterprise static asset collection failed.' }
   & $python -B manage.py configure_enterprise_groups
