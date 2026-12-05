@@ -151,7 +151,7 @@ test('overview assistant defaults closed while saved trees and explicit reopen s
   const personal = projectWorkbench(policy, 'personal')
   const center = project(personal.scenes.find(scene => scene.id === 'center'))
   assert.deepEqual(Array.from(center.panels, ({ id, col, row, w, h }) => [id, col, row, w, h]), [
-    ['overview', 1, 1, 3, 3], ['files', 4, 1, 1, 2], ['preview', 4, 3, 1, 2], ['center-chat', 1, 4, 3, 1],
+    ['overview', 1, 1, 3, 2], ['files', 4, 1, 1, 2], ['preview', 1, 3, 1, 2], ['center-chat', 2, 3, 3, 2],
   ])
   assert.equal(center.panels.find(panel => panel.id === 'center-chat').closedByDefault, true)
 
@@ -200,9 +200,26 @@ test('overview assistant defaults closed while saved trees and explicit reopen s
     'function defaultSceneTree(info, visible) {', 'function activePanelSlots(info)'), {
     defaultClosedPanelIds: context.defaultClosedPanelIds,
   })
-  const centerTree = tree(info, new Set(['overview', 'files', 'preview']))
-  assert.equal(centerTree.axis, 'x')
-  assert.equal(centerTree.ratio, .75, 'the overview business panel gets three quarters of the canvas')
+  assert.equal(tree(info, new Set(['overview', 'files', 'preview'])), null,
+    'the released catalog uses its measured four-panel geometry rather than the later optimized projection')
+  const measured = runInNewContext(`${functionSource(interactions, '  const panelRect =', '  function treeFor(info) {')}\n${functionSource(interactions, '  function projectVisiblePanels(node, visible) {', '  function defaultSceneTree(info, visible) {')}\n({ buildMeasuredTree, projectVisiblePanels })`)
+  const oldGeometryPanels = [
+    { dataset: { panelId: 'overview', col: '1', row: '1', w: '3', h: '2' }, rect: { left: 0, top: 0, width: 750, height: 500 } },
+    { dataset: { panelId: 'files', col: '4', row: '1', w: '1', h: '2' }, rect: { left: 750, top: 0, width: 250, height: 500 } },
+    { dataset: { panelId: 'preview', col: '1', row: '3', w: '1', h: '2' }, rect: { left: 0, top: 500, width: 250, height: 500 } },
+    { dataset: { panelId: 'center-chat', col: '2', row: '3', w: '3', h: '2' }, rect: { left: 250, top: 500, width: 750, height: 500 } },
+  ].map(panel => ({ ...panel, getBoundingClientRect() { return { ...this.rect, right: this.rect.left + this.rect.width, bottom: this.rect.top + this.rect.height } } }))
+  const fullTree = measured.buildMeasuredTree(oldGeometryPanels)
+  const defaultVisibleTree = measured.projectVisiblePanels(fullTree, new Set(['overview', 'files', 'preview']))
+  assert.equal(fullTree.axis, 'y')
+  assert.equal(fullTree.ratio, .5, 'the old catalog divides overview/files and preview/assistant into equal rows')
+  assert.equal(fullTree.first.ratio, .75, 'overview keeps three quarters of the top row')
+  assert.equal(fullTree.second.ratio, .25, 'the default-closed assistant shares its row with the preview')
+  assert.equal(defaultVisibleTree.axis, 'y')
+  assert.equal(defaultVisibleTree.ratio, .5)
+  assert.equal(defaultVisibleTree.first.first.id, 'overview')
+  assert.equal(defaultVisibleTree.first.second.id, 'files')
+  assert.equal(defaultVisibleTree.second.id, 'preview', 'closing the assistant expands preview across the lower row')
   const workflow = project(personal.scenes.find(scene => scene.id === 'agent-center'))
   const workflowInfo = {
     sceneId: 'agent-center',
