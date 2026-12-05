@@ -270,6 +270,23 @@ function Repair-InterruptedEnterpriseBootstrap {
   } finally { if ($lock) { $lock.Dispose() } }
 }
 
+function Invoke-EnterpriseMigration([ref]$ExitCode) {
+  $previousErrorActionPreference = $ErrorActionPreference
+  try {
+    # Windows PowerShell 5.1 promotes native stderr to terminating errors
+    # under Stop. Capture it locally so the process exit code remains reliable
+    # and traceback text cannot escape through the GUI backend's redirection.
+    $ErrorActionPreference = 'Continue'
+    $nativeOutput = @(& $python -B manage.py migrate --noinput 2>&1)
+    $ExitCode.Value = $LASTEXITCODE
+    foreach ($item in $nativeOutput) {
+      if ($item -isnot [Management.Automation.ErrorRecord]) { Write-Output $item }
+    }
+  } finally {
+    $ErrorActionPreference = $previousErrorActionPreference
+  }
+}
+
 function Assert-RecoveryWeb($ExpectedProcess) {
   $currentPid = (Get-Content -LiteralPath $pidFile -Raw).Trim()
   if ($currentPid -cne [string]$ExpectedProcess.ProcessId) { throw 'The saved web PID changed.' }
@@ -347,11 +364,12 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'Enterprise Waitress or WhiteNoise runtime dependency is missing.' }
   & $python -B manage.py prepare_enterprise_intake
   if ($LASTEXITCODE -ne 0) { throw 'Enterprise private workbook storage initialization failed.' }
-  & $python -B manage.py migrate --noinput
-  if ($LASTEXITCODE -ne 0) {
+  $migrationExitCode = 0
+  Invoke-EnterpriseMigration ([ref]$migrationExitCode)
+  if ($migrationExitCode -ne 0) {
     if (Repair-InterruptedEnterpriseBootstrap) {
-      & $python -B manage.py migrate --noinput
-      if ($LASTEXITCODE -ne 0) { throw 'Enterprise database migration failed after resuming the interrupted local bootstrap.' }
+      Invoke-EnterpriseMigration ([ref]$migrationExitCode)
+      if ($migrationExitCode -ne 0) { throw 'Enterprise database migration failed after resuming the interrupted local bootstrap.' }
     } else { throw 'Enterprise database migration failed.' }
   }
   & $python -B manage.py collectstatic --noinput
