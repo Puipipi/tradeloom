@@ -2,6 +2,7 @@ const { existsSync, mkdtempSync, rmSync } = require('node:fs')
 const { tmpdir } = require('node:os')
 const { isIP } = require('node:net')
 const path = require('node:path')
+const { setTimeout: delay } = require('node:timers/promises')
 const { pathToFileURL } = require('node:url')
 const { projectWorkbench, originalPaneRoutes } = require('./projection.cjs')
 const { attachAssistantGuest } = require('./assistant-guest.cjs')
@@ -85,14 +86,36 @@ function normalizeOrigin(origin) {
 
 async function readPolicy(session, origin, mode, signal) {
   const url = origin + '/enterprise/capabilities/?ui=1'
-  const response = await session.fetch(url, {
-    redirect: 'error',
-    cache: 'no-store',
-    credentials: 'include',
-    signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
-  })
-  if (!response.ok || response.redirected || (response.url && response.url !== url)) return null
-  return projectWorkbench(await response.json(), mode)
+  const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(8000)])
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (requestSignal.aborted) return null
+    let response
+    try {
+      response = await session.fetch(url, {
+        redirect: 'error',
+        cache: 'no-store',
+        credentials: 'include',
+        signal: requestSignal,
+      })
+    } catch (error) {
+      const knownTransportFailure = /(?:^|\s)net::ERR_(?:EMPTY_RESPONSE|CONNECTION_REFUSED)(?:\s|$)/
+        .test(String(error?.message ?? ''))
+      if (attempt !== 0 || requestSignal.aborted || !knownTransportFailure) return null
+      try { await delay(120, undefined, { signal: requestSignal }) } catch { return null }
+      continue
+    }
+    if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)
+        || response.redirected || (response.url && response.url !== url)) return null
+    if ([502, 503, 504].includes(response.status) && attempt === 0 && !requestSignal.aborted) {
+      try { await delay(120, undefined, { signal: requestSignal }) } catch { return null }
+      continue
+    }
+    if (!response.ok) return null
+    const policy = await response.json()
+    if (requestSignal.aborted) return null
+    return projectWorkbench(policy, mode)
+  }
+  return null
 }
 
 function panelBounds(rect, win) {
