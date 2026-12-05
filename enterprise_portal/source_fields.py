@@ -15,7 +15,7 @@ from django.views.decorators.csrf import csrf_protect
 from django.views.decorators.http import require_http_methods
 
 from workbench.intake.mapping import build_mapping, fingerprint
-from workbench.intake.schemas import FIELD_SCHEMAS, SCHEMA_VERSION, MappingError
+from workbench.intake.schemas import COMMERCIAL_ROLES, FIELD_SCHEMAS, PRICE_NATURES, SCHEMA_VERSION, MappingError
 from workbench.intake.storage import open_source
 
 from .models import WorkbookCustomerCandidate, WorkbookPlanSourceCandidate, WorkbookProductionCandidate
@@ -56,6 +56,17 @@ VALUE_LABELS = {"text": "文本", "decimal": "数值", "date": "日期"}
 VALUE_STATES = {
     "present": "有值", "empty": "空值", "type_mismatch": "类型不匹配", "formula_error": "公式错误",
     "formula_cache_empty": "公式缓存为空", "formula_cache_missing": "无公式缓存",
+}
+COMMERCIAL_ROLE_LABELS = {
+    "unknown": "待确认（未知）",
+    "procurement": "采购单据（供应商侧）",
+    "sales_or_pricing": "销售/报价参考（客户侧）",
+}
+PRICE_NATURE_LABELS = {
+    "unknown": "待确认（未知）",
+    "purchase_cost": "采购入库价",
+    "reference_price": "参考售价",
+    "sales_price": "销售报价",
 }
 COORDINATE = re.compile(r"([1-9][0-9]?):([A-Z]{1,3}[1-9][0-9]{0,6})")
 
@@ -115,7 +126,7 @@ def _normalized_fields(values):
     return fields
 
 
-def _field_context(snapshot, params, mapping, values, candidate_type):
+def _field_context(snapshot, params, mapping, values, candidate_type, semantics=None):
     schema = FIELD_SCHEMAS[candidate_type]
     field_labels = TYPE_FIELDS[candidate_type]
     columns = [_column_label(number) for number in range(params["column"], min(params["column"] + 12, 16385))]
@@ -127,6 +138,12 @@ def _field_context(snapshot, params, mapping, values, candidate_type):
             name: "\n".join(f'{cell["sheet_index"]}:{cell["coordinate"]}' for cell in saved.get(name, {}).get("cells", []))
             for name in schema
         }
+    if candidate_type == COMMERCIAL and semantics is None:
+        saved_semantics = (mapping.mapping.get("semantics") if mapping and isinstance(mapping.mapping, dict) else None) or {}
+        semantics = {
+            "commercial_role": saved_semantics.get("commercial_role", "unknown"),
+            "price_nature": saved_semantics.get("price_nature", "unknown"),
+        }
     rows = [
         (number, [(coordinate, labels[coordinate]) if coordinate in labels else (coordinate, None)
                   for coordinate in row])
@@ -136,6 +153,19 @@ def _field_context(snapshot, params, mapping, values, candidate_type):
         "sheet": sheet, "sheets": list(snapshot.sheets.values("sheet_index", "title")),
         "columns": columns, "field_rows": rows, "preview_row": params["row"], "preview_column": params["column"],
         "field_inputs": [(name, field_labels[name], VALUE_LABELS[schema[name]], values[name]) for name in schema],
+        "commercial_semantics": semantics if candidate_type == COMMERCIAL else None,
+        "commercial_role_choices": tuple(COMMERCIAL_ROLE_LABELS.items()) if candidate_type == COMMERCIAL else (),
+        "price_nature_choices": tuple(PRICE_NATURE_LABELS.items()) if candidate_type == COMMERCIAL else (),
+    }
+
+
+def _candidate_semantics(candidate, candidate_type):
+    if candidate is None or candidate_type != COMMERCIAL:
+        return None
+    semantics = (candidate.typed_payload.get("semantics") if isinstance(candidate.typed_payload, dict) else None) or {}
+    return {
+        "commercial_role_label": COMMERCIAL_ROLE_LABELS.get(semantics.get("commercial_role", "unknown"), COMMERCIAL_ROLE_LABELS["unknown"]),
+        "price_nature_label": PRICE_NATURE_LABELS.get(semantics.get("price_nature", "unknown"), PRICE_NATURE_LABELS["unknown"]),
     }
 
 
@@ -171,12 +201,20 @@ def _source_snapshot(record, mapping=None):
     return snapshot
 
 
-def _save_mapping(record, snapshot, latest, expected, values, candidate_type):
+def _save_mapping(record, snapshot, latest, expected, values, candidate_type, semantics=None):
     fields = _normalized_fields(values)
     body = {
         "schema_version": SCHEMA_VERSION, "candidate_type": candidate_type, "source_sha256": snapshot.source.sha256,
         "expected_revision": expected, "fields": fields,
     }
+    if candidate_type == COMMERCIAL and isinstance(semantics, dict) and (
+        semantics.get("commercial_role", "unknown") != "unknown"
+        or semantics.get("price_nature", "unknown") != "unknown"
+    ):
+        body["semantics"] = {
+            "commercial_role": semantics["commercial_role"],
+            "price_nature": semantics["price_nature"],
+        }
     digest = fingerprint({key: value for key, value in body.items() if key != "expected_revision"})
     latest_revision = latest.revision if latest else 0
     if latest and latest_revision in {expected, expected + 1} and latest.mapping_sha256 == digest:
@@ -234,21 +272,25 @@ def source_detail(request, import_id):
     # Private source records also hold product identity staging. Plan and
     # customer consumers separately restrict which candidate types they accept.
     model = WorkbookProductionCandidate if candidate_type == TYPE else WorkbookPlanSourceCandidate
-    error, values, status = "", None, 200
+    error, values, semantics, status = "", None, None, 200
     if request.method == "POST":
         action = request.POST.get("action")
         expected_keys = {"action", "revision"}
+        optional_keys = set()
         if action == "save":
             expected_keys |= {f"field_{name}" for name in schema}
+            if candidate_type == COMMERCIAL:
+                optional_keys = {"commercial_role", "price_nature"}
         elif action == "send_customer":
             if not can_handoff:
                 raise PermissionDenied
             expected_keys.add("confirm_customer")
         revision = request.POST.get("revision", "")
+        submitted_keys = set(request.POST) - {"csrfmiddlewaretoken"}
         if (
             action not in {"save", "candidate", "send_customer"} or request.FILES
-            or set(request.POST) - {"csrfmiddlewaretoken"} != expected_keys
-            or any(len(request.POST.getlist(key)) != 1 for key in expected_keys)
+            or not expected_keys <= submitted_keys <= (expected_keys | optional_keys)
+            or any(len(request.POST.getlist(key)) != 1 for key in submitted_keys)
             or not re.fullmatch(r"[0-9]{1,9}", revision)
         ):
             return HttpResponseBadRequest("字段核对提交参数无效。")
@@ -256,6 +298,12 @@ def source_detail(request, import_id):
             values = {name: request.POST[f"field_{name}"] for name in schema}
             if any(len(value) > 1000 for value in values.values()):
                 return HttpResponseBadRequest("单元格输入过长。")
+            if candidate_type == COMMERCIAL:
+                commercial_role = request.POST.get("commercial_role", "unknown")
+                price_nature = request.POST.get("price_nature", "unknown")
+                if commercial_role not in COMMERCIAL_ROLES or price_nature not in PRICE_NATURES:
+                    return HttpResponseBadRequest("商业来源语义选项无效。")
+                semantics = {"commercial_role": commercial_role, "price_nature": price_nature}
         if action == "send_customer" and request.POST["confirm_customer"] != "yes":
             return HttpResponseBadRequest("请确认单据确实属于客户业务。")
         expected = int(revision)
@@ -273,7 +321,7 @@ def source_detail(request, import_id):
                     messages.success(request, "已送往客户候选。请在商品 → 客户洞察中确认别名并登记。")
                     return redirect(_mapping_url(record, latest.revision, candidate_type))
                 if action == "save":
-                    mapping, message = _save_mapping(record, snapshot, latest, expected, values, candidate_type)
+                    mapping, message = _save_mapping(record, snapshot, latest, expected, values, candidate_type, semantics)
                 else:
                     mapping, message = _generate_candidate(mappings, snapshot, latest, expected, candidate_type, model)
         except (ValidationError, OSError):
@@ -283,6 +331,8 @@ def source_detail(request, import_id):
                 "stale_mapping": "字段映射已更新，请打开最新版本再操作。",
                 "customer_source_changed": "客户候选来源或映射已变化，请重新核对。",
                 "customer_party_missing": "请先映射一个有效的往来方文本。",
+                "procurement_not_customer": "已确认属于采购单据（供应商侧），不能送往客户候选。",
+                "invalid_semantics": "商业来源语义选项无效。",
                 "empty_mapping": "请至少选择一个来源单元格。",
                 "source_cell_not_found": "找不到选定的工作表或单元格，请重新核对坐标。",
                 "invalid_source_cell": "单元格坐标格式无效。请使用工作表序号:坐标，例如 1:A2。",
@@ -312,6 +362,7 @@ def source_detail(request, import_id):
         "candidate_type": candidate_type, "candidate_type_label": TYPE_LABELS[candidate_type],
         "candidate_types": TYPE_LABELS.items(),
         "historical_mapping": mapping != latest, "candidate": candidate, "candidate_rows": _candidate_rows(candidate, candidate_type),
+        "candidate_semantics": _candidate_semantics(candidate, candidate_type),
         "send_customer": send_customer, "customer_candidate_sent": customer_candidate_sent,
-        **_field_context(snapshot, params, mapping, values, candidate_type),
+        **_field_context(snapshot, params, mapping, values, candidate_type, semantics),
     }, status=status)

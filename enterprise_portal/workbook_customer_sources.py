@@ -30,8 +30,13 @@ def customer_party(payload):
     return normalize_party_text(value)
 
 
+def _is_procurement_candidate(payload):
+    semantics = payload.get("semantics") if isinstance(payload, dict) else None
+    return isinstance(semantics, dict) and semantics.get("commercial_role") == "procurement"
+
+
 def can_send(candidate):
-    if candidate is None:
+    if candidate is None or _is_procurement_candidate(candidate.typed_payload):
         return False
     try:
         customer_party(candidate.typed_payload)
@@ -53,6 +58,8 @@ def send_to_customers(record, snapshot, mapping, source):
     payload, provenance = build_mapping(locked_snapshot, body)
     if payload != source.typed_payload or provenance != source.provenance:
         raise MappingError("customer_source_changed")
+    if _is_procurement_candidate(source.typed_payload):
+        raise MappingError("procurement_not_customer")
     if not can_send(source):
         raise MappingError("customer_party_missing")
     link = WorkbookCustomerCandidate.objects.filter(source=source).first()

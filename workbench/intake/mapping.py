@@ -108,12 +108,15 @@ def build_mapping(snapshot, payload: object) -> tuple[dict, dict]:
             })
         mapped[field_name] = values
         provenance[field_name] = sources
+    raw_semantics = payload.get("semantics") if candidate_type == "commercial_source" else None
+    commercial_role = raw_semantics["commercial_role"] if isinstance(raw_semantics, dict) else "unknown"
+    price_nature = raw_semantics["price_nature"] if isinstance(raw_semantics, dict) else "unknown"
     return {
         "schema_version": payload["schema_version"],
         "candidate_type": candidate_type,
         "semantics": {
-            "commercial_role": "unknown" if candidate_type == "commercial_source" else None,
-            "price_nature": "unknown" if candidate_type == "commercial_source" else None,
+            "commercial_role": commercial_role if candidate_type == "commercial_source" else None,
+            "price_nature": price_nature if candidate_type == "commercial_source" else None,
             "historical_or_reference": "unconfirmed" if candidate_type == "production_instruction" else None,
             "labor_basis": "unconfirmed" if candidate_type == "labor_analysis" else None,
             "product_identity": "candidate_only" if candidate_type == "product_identity" else None,
