@@ -2,12 +2,33 @@
 
 const { app, BrowserWindow, Menu, WebContentsView, clipboard, dialog, ipcMain, protocol, session } = require('electron')
 const fs = require('node:fs')
-const { createClientEndpoint } = require('./client-endpoint.cjs')
+const { completedCloudflareTunnelId } = require('./cloudflare-publish.cjs')
+const { companyInfo } = require('./connection-protocol.cjs')
+const { createClientEndpoint, verifiedCompanyLink } = require('./client-endpoint.cjs')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 const { randomUUID } = require('node:crypto')
 const { localAccountAuthority } = require('./local-account.cjs')
 const { backendConfig, isReady, makeBackend, payloadFor, publicResult, configuredConsoleOrigin, permitsConsoleRequest } = require('./backend.cjs')
+const { startupPresentation } = require('./startup-presentation.cjs')
+
+const presentationSwitch = '--tradeloom-cua-secondary-inactive='
+let presentation = null
+const secondaryRequested = process.argv.some(value => value.startsWith(presentationSwitch))
+
+function withoutPresentationSwitch(argv) {
+  return argv.filter(value => !value.startsWith(presentationSwitch))
+}
+
+function presentationOptions(width, height, minWidth = 0, minHeight = 0) {
+  return presentation ? presentation.options(width, height, minWidth, minHeight) : {}
+}
+
+function showWindow(win) {
+  if (!presentation) { win.show(); return }
+  try { presentation.show(win) }
+  catch { app.exit(1) }
+}
 
 const mainPage = path.join(__dirname, 'index.html')
 const pageUrl = pathToFileURL(mainPage).href
@@ -15,7 +36,8 @@ const pageUrl = pathToFileURL(mainPage).href
 function openServerWindow(backend, { show = true, openWorkbench, openClientEndpoint, openConsole } = {}) {
   const openSignIn = openConsole ?? ((origin, visible) => openLocalConsole(origin, visible, openWorkbench, openClientEndpoint))
   const win = new BrowserWindow({
-    show, width: 940, height: 710, minWidth: 450, minHeight: 500, title: '织贸企业服务器',
+    show: presentation ? false : show, width: 940, height: 710, minWidth: 450, minHeight: 500,
+    ...presentationOptions(940, 710, 450, 500), title: '织贸企业服务器',
     autoHideMenuBar: true, webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true,
       nodeIntegration: false, webviewTag: false, devTools: false,
@@ -76,6 +98,7 @@ function openServerWindow(backend, { show = true, openWorkbench, openClientEndpo
   win.on('closed', () => {
     ipcMain.removeHandler('tl-server:invoke')
   })
+  if (show && presentation) win.once('ready-to-show', () => { if (!win.isDestroyed()) showWindow(win) })
   win.loadFile(mainPage).catch(() => app.exit(1))
   return win
 }
@@ -102,7 +125,8 @@ async function openLocalConsole(origin, show, openWorkbench = openConfiguredWork
   const signInUrl = origin + '/accounts/login/'
   const homeUrl = origin + '/enterprise/'
   const win = new BrowserWindow({
-    show, width: 1050, height: 760, title: '织贸企业控制台', autoHideMenuBar: false,
+    show: presentation ? false : show, width: 1050, height: 760,
+    ...presentationOptions(1050, 760), title: '织贸企业控制台', autoHideMenuBar: false,
     webPreferences: {
       sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false,
       devTools: false, partition: 'tradeloom-server-console-' + randomUUID(),
@@ -149,7 +173,7 @@ async function openLocalConsole(origin, show, openWorkbench = openConfiguredWork
         try {
           await wc.session.clearStorageData({ origin, storages: ['cookies'] })
           await win.loadURL(signInUrl)
-          if (show && !win.isDestroyed()) win.show()
+          if (show && !win.isDestroyed()) showWindow(win)
         } catch {
           if (!win.isDestroyed()) win.destroy()
         }
@@ -173,6 +197,7 @@ async function openLocalConsole(origin, show, openWorkbench = openConfiguredWork
   wc.session.webRequest.onBeforeRequest((details, done) => done({ cancel: !permitsConsoleRequest(origin, details.url) }))
   wc.session.setPermissionRequestHandler((_contents, _permission, allow) => allow(false))
   wc.session.setPermissionCheckHandler(() => false)
+  if (show && presentation) win.once('ready-to-show', () => { if (!win.isDestroyed()) showWindow(win) })
   win.setMenu(Menu.buildFromTemplate([{
     id: 'personal-client-address',
     label: '个人端连接地址',
@@ -196,28 +221,132 @@ async function openLocalConsole(origin, show, openWorkbench = openConfiguredWork
   }
 }
 
-async function openInstalledSignIn(backend, open = openLocalConsole) {
+class ManagedHttpsStartError extends Error {
+  constructor() {
+    super('无法恢复本安装的 HTTPS 连接器。请检查本安装的连接器配置和网络后重试。')
+  }
+}
+
+async function privateBindingMatches(dataRoot, origin, tunnelId) {
+  try {
+    const binding = JSON.parse(await fs.promises.readFile(path.join(dataRoot, 'cloudflare-private', 'binding.json'), 'utf8'))
+    return binding.target === origin && binding.tunnelId === tunnelId
+  } catch { return false }
+}
+
+async function openInstalledSignIn(backend, open = openLocalConsole, dataRoot, probeFetch = (url, options) =>
+  session.fromPartition('tradeloom-client-endpoint-probe').fetch(url, options)) {
   try {
     let status = await backend('status')
-    if (status.ok && status.installed === true && status.running === false) status = await backend('start')
-    if (!isReady(status)) return false
-    const origin = configuredConsoleOrigin(await backend.consoleTarget())
+    const stopped = status.ok && status.installed === true && status.running === false
+    if (!stopped && !isReady(status)) return false
+    // A stopped installation can require startup before consoleTarget is available.
+    let started = false
+    const readOrigin = async () => configuredConsoleOrigin(await backend.consoleTarget())
+    let origin = await readOrigin().catch(() => null)
+    if (!origin && stopped) {
+      status = await backend('start')
+      if (!isReady(status)) return false
+      started = true
+      origin = await readOrigin()
+    }
     if (!origin) return false
+    const tunnelId = dataRoot && await completedCloudflareTunnelId(dataRoot, origin)
+    if (tunnelId && !await privateBindingMatches(dataRoot, origin, tunnelId)) {
+      // A separately managed connector may still serve this installation.
+      try {
+        if (!isReady(status)) throw new ManagedHttpsStartError()
+        const local = await backend('company-read')
+        if (!await verifiedCompanyLink(origin, companyInfo(local.ok && local.company), probeFetch)) throw new ManagedHttpsStartError()
+      } catch { throw new ManagedHttpsStartError() }
+    } else if (!started && (stopped || tunnelId)) {
+      try {
+        status = await backend('start')
+        if (tunnelId && (!status.ok || !status.running)) throw new ManagedHttpsStartError()
+      } catch (error) {
+        if (tunnelId) throw new ManagedHttpsStartError()
+        throw error
+      }
+    }
+    if (!isReady(status)) return false
     await open(origin, true)
     return true
-  } catch {
+  } catch (error) {
+    if (error instanceof ManagedHttpsStartError) throw error
     return false
   }
 }
 
+function startupFeedback() {
+  let win
+  const controller = new AbortController()
+  let timer
+  let mayShow = false
+  async function present() {
+    mayShow = true
+    try {
+      if (!win) {
+        win = new BrowserWindow({
+          show: false, width: 480, height: 190, ...presentationOptions(480, 190), resizable: false, maximizable: false,
+          title: '织贸企业服务器 · 正在启动', autoHideMenuBar: true, backgroundColor: '#f8fafc',
+          webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, devTools: false },
+        })
+        win.once('closed', cancel)
+        const page = `<!doctype html><meta charset="utf-8">
+      <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+      <style>body{margin:26px;color:#17283b;background:#f8fafc;font:15px "Microsoft YaHei UI",sans-serif}
+      h1{font-size:21px}progress{width:100%;height:6px}</style>
+      <h1>正在准备服务器</h1><p>正在检查本机服务和连接配置，请稍候。</p><progress></progress>`
+        await win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(page))
+      }
+      if (mayShow && win && !win.isDestroyed()) {
+        if (presentation) presentation.show(win)
+        else win.showInactive()
+      }
+    } catch {
+      // The optional indicator must not interrupt the real startup path.
+    }
+  }
+  function pause() {
+    clearTimeout(timer)
+    mayShow = false
+    if (win && !win.isDestroyed()) win.hide()
+  }
+  function resume() {
+    timer = setTimeout(present, 250)
+  }
+  resume()
+  function cancel() {
+    controller.abort()
+    app.quit()
+  }
+  function finish() {
+    clearTimeout(timer)
+    mayShow = false
+    if (win && !win.isDestroyed()) {
+      win.removeListener('closed', cancel)
+      win.destroy()
+    }
+    win = null
+  }
+  return { signal: controller.signal, pause, resume, finish }
+}
+
 async function start() {
   app.setName('TradeLoom Enterprise Server Workbench')
+  if (secondaryRequested) {
+    try { presentation = startupPresentation(process.argv, () => require('electron').screen) }
+    catch { app.exit(64); return }
+    app.on('browser-window-focus', () => presentation.setInteractive(true))
+    app.on('browser-window-blur', () => presentation.setInteractive(false))
+  }
   try {
     const packageRoot = app.isPackaged ? path.resolve(path.dirname(app.getPath('exe')), '..') : path.resolve(__dirname, '..', '..')
     let options
     try {
-      options = backendConfig(process.argv.slice(app.isPackaged ? 1 : 2), packageRoot)
+      options = backendConfig(withoutPresentationSwitch(process.argv.slice(app.isPackaged ? 1 : 2)), packageRoot)
     } catch {
+      if (presentation) { app.exit(64); return }
       dialog.showErrorBox('无法打开织贸企业服务器', '启动参数无效。请先完整解压服务器包，再双击包内的 Start-ServerGui.vbs。如果使用自定义快捷方式，请检查启动参数。')
       // Start-ServerGui.vbs recognizes this already-reported argument error.
       app.exit(64)
@@ -247,10 +376,42 @@ async function start() {
     })
     const open = (origin, show) => openLocalConsole(origin, show, openWorkbench, openClientEndpoint, resumeSignIn, backend)
     async function resumeSignIn() {
-      if (!await openInstalledSignIn(backend, open)) openServerWindow(backend, { openConsole: open })
+      const feedback = startupFeedback()
+      // Let an in-flight service operation settle. Closing feedback cancels all subsequent steps.
+      const checked = (...args) => { feedback.signal.throwIfAborted(); return backend(...args) }
+      checked.consoleTarget = () => { feedback.signal.throwIfAborted(); return backend.consoleTarget() }
+      const openLogin = (...args) => {
+        feedback.signal.throwIfAborted()
+        const loading = open(...args)
+        feedback.finish()
+        return loading
+      }
+      try {
+        for (;;) {
+          try {
+            const opened = await openInstalledSignIn(checked, openLogin, dataRoot, (url, options) => {
+              feedback.signal.throwIfAborted()
+              return session.fromPartition('tradeloom-client-endpoint-probe').fetch(url, options)
+            })
+            if (!opened && !feedback.signal.aborted) openServerWindow(backend, { openConsole: open })
+            return
+          } catch (error) {
+            if (feedback.signal.aborted) return
+            if (!(error instanceof ManagedHttpsStartError)) throw error
+            feedback.pause()
+            if (presentation) { feedback.finish(); app.exit(1); return }
+            const { response } = await dialog.showMessageBox({ type: 'error', message: error.message,
+              buttons: ['重试', '关闭'], defaultId: 0, cancelId: 1 })
+            if (feedback.signal.aborted) return
+            if (response !== 0) { feedback.finish(); app.quit(); return }
+            feedback.resume()
+          }
+        }
+      } finally { feedback.finish() }
     }
     await resumeSignIn()
   } catch {
+    if (presentation) { app.exit(1); return }
     dialog.showErrorBox('无法打开织贸企业服务器', '请确认启动参数和服务器包完整，或使用 WinForms 恢复入口。')
     app.exit(1)
   }

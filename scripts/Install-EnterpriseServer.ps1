@@ -58,29 +58,18 @@ function Invoke-Checked([string]$Executable, [string[]]$Arguments, [string]$Fail
   if ($LASTEXITCODE -ne 0) { throw $Failure }
 }
 
-function New-PrivateInitdbStage {
-  $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
-  if ($tempRoot -notmatch '^[A-Za-z]:\\' -or $tempRoot -match '[^\x00-\x7f]' -or
-      [IO.DriveInfo]::new([IO.Path]::GetPathRoot($tempRoot)).DriveType -ne 'Fixed') { return }
-  for ($parent = [IO.DirectoryInfo]::new($tempRoot); $null -ne $parent; $parent = $parent.Parent) {
-    if (-not $parent.Exists -or ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return }
-  }
-
-  $stage = Join-Path $tempRoot ('tradeloom-initdb-' + [guid]::NewGuid().ToString('N'))
-  $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
-  $acl = New-Object Security.AccessControl.DirectorySecurity
-  $acl.SetOwner($sid)
-  $acl.SetAccessRuleProtection($true, $false)
-  $inherit = [Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit'
-  $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', $inherit, 'None', 'Allow'))
+function Assert-FirstInstallLoopbackPort([int]$Port, [string]$Service) {
+  # A port can be bound without appearing in the Windows Listen table.
+  $socket = [Net.Sockets.Socket]::new([Net.Sockets.AddressFamily]::InterNetwork,
+    [Net.Sockets.SocketType]::Stream, [Net.Sockets.ProtocolType]::Tcp)
   try {
-    if ($PSVersionTable.PSEdition -eq 'Desktop') {
-      [IO.Directory]::CreateDirectory($stage, $acl) | Out-Null
-    } else {
-      [IO.FileSystemAclExtensions]::Create([IO.DirectoryInfo]::new($stage), $acl)
-    }
-  } catch [UnauthorizedAccessException], [IO.IOException] { return }
-  return $stage
+    $socket.ExclusiveAddressUse = $true
+    $socket.Bind([Net.IPEndPoint]::new([Net.IPAddress]::Loopback, $Port))
+  } catch [Net.Sockets.SocketException] {
+    throw "$Service port $Port could not bind to 127.0.0.1 ($($_.Exception.SocketErrorCode)); no data folder or existing service was changed."
+  } finally {
+    $socket.Dispose()
+  }
 }
 
 if ($Port -lt 1024 -or $Port -gt 65535) { throw 'HTTP port must be between 1024 and 65535.' }
@@ -89,11 +78,13 @@ if ($PostgresPort -eq $Port) { throw 'PostgreSQL port must differ from the HTTP 
 if (Get-NetTCPConnection -State Listen -LocalPort $PostgresPort -ErrorAction SilentlyContinue) {
   throw "Private PostgreSQL port $PostgresPort is already in use; no data folder or existing service was changed."
 }
+Assert-FirstInstallLoopbackPort $PostgresPort 'Private PostgreSQL'
 $pgPort = $PostgresPort
 $httpsConfiguration = Get-EnterpriseHttpsConfiguration -ExternalHttpsUrl $ExternalHttpsUrl
 if (Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue) {
   throw "HTTP port $Port is already in use; no existing service was changed."
 }
+Assert-FirstInstallLoopbackPort $Port 'HTTP'
 
 $dataPath = [IO.Path]::GetFullPath($DataRoot)
 $configFile = Join-Path $dataPath 'server-config.json'
@@ -166,30 +157,19 @@ $initdbArguments = @(
   '--auth-local=scram-sha-256', '--auth-host=scram-sha-256', '--encoding=UTF8', '--no-locale'
 )
 $initdbStage = $null
+$initdbStageModule = Join-Path $PSScriptRoot 'PrivatePostgresShareStage.psm1'
+Import-Module -Name $initdbStageModule -Force -ErrorAction Stop
 try {
   if ($postgresRoot -match '[^\x00-\x7f]') {
     # PostgreSQL BUG #16926: bootstrap COPY reads sql_features.txt through the share path.
     $sourceShare = Join-Path $sourceRuntime.Postgres 'share'
-    if ($sourceShare -notmatch '[^\x00-\x7f]') {
-      $initdbArguments += '-L', $sourceShare
-    } else {
-      $initdbStage = New-PrivateInitdbStage
-      if ($initdbStage) {
-        $stagedShare = Join-Path $initdbStage 'share'
-        Copy-Item -LiteralPath $sourceShare -Destination $stagedShare -Recurse
-        $initdbArguments += '-L', $stagedShare
-      }
-    }
+    $shareStage = New-PrivatePostgresShareStage -AnchorPath $dataPath -SharePath $sourceShare
+    $initdbStage = $shareStage.Path
+    $initdbArguments += '-L', $shareStage.Share
   }
   Invoke-Checked (Join-Path $pgBin 'initdb.exe') $initdbArguments 'PostgreSQL initialization failed.'
 } finally {
-  if ($initdbStage) {
-    $stageItem = Get-Item -LiteralPath $initdbStage -Force
-    if ($stageItem.FullName -ne $initdbStage -or ($stageItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-      throw 'PostgreSQL initialization staging directory changed unexpectedly.'
-    }
-    Remove-Item -LiteralPath $initdbStage -Recurse -Force
-  }
+  if ($initdbStage) { Remove-PrivatePostgresShareStage -StagePath $initdbStage }
 }
 $configAppend = @"
 listen_addresses = '127.0.0.1'

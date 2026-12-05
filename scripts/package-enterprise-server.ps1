@@ -1,4 +1,4 @@
-param(
+﻿param(
   [string]$ElectronDist,
   [string]$RuntimeSource,
   [string]$OutputRoot,
@@ -83,7 +83,7 @@ Get-ChildItem -LiteralPath $electron -Force | ForEach-Object { Copy-Item -Litera
 Move-Item -LiteralPath (Join-Path $shell 'electron.exe') -Destination (Join-Path $shell 'TradeLoom Enterprise Server.exe')
 $app = Join-Path $shell 'resources\app'
 New-Item -ItemType Directory -Path $app | Out-Null
-foreach ($file in @('package.json','entry.cjs','main.cjs','preload.cjs','backend.cjs','local-account.cjs','index.html','renderer.js','workbench.css', 'client-endpoint.cjs','client-endpoint.html','connection-protocol.cjs',
+foreach ($file in @('package.json','entry.cjs','main.cjs','startup-presentation.cjs','preload.cjs','backend.cjs','local-account.cjs','index.html','renderer.js','workbench.css', 'client-endpoint.cjs','client-endpoint.html','connection-protocol.cjs',
     'client-endpoint-preload.cjs','client-endpoint.js','cloudflare-publish.cjs','cloudflare-connector.cjs')) {
   Copy-Item -LiteralPath (Join-Path $workbench $file) -Destination $app
 }

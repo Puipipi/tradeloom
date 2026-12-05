@@ -4,7 +4,7 @@ const fs = require('node:fs/promises')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 const { randomUUID } = require('node:crypto')
-const { prepareCloudflare, validatePublish, PublishError, hasCompletedCloudflarePublish } = require('./cloudflare-publish.cjs')
+const { prepareCloudflare, resolveCloudflareTarget, PublishError, hasCompletedCloudflarePublish } = require('./cloudflare-publish.cjs')
 const { cloudflareConnector, cloudflarePublishLock } = require('./cloudflare-connector.cjs')
 
 const { httpsOrigin, companyInfo, validCompanyName } = require('./connection-protocol.cjs')
@@ -15,9 +15,17 @@ async function endpointJson(url, fetch) {
   const response = await fetch(url, {
     credentials: 'omit', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(6000),
   })
-  if ((response.url && response.url !== url) || response.redirected || response.headers.has('cf-mitigated')) return null
+  if ((response.url && response.url !== url) || response.redirected
+      || (response.status >= 300 && response.status < 400)) return null
+  const step = url.endsWith('/api/health') ? '公网健康检查' : '公网公司身份检查'
+  if (response.headers.get('cf-mitigated') === 'challenge') {
+    const ray = response.headers.get('cf-ray')
+    const correlation = typeof ray === 'string' && ray.length === 20 && /^[0-9a-fA-F]{16}-[A-Z]{3}$/.test(ray)
+      ? `Cloudflare Ray ID：${ray}。` : ''
+    throw new PublicEndpointUnavailable(`${step}遇到 Cloudflare 网页验证。请在公网请求可通过后重试。${correlation}`)
+  }
+  if (response.headers.has('cf-mitigated')) return null
   if (response.status === 530) {
-    const step = url.endsWith('/api/health') ? '公网健康检查' : '公网公司身份检查'
     throw new PublicEndpointUnavailable(`${step}收到 HTTP 530，公网连接暂不可用。请在公网访问恢复后重试。`)
   }
   if (response.status !== 200 || !response.body
@@ -71,7 +79,7 @@ async function verifiedCompanyLink(origin, expected, fetch) {
   try { return await readVerifiedCompanyLink(origin, expected, fetch) } catch { return null }
 }
 
-function createClientEndpoint({ BrowserWindow, clipboard, dialog, session, backend, dataRoot, configuredConsoleOrigin, preparePublish = prepareCloudflare, connector = cloudflareConnector, acquirePublishLock = cloudflarePublishLock }) {
+function createClientEndpoint({ BrowserWindow, clipboard, dialog, session, backend, dataRoot, configuredConsoleOrigin, resolvePublish = resolveCloudflareTarget, preparePublish = prepareCloudflare, connector = cloudflareConnector, acquirePublishLock = cloudflarePublishLock }) {
   const page = path.join(__dirname, 'client-endpoint.html')
   const pageUrl = pathToFileURL(page).href
   const draftPath = path.join(dataRoot, 'personal-client-endpoint-draft.json')
@@ -160,14 +168,24 @@ function createClientEndpoint({ BrowserWindow, clipboard, dialog, session, backe
         }
         const publishing = action === 'publish'
         if (publishing && !canActivate) return { ok: false, message: '请从本机 HTTP 管理页面发布。' }
-        const target = publishing ? 'https://' + validatePublish(input).hostname : httpsOrigin(input)
+        let publishInput
+        let target
+        if (publishing) {
+          const resolved = await resolvePublish({
+            dataRoot, origin, fetch: probeSession.fetch.bind(probeSession),
+          }, input)
+          if (resolved.needsHostname) return { ok: false, needsHostname: true, message: resolved.message }
+          publishInput = { ...resolved, token: typeof input?.token === 'string' ? input.token.trim() : '' }
+          target = publishInput.target
+          if (!await allowed() || !exact(event)) return { ok: false, message: '请在本机以有权限的管理员账号重新登录。' }
+        } else target = httpsOrigin(input)
         if (!target) return { ok: false, message: '请输入有效的 HTTPS 服务器地址，例如 https://trade.example.com。' }
         if (action === 'activate' || publishing) {
           if (!canActivate || activating) return { ok: false, message: '请在本机 HTTP 管理界面启用 HTTPS。' }
           const confirmation = await dialog.showMessageBox(window, {
             type: 'question', buttons: ['取消', publishing ? '发布并启用' : '验证并启用'], defaultId: 0, cancelId: 0,
             message: `启用 ${target}？`, detail: publishing
-              ? 'Cloudflare 将为本安装创建专用隧道和指定子域名的代理 DNS 记录。织贸验证通过后，请用新地址重新登录。'
+              ? `Cloudflare 将为本安装准备 ${new URL(target).hostname} 的专用隧道和代理 DNS 记录。织贸验证通过后，请用新地址重新登录。`
               : '服务会短暂重启。验证通过后，请用新地址重新登录。验证失败时会尝试恢复原连接。',
           })
           if (confirmation.response !== 1) return { ok: false, message: '已取消启用。' }
@@ -183,7 +201,7 @@ function createClientEndpoint({ BrowserWindow, clipboard, dialog, session, backe
               const prepared = await preparePublish({
                 origin, dataRoot, fetch: publicFetch, connector: (operation, payload) => connector(dataRoot, operation, payload),
                 authorize: async () => publishLock.held() && exact(event) && await allowed() && exact(event) && publishLock.held(),
-              }, input)
+              }, publishInput)
               if (prepared !== target || !await allowed() || !exact(event) || !publishLock.held()) return { ok: false, message: '请重新登录后继续发布。' }
               input = undefined
             }

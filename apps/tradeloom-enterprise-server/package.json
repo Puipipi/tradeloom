@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "main": "entry.cjs",
+  "tradeloomCuaSecondaryInactive": 1,
   "scripts": {
     "start": "electron .",
     "test": "node --test tests/backend.test.cjs"

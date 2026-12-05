@@ -9,7 +9,7 @@ try {
   $config = Join-Path ([IO.Path]::GetFullPath($DataRoot)) 'server-config.json'
   if (Test-Path -LiteralPath $config -PathType Leaf) {
     if ($PSBoundParameters.ContainsKey('PostgresPort')) {
-      $saved = Get-Content -LiteralPath $config -Raw | ConvertFrom-Json
+      $saved = Get-Content -LiteralPath $config -Raw -Encoding UTF8 | ConvertFrom-Json
       if ($PostgresPort -ne [int]$saved.postgres_port) { throw 'PostgresPort differs from the installed port; existing data was left unchanged. Start without an override to reuse the installation.' }
     }
     & (Join-Path $PSScriptRoot 'Start-EnterpriseServer.ps1') -DataRoot $DataRoot

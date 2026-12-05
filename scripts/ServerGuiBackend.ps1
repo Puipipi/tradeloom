@@ -87,27 +87,31 @@ function Assert-PrivateBackupPath {
   }
 }
 function Read-OwnedConfiguration {
-  $config = Get-Content -LiteralPath $configFile -Raw | ConvertFrom-Json
+  $config = Get-Content -LiteralPath $configFile -Raw -Encoding UTF8 | ConvertFrom-Json
   if ([IO.Path]::GetFullPath([string]$config.install_root).TrimEnd('\') -ine $root.TrimEnd('\')) { throw '配置归属与数据目录不符；未修改现有安装。' }
   foreach ($pair in @(@('app_root','app'), @('runtime_root','runtime'), @('postgres_data','postgres-data'))) {
     if ([IO.Path]::GetFullPath([string]$config.($pair[0])).TrimEnd('\') -ine (Join-Path $root $pair[1]).TrimEnd('\')) { throw '配置中的应用、运行库或数据库目录归属不符；未操作现有安装。' }
   }
   return $config
 }
-function Get-OwnedState([switch]$AllowUnhealthy) {
+function Get-OwnedState([switch]$AllowUnhealthy, [switch]$AllowStaleWebPid, [switch]$AllowStoppedDatabase) {
   $config = Read-OwnedConfiguration
   $databaseRunning = Assert-DatabaseOwner $config
   $python = Join-Path $config.runtime_root 'python\python.exe'
   $pidFile = Join-Path $root 'django.pid'
   $owned = $false
   if (Test-Path -LiteralPath $pidFile) {
+    $marker = if ($AllowStaleWebPid) { Get-Item -LiteralPath $pidFile -Force }
     $serverPid = 0
     if (-not [int]::TryParse((Get-Content -LiteralPath $pidFile -Raw).Trim(), [ref]$serverPid)) { throw '服务 PID 文件无效；未修改现有安装。' }
     $process = Get-CimInstance Win32_Process -Filter "ProcessId=$serverPid" -ErrorAction SilentlyContinue
     if ($process) {
       $owned = Get-EnterpriseWebProcessKind $process $python $config.app_root ([int]$config.http_port)
-      if (-not $owned) { throw '保存的服务 PID 属于其他进程；未操作该进程。' }
-      Assert-ProcessOwner $process
+      if ($owned) {
+        Assert-ProcessOwner $process
+      } elseif (-not $AllowStaleWebPid -or -not (Test-EnterpriseStaleWebPid $process $marker $serverPid $root $config)) {
+        throw '保存的服务 PID 属于其他进程；未操作该进程。'
+      }
     }
   }
   $listeners = @(Get-NetTCPConnection -State Listen -LocalPort ([int]$config.http_port) -ErrorAction SilentlyContinue)
@@ -118,8 +122,9 @@ function Get-OwnedState([switch]$AllowUnhealthy) {
   $authority = ''
   if ($httpsEnabled) { $authority = (Get-EnterpriseHttpsConfiguration -ExternalHttpsUrl ([string]$config.external_https_url)).Authority }
   $healthy = Test-EnterpriseServerHealthMode -Port ([int]$config.http_port) -HttpsEnabled $httpsEnabled -PublicAuthority $authority
-  if (-not $healthy -and -not $AllowUnhealthy) { throw '本安装的服务进程存在，但健康检查失败；未停止或重启服务。' }
-  if (-not $databaseRunning -and -not $AllowUnhealthy) { throw '本安装数据库未运行；未执行管理员操作。' }
+  $databaseOnly = $AllowStoppedDatabase -and $owned -eq 'waitress' -and -not $databaseRunning
+  if (-not $healthy -and -not $AllowUnhealthy -and -not $databaseOnly) { throw '本安装的服务进程存在，但健康检查失败；未停止或重启服务。' }
+  if (-not $databaseRunning -and -not $AllowUnhealthy -and -not $databaseOnly) { throw '本安装数据库未运行；未执行管理员操作。' }
   return @{ installed=$true; running=$true; database_running=$databaseRunning; healthy=($healthy -and $databaseRunning); config=$config; python=$python; server_process=$process }
 }
 function Invoke-AdminHelper($State, [string]$Operation, [string]$Payload = '') {
@@ -253,7 +258,7 @@ try {
     $scope | ConvertTo-Json -Compress
     exit 0
   }
-  $state = Get-OwnedState -AllowUnhealthy:$management
+  $state = Get-OwnedState -AllowUnhealthy:$management -AllowStaleWebPid:($operation -in @('status','start')) -AllowStoppedDatabase:($operation -eq 'start')
   if ($backup) {
     if (-not ($state.running -and $state.healthy)) { throw 'The owned server is not healthy.' }
     $payload = [Console]::ReadLine()
@@ -286,7 +291,7 @@ try {
       }
       $verifyOptions.ExpectedCompanyId = $identity.company.companyId
     }
-    $originalConfiguration = Get-Content -LiteralPath $configFile -Raw
+    $originalConfiguration = Get-Content -LiteralPath $configFile -Raw -Encoding UTF8
     try {
       $connectorStopped = $true
       & (Join-Path $PSScriptRoot 'Stop-EnterpriseServer.ps1') -DataRoot $root -ConnectorStopped ([ref]$connectorStopped) *> $null
@@ -294,7 +299,7 @@ try {
       if ($stopped.running -or $stopped.database_running -or -not $connectorStopped) { throw '无法确认本安装的服务和连接器已停止。' }
       & (Join-Path $PSScriptRoot 'Start-EnterpriseServer.ps1') -DataRoot $root -EnableHttps -ExternalHttpsUrl $activation.origin -VerifyExternalHttps @verifyOptions *> $null
     } catch {
-      if ((Get-Content -LiteralPath $configFile -Raw) -cne $originalConfiguration) {
+      if ((Get-Content -LiteralPath $configFile -Raw -Encoding UTF8) -cne $originalConfiguration) {
         throw '连接设置已在启用期间变化。请核对当前设置和服务状态。'
       }
       try {
@@ -322,7 +327,8 @@ try {
     if ($state.running -or $state.database_running) { throw '停止后仍检测到本安装服务；未继续重启，请刷新状态。' }
   }
   if ($operation -in @('start','restart')) {
-    & (Join-Path $PSScriptRoot 'Start-EnterpriseServer.ps1') -DataRoot $root *> $null
+    $databaseOnly = $operation -eq 'start' -and $state.running -and -not $state.database_running
+    & (Join-Path $PSScriptRoot 'Start-EnterpriseServer.ps1') -DataRoot $root -RecoverDatabaseOnly:$databaseOnly *> $null
     $state = Get-OwnedState
   }
   if ($operation -in @('company-read','company-save')) {

@@ -7,13 +7,14 @@ $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath($DataRoot)
 $configFile = Join-Path $root 'server-config.json'
 if (-not (Test-Path -LiteralPath $configFile)) { Write-Host 'Enterprise server is not installed here.'; exit 0 }
+& (Join-Path $PSScriptRoot 'EnterpriseServerRecovery.ps1') -Action disable -DataRoot $root
 try {
   & (Join-Path $PSScriptRoot 'CloudflareConnector.ps1') -Action stop -DataRoot $root
 } catch {
   if ($ConnectorStopped) { $ConnectorStopped.Value = $false }
   Write-Warning 'Could not verify that this installation''s Cloudflare connector stopped. Continuing with the web and database shutdown.'
 }
-$config = Get-Content -LiteralPath $configFile -Raw | ConvertFrom-Json
+$config = Get-Content -LiteralPath $configFile -Raw -Encoding UTF8 | ConvertFrom-Json
 $python = Join-Path $config.runtime_root 'python\python.exe'
 $appRoot = [string]$config.app_root
 $httpPort = [int]$config.http_port

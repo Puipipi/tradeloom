@@ -10,7 +10,7 @@ $configurationPath = Join-Path ([IO.Path]::GetFullPath($DataRoot)) 'server-confi
 if (-not (Test-Path -LiteralPath $configurationPath -PathType Leaf)) {
   throw '未找到企业服务器安装配置。请使用安装服务器的 Windows 账号运行。'
 }
-$configuration = Get-Content -LiteralPath $configurationPath -Raw | ConvertFrom-Json
+$configuration = Get-Content -LiteralPath $configurationPath -Raw -Encoding UTF8 | ConvertFrom-Json
 if (Get-EnterpriseHttpsEnabled -Configuration $configuration) {
   $https = Get-EnterpriseHttpsConfiguration -ExternalHttpsUrl ([string]$configuration.external_https_url)
   if (-not $https.Enabled) { throw '服务器 HTTPS 配置无效；未打开浏览器。' }
