@@ -6,6 +6,7 @@ const vm = require('node:vm')
 const { EventEmitter } = require('node:events')
 const root = path.resolve(__dirname, '..')
 const flush = () => new Promise(resolve => setImmediate(resolve))
+const flushRecovery = async () => { for (let turn = 0; turn < 4; turn++) await flush() }
 async function harness(edition, argv = [], openEnterpriseWorkbench, savedConfig, { stage = false, legacy = true } = {}) {
   const paths = {}; let ready = false
   let companyId = '12345678-1234-4321-9876-123456789abc'; let product = 'tradeloom-enterprise'; let companyGate; let companyOffline = false; let storageClears = 0; let cacheClears = 0
@@ -24,12 +25,12 @@ async function harness(edition, argv = [], openEnterpriseWorkbench, savedConfig,
   let failAccountInitialization = false
   let config = savedConfig && JSON.stringify(savedConfig); let confirmation = 0, signOutError, otpError, logoutGate
   const signedOutOrigins = []
-  const handlers = {}; const windows = []; const timers = []; let menu; let menuBuilds = 0; let opened = 0; let policy = null; let gate = null; let fetches = 0; let active = 0; let maxActive = 0
+  const handlers = {}; const windows = []; const timers = []; let menu; let menuBuilds = 0; let opened = 0; let policy = null; let gate = null; let fetches = 0; let active = 0; let maxActive = 0; let companyResponses = []
   const ses = { async clearStorageData() { storageClears++ }, async clearCache() { cacheClears++ }, webRequest: { onBeforeRequest() {}, onBeforeSendHeaders(_filter, listener) { requestFence = listener } }, async fetch(url) {
     fetches++; active++; maxActive = Math.max(maxActive, active); const snapshot = policy; const pending = gate;
     try { if (pending) await pending; if (snapshot instanceof Error) throw snapshot; return { ok: !!snapshot && !snapshot.status, status: snapshot?.status, url, json: async () => snapshot } } finally { active-- }
   } }
-  let closed = 0
+  let closed = 0; let retryDelays = 0
   class Window extends EventEmitter {
     constructor() { super(); this.url = ''; this.webContents = new EventEmitter(); this.webContents.session = ses; this.webContents.getURL = () => this.url; this.webContents.mainFrame = {}; this.webContents.setWindowOpenHandler = () => {}; this.webContents.reload = () => {}; windows.push(this) }
     loadFile(file) { this.url = require('node:url').pathToFileURL(file).href; this.emit('ready-to-show'); return Promise.resolve() }
@@ -53,6 +54,9 @@ async function harness(edition, argv = [], openEnterpriseWorkbench, savedConfig,
     net: { async fetch(url, options) {
       assert.match(url, /\/api\/connection-info\/$/)
       assert.equal(options.credentials, 'omit'); assert.equal(options.redirect, 'error'); assert.equal(options.method, 'GET')
+      const response = companyResponses.shift()
+      if (response) return { url, status: response.status, ok: response.status >= 200 && response.status < 300,
+        headers: { get: () => null }, json: async () => ({ companyId, companyName: 'Synthetic', product, protocol: 1 }) }
       const snapshot = { companyId, companyName: 'Synthetic', product, protocol: 1 }
       if (companyGate) await companyGate
       if (companyOffline) throw new Error('Synthetic offline')
@@ -90,14 +94,17 @@ async function harness(edition, argv = [], openEnterpriseWorkbench, savedConfig,
       resendCode: async () => true,
       sessionPolicy: async (_session, origin) => { restored.push(origin); return null },
     } : require(name),
-    __dirname: root, process: { argv, platform: 'win32' }, setTimeout: () => 0, clearTimeout() {}, setInterval: fn => { timers.push(fn); return timers.length }, clearInterval() {}, AbortSignal, console, URL,
+    __dirname: root, process: { argv, platform: 'win32' }, setTimeout: (fn, delay) => {
+      if (delay === 120) { retryDelays++; return setImmediate(fn) }
+      return 0
+    }, clearTimeout() {}, setInterval: fn => { timers.push(fn); return timers.length }, clearInterval() {}, AbortSignal, console, URL,
   })
   await flush()
   const settings = windows[0]
   settings.webContents.mainFrame.url = settings.url;
   const event = { sender: settings.webContents, senderFrame: settings.webContents.mainFrame }
   const item = label => menu[0].submenu.find(x => x.label === label)
-  return { paths, item, schemes, providerOptions: () => providerOptions, accountOptions: () => accountOptions,
+  return { paths, item, schemes, providerOptions: () => providerOptions, accountOptions: () => accountOptions, retryDelays: () => retryDelays,
     setOwnerScope(value) { ownerScope = value },
     failAccountInitialization() { failAccountInitialization = true },
     filterHeaders: details => new Promise(resolve => requestFence(details, resolve)), tick: async () => { timers.at(-1)(); await flush() }, focus: async () => { windows.at(-1).emit('focus'); await flush() }, window: () => windows.at(-1), stats: () => ({ fetches, maxActive, menuBuilds }), setGate: value => { gate = value }, opened: () => opened, setPolicy: value => {
@@ -111,7 +118,7 @@ async function harness(edition, argv = [], openEnterpriseWorkbench, savedConfig,
   confirm: () => { confirmation = 1 }, failSignOut: error => { signOutError = error }, failOtp: error => { otpError = error }, signedOutOrigins,
   setLogoutGate: value => { logoutGate = value },
   secretsSent, partitions, restored, setCompany: value => { companyId = value }, setProduct: value => { product = value },
-  setCompanyGate: value => { companyGate = value }, setCompanyOffline: value => { companyOffline = value },
+  setCompanyGate: value => { companyGate = value }, setCompanyOffline: value => { companyOffline = value }, setCompanyResponses: value => { companyResponses = [...value] }, companyResponsesRemaining: () => companyResponses.length,
   clears: () => [storageClears, cacheClears],
   async check(serverOrigin) {
     const result = await handlers['enterprise:check-company'](event, serverOrigin)
@@ -586,6 +593,43 @@ test('a changed authorized Personal projection opens one new workbench in the sa
   assert.notEqual(f.opens[1].shell, previous.shell)
   assert.equal(f.opens[1].shell.shown, 1)
   assert.equal(previous.parent.shown, undefined)
+})
+
+test('transient company discovery failure during authorization recovery retries before showing local settings', async () => {
+  const f = workbenchRecoveryFixture()
+  const h = await harness(undefined, [], f.open)
+  h.setPolicy({ role: 'owner', capabilities: {}, workbench: { personal: ['records'] } })
+  await h.connect()
+  const [previous] = f.opens
+  const initialSettingsShows = h.settings.shown || 0
+  h.setCompanyResponses([{ status: 503 }, { status: 200 }])
+  f.close()
+  await flushRecovery()
+  assert.equal(previous.shell.isDestroyed(), true)
+  assert.equal(f.opens.length, 2)
+  assert.equal(previous.parent.shown, undefined)
+  assert.equal(h.settings.shown || 0, initialSettingsShows)
+  assert.equal(f.opens[1].shell.shown, 1)
+  assert.equal(h.retryDelays(), 1)
+})
+
+test('persistent company discovery failure exhausts one retry and exposes only local connection settings', async () => {
+  const f = workbenchRecoveryFixture()
+  const h = await harness(undefined, [], f.open)
+  h.setPolicy({ role: 'owner', capabilities: {}, workbench: { personal: ['records'] } })
+  await h.connect()
+  const [previous] = f.opens
+  const initialSettingsShows = h.settings.shown || 0
+  h.setCompanyResponses([{ status: 502 }, { status: 504 }, { status: 200 }])
+  f.close()
+  await flushRecovery()
+  assert.equal(previous.shell.isDestroyed(), true)
+  assert.equal(f.opens.length, 1)
+  assert.equal(previous.parent.shown, undefined)
+  assert.equal(h.settings.isDestroyed(), false)
+  assert.equal(h.settings.shown, initialSettingsShows + 1)
+  assert.equal(h.companyResponsesRemaining(), 1)
+  assert.equal(h.retryDelays(), 1)
 })
 
 test('denied and signed-out policy do not rebuild a closed personal shell', async () => {

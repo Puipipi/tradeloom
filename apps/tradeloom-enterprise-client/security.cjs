@@ -2,6 +2,7 @@ const ENTERPRISE_PATH = '/enterprise/'
 const PERSONAL_OVERVIEW_PATH = '/enterprise/workbench/panes/overview/'
 const COMPANY_CHECK_FALLBACK = '无法确认织贸企业服务，请检查地址、网络和 HTTPS 证书。'
 class CompanyCheckError extends Error {}
+class CompanyDiscoveryUnavailableError extends CompanyCheckError {}
 
 function normalizeServerOrigin(raw) {
   if (typeof raw !== 'string' || raw.length > 2048) throw new CompanyCheckError('服务器地址无效')
@@ -66,7 +67,7 @@ async function checkCompany(fetch, serverOrigin, expected = '') {
     if (result.headers?.get('cf-mitigated') === 'challenge') throw new CompanyChallengeError()
     if (result.status === 530) throw new CompanyPublicConnectionError()
     if ([502, 503, 504].includes(result.status)) {
-      throw new CompanyCheckError('公司服务器暂时无法响应，请稍后重试。如果问题持续，请联系公司管理员检查服务状态。')
+      throw new CompanyDiscoveryUnavailableError('公司服务器暂时无法响应，请稍后重试。如果问题持续，请联系公司管理员检查服务状态。')
     }
     const html = /^text\/html(?:\s*;|$)/i.test(result.headers?.get('content-type') || '')
     if (result.status === 404 && html) throw new CompanyRoutingError()
@@ -127,4 +128,4 @@ function isPersonalNavigation(target, origin) {
   }
 }
 
-module.exports = { COMPANY_CHECK_FALLBACK, CompanyCheckError, CompanyMismatchError, parseCompanyAddress, checkCompany, ENTERPRISE_PATH, PERSONAL_OVERVIEW_PATH, isPersonalNavigation, normalizeServerOrigin, enterpriseUrl, isSameOriginRequest, workbenchSurfaces, availableWorkbenchSurfaces }
+module.exports = { COMPANY_CHECK_FALLBACK, CompanyCheckError, CompanyDiscoveryUnavailableError, CompanyMismatchError, parseCompanyAddress, checkCompany, ENTERPRISE_PATH, PERSONAL_OVERVIEW_PATH, isPersonalNavigation, normalizeServerOrigin, enterpriseUrl, isSameOriginRequest, workbenchSurfaces, availableWorkbenchSurfaces }

@@ -4,7 +4,7 @@ const path = require('node:path')
 const os = require('node:os')
 const { createHash, randomUUID } = require('node:crypto')
 const { pathToFileURL } = require('node:url')
-const { COMPANY_CHECK_FALLBACK, CompanyCheckError, CompanyMismatchError, parseCompanyAddress, checkCompany, PERSONAL_OVERVIEW_PATH, isPersonalNavigation, enterpriseUrl, isSameOriginRequest, workbenchSurfaces, availableWorkbenchSurfaces } = require('./security.cjs')
+const { COMPANY_CHECK_FALLBACK, CompanyCheckError, CompanyDiscoveryUnavailableError, CompanyMismatchError, parseCompanyAddress, checkCompany, PERSONAL_OVERVIEW_PATH, isPersonalNavigation, enterpriseUrl, isSameOriginRequest, workbenchSurfaces, availableWorkbenchSurfaces } = require('./security.cjs')
 const { createLocalProviderStore } = require('./local-provider-store.cjs')
 const { signIn, signOut, verifyCode, resendCode, sessionPolicy } = require('./login.cjs')
 const { startupPresentation } = require('./startup-presentation.cjs')
@@ -394,7 +394,7 @@ async function restoreSharedWorkbench(context, productSession) {
   for (let attempt = 0; attempt < 2 && sameConnection(); attempt++) {
     const active = policyContext()
     if (!active) break
-    if (await restoreWorkbenchForContext(active, productSession)) return
+    if (await restoreWorkbenchForContext(active, productSession, attempt === 0)) return
   }
   if (sameConnection()) {
     installLocalMenu(false)
@@ -402,7 +402,7 @@ async function restoreSharedWorkbench(context, productSession) {
   }
 }
 
-async function restoreWorkbenchForContext(context, productSession) {
+async function restoreWorkbenchForContext(context, productSession, allowDiscoveryRetry) {
   try {
     await checkCompany(net.fetch, context.origin, connectedCompanyId)
   } catch (error) {
@@ -412,6 +412,12 @@ async function restoreWorkbenchForContext(context, productSession) {
       closeProductWindow(context.win)
       if (!settings.isDestroyed() && !pendingSignIns.has(settings.webContents)) settings.webContents.reload()
       await clearCompanySession(productSession).catch(() => {})
+    } else if (error instanceof CompanyDiscoveryUnavailableError) {
+      if (allowDiscoveryRetry) {
+        await new Promise(resolve => setTimeout(resolve, 120))
+      }
+      // Let restoreSharedWorkbench make at most one retry with a fresh context.
+      return false
     } else {
       installLocalMenu(false)
       localSettingsWindow()
