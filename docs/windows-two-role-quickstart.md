@@ -35,7 +35,7 @@
 ### 通过 Cloudflare 发布 HTTPS
 
 1. 维护人员在 Cloudflare 的目标账户选择已启用区域，并确定一个未使用的一级子域名，例如在 `example.com` 区域使用 `workbench.example.com`。创建账户或用户 API 令牌，权限为该区域的 **Zone Read**、**DNS Write** 和该账户的 **Cloudflare Tunnel Write**。Cloudflare 可能显示其等效权限名 **Cloudflare One Connector: cloudflared Write**。
-2. 在安装 Windows 服务的电脑，以已验证邮箱的超级管理员登录本机工作台，打开「工作台工具 → 个人端连接地址 → 通过 Cloudflare 发布」，输入区域、一级子域名和令牌，点击「发布并验证 HTTPS」并确认。该安装会创建专用远程管理隧道和对应的代理 CNAME，然后短暂重启服务。Windows 服务包内置固定版本的官方连接器。日常启停和重启请使用该安装的启动和维护入口。API 令牌只用于当前发布请求。连接器使用限当前 Windows 用户访问的本机令牌文件。
+2. 在安装 Windows 服务的电脑，以已验证邮箱的超级管理员登录本机工作台，打开「工作台工具 → 个人端连接地址 → 通过 Cloudflare 发布」，输入工作台网址（例如 `workbench.example.com` 或 `https://workbench.example.com`）和令牌，点击「发布并验证 HTTPS」并确认。网址应是目标区域下的一级子域名。若令牌只管理一个启用区域，也可留空网址，系统会使用 `workbench` 子域名。该安装会创建专用远程管理隧道和对应的代理 CNAME，然后短暂重启服务。Windows 服务包内置固定版本的官方连接器。日常启停和重启请使用该安装的启动和维护入口。API 令牌只用于当前发布请求。连接器使用限当前 Windows 用户访问的本机令牌文件。
 3. 从另一设备使用受信 HTTPS 访问新地址。确认 `/api/health` 返回 PostgreSQL 健康状态和 `/api/connection-info/` 显示预期的 CompanyID。服务端经新地址登录后，复制公司连接，在个人端核对服务器和公司，再按原流程完成邮箱验证。重新启动本安装，复测相同地址和 CompanyID。
 4. 启用失败时先看本机是否恢复原连接，再核对记录、边缘证书、连接器和 Cloudflare 挑战。Cloudflare 保护继续生效。遇到挑战或证书未就绪时，保持原域名重试，发布流程会核对并复用本安装已创建的资源。若现有 DNS 记录冲突，联系域名维护人员核对。请在验收中记录外部 TLS、CompanyID、管理员与个人端登录、重启、旧连接和原有防护状态。
 

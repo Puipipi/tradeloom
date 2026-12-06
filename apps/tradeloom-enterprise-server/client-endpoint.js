@@ -5,11 +5,10 @@ const result = document.querySelector('#result')
 const company = document.getElementById('company-name')
 const buttons = ['copy', 'probe', 'save', 'activate', 'save-company'].map(id => document.getElementById(id))
 const [copy, probe, save, activate, saveCompany] = buttons
-const publishZone = document.getElementById('publish-zone')
 const publishHost = document.getElementById('publish-host')
 const publishToken = document.getElementById('publish-token')
 const publish = document.getElementById('publish')
-const controls = [draft, company, ...buttons, publishZone, publishHost, publishToken, publish]
+const controls = [draft, company, ...buttons, publishHost, publishToken, publish]
 let canCopy = false
 const endpoint = window.clientEndpoint
 
@@ -36,7 +35,7 @@ save.addEventListener('click', () => { void run(() => endpoint.save(draft.value)
 activate.addEventListener('click', () => { void run(() => endpoint.activate(draft.value)) })
 publish.addEventListener('click', () => {
   void run(() => {
-    const settings = { zone: publishZone.value, hostname: publishHost.value, token: publishToken.value }
+    const settings = { hostname: publishHost.value, token: publishToken.value }
     publishToken.value = ''
     return endpoint.publish(settings)
   })

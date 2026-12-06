@@ -26,10 +26,8 @@
     </p>
     <section id="publish-controls" hidden>
       <h2>通过 Cloudflare 发布</h2>
-      <label for="publish-zone">Cloudflare 区域</label>
-      <input id="publish-zone" type="text" placeholder="example.com" maxlength="253" spellcheck="false" disabled>
-      <label for="publish-host">一级子域名</label>
-      <input id="publish-host" type="text" placeholder="workbench.example.com" maxlength="253" spellcheck="false" disabled>
+      <label for="publish-host">工作台网址</label>
+      <input id="publish-host" type="text" placeholder="workbench.example.com 或 https://workbench.example.com" maxlength="262" spellcheck="false" disabled>
       <label for="publish-token">Cloudflare API 令牌</label>
       <input id="publish-token" type="password" maxlength="128" autocomplete="off" disabled>
       <p><button id="publish" type="button" disabled>发布并验证 HTTPS</button></p>

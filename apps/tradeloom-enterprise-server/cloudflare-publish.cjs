@@ -36,7 +36,7 @@ function validatePublish(input) {
   const token = typeof input?.token === 'string' ? input.token.trim() : ''
   if (hostname.length > 253 || zone.length > 253 || !dnsName.test(hostname) || !dnsName.test(zone)
       || hostname.slice(hostname.indexOf('.') + 1) !== zone || !apiToken.test(token)) {
-    throw new PublishError('请输入已在 Cloudflare 启用的站点区域、该区域的一级子域名和 API 令牌。')
+    throw new PublishError('请输入 Cloudflare 区域内的工作台网址和有效 API 令牌。')
   }
   return { hostname, zone, token }
 }
@@ -109,7 +109,12 @@ async function hasCompletedCloudflarePublish(dataRoot, origin) {
 
 async function resolveCloudflareTarget({ dataRoot, fetch, origin }, input) {
   const token = typeof input?.token === 'string' ? input.token.trim() : ''
-  const hostname = typeof input?.hostname === 'string' ? input.hostname.trim().toLowerCase() : ''
+  const suppliedHostname = typeof input?.hostname === 'string' ? input.hostname.trim() : ''
+  const httpsAddress = /^https:\/\/([^/?#:@]+)\/?$/iu.exec(suppliedHostname)
+  const hostname = (httpsAddress ? httpsAddress[1] : suppliedHostname).toLowerCase()
+  if (suppliedHostname.startsWith('https://') && !httpsAddress) {
+    throw new PublishError('请输入工作台网址，不要包含路径、端口或其他地址部分。')
+  }
   if (!apiToken.test(token)) throw new PublishError('请输入有效的 Cloudflare API 令牌。')
   if (!/^http:\/\/127\.0\.0\.1:[1-9]\d{3,4}$/u.test(origin)) throw new PublishError('请从本机 HTTP 管理页面发布。')
   const api = createCloudflareApi(token, fetch)
@@ -148,12 +153,12 @@ async function resolveCloudflareTarget({ dataRoot, fetch, origin }, input) {
   } else if (hostname) {
     const separator = hostname.indexOf('.')
     const name = separator > 0 ? hostname.slice(separator + 1) : ''
-    if (!dnsName.test(hostname) || !dnsName.test(name)) throw new PublishError('请输入该区域的一级子域名。')
+    if (!dnsName.test(hostname) || !dnsName.test(name)) throw new PublishError('请输入该区域内的一级子域名工作台网址。')
     const zones = await api(operations.readZone, '/zones?' + new URLSearchParams({ name, status: 'active' }))
     const [selected] = Array.isArray(zones) ? zones : []
     if (zones?.hasMore || zones?.length !== 1 || selected?.name !== name || selected.status !== 'active'
         || !id.test(selected.id) || !id.test(selected.account?.id)) {
-      throw new PublishError('Cloudflare 未返回唯一的启用区域。请核对域名和令牌的区域读取权限。')
+      throw new PublishError('Cloudflare 未返回唯一的启用区域。请核对工作台网址和令牌的区域读取权限。')
     }
     zone = [selected]
     targetHost = hostname
@@ -161,7 +166,7 @@ async function resolveCloudflareTarget({ dataRoot, fetch, origin }, input) {
     const zones = await api(operations.readZone, '/zones?' + new URLSearchParams({ status: 'active', per_page: '5' }))
     if (!Array.isArray(zones) || zones.hasMore || zones.length !== 1 || !zones[0] || zones[0].status !== 'active'
         || !dnsName.test(zones[0].name || '') || !id.test(zones[0].id) || !id.test(zones[0].account?.id)) {
-      return { needsHostname: true, message: '检测到多个区域或无法安全判断默认域名。请在高级选项中填写准确的一级域名。' }
+      return { needsHostname: true, message: '检测到多个区域或无法安全判断默认域名。请填写工作台网址。' }
     }
     zone = zones
     targetHost = 'workbench.' + zones[0].name
