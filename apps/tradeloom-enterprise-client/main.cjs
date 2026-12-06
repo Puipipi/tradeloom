@@ -108,6 +108,7 @@ const assistantScopeHeader = 'x-tradeloom-desktop-scope-request'
 const assistantScopeProof = randomUUID()
 
 const signedOut = Symbol('signed-out')
+const transientPolicyUnavailable = Symbol('transient-policy-unavailable')
 
 function policyContext() {
   const win = productWindow
@@ -123,7 +124,7 @@ function currentContext(context) {
     && context.url === context.win.webContents.getURL()
 }
 
-async function currentPolicy() {
+async function currentPolicyResult() {
   const context = policyContext()
   if (!context) return null
   if (policyRequest) {
@@ -131,7 +132,7 @@ async function currentPolicy() {
     const result = await existing.promise
     if (!currentContext(context)) return null
     if (existing.context.win === context.win && existing.context.epoch === context.epoch && existing.context.url === context.url) return result
-    return currentPolicy()
+    return currentPolicyResult()
   }
   const request = { context }
   request.promise = (async () => {
@@ -141,7 +142,9 @@ async function currentPolicy() {
       if (response.status === 401 || response.type === 'opaqueredirect' || response.status === 302) {
         return currentContext(context) ? signedOut : null
       }
-      if (!response.ok || response.redirected || (response.url && response.url !== url)) return null
+      if (response.redirected || (response.url && response.url !== url)) return null
+      if ([502, 503, 504].includes(response.status)) return currentContext(context) ? transientPolicyUnavailable : null
+      if (!response.ok) return null
       const policy = await response.json()
       if (!currentContext(context)) return null
       return policy.authentication?.email_verified === true ? policy : signedOut
@@ -150,6 +153,11 @@ async function currentPolicy() {
   })()
   policyRequest = request
   return request.promise
+}
+
+async function currentPolicy() {
+  const result = await currentPolicyResult()
+  return result === transientPolicyUnavailable ? null : result
 }
 
 function permits(policy, capability) {
@@ -425,8 +433,12 @@ async function restoreWorkbenchForContext(context, productSession, allowDiscover
     return true
   }
   if (!currentContext(context)) return false
-  const policy = await currentPolicy()
+  const policy = await currentPolicyResult()
   if (!currentContext(context)) return false
+  if (policy === transientPolicyUnavailable) {
+    if (allowDiscoveryRetry) await new Promise(resolve => setTimeout(resolve, 120))
+    return false
+  }
   if (policy === signedOut) {
     returnToSignIn(context)
     return true

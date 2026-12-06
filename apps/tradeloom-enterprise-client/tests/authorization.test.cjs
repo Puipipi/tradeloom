@@ -27,10 +27,10 @@ async function harness(edition, argv = [], openEnterpriseWorkbench, savedConfig,
   const signedOutOrigins = []
   const handlers = {}; const windows = []; const timers = []; let menu; let menuBuilds = 0; let opened = 0; let policy = null; let gate = null; let fetches = 0; let active = 0; let maxActive = 0; let companyResponses = []
   const ses = { async clearStorageData() { storageClears++ }, async clearCache() { cacheClears++ }, webRequest: { onBeforeRequest() {}, onBeforeSendHeaders(_filter, listener) { requestFence = listener } }, async fetch(url) {
-    fetches++; active++; maxActive = Math.max(maxActive, active); const snapshot = policy; const pending = gate;
+    fetches++; active++; maxActive = Math.max(maxActive, active); const snapshot = policyResponses.shift() || policy; const pending = gate;
     try { if (pending) await pending; if (snapshot instanceof Error) throw snapshot; return { ok: !!snapshot && !snapshot.status, status: snapshot?.status, url, json: async () => snapshot } } finally { active-- }
   } }
-  let closed = 0; let retryDelays = 0
+  let closed = 0; let retryDelays = 0; let policyResponses = []
   class Window extends EventEmitter {
     constructor() { super(); this.url = ''; this.webContents = new EventEmitter(); this.webContents.session = ses; this.webContents.getURL = () => this.url; this.webContents.mainFrame = {}; this.webContents.setWindowOpenHandler = () => {}; this.webContents.reload = () => {}; windows.push(this) }
     loadFile(file) { this.url = require('node:url').pathToFileURL(file).href; this.emit('ready-to-show'); return Promise.resolve() }
@@ -116,6 +116,7 @@ async function harness(edition, argv = [], openEnterpriseWorkbench, savedConfig,
     }
   }, closed: () => closed, settings,
   confirm: () => { confirmation = 1 }, failSignOut: error => { signOutError = error }, failOtp: error => { otpError = error }, signedOutOrigins,
+  setPolicyResponses: value => { policyResponses = [...value] },
   setLogoutGate: value => { logoutGate = value },
   secretsSent, partitions, restored, setCompany: value => { companyId = value }, setProduct: value => { product = value },
   setCompanyGate: value => { companyGate = value }, setCompanyOffline: value => { companyOffline = value }, setCompanyResponses: value => { companyResponses = [...value] }, companyResponsesRemaining: () => companyResponses.length,
@@ -613,6 +614,23 @@ test('transient company discovery failure during authorization recovery retries 
   assert.equal(h.retryDelays(), 1)
 })
 
+test('transient capability gateway failure during authorization recovery retries with a fresh policy before restoring the workbench', async () => {
+  const f = workbenchRecoveryFixture()
+  const h = await harness(undefined, [], f.open)
+  h.setPolicy({ role: 'owner', capabilities: {}, workbench: { personal: ['records'] } })
+  await h.connect()
+  const [previous] = f.opens
+  const initialSettingsShows = h.settings.shown || 0
+  h.setPolicyResponses([{ status: 502 }, { authentication: { email_verified: true }, configuration_conflict: false, role: 'owner', capabilities: {}, workbench: { personal: ['records'] } }])
+  f.close()
+  await flushRecovery()
+  assert.equal(f.opens.length, 2)
+  assert.equal(previous.shell.isDestroyed(), true)
+  assert.equal(previous.parent.shown, undefined)
+  assert.equal(h.settings.shown || 0, initialSettingsShows)
+  assert.equal(f.opens[1].shell.shown, 1)
+  assert.equal(h.retryDelays(), 1)
+})
 test('persistent company discovery failure exhausts one retry and exposes only local connection settings', async () => {
   const f = workbenchRecoveryFixture()
   const h = await harness(undefined, [], f.open)
@@ -642,6 +660,7 @@ test('denied and signed-out policy do not rebuild a closed personal shell', asyn
     f.close()
     await flush()
     assert.equal(f.opens.length, 1)
+    assert.equal(h.retryDelays(), 0)
     assert.equal(f.opens[0].parent.isDestroyed(), policy.status === 401)
     assert.equal(f.opens[0].parent.shown, policy.status === 401 ? undefined : 1)
   }
