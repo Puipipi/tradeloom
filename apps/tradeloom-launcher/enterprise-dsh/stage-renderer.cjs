@@ -17,6 +17,13 @@ function replace(source, search, replacement) {
   return source.replace(search, replacement)
 }
 
+function replaceBetween(source, start, end, replacement) {
+  const startAt = source.indexOf(start)
+  const endAt = startAt < 0 ? -1 : source.indexOf(end, startAt + start.length)
+  if (startAt < 0 || endAt < 0) throw new Error('Enterprise renderer source changed: ' + start + ' … ' + end)
+  return source.slice(0, startAt) + replacement + source.slice(endAt)
+}
+
 function stageRenderer(destination) {
   mkdirSync(destination, { recursive: true })
   cpSync(path.join(original, 'replica-ui'), path.join(destination, 'replica-ui'), { recursive: true })
@@ -61,6 +68,10 @@ body.enterprise-account-visible #btn-toolbar-overflow {
     'const openChooser = window.enterpriseWorkbench ? window.enterpriseAssistantTabs.open : window.businessBridge?.openAssistantTabChooser')
   interactions = replace(interactions, "if (panel?.classList.contains('panel-chat')) entries.unshift", `if (panel?.classList.contains('panel-chat')
         && (!window.enterpriseWorkbench || window.enterpriseAssistantTabs.has(panel))) entries.unshift`)
+  interactions = replace(interactions, "  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true })\n  else start()\n})()", `  window.sourcePanelLayoutValidation = Object.freeze({ validSplitTree, treeTopology, isValidLayoutPreset })
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true })
+  else start()
+})()`)
   writeFileSync(interactionsFile, interactions)
 
   const file = path.join(destination, 'replica-ui/renderer.js')
@@ -312,6 +323,194 @@ async function showSettings() {
     showAppearanceSettings(includeConnection, 'DSH 原生设置暂不可用。')
     return
   }`)
+  source = replaceBetween(source, 'function mergeLegacyLayout(payload) {', 'function importLegacyLayout(fromLauncher = false) {', `function mergeLegacyLayout(payload) {
+  const closedKey = 'uiClosedPanels:v1', tracksKey = 'uiGridTrackWeights:v1'
+  const splitKey = 'uiPanelSplitTree:v2', presetsKey = 'uiSceneLayoutPresets:v1', tabsKey = 'uiScenePanelTabs:v1'
+  const basicKeys = [closedKey, tracksKey].sort().join('|')
+  const fullKeys = [closedKey, tracksKey, splitKey, presetsKey, tabsKey].sort().join('|')
+  const keys = payload && typeof payload === 'object' && !Array.isArray(payload) ? Object.keys(payload).sort().join('|') : ''
+  const hasLayoutPayload = keys === fullKeys
+  const sceneData = data
+  const record = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+  const weights = (value, max) => Array.isArray(value) && value.length > 0 && value.length <= max
+    && value.every(weight => Number.isFinite(weight) && weight > 0 && weight <= 100)
+  if (!record(payload) || (keys !== basicKeys && !hasLayoutPayload) || !record(payload[closedKey])
+      || payload[tracksKey]?.version !== 1 || !record(payload[tracksKey]?.scenes) || !Array.isArray(sceneData?.scenes)) return { ok: false, reason: 'invalid' }
+  if (hasLayoutPayload && (payload[splitKey]?.version !== 2 || !record(payload[splitKey].scenes)
+      || !record(payload[presetsKey]) || !record(payload[tabsKey]))) return { ok: false, reason: 'invalid' }
+  const scenes = new Map()
+  for (const scene of sceneData.scenes) {
+    if (!scene || typeof scene.id !== 'string' || !Array.isArray(scene.panels)
+        || !Number.isInteger(scene.cols) || !Number.isInteger(scene.rows)) return { ok: false, reason: 'invalid' }
+    const panels = new Map()
+    for (const panel of scene.panels) {
+      if (!panel || typeof panel.id !== 'string' || panels.has(panel.id)) return { ok: false, reason: 'invalid' }
+      panels.set(panel.id, panel)
+    }
+    scenes.set(scene.id, { ...scene, panelMap: panels })
+  }
+  const closedRaw = localStorage.getItem(closedKey), tracksRaw = localStorage.getItem(tracksKey)
+  const splitRaw = localStorage.getItem(splitKey), presetsRaw = localStorage.getItem(presetsKey), tabsRaw = localStorage.getItem(tabsKey)
+  let currentClosed = Object.create(null), currentTracks = { version: 1, scenes: Object.create(null) }
+  let currentSplits = Object.create(null), currentPresets = Object.create(null), currentTabs = Object.create(null)
+  try {
+    if (closedRaw !== null) {
+      const parsed = JSON.parse(closedRaw)
+      if (!record(parsed) || Object.values(parsed).some(value => !Array.isArray(value) || value.some(id => typeof id !== 'string'))) return { ok: false, reason: 'invalid' }
+      currentClosed = Object.assign(Object.create(null), parsed)
+    }
+    if (tracksRaw !== null) {
+      const parsed = JSON.parse(tracksRaw)
+      if (parsed?.version !== 1 || !record(parsed.scenes)) return { ok: false, reason: 'invalid' }
+      currentTracks = Object.assign(Object.create(null), parsed)
+      currentTracks.scenes = Object.assign(Object.create(null), parsed.scenes)
+      for (const [sceneId, value] of Object.entries(currentTracks.scenes)) {
+        const scene = scenes.get(sceneId)
+        if (!record(value) || (scene && (!weights(value.columns, scene.cols) || !weights(value.rows, scene.rows)))) return { ok: false, reason: 'invalid' }
+      }
+    }
+    if (splitRaw !== null) {
+      const parsed = JSON.parse(splitRaw)
+      if (parsed?.version !== 2 || !record(parsed.scenes)) return { ok: false, reason: 'invalid' }
+      currentSplits = Object.assign(Object.create(null), parsed.scenes)
+    }
+    if (presetsRaw !== null) {
+      const parsed = JSON.parse(presetsRaw)
+      if (!record(parsed)) return { ok: false, reason: 'invalid' }
+      currentPresets = Object.assign(Object.create(null), parsed)
+    }
+    if (tabsRaw !== null) {
+      const parsed = JSON.parse(tabsRaw)
+      if (!record(parsed)) return { ok: false, reason: 'invalid' }
+      currentTabs = Object.assign(Object.create(null), parsed)
+    }
+  } catch { return { ok: false, reason: 'invalid' } }
+  const nextClosed = Object.assign(Object.create(null), currentClosed)
+  const nextTracks = Object.assign(Object.create(null), currentTracks)
+  nextTracks.scenes = Object.assign(Object.create(null), currentTracks.scenes)
+  const nextSplits = Object.assign(Object.create(null), currentSplits)
+  const nextPresets = Object.assign(Object.create(null), currentPresets)
+  const nextTabs = Object.assign(Object.create(null), currentTabs)
+  let closedScenes = 0, gridScenes = 0, splitScenes = 0, presetScenes = 0, tabScenes = 0
+  const validation = window.sourcePanelLayoutValidation
+  const geometryValid = (scene, geometry) => Array.isArray(geometry) && geometry.length === scene.panels.length
+    && new Set(geometry.map(item => item?.id)).size === geometry.length
+    && scene.panels.every(panel => geometry.some(item => item?.id === panel.id
+      && ['col', 'row', 'w', 'h'].every(key => Number.isSafeInteger(item[key]) && item[key] > 0)
+      && item.col + item.w - 1 <= scene.cols && item.row + item.h - 1 <= scene.rows))
+  const cleanTree = node => node?.kind === 'leaf' ? { kind: 'leaf', id: node.id } : ({
+    kind: 'split', axis: node.axis, boundary: node.boundary, ratio: node.ratio, path: node.path,
+    first: cleanTree(node.first), second: cleanTree(node.second),
+  })
+  const cleanGroups = groups => groups.map(group => ({ slot: group.slot, tabs: [...group.tabs], active: group.active }))
+  const visibleSlotsFor = (sceneId, scene) => {
+    const ids = [...scene.panelMap.keys()]
+    const sourceGroups = payload[tabsKey][sceneId]
+    const groups = window.sourcePanelTabs?.normalize(sourceGroups, ids)
+      ? sourceGroups : ids.map(id => ({ slot: id, tabs: [id], active: id }))
+    const sourceClosed = payload[closedKey][sceneId]
+    const closed = Array.isArray(sourceClosed) ? sourceClosed.filter(id => typeof id === 'string' && scene.panelMap.has(id)) : []
+    const visible = new Set()
+    for (const group of groups) {
+      const available = group.tabs.filter(id => !closed.includes(id))
+      const active = available.includes(group.active) ? group.active : available[0]
+      if (active) visible.add(group.slot)
+    }
+    return [...visible]
+  }
+  for (const [sceneId, imported] of Object.entries(payload[closedKey])) {
+    const scene = scenes.get(sceneId)
+    if (!scene || !Array.isArray(imported) || Object.prototype.hasOwnProperty.call(currentSplits, sceneId)
+        || Object.prototype.hasOwnProperty.call(currentClosed, sceneId)) continue
+    const panels = [...new Set(imported.filter(id => typeof id === 'string' && scene.panelMap.has(id)))]
+    if (imported.length > 0 && panels.length === 0) continue
+    nextClosed[sceneId] = panels
+    closedScenes++
+  }
+  for (const [sceneId, imported] of Object.entries(payload[tracksKey].scenes)) {
+    const scene = scenes.get(sceneId)
+    if (!scene || !record(imported) || Object.prototype.hasOwnProperty.call(currentSplits, sceneId)
+        || Object.prototype.hasOwnProperty.call(currentTracks.scenes, sceneId)
+        || !weights(imported.columns, scene.cols) || !weights(imported.rows, scene.rows)) continue
+    nextTracks.scenes[sceneId] = { columns: [...imported.columns], rows: [...imported.rows] }
+    gridScenes++
+  }
+  if (hasLayoutPayload) {
+    for (const [sceneId, imported] of Object.entries(payload[splitKey].scenes)) {
+      const scene = scenes.get(sceneId), ids = scene && [...scene.panelMap.keys()]
+      if (!scene || !record(imported) || Object.prototype.hasOwnProperty.call(currentSplits, sceneId)
+          || Object.prototype.hasOwnProperty.call(currentTracks.scenes, sceneId)
+          || Object.prototype.hasOwnProperty.call(currentClosed, sceneId)
+          || Object.prototype.hasOwnProperty.call(currentTabs, sceneId)
+          || !geometryValid(scene, imported.geometry)) continue
+      const visible = visibleSlotsFor(sceneId, scene)
+      const projectionValid = imported.projection === undefined || validation?.validSplitTree(imported.projection, visible)
+      const fullTree = validation?.validSplitTree(imported.tree, ids)
+        && typeof imported.topology === 'string' && imported.topology === validation.treeTopology(imported.tree)
+        && projectionValid
+      const presetProjection = imported.fromPreset === true && imported.tree === null && imported.topology === null && projectionValid
+      if (!fullTree && !presetProjection) continue
+      nextSplits[sceneId] = { tree: imported.tree && cleanTree(imported.tree), topology: imported.topology,
+        geometry: imported.geometry.map(({ id, col, row, w, h }) => ({ id, col, row, w, h })),
+        ...(imported.fromPreset === true ? { fromPreset: true } : {}),
+        ...(imported.projection ? { projection: cleanTree(imported.projection) } : {}) }
+      splitScenes++
+    }
+    for (const [sceneId, imported] of Object.entries(payload[presetsKey])) {
+      const scene = scenes.get(sceneId), ids = scene && [...scene.panelMap.keys()]
+      if (!scene || !record(imported) || Object.prototype.hasOwnProperty.call(currentPresets, sceneId)) continue
+      const preset = { geometry: imported.geometry, tracks: imported.tracks, closedPanelIds: imported.closedPanelIds, tree: imported.tree }
+      if (imported.groups !== undefined) preset.groups = imported.groups
+      if (imported.projection !== undefined) preset.projection = imported.projection
+      const info = { panels: ids.map(id => ({ dataset: { panelId: id } })), columns: scene.cols, rows: scene.rows }
+      if (!validation?.isValidLayoutPreset(info, preset)) continue
+      nextPresets[sceneId] = { geometry: preset.geometry.map(({ id, col, row, w, h }) => ({ id, col, row, w, h })),
+        tracks: { columns: [...preset.tracks.columns], rows: [...preset.tracks.rows] },
+        closedPanelIds: [...preset.closedPanelIds], tree: preset.tree && cleanTree(preset.tree),
+        ...(preset.groups ? { groups: cleanGroups(preset.groups) } : {}),
+        ...(preset.projection ? { projection: cleanTree(preset.projection) } : {}) }
+      presetScenes++
+    }
+    for (const [sceneId, imported] of Object.entries(payload[tabsKey])) {
+      const scene = scenes.get(sceneId), ids = scene && [...scene.panelMap.keys()]
+      if (!scene || !Array.isArray(imported) || Object.prototype.hasOwnProperty.call(currentTabs, sceneId)
+          || Object.prototype.hasOwnProperty.call(currentSplits, sceneId)
+          || Object.prototype.hasOwnProperty.call(currentTracks.scenes, sceneId)
+          || Object.prototype.hasOwnProperty.call(currentClosed, sceneId)
+          || !window.sourcePanelTabs?.normalize(imported, ids)) continue
+      nextTabs[sceneId] = cleanGroups(imported)
+      tabScenes++
+    }
+  }
+  if (closedScenes + gridScenes + splitScenes + presetScenes + tabScenes === 0) {
+    return { ok: true, closedScenes: 0, gridScenes: 0, splitScenes: 0, presetScenes: 0, tabScenes: 0 }
+  }
+  const writes = []
+  if (closedScenes) writes.push([closedKey, closedRaw, JSON.stringify(nextClosed)])
+  if (gridScenes) writes.push([tracksKey, tracksRaw, JSON.stringify(nextTracks)])
+  if (splitScenes) writes.push([splitKey, splitRaw, JSON.stringify({ version: 2, scenes: nextSplits })])
+  if (presetScenes) writes.push([presetsKey, presetsRaw, JSON.stringify(nextPresets)])
+  if (tabScenes) writes.push([tabsKey, tabsRaw, JSON.stringify(nextTabs)])
+  const written = []
+  try {
+    for (const [key, previous, next] of writes) {
+      written.push([key, previous])
+      localStorage.setItem(key, next)
+    }
+  } catch {
+    for (const [key, previous] of written.reverse()) {
+      try { if (previous === null) localStorage.removeItem(key); else localStorage.setItem(key, previous) } catch {}
+    }
+    return { ok: false, reason: 'storage' }
+  }
+  return { ok: true, closedScenes, gridScenes, splitScenes, presetScenes, tabScenes }
+}
+
+`)
+  source = replace(source, "if (!merged.closedScenes && !merged.gridScenes) { body.replaceChildren(el('div', 'modal-note', '没有可导入的旧版布局；现有偏好保持不变。')); return }",
+    "if (!merged.closedScenes && !merged.gridScenes && !merged.splitScenes && !merged.presetScenes && !merged.tabScenes) { body.replaceChildren(el('div', 'modal-note', '没有可导入的旧版布局；现有偏好保持不变。')); return }")
+  source = replace(source, "body.replaceChildren(el('div', 'modal-note', '已导入旧版布局（关闭面板 ' + merged.closedScenes + ' 个场景，网格大小 ' + merged.gridScenes\n      + ' 个场景）。关闭并重新打开工作台后应用；当前布局和草稿未刷新。'))",
+    "body.replaceChildren(el('div', 'modal-note', '已导入旧版布局（关闭面板 ' + merged.closedScenes + ' 个场景，网格大小 ' + merged.gridScenes\n      + ' 个场景，分栏 ' + merged.splitScenes + ' 个场景，预设 ' + merged.presetScenes + ' 个场景，组件页签 ' + merged.tabScenes\n      + ' 个场景）。关闭并重新打开工作台后应用；当前布局和草稿未刷新。'))")
   source = replace(source, "  if (typeof window.app?.sourceConfig === 'function') {", `  if (window.enterpriseWorkbench) {
     const config = await window.enterpriseWorkbench.scenes()
     enterpriseNativeAccount = config.nativeAccount === true

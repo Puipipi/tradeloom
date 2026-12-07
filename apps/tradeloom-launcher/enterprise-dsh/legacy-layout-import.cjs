@@ -7,6 +7,7 @@ const { app } = require('electron')
 
 const workerSwitch = '--tradeloom-legacy-layout-reader'
 const rootArg = '--tradeloom-legacy-layout-root='
+const maxPayloadBytes = 1024 * 1024
 const levelDbFileName = /^(?:CURRENT|LOCK|LOG(?:\.old)?|MANIFEST-\d+|OPTIONS-\d+|\d+\.(?:ldb|log))$/u
 
 function samePath(left, right) {
@@ -169,13 +170,28 @@ function launchReader(electronPath, tempRoot) {
 
 function safePayload(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
-  return Object.keys(value).sort().join('|') === 'uiClosedPanels:v1|uiGridTrackWeights:v1'
-    && value['uiClosedPanels:v1'] && typeof value['uiClosedPanels:v1'] === 'object'
+  let size
+  try { size = Buffer.byteLength(JSON.stringify(value), 'utf8') } catch { return false }
+  if (size > maxPayloadBytes) return false
+  const keys = Object.keys(value).sort().join('|')
+  const hasLegacyLayout = keys === 'uiClosedPanels:v1|uiGridTrackWeights:v1|uiPanelSplitTree:v2|uiSceneLayoutPresets:v1|uiScenePanelTabs:v1'
+  if (!hasLegacyLayout && keys !== 'uiClosedPanels:v1|uiGridTrackWeights:v1') return false
+  const currentKeysValid = value['uiClosedPanels:v1'] && typeof value['uiClosedPanels:v1'] === 'object'
     && !Array.isArray(value['uiClosedPanels:v1'])
     && value['uiGridTrackWeights:v1']?.version === 1
     && value['uiGridTrackWeights:v1']?.scenes
     && typeof value['uiGridTrackWeights:v1'].scenes === 'object'
     && !Array.isArray(value['uiGridTrackWeights:v1'].scenes)
+  if (!currentKeysValid) return false
+  if (!hasLegacyLayout) return true
+  return value['uiPanelSplitTree:v2']?.version === 2
+    && value['uiPanelSplitTree:v2']?.scenes
+    && typeof value['uiPanelSplitTree:v2'].scenes === 'object'
+    && !Array.isArray(value['uiPanelSplitTree:v2'].scenes)
+    && value['uiSceneLayoutPresets:v1'] && typeof value['uiSceneLayoutPresets:v1'] === 'object'
+    && !Array.isArray(value['uiSceneLayoutPresets:v1'])
+    && value['uiScenePanelTabs:v1'] && typeof value['uiScenePanelTabs:v1'] === 'object'
+    && !Array.isArray(value['uiScenePanelTabs:v1'])
 }
 
 async function readLegacyLayout(electronPath = process.execPath, localAppData = process.env.LOCALAPPDATA) {
@@ -210,6 +226,10 @@ async function readLegacyLayout(electronPath = process.execPath, localAppData = 
       return { ok: false, reason: 'reader_busy' }
     }
     if (result.timedOut || result.code !== 0 || !fs.existsSync(outputPath)) return { ok: false, reason: 'reader_failed' }
+    const outputInfo = fs.lstatSync(outputPath)
+    if (!outputInfo.isFile() || outputInfo.isSymbolicLink() || outputInfo.size > maxPayloadBytes) {
+      return { ok: false, reason: 'reader_failed' }
+    }
     const payload = JSON.parse(fs.readFileSync(outputPath, 'utf8'))
     if (!safePayload(payload)) return { ok: false, reason: 'reader_failed' }
     return { ok: true, value: payload }
