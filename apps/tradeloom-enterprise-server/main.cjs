@@ -40,7 +40,7 @@ function openServerWindow(backend, { show = true, openWorkbench, openClientEndpo
     ...presentationOptions(940, 710, 450, 500), show: false, title: '织贸企业服务器',
     autoHideMenuBar: true, webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true,
-      nodeIntegration: false, webviewTag: false, devTools: false,
+      nodeIntegration: false, webviewTag: false, devTools: false, backgroundThrottling: false,
       partition: 'tradeloom-enterprise-server-local',
     },
   })
