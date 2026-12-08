@@ -143,7 +143,7 @@ async function currentPolicyResult() {
         return currentContext(context) ? signedOut : null
       }
       if (response.redirected || (response.url && response.url !== url)) return null
-      if ([502, 503, 504].includes(response.status)) return currentContext(context) ? transientPolicyUnavailable : null
+      if ([502, 503, 504, 530].includes(response.status)) return currentContext(context) ? transientPolicyUnavailable : null
       if (!response.ok) return null
       const policy = await response.json()
       if (!currentContext(context)) return null

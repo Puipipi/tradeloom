@@ -615,20 +615,39 @@ test('transient company discovery failure during authorization recovery retries 
 })
 
 test('transient capability gateway failure during authorization recovery retries with a fresh policy before restoring the workbench', async () => {
+  for (const status of [502, 530]) {
+    const f = workbenchRecoveryFixture()
+    const h = await harness(undefined, [], f.open)
+    h.setPolicy({ role: 'owner', capabilities: {}, workbench: { personal: ['records'] } })
+    await h.connect()
+    const [previous] = f.opens
+    const initialSettingsShows = h.settings.shown || 0
+    h.setPolicyResponses([{ status }, { authentication: { email_verified: true }, configuration_conflict: false, role: 'owner', capabilities: {}, workbench: { personal: ['records'] } }])
+    f.close()
+    await flushRecovery()
+    assert.equal(f.opens.length, 2, `HTTP ${status}`)
+    assert.equal(previous.shell.isDestroyed(), true)
+    assert.equal(previous.parent.shown, undefined)
+    assert.equal(h.settings.shown || 0, initialSettingsShows)
+    assert.equal(f.opens[1].shell.shown, 1)
+    assert.equal(h.retryDelays(), 1)
+  }
+})
+test('persistent Cloudflare 530 fails closed after one bounded authorization retry', async () => {
   const f = workbenchRecoveryFixture()
   const h = await harness(undefined, [], f.open)
   h.setPolicy({ role: 'owner', capabilities: {}, workbench: { personal: ['records'] } })
   await h.connect()
   const [previous] = f.opens
   const initialSettingsShows = h.settings.shown || 0
-  h.setPolicyResponses([{ status: 502 }, { authentication: { email_verified: true }, configuration_conflict: false, role: 'owner', capabilities: {}, workbench: { personal: ['records'] } }])
+  h.setPolicyResponses([{ status: 530 }, { status: 530 }, { authentication: { email_verified: true }, configuration_conflict: false, role: 'owner', capabilities: {}, workbench: { personal: ['records'] } }])
   f.close()
   await flushRecovery()
-  assert.equal(f.opens.length, 2)
+  assert.equal(f.opens.length, 1)
   assert.equal(previous.shell.isDestroyed(), true)
   assert.equal(previous.parent.shown, undefined)
-  assert.equal(h.settings.shown || 0, initialSettingsShows)
-  assert.equal(f.opens[1].shell.shown, 1)
+  assert.equal(h.settings.isDestroyed(), false)
+  assert.equal(h.settings.shown, initialSettingsShows + 1)
   assert.equal(h.retryDelays(), 1)
 })
 test('persistent company discovery failure exhausts one retry and exposes only local connection settings', async () => {
@@ -650,8 +669,8 @@ test('persistent company discovery failure exhausts one retry and exposes only l
   assert.equal(h.retryDelays(), 1)
 })
 
-test('denied and signed-out policy do not rebuild a closed personal shell', async () => {
-  for (const policy of [{ status: 403 }, new Error('offline policy'), { status: 401 }]) {
+test('denied, redirected, and signed-out policy do not rebuild a closed personal shell', async () => {
+  for (const policy of [{ status: 403 }, new Error('offline policy'), { status: 401 }, { status: 302 }]) {
     const f = workbenchRecoveryFixture()
     const h = await harness(undefined, [], f.open)
     h.setPolicy({ role: 'owner', capabilities: {} })
@@ -661,8 +680,9 @@ test('denied and signed-out policy do not rebuild a closed personal shell', asyn
     await flush()
     assert.equal(f.opens.length, 1)
     assert.equal(h.retryDelays(), 0)
-    assert.equal(f.opens[0].parent.isDestroyed(), policy.status === 401)
-    assert.equal(f.opens[0].parent.shown, policy.status === 401 ? undefined : 1)
+    const signedOut = policy.status === 401 || policy.status === 302
+    assert.equal(f.opens[0].parent.isDestroyed(), signedOut)
+    assert.equal(f.opens[0].parent.shown, signedOut ? undefined : 1)
   }
 })
 
