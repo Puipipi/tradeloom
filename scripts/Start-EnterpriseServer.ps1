@@ -7,10 +7,12 @@ param(
   [switch]$RecoveryInvocation,
   [switch]$RecoverDatabaseOnly,
   [string]$ExpectedCompanyId,
-  [ref]$ExternalVerificationDiagnostic
+  [ref]$ExternalVerificationDiagnostic,
+  [ref]$PostCommitRecoveryDiagnostic
 )
 $ErrorActionPreference = 'Stop'
 if ($null -ne $ExternalVerificationDiagnostic) { $ExternalVerificationDiagnostic.Value = $null }
+if ($null -ne $PostCommitRecoveryDiagnostic) { $PostCommitRecoveryDiagnostic.Value = $null }
 . (Join-Path $PSScriptRoot 'EnterpriseServerHttps.ps1')
 . (Join-Path $PSScriptRoot 'EnterpriseWebProcess.ps1')
 
@@ -484,7 +486,14 @@ try {
   throw
 }
 if ($httpsEnabled -and -not $RecoveryInvocation) {
-  & (Join-Path $PSScriptRoot 'EnterpriseServerRecovery.ps1') -Action enable -DataRoot $root
+  try {
+    & (Join-Path $PSScriptRoot 'EnterpriseServerRecovery.ps1') -Action enable -DataRoot $root
+  } catch {
+    if ($ExpectedCompanyId -and $VerifyExternalHttps -and $null -ne $PostCommitRecoveryDiagnostic) {
+      $PostCommitRecoveryDiagnostic.Value = 'windows-login-recovery-enable-failed'
+    }
+    throw
+  }
 }
 if ($httpsEnabled) {
   Write-Host "Enterprise server is ready for HTTPS reverse proxy at http://127.0.0.1:$httpPort/ (PID $($server.Id))."

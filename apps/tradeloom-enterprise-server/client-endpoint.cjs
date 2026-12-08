@@ -7,6 +7,16 @@ const { randomUUID } = require('node:crypto')
 const { prepareCloudflare, resolveCloudflareTarget, PublishError, hasCompletedCloudflarePublish } = require('./cloudflare-publish.cjs')
 const { cloudflareConnector, cloudflarePublishLock } = require('./cloudflare-connector.cjs')
 
+function projectActivationFailure(result, publishing) {
+  if (result.reason === 'windows-login-recovery-enable-failed') {
+    return { ...result, message: 'HTTPS 验证已通过，但 Windows 登录恢复任务未能启用。请从同一安装的常规服务器入口重新启动以重试。' }
+  }
+  if (publishing && !result.ok) {
+    return { ...result, message: (result.message || '') + ' 请核对发布域名的 DNS、边缘证书和登录页是否收到 Cloudflare 挑战。使用原域名重试会复用本安装已创建的资源。' }
+  }
+  return result
+}
+
 const { httpsOrigin, companyInfo, validCompanyName } = require('./connection-protocol.cjs')
 
 class PublicEndpointUnavailable extends Error {}
@@ -225,9 +235,7 @@ function createClientEndpoint({ BrowserWindow, clipboard, dialog, session, backe
             let result = await backend('manage-activate-https', activation).catch(() => ({
               ok: false, message: '未能确认启用结果。请检查当前服务器状态。',
             }))
-            if (publishing && !result.ok) {
-              result = { ...result, message: (result.message || '') + ' 请核对发布域名的 DNS、边缘证书和登录页是否收到 Cloudflare 挑战。使用原域名重试会复用本安装已创建的资源。' }
-            }
+            result = projectActivationFailure(result, publishing)
             await dialog.showMessageBox(progress, {
               type: result.ok ? 'info' : 'warning', buttons: ['继续'], message: result.message || '请检查当前服务器状态。',
             })
@@ -268,4 +276,4 @@ function createClientEndpoint({ BrowserWindow, clipboard, dialog, session, backe
   }
 }
 
-module.exports = { createClientEndpoint, checkEndpoint, httpsOrigin, companyInfo, validCompanyName, verifiedCompanyLink }
+module.exports = { createClientEndpoint, checkEndpoint, httpsOrigin, companyInfo, validCompanyName, verifiedCompanyLink, projectActivationFailure }

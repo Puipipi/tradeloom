@@ -7,8 +7,23 @@ const path = require('node:path')
 const os = require('node:os')
 const { createServer } = require('node:https')
 const { X509Certificate } = require('node:crypto')
-const { createClientEndpoint } = require('../client-endpoint.cjs')
-const { configuredConsoleOrigin } = require('../backend.cjs')
+const { createClientEndpoint, projectActivationFailure } = require('../client-endpoint.cjs')
+const { configuredConsoleOrigin, publicResult } = require('../backend.cjs')
+
+const recoveryFailure = publicResult({
+  ok: false,
+  reason: 'windows-login-recovery-enable-failed',
+  message: 'HTTPS 已验证并保存，但 Windows 登录恢复任务未能启用。请从同一安装的常规服务器入口重新启动以重试。',
+})
+assert.equal(recoveryFailure.reason, 'windows-login-recovery-enable-failed', 'The backend must preserve the allowlisted recovery failure reason.')
+assert.equal(publicResult({ ok: false, reason: 'untrusted-private-detail' }).reason, undefined, 'The backend must discard unrecognized reason values.')
+const projectedRecoveryFailure = projectActivationFailure(recoveryFailure, true)
+assert.match(projectedRecoveryFailure.message, /HTTPS 验证已通过，但 Windows 登录恢复任务未能启用/)
+assert.match(projectedRecoveryFailure.message, /同一安装的常规服务器入口/)
+assert.doesNotMatch(projectedRecoveryFailure.message, /DNS|边缘证书|Cloudflare 挑战/)
+assert.equal(projectedRecoveryFailure.ok, false)
+assert.match(projectActivationFailure({ ok: false, message: '普通发布失败。' }, true).message, /DNS、边缘证书/,
+  'Other Cloudflare publication failures must retain the existing retry guidance.')
 
 app.on('window-all-closed', () => {})
 app.commandLine.appendSwitch('no-proxy-server')

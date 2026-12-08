@@ -61,6 +61,7 @@ function publicResult(raw) {
   if (emailStates.has(raw.admin_email_state)) result.admin_email_state = raw.admin_email_state
   if (email(raw.smtp_from_email)) result.smtp_from_email = raw.smtp_from_email
   if (primitive(raw.message, 900)) result.message = raw.message
+  if (raw.reason === 'windows-login-recovery-enable-failed') result.reason = raw.reason
   return result
 }
 

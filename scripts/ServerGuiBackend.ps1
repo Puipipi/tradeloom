@@ -350,7 +350,11 @@ try {
     $current = "http://127.0.0.1:$($state.config.http_port)"
     if ($activation.current -ine $current) { throw '当前连接地址已经变化，请重新登录后再试。' }
     $externalVerificationDiagnostic = $null
-    $verifyOptions = @{ ExternalVerificationDiagnostic = [ref]$externalVerificationDiagnostic }
+    $postCommitRecoveryDiagnostic = $null
+    $verifyOptions = @{
+      ExternalVerificationDiagnostic = [ref]$externalVerificationDiagnostic
+      PostCommitRecoveryDiagnostic = [ref]$postCommitRecoveryDiagnostic
+    }
     if ($activation.cloudflare) {
       $identity = Invoke-AdminHelper $state 'company-read' ''
       if (-not $identity.ok -or $identity.company.companyId -cnotmatch $script:EnterpriseCompanyIdPattern) {
@@ -366,6 +370,10 @@ try {
       if ($stopped.running -or $stopped.database_running -or -not $connectorStopped) { throw '无法确认本安装的服务和连接器已停止。' }
       & (Join-Path $PSScriptRoot 'Start-EnterpriseServer.ps1') -DataRoot $root -EnableHttps -ExternalHttpsUrl $activation.origin -VerifyExternalHttps @verifyOptions *> $null
     } catch {
+      if ($postCommitRecoveryDiagnostic -ceq 'windows-login-recovery-enable-failed') {
+        @{ok=$false; reason='windows-login-recovery-enable-failed'; message='HTTPS 已验证并保存，但 Windows 登录恢复任务未能启用。请从同一安装的常规服务器入口重新启动以重试。'} | ConvertTo-Json -Compress
+        exit 1
+      }
       if ((Get-Content -LiteralPath $configFile -Raw -Encoding UTF8) -cne $originalConfiguration) {
         throw '连接设置已在启用期间变化。请核对当前设置和服务状态。'
       }
