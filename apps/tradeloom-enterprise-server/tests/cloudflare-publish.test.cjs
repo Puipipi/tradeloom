@@ -127,6 +127,19 @@ test('resolves a bare hostname or exact HTTPS origin against its one authorized 
   await assert.rejects(resolveCloudflareTarget(dependencies, { hostname: '', token: input.token }), PublishError)
 })
 
+test('rejects an occupied exact DNS name during read-only target resolution', async t => {
+  const { dependencies, state, calls, changes } = await fixture(t)
+  state.records = [{ type: 'CNAME', content: tunnelId + '.cfargotunnel.com', proxied: true, name: hostname, id: recordId }]
+  await assert.rejects(resolveCloudflareTarget(dependencies, { hostname, token: input.token }), error => {
+    assert.ok(error instanceof PublishError)
+    assert.match(error.message, /此域名已有 DNS 记录.*新公司请选择尚未使用的域名/u)
+    return true
+  })
+  assert.deepEqual(calls, ['GET /zones', 'GET ' + accountVerify, 'GET /user/tokens/verify', 'GET ' + dnsBase])
+  assert.equal(changes.length, 0)
+  await assert.rejects(fs.readFile(path.join(dependencies.dataRoot, 'cloudflare-publish.json'), 'utf8'), { code: 'ENOENT' })
+})
+
 test('pins account to the live zone and reads back owned tunnel, config and DNS before staging', async t => {
   const { publish, calls, changes, dependencies } = await fixture(t)
   assert.equal(await publish(), target)

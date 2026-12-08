@@ -78,6 +78,21 @@ function createCloudflareApi(token, fetch) {
   }
 }
 
+async function readExactDns(api, dnsBase, name) {
+  const records = await api(operations.readDns, dnsBase + '?' + new URLSearchParams({ 'name.exact': name }))
+  if (!Array.isArray(records) || records.some(record => record.name !== name)) throw new PublishError('无法核对发布域名的 DNS 记录。')
+  return records
+}
+
+function checkExactDnsOwnership(records, journal, content) {
+  const [record] = records
+  if (records.length && (records.length !== 1 || !journal?.dnsAttempted || record.type !== 'CNAME'
+      || record.proxied !== true || record.content !== content || !id.test(record.id)
+      || record.comment !== journal.name || (journal.dnsId && record.id !== journal.dnsId))) {
+    throw new PublishError('此域名已有 DNS 记录，当前安装无法确认归属。要连接原公司，请登录保留了原公司数据的服务端，在「个人端连接地址」核对并复制公司连接。新公司请选择尚未使用的域名。')
+  }
+}
+
 async function writeJournal(file, value) {
   const temporary = file + '.' + randomUUID()
   try {
@@ -178,6 +193,11 @@ async function resolveCloudflareTarget({ dataRoot, fetch, origin }, input) {
   })
   const verifiedToken = accountToken ?? await api(operations.verifyUserToken, '/user/tokens/verify')
   if (verifiedToken?.status !== 'active') throw new PublishError('Cloudflare 未确认此 API 令牌处于启用状态。')
+  const dnsBase = '/zones/' + selected.id + '/dns_records'
+  const priorOwnership = journal?.hostname === targetHost ? journal : null
+  const priorContent = priorOwnership?.dnsAttempted === true && tunnelId.test(priorOwnership.tunnelId || '')
+    ? priorOwnership.tunnelId + '.cfargotunnel.com' : null
+  checkExactDnsOwnership(await readExactDns(api, dnsBase, targetHost), priorOwnership, priorContent)
   return { hostname: targetHost, zone: selected.name, target: 'https://' + targetHost }
 }
 
@@ -217,19 +237,8 @@ async function prepareCloudflare({ dataRoot, fetch, connector, authorize, origin
 
   const tunnelBase = '/accounts/' + binding.accountId + '/cfd_tunnel'
   const dnsBase = '/zones/' + binding.zoneId + '/dns_records'
-  const readDns = async (name = hostname) => {
-    const records = await api(operations.readDns, dnsBase + '?' + new URLSearchParams({ 'name.exact': name }))
-    if (!Array.isArray(records) || records.some(record => record.name !== name)) throw new PublishError('无法核对发布域名的 DNS 记录。')
-    return records
-  }
-  const checkDns = (records, content) => {
-    const [record] = records
-    if (records.length && (records.length !== 1 || !journal?.dnsAttempted || record.type !== 'CNAME'
-        || record.proxied !== true || record.content !== content || !id.test(record.id)
-        || record.comment !== journal.name || (journal.dnsId && record.id !== journal.dnsId))) {
-      throw new PublishError('此域名已有 DNS 记录，当前安装无法确认归属。要连接原公司，请登录保留了原公司数据的服务端，在「个人端连接地址」核对并复制公司连接。新公司请选择尚未使用的域名。')
-    }
-  }
+  const readDns = (name = hostname) => readExactDns(api, dnsBase, name)
+  const checkDns = (records, content) => checkExactDnsOwnership(records, journal, content)
   const findTunnel = async () => {
     const tunnels = await api(operations.readTunnel, tunnelBase + '?' + new URLSearchParams({ name: journal.name, is_deleted: 'false' }))
     if (!Array.isArray(tunnels) || tunnels.some(item => item.name !== journal.name) || tunnels.length > 1) {
