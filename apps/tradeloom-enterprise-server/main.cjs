@@ -33,11 +33,11 @@ function showWindow(win) {
 const mainPage = path.join(__dirname, 'index.html')
 const pageUrl = pathToFileURL(mainPage).href
 
-function openServerWindow(backend, { show = true, openWorkbench, openClientEndpoint, openConsole } = {}) {
+function openServerWindow(backend, { show = true, openWorkbench, openClientEndpoint, openConsole, startupSignal } = {}) {
   const openSignIn = openConsole ?? ((origin, visible) => openLocalConsole(origin, visible, openWorkbench, openClientEndpoint))
   const win = new BrowserWindow({
-    show: presentation ? false : show, width: 940, height: 710, minWidth: 450, minHeight: 500,
-    ...presentationOptions(940, 710, 450, 500), title: '织贸企业服务器',
+    width: 940, height: 710, minWidth: 450, minHeight: 500,
+    ...presentationOptions(940, 710, 450, 500), show: false, title: '织贸企业服务器',
     autoHideMenuBar: true, webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true,
       nodeIntegration: false, webviewTag: false, devTools: false,
@@ -92,13 +92,18 @@ function openServerWindow(backend, { show = true, openWorkbench, openClientEndpo
       }
       return publicResult(await backend(action, input))
     } catch { return { ok: false, message: '服务器操作未确认完成。请刷新状态后再试。' } }
-    finally { busy = false }
+    finally {
+      busy = false
+      if (startupSignal?.aborted && !win.isDestroyed()) win.close()
+    }
   })
   win.on('close', (event) => { if (busy) event.preventDefault() })
   win.on('closed', () => {
     ipcMain.removeHandler('tl-server:invoke')
   })
-  if (show && presentation) win.once('ready-to-show', () => { if (!win.isDestroyed()) showWindow(win) })
+  if (show) win.once('ready-to-show', () => {
+    if (!win.isDestroyed() && !startupSignal?.aborted) showWindow(win)
+  })
   win.loadFile(mainPage).catch(() => app.exit(1))
   return win
 }
@@ -388,6 +393,7 @@ async function start() {
     const open = (origin, show) => openLocalConsole(origin, show, openWorkbench, openClientEndpoint, resumeSignIn, backend)
     async function resumeSignIn() {
       const feedback = startupFeedback()
+      let setupWindow = null
       // Let an in-flight service operation settle. Closing feedback cancels all subsequent steps.
       const checked = (...args) => { feedback.signal.throwIfAborted(); return backend(...args) }
       checked.consoleTarget = () => { feedback.signal.throwIfAborted(); return backend.consoleTarget() }
@@ -404,7 +410,20 @@ async function start() {
               feedback.signal.throwIfAborted()
               return session.fromPartition('tradeloom-client-endpoint-probe').fetch(url, options)
             })
-            if (!opened && !feedback.signal.aborted) openServerWindow(backend, { openConsole: open })
+            if (!opened && !feedback.signal.aborted) {
+              setupWindow = openServerWindow(backend, { openConsole: open, startupSignal: feedback.signal })
+              const finishSetup = () => {
+                feedback.signal.removeEventListener('abort', cancelSetup)
+                feedback.finish()
+              }
+              const cancelSetup = () => {
+                if (!setupWindow.isDestroyed()) setupWindow.close()
+                finishSetup()
+              }
+              setupWindow.once('ready-to-show', finishSetup)
+              setupWindow.once('closed', finishSetup)
+              feedback.signal.addEventListener('abort', cancelSetup, { once: true })
+            }
             return
           } catch (error) {
             if (feedback.signal.aborted) return
@@ -418,7 +437,9 @@ async function start() {
             feedback.resume()
           }
         }
-      } finally { feedback.finish() }
+      } finally {
+        if (!setupWindow) feedback.finish()
+      }
     }
     await resumeSignIn()
   } catch {

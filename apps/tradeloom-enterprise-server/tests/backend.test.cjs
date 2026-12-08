@@ -242,6 +242,7 @@ test('managed HTTPS relaunch distinguishes recovery-task enable from ordinary co
 })
 
 test('packaged startup reports invalid arguments separately from other startup failures', async () => {
+  const { EventEmitter } = require('node:events')
   const path = require('node:path')
   const { readFileSync } = require('node:fs')
   const { createRequire } = require('node:module')
@@ -267,13 +268,23 @@ test('packaged startup reports invalid arguments separately from other startup f
       },
       protocol: { registerSchemesAsPrivileged() {} },
       Menu: { setApplicationMenu() {} },
-      BrowserWindow: class {
+      BrowserWindow: class extends EventEmitter {
+        constructor(options) {
+          super()
+          this.isVisible = options.show
+          assert.equal(options.show, false)
+        }
         webContents = {
           setWindowOpenHandler() {}, on() {},
           session: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} },
         }
-        on() {}
-        async loadFile() { events.push('setup') }
+        isDestroyed() { return false }
+        show() { this.isVisible = true; events.push('show') }
+        async loadFile() {
+          assert.equal(this.isVisible, false)
+          events.push('setup')
+          setImmediate(() => this.emit('ready-to-show'))
+        }
       },
       ipcMain: { handle() {} },
       dialog: { showErrorBox: (title, message) => events.push([title, message]) },
