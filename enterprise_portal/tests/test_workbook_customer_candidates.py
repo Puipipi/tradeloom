@@ -1,6 +1,7 @@
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from uuid import uuid4
 
 from django.contrib.auth.models import Group, Permission, User
@@ -9,9 +10,10 @@ from django.urls import reverse
 from django.utils import timezone
 from openpyxl import Workbook
 
-from enterprise_portal.models import WorkbookCustomerCandidate, WorkbookImport
+from enterprise_portal.models import WorkbookCustomerCandidate, WorkbookImport, WorkbookPlanSourceCandidate
+from enterprise_portal.workbook_customer_sources import can_send
 from enterprise_portal.testing import EmailVerifiedClient, EmailVerifiedTestCase
-from workbench.intake.schemas import FIELD_SCHEMAS
+from workbench.intake.schemas import FIELD_SCHEMAS, SCHEMA_VERSION
 from workbench.models import Customer, CustomerAlias, CustomerEvent, IntakeCandidate, IntakeMappingRevision
 
 from .test_workbooks import initialize_test_store, uploaded
@@ -67,11 +69,14 @@ class EnterpriseWorkbookCustomerCandidateTests(EmailVerifiedTestCase):
         self.assertEqual(client.get(listing).status_code, 200)
         return self.post(client, listing, {"workbook": uploaded(name, content)}).url + "?tab=fields&type=commercial_source"
 
-    def generate(self, client, url, previous=0, party="1:A1"):
+    def generate(self, client, url, previous=0, party="1:A1", commercial_role=None):
+        if commercial_role is None:
+            raise AssertionError("commercial_role must be explicit in the fixture")
         values = {"party_text": party, "document_reference": "1:B1",
                   "unit_price": "1:C1", "currency": "1:D1", "notes": "1:E1"}
         fields = {f"field_{field}": values.get(field, "") for field in FIELD_SCHEMAS["commercial_source"]}
-        saved = self.post(client, url, {"action": "save", "revision": str(previous), **fields})
+        saved = self.post(client, url, {"action": "save", "revision": str(previous), **fields,
+                                       "commercial_role": commercial_role, "price_nature": "unknown"})
         self.assertEqual(saved.status_code, 302)
         self.assertEqual(self.post(client, saved.url, {"action": "candidate", "revision": str(previous + 1)}).status_code, 302)
         return saved.url
@@ -84,7 +89,7 @@ class EnterpriseWorkbookCustomerCandidateTests(EmailVerifiedTestCase):
         return url + f"?candidate={candidate.pk}" if candidate else url
 
     def test_explicit_send_then_confirm_alias_and_record_without_leaking_workbook_details(self):
-        url = self.generate(self.client, self.source(self.client, self.workbook()))
+        url = self.generate(self.client, self.source(self.client, self.workbook()), commercial_role="sales_or_pricing")
         self.assertContains(self.client.get(url), 'data-testid="workbook-send-customer"')
         self.assertNotContains(self.client.get(self.queue_url()), "QA-SECRET-REF")
         self.assertEqual(self.client.post(url, {"action": "send_customer", "revision": "1", "confirm_customer": "yes"}).status_code, 403)
@@ -160,7 +165,7 @@ class EnterpriseWorkbookCustomerCandidateTests(EmailVerifiedTestCase):
                                         content_type="application/json").json()["ok"])
 
     def test_changed_source_bytes_do_not_create_a_bridge(self):
-        url = self.generate(self.client, self.source(self.client, self.workbook()))
+        url = self.generate(self.client, self.source(self.client, self.workbook()), commercial_role="sales_or_pricing")
         from django.conf import settings
         source = WorkbookImport.objects.get().source
         original = settings.TRADELOOM_INTAKE_ROOT / "objects" / source.storage_key
@@ -172,12 +177,13 @@ class EnterpriseWorkbookCustomerCandidateTests(EmailVerifiedTestCase):
 
     def test_shared_snapshot_workbooks_remain_private_and_legacy_latest_is_unchanged(self):
         data = self.workbook()
-        first = self.generate(self.client, self.source(self.client, data))
+        first = self.generate(self.client, self.source(self.client, data), commercial_role="sales_or_pricing")
         self.assertEqual(self.send(self.client, first).status_code, 302)
         original = WorkbookCustomerCandidate.objects.get().candidate
         peer = EmailVerifiedClient(enforce_csrf_checks=True)
         peer.force_login(self.peer)
-        second = self.generate(peer, self.source(peer, data, "另一个工作簿.xlsx"), party="1:A2")
+        second = self.generate(peer, self.source(peer, data, "另一个工作簿.xlsx"), party="1:A2",
+                               commercial_role="sales_or_pricing")
         self.assertEqual(self.send(peer, second).status_code, 302)
         peer_candidate = WorkbookCustomerCandidate.objects.get(source__mapping__workbook__owner=self.peer).candidate
         self.assertNotEqual(original.pk, peer_candidate.pk)
@@ -208,7 +214,7 @@ class EnterpriseWorkbookCustomerCandidateTests(EmailVerifiedTestCase):
         self.assertContains(self.client.get(self.queue_url(original)), "客户甲")
         self.assertContains(peer.get(self.queue_url(peer_candidate)), "新客户名称")
 
-        next_url = self.generate(self.client, first, previous=1, party="1:A2")
+        next_url = self.generate(self.client, first, previous=1, party="1:A2", commercial_role="sales_or_pricing")
         self.assertEqual(self.send(self.client, first).status_code, 409)
         self.assertNotContains(self.client.get(first), 'data-testid="workbook-send-customer"')
         self.assertEqual(self.client.get(self.queue_url(original)).status_code, 404)
@@ -226,12 +232,61 @@ class EnterpriseWorkbookCustomerCandidateTests(EmailVerifiedTestCase):
             self.assertEqual(client.post(endpoint, {"action": "send_customer", "revision": "1", "confirm_customer": "yes"}).status_code, 403)
         readonly = EmailVerifiedClient(enforce_csrf_checks=True)
         readonly.force_login(self.readonly)
-        url = self.generate(readonly, self.source(readonly, self.workbook("供应商乙")))
-        self.assertNotContains(readonly.get(url), 'data-testid="workbook-send-customer"')
+        url = self.generate(readonly, self.source(readonly, self.workbook("供应商乙")), commercial_role="unknown")
+        readonly_page = readonly.get(url)
+        self.assertNotContains(readonly_page, 'data-testid="workbook-send-customer"')
+        self.assertNotContains(readonly_page, 'data-testid="workbook-customer-role-required"')
         self.assertEqual(self.send(readonly, url).status_code, 403)
-        supplier = self.generate(self.client, self.source(self.client, self.workbook("未判定供应商")))
-        self.assertEqual(self.send(self.client, supplier, confirm="").status_code, 400)
+        unknown = self.generate(self.client, self.source(self.client, self.workbook("未判定供应商")), commercial_role="unknown")
+        unknown_page = self.client.get(unknown)
+        self.assertNotContains(unknown_page, 'data-testid="workbook-send-customer"')
+        self.assertContains(unknown_page, 'data-testid="workbook-customer-role-required"')
+        unknown_candidate = WorkbookPlanSourceCandidate.objects.order_by("-pk").first()
+        self.assertNotIn("semantics", unknown_candidate.mapping.mapping)
+        denied = self.send(self.client, unknown)
+        self.assertEqual(denied.status_code, 422)
+        self.assertContains(denied, "角色设为销售或报价业务", status_code=422)
+        self.assertFalse(WorkbookCustomerCandidate.objects.exists())
+        self.assertFalse(IntakeCandidate.objects.exists())
+        self.assertFalse(can_send(SimpleNamespace(typed_payload={"fields": {"party_text": [
+            {"state": "present", "type": "text", "value": "往来方甲"},
+        ]}})))
+
+        procurement = self.generate(self.client, self.source(self.client, self.workbook("供应商乙")),
+                                    commercial_role="procurement")
+        self.assertNotContains(self.client.get(procurement), 'data-testid="workbook-send-customer"')
+        procurement_denied = self.send(self.client, procurement)
+        self.assertEqual(procurement_denied.status_code, 422)
+        self.assertContains(procurement_denied, "已确认属于采购单据", status_code=422)
         self.assertFalse(WorkbookCustomerCandidate.objects.exists())
         self.assertFalse(Customer.objects.exists())
         self.assertFalse(CustomerAlias.objects.exists())
         self.assertFalse(CustomerEvent.objects.exists())
+
+    def test_existing_unknown_handoff_remains_readable_and_idempotent(self):
+        url = self.generate(self.client, self.source(self.client, self.workbook()), commercial_role="unknown")
+        source = WorkbookPlanSourceCandidate.objects.get()
+        key = f"enterprise:customer-source:{source.pk}"
+        private_revision = IntakeMappingRevision.objects.create(
+            snapshot=source.mapping.snapshot, source_sha256=source.mapping.snapshot.source.sha256,
+            schema_version=SCHEMA_VERSION, candidate_type=IntakeCandidate.ENTERPRISE_CUSTOMER_SOURCE,
+            revision=1, mapping=source.mapping.mapping, mapping_sha256=source.mapping.mapping_sha256,
+            idempotency_key=key, actor=IntakeCandidate.ENTERPRISE_CUSTOMER_SOURCE,
+        )
+        existing = IntakeCandidate.objects.create(
+            mapping_revision=private_revision, source_sha256=source.mapping.snapshot.source.sha256,
+            candidate_type=IntakeCandidate.ENTERPRISE_CUSTOMER_SOURCE, schema_version=SCHEMA_VERSION,
+            typed_payload=source.typed_payload, provenance=source.provenance,
+            idempotency_key=key, actor=IntakeCandidate.ENTERPRISE_CUSTOMER_SOURCE,
+        )
+        WorkbookCustomerCandidate.objects.create(source=source, candidate=existing)
+
+        page = self.client.get(url)
+        self.assertContains(page, 'data-testid="workbook-customer-sent"')
+        self.assertNotContains(page, 'data-testid="workbook-send-customer"')
+        self.assertContains(self.client.get(self.queue_url(existing)), "客户甲")
+        response = self.send(self.client, url)
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.url, url)
+        self.assertEqual(WorkbookCustomerCandidate.objects.count(), 1)
+        self.assertEqual(IntakeCandidate.objects.count(), 1)

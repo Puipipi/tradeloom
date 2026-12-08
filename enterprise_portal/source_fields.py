@@ -163,8 +163,10 @@ def _candidate_semantics(candidate, candidate_type):
     if candidate is None or candidate_type != COMMERCIAL:
         return None
     semantics = (candidate.typed_payload.get("semantics") if isinstance(candidate.typed_payload, dict) else None) or {}
+    role = semantics.get("commercial_role", "unknown")
     return {
-        "commercial_role_label": COMMERCIAL_ROLE_LABELS.get(semantics.get("commercial_role", "unknown"), COMMERCIAL_ROLE_LABELS["unknown"]),
+        "commercial_role": role,
+        "commercial_role_label": COMMERCIAL_ROLE_LABELS.get(role, COMMERCIAL_ROLE_LABELS["unknown"]),
         "price_nature_label": PRICE_NATURE_LABELS.get(semantics.get("price_nature", "unknown"), PRICE_NATURE_LABELS["unknown"]),
     }
 
@@ -332,6 +334,7 @@ def source_detail(request, import_id):
                 "customer_source_changed": "客户候选来源或映射已变化，请重新核对。",
                 "customer_party_missing": "请先映射一个有效的往来方文本。",
                 "procurement_not_customer": "已确认属于采购单据（供应商侧），不能送往客户候选。",
+                "customer_role_unconfirmed": "请先将商业单据角色设为销售或报价业务，再生成候选。",
                 "invalid_semantics": "商业来源语义选项无效。",
                 "empty_mapping": "请至少选择一个来源单元格。",
                 "source_cell_not_found": "找不到选定的工作表或单元格，请重新核对坐标。",
@@ -354,8 +357,12 @@ def source_detail(request, import_id):
     except (ValidationError, OSError):
         return render_workbooks(request, imports, True, {"record": record, "error": UNAVAILABLE}, status=503)
     candidate = model.objects.filter(mapping=mapping).first() if mapping else None
-    send_customer = can_handoff and mapping == latest and can_send(candidate)
-    customer_candidate_sent = send_customer and WorkbookCustomerCandidate.objects.filter(source=candidate).exists()
+    customer_handoff_review = can_handoff and mapping == latest
+    customer_candidate_sent = (
+        customer_handoff_review and candidate is not None
+        and WorkbookCustomerCandidate.objects.filter(source=candidate).exists()
+    )
+    send_customer = customer_handoff_review and not customer_candidate_sent and can_send(candidate)
     return render_workbooks(request, imports, True, {
         "record": record, "storage_ready": True, "field_mode": True, "show_field_link": True,
         "error": error, "mapping": mapping, "latest_mapping": latest, "mapping_history": mappings[:50],
@@ -364,5 +371,6 @@ def source_detail(request, import_id):
         "historical_mapping": mapping != latest, "candidate": candidate, "candidate_rows": _candidate_rows(candidate, candidate_type),
         "candidate_semantics": _candidate_semantics(candidate, candidate_type),
         "send_customer": send_customer, "customer_candidate_sent": customer_candidate_sent,
+        "customer_handoff_review": customer_handoff_review,
         **_field_context(snapshot, params, mapping, values, candidate_type, semantics),
     }, status=status)

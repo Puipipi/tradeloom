@@ -83,6 +83,10 @@
     <button class="button secondary small" type="submit" name="action" value="send_customer"
             data-testid="workbook-send-customer">送往客户候选</button>
   </form>
+  {% elif customer_handoff_review and candidate_semantics.commercial_role == "unknown" %}
+  <p data-testid="workbook-customer-role-required">请先将商业单据角色设为销售或报价业务，再生成候选。</p>
+  {% elif customer_handoff_review and candidate_semantics.commercial_role == "procurement" %}
+  <p data-testid="workbook-procurement-not-customer">已确认属于采购单据（供应商侧），不能送往客户候选。</p>
   {% endif %}
   <div class="table-wrap"><table>
     <thead><tr><th scope="col">字段</th><th scope="col">类型</th><th scope="col">值</th><th scope="col">状态</th><th scope="col">来源单元格</th></tr></thead>
