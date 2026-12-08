@@ -6,17 +6,22 @@ param(
   [switch]$VerifyExternalHttps,
   [switch]$RecoveryInvocation,
   [switch]$RecoverDatabaseOnly,
+  [switch]$ManagedGuiRetryDiagnostic,
   [string]$ExpectedCompanyId,
   [ref]$ExternalVerificationDiagnostic,
   [ref]$PostCommitRecoveryDiagnostic
 )
 $ErrorActionPreference = 'Stop'
+$script:ManagedGuiRetryDiagnosticExitCode = 79
 if ($null -ne $ExternalVerificationDiagnostic) { $ExternalVerificationDiagnostic.Value = $null }
 if ($null -ne $PostCommitRecoveryDiagnostic) { $PostCommitRecoveryDiagnostic.Value = $null }
 . (Join-Path $PSScriptRoot 'EnterpriseServerHttps.ps1')
 . (Join-Path $PSScriptRoot 'EnterpriseWebProcess.ps1')
 
 if ($RecoverDatabaseOnly -and ($EnableHttps -or $DisableHttps -or $VerifyExternalHttps)) { throw 'Database-only recovery cannot change HTTPS mode.' }
+if ($ManagedGuiRetryDiagnostic -and ($EnableHttps -or $DisableHttps -or $VerifyExternalHttps -or $RecoveryInvocation -or $RecoverDatabaseOnly)) {
+  throw 'Managed GUI retry diagnostics are only valid for ordinary server startup.'
+}
 if ($EnableHttps -and $DisableHttps) { throw 'Choose either -EnableHttps or -DisableHttps.' }
 if ($ExternalHttpsUrl -and -not $EnableHttps) { throw 'Pass -ExternalHttpsUrl only together with -EnableHttps.' }
 if ($VerifyExternalHttps -and -not $EnableHttps) { throw 'External verification requires -EnableHttps.' }
@@ -303,6 +308,21 @@ function Assert-RecoveryWeb($ExpectedProcess) {
   }
 }
 
+function Enable-EnterpriseServerRecovery {
+  try {
+    & (Join-Path $PSScriptRoot 'EnterpriseServerRecovery.ps1') -Action enable -DataRoot $root
+  } catch {
+    if ($ExpectedCompanyId -and $VerifyExternalHttps -and $null -ne $PostCommitRecoveryDiagnostic) {
+      $PostCommitRecoveryDiagnostic.Value = 'windows-login-recovery-enable-failed'
+    }
+    if ($ManagedGuiRetryDiagnostic) {
+      # Exit 79 is reserved for a supervised ordinary GUI start; child output is intentionally discarded.
+      exit $script:ManagedGuiRetryDiagnosticExitCode
+    }
+    throw
+  }
+}
+
 if ($RecoverDatabaseOnly) {
   if ([string]$config.http_port -notmatch '^[0-9]{4,5}$' -or [string]$config.postgres_port -notmatch '^[0-9]{4,5}$' -or
       $httpPort -lt 1024 -or $httpPort -gt 65535 -or $pgPort -lt 1024 -or $pgPort -gt 65535 -or $pgPort -eq $httpPort) {
@@ -346,7 +366,7 @@ if (Test-Path -LiteralPath $pidFile) {
           & (Join-Path $PSScriptRoot 'CloudflareConnector.ps1') -Action $connectorAction -DataRoot $root -Target $httpsConfiguration.Origin | Out-Null
         }
         if ($httpsEnabled -and -not $RecoveryInvocation) {
-          & (Join-Path $PSScriptRoot 'EnterpriseServerRecovery.ps1') -Action enable -DataRoot $root
+          Enable-EnterpriseServerRecovery
         }
         if ($httpsEnabled) { Write-Host "Enterprise server is already running for HTTPS origin $($httpsConfiguration.Origin)" }
         else { Write-Host "Enterprise server is already running at http://127.0.0.1:$httpPort/enterprise/" }
@@ -486,14 +506,7 @@ try {
   throw
 }
 if ($httpsEnabled -and -not $RecoveryInvocation) {
-  try {
-    & (Join-Path $PSScriptRoot 'EnterpriseServerRecovery.ps1') -Action enable -DataRoot $root
-  } catch {
-    if ($ExpectedCompanyId -and $VerifyExternalHttps -and $null -ne $PostCommitRecoveryDiagnostic) {
-      $PostCommitRecoveryDiagnostic.Value = 'windows-login-recovery-enable-failed'
-    }
-    throw
-  }
+  Enable-EnterpriseServerRecovery
 }
 if ($httpsEnabled) {
   Write-Host "Enterprise server is ready for HTTPS reverse proxy at http://127.0.0.1:$httpPort/ (PID $($server.Id))."

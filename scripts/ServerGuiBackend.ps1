@@ -193,6 +193,7 @@ function Invoke-StandardServerStart($Config, [string]$DataRoot, [switch]$Recover
   }
   $arguments = @('-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','RemoteSigned','-File',$startScript,'-DataRoot',$DataRoot)
   if ($RecoverDatabaseOnly) { $arguments += '-RecoverDatabaseOnly' }
+  else { $arguments += '-ManagedGuiRetryDiagnostic' }
   $quotedArguments = @($arguments | ForEach-Object { ConvertTo-WindowsProcessArgument ([string]$_) })
   $info = New-Object Diagnostics.ProcessStartInfo
   $info.FileName = $powershell
@@ -223,6 +224,7 @@ function Invoke-StandardServerStart($Config, [string]$DataRoot, [switch]$Recover
   } finally {
     $process.Dispose()
   }
+  if ($childExitCode -eq 79 -and -not $RecoverDatabaseOnly) { return 'windows-login-recovery-enable-failed' }
   if ($childExitCode -ne 0) { throw "本机服务启动失败（启动进程退出代码 $childExitCode）。请检查本机日志后重试。" }
 }
 function Read-NativeAccountScope($InputPayload) {
@@ -405,7 +407,11 @@ try {
     $databaseOnly = $operation -eq 'start' -and $state.running -and -not $state.database_running
     $startConfig = $state.config
     if ($null -eq $startConfig) { $startConfig = Read-OwnedConfiguration }
-    Invoke-StandardServerStart $startConfig $root -RecoverDatabaseOnly:$databaseOnly
+    $startFailure = Invoke-StandardServerStart $startConfig $root -RecoverDatabaseOnly:$databaseOnly
+    if ($startFailure -ceq 'windows-login-recovery-enable-failed') {
+      @{ok=$false; reason='windows-login-recovery-enable-failed'; message='公网连接已配置，但 Windows 登录时自动恢复任务未能启用。请在此重试。'} | ConvertTo-Json -Compress
+      exit 1
+    }
     $state = Get-OwnedState
   }
   if ($operation -in @('company-read','company-save')) {

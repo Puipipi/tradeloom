@@ -172,6 +172,75 @@ test('setup distinguishes login failure stages and allows a later manual open', 
   }
 })
 
+test('managed HTTPS relaunch distinguishes recovery-task enable from ordinary connector failure', async t => {
+  const fs = require('node:fs/promises')
+  const { readFileSync } = require('node:fs')
+  const { createRequire } = require('node:module')
+  const { dirname, join, resolve } = require('node:path')
+  const { tmpdir } = require('node:os')
+  const { compileFunction } = require('node:vm')
+  const dataRoot = await fs.mkdtemp(join(tmpdir(), 'tl-recovery-retry-'))
+  t.after(() => fs.rm(dataRoot, { recursive: true, force: true }))
+  const entry = require.resolve('../main.cjs')
+  const load = createRequire(entry)
+  const electron = { app: {}, BrowserWindow: class {}, Menu: {}, WebContentsView: class {}, clipboard: {},
+    dialog: {}, ipcMain: {}, protocol: {}, session: {} }
+  const instance = { exports: {} }
+  compileFunction(readFileSync(entry, 'utf8'), ['require', 'module', '__dirname'])(
+    name => name === 'electron' ? electron : load(name), instance, dirname(entry))
+  const { openInstalledSignIn } = instance.exports
+  const origin = 'https://workbench.fixture.test'
+  const readyWithAdmin = { ok: true, installed: true, running: true, has_admin: true, smtp_configured: true,
+    smtp_from_email: 'sender@fixture.test', admin_email_state: 'ready' }
+  const tunnelId = 'df42f2af-06ed-4d13-85fd-d447e39116e1'
+  await fs.mkdir(join(dataRoot, 'cloudflare-private'))
+  await fs.writeFile(join(dataRoot, 'cloudflare-publish.json'), JSON.stringify({
+    hostname: 'workbench.fixture.test', zoneId: 'a'.repeat(32), accountId: 'b'.repeat(32),
+    origin: 'http://127.0.0.1:27417', name: 'tradeloom-' + 'c'.repeat(32),
+    tunnelAttempted: true, tunnelId, configVerified: true, dnsAttempted: true, dnsId: 'd'.repeat(32),
+  }))
+  await fs.writeFile(join(dataRoot, 'cloudflare-private', 'binding.json'), JSON.stringify({ target: origin, tunnelId }))
+  let started
+  let opened = 0
+  const backend = async action => {
+    if (action === 'status') return readyWithAdmin
+    assert.equal(action, 'start')
+    return started
+  }
+  backend.consoleTarget = () => origin + '/enterprise/console/'
+  const open = async () => { opened++; return true }
+  const noProbe = async () => { throw new Error('Unexpected public probe') }
+
+  started = { ok: false, reason: 'windows-login-recovery-enable-failed',
+    message: '公网连接已配置，但 Windows 登录时自动恢复任务未能启用。请在此重试。' }
+  await assert.rejects(openInstalledSignIn(backend, open, dataRoot, noProbe),
+    /公网连接已配置，但 Windows 登录时自动恢复任务未能启用。请在此重试。/)
+  assert.equal(opened, 0)
+
+  started = { ok: false, message: '本机服务启动失败。请检查本机日志后重试。' }
+  await assert.rejects(openInstalledSignIn(backend, open, dataRoot, noProbe),
+    /无法恢复本安装的 HTTPS 连接器。请检查本安装的连接器配置和网络后重试。/)
+  assert.equal(opened, 0)
+
+  started = { ...readyWithAdmin, reason: 'windows-login-recovery-enable-failed' }
+  assert.equal(await openInstalledSignIn(backend, open, dataRoot, noProbe), true)
+  assert.equal(opened, 1)
+
+  assert.deepEqual(publicResult({ ...readyWithAdmin, reason: 'windows-login-recovery-enable-failed' }),
+    { ...readyWithAdmin, reason: 'windows-login-recovery-enable-failed' })
+  assert.equal(Object.hasOwn(publicResult({ ok: false, reason: 'connector-start-failed' }), 'reason'), false)
+
+  const repoRoot = resolve(dirname(entry), '..', '..')
+  const supervisor = readFileSync(resolve(repoRoot, 'scripts', 'ServerGuiBackend.ps1'), 'utf8')
+  const startScript = readFileSync(resolve(repoRoot, 'scripts', 'Start-EnterpriseServer.ps1'), 'utf8')
+  assert.match(supervisor, /\$arguments \+= '-ManagedGuiRetryDiagnostic'/)
+  assert.match(supervisor, /\$childExitCode -eq 79 -and -not \$RecoverDatabaseOnly/)
+  assert.match(supervisor, /return 'windows-login-recovery-enable-failed'/)
+  assert.match(supervisor, /本机服务启动失败（启动进程退出代码 \$childExitCode）/)
+  assert.match(startScript, /\[switch\]\$ManagedGuiRetryDiagnostic/)
+  assert.match(startScript, /exit \$script:ManagedGuiRetryDiagnosticExitCode/)
+})
+
 test('packaged startup reports invalid arguments separately from other startup failures', async () => {
   const path = require('node:path')
   const { readFileSync } = require('node:fs')

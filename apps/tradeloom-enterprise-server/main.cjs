@@ -222,9 +222,15 @@ async function openLocalConsole(origin, show, openWorkbench = openConfiguredWork
 }
 
 class ManagedHttpsStartError extends Error {
-  constructor() {
-    super('无法恢复本安装的 HTTPS 连接器。请检查本安装的连接器配置和网络后重试。')
+  constructor(message = '无法恢复本安装的 HTTPS 连接器。请检查本安装的连接器配置和网络后重试。') {
+    super(message)
   }
+}
+
+function managedRecoveryRetryError(status) {
+  return status?.ok === false && status.reason === 'windows-login-recovery-enable-failed'
+    ? new ManagedHttpsStartError('公网连接已配置，但 Windows 登录时自动恢复任务未能启用。请在此重试。')
+    : null
 }
 
 async function privateBindingMatches(dataRoot, origin, tunnelId) {
@@ -246,6 +252,8 @@ async function openInstalledSignIn(backend, open = openLocalConsole, dataRoot, p
     let origin = await readOrigin().catch(() => null)
     if (!origin && stopped) {
       status = await backend('start')
+      const retryError = managedRecoveryRetryError(status)
+      if (retryError) throw retryError
       if (!isReady(status)) return false
       started = true
       origin = await readOrigin()
@@ -262,8 +270,11 @@ async function openInstalledSignIn(backend, open = openLocalConsole, dataRoot, p
     } else if (!started && (stopped || tunnelId)) {
       try {
         status = await backend('start')
+        const retryError = managedRecoveryRetryError(status)
+        if (retryError) throw retryError
         if (tunnelId && (!status.ok || !status.running)) throw new ManagedHttpsStartError()
       } catch (error) {
+        if (error instanceof ManagedHttpsStartError) throw error
         if (tunnelId) throw new ManagedHttpsStartError()
         throw error
       }
