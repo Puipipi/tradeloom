@@ -182,6 +182,7 @@ function compactPayload(closedRaw, tracksRaw, splitRaw, presetsRaw, tabsRaw, sce
       if (!fullTree && !presetProjection) continue
       splitScenes[sceneId] = { tree: value.tree && cleanTree(value.tree), topology: value.topology,
         geometry: cleanGeometry(value.geometry), ...(value.fromPreset === true ? { fromPreset: true } : {}),
+        ...(value.configurationGeometryUpdated === true ? { configurationGeometryUpdated: true } : {}),
         ...(value.projection ? { projection: cleanTree(value.projection) } : {}) }
     }
   }

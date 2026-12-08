@@ -122,8 +122,8 @@ test('legacy import carries validated split, presets and active tabs through sta
   ])
   const tracks = { version: 1, scenes: { overview: { columns: [50, 50], rows: [100] } } }
   const splitStore = { version: 2, scenes: {
-    overview: { tree: splitTree, topology: 'x0[p:main|p:files]', geometry },
-    projection: { fromPreset: true, tree: null, topology: null,
+    overview: { tree: splitTree, topology: 'x0[p:main|p:files]', geometry, configurationGeometryUpdated: true },
+    projection: { fromPreset: true, tree: null, topology: null, configurationGeometryUpdated: false,
       projection: { kind: 'leaf', id: 'left' }, geometry: projectionGeometry },
     unauthorized: { tree: splitTree, topology: 'x0[p:main|p:files]', geometry },
   } }
@@ -141,6 +141,8 @@ test('legacy import carries validated split, presets and active tabs through sta
   assert.equal(rawPayload['uiSceneLayoutPresets:v1'].malformed, undefined)
   assert.equal(rawPayload['uiPanelSplitTree:v2'].scenes.unauthorized, undefined)
   assert.equal(rawPayload['uiPanelSplitTree:v2'].scenes.projection.fromPreset, true)
+  assert.equal(rawPayload['uiPanelSplitTree:v2'].scenes.overview.configurationGeometryUpdated, true)
+  assert.equal(rawPayload['uiPanelSplitTree:v2'].scenes.projection.configurationGeometryUpdated, undefined)
   assert.deepEqual(rawPayload['uiPanelSplitTree:v2'].scenes.projection.projection, { kind: 'leaf', id: 'left' })
   assert.equal(rawPayload['uiScenePanelTabs:v1'].unauthorized, undefined)
 
@@ -220,6 +222,7 @@ test('legacy import carries validated split, presets and active tabs through sta
     [{ id: 'main', col: 1, row: 1, w: 1, h: 1 }, { id: 'files', col: 2, row: 1, w: 1, h: 1 }])
   assert.deepEqual(JSON.parse(afterReload.getItem('uiPanelSplitTree:v2')).scenes.projection,
     { tree: null, topology: null, geometry: projectionGeometry, fromPreset: true, projection: { kind: 'leaf', id: 'left' } })
+  assert.equal(JSON.parse(afterReload.getItem('uiPanelSplitTree:v2')).scenes.overview.configurationGeometryUpdated, true)
   assert.deepEqual(JSON.parse(afterReload.getItem('uiScenePanelTabs:v1')).overview, groups.map(({ slot, tabs, active }) => ({ slot, tabs, active })))
   assert.deepEqual(JSON.parse(afterReload.getItem('uiSceneLayoutPresets:v1')).preserve, currentPresets.preserve)
 

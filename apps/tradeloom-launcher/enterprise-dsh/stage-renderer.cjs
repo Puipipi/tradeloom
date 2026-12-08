@@ -453,6 +453,7 @@ async function showSettings() {
       nextSplits[sceneId] = { tree: imported.tree && cleanTree(imported.tree), topology: imported.topology,
         geometry: imported.geometry.map(({ id, col, row, w, h }) => ({ id, col, row, w, h })),
         ...(imported.fromPreset === true ? { fromPreset: true } : {}),
+        ...(imported.configurationGeometryUpdated === true ? { configurationGeometryUpdated: true } : {}),
         ...(imported.projection ? { projection: cleanTree(imported.projection) } : {}) }
       splitScenes++
     }
