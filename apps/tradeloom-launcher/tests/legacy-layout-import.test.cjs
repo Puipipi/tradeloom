@@ -90,6 +90,45 @@ test('portable Stage 6.17 launcher.json resolves its contained local-appdata wit
   assert.equal(resolveLegacyLayoutLocalAppData(launcherConfigPath), null)
 })
 
+test('legacy layout validation follows renderer scene IDs and per-scene dimensions', () => {
+  const { compactPayload, currentScenes } = loadReader()
+  const scenes = currentScenes()
+  const center = scenes.get('center')
+  assert.ok(center.panels.has('preview'))
+  assert.ok(center.panels.has('center-chat'))
+  assert.equal(center.panels.has('business-main'), false)
+  assert.equal(center.cols, 4)
+  assert.equal(center.rows, 4)
+  const profile = scenes.get('user-profile')
+  assert.ok(profile?.panels.size > 0)
+  const hostCatalog = JSON.parse(fs.readFileSync(path.join(__dirname, '../enterprise-dsh/../../../packages/tradeloom-shell/scenes.json'), 'utf8'))
+  const hostProfile = hostCatalog.scenes.find(scene => scene.id === 'user-profile')
+  const nonOptionalProfilePanel = hostProfile.panels.find(panel => !panel.optional).id
+  const optionalProfilePanel = hostProfile.panels.find(panel => panel.optional).id
+  assert.ok(profile.panels.has(nonOptionalProfilePanel))
+  assert.equal(profile.panels.has(optionalProfilePanel), false)
+
+  const closed = compactPayload(
+    JSON.stringify({ center: ['preview', 'center-chat', 'business-main'],
+      'user-profile': [nonOptionalProfilePanel, optionalProfilePanel, 'host-only-profile-panel'] }),
+    null, null, null, null, scenes)
+  assert.deepEqual(closed['uiClosedPanels:v1'].center, ['preview', 'center-chat'])
+  assert.deepEqual(closed['uiClosedPanels:v1']['user-profile'], [nonOptionalProfilePanel])
+
+  const weights = compactPayload(null, JSON.stringify({ version: 1, scenes: {
+    center: { columns: [25, 25, 25, 25], rows: [25, 25, 25, 25] },
+    'user-profile': { columns: [25, 25, 25, 25], rows: [25, 25, 25, 25] },
+  } }), null, null, null, scenes)
+  assert.deepEqual(weights['uiGridTrackWeights:v1'].scenes.center,
+    { columns: [25, 25, 25, 25], rows: [25, 25, 25, 25] })
+  assert.deepEqual(weights['uiGridTrackWeights:v1'].scenes['user-profile'],
+    { columns: [25, 25, 25, 25], rows: [25, 25, 25, 25] })
+  const invalidWeights = compactPayload(null, JSON.stringify({ version: 1, scenes: {
+    center: { columns: [20, 20, 20, 20, 20], rows: [25, 25, 25, 25] },
+  } }), null, null, null, scenes)
+  assert.equal(invalidWeights['uiGridTrackWeights:v1'].scenes.center, undefined)
+})
+
 test('legacy import carries validated split, presets and active tabs through staged merge and reload readback', async t => {
   const { compactPayload } = loadReader()
   const stageRenderer = require('../enterprise-dsh/stage-renderer.cjs').stageRenderer

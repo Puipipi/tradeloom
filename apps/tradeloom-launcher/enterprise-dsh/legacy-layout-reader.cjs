@@ -122,21 +122,42 @@ function validWeights(value, maximum) {
 }
 
 function currentScenes() {
-  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, 'scenes.json'), 'utf8'))
-  const grid = manifest?.grid
-  if (manifest?.version !== 1 || !Array.isArray(manifest.scenes)
-      || !Number.isInteger(grid?.cols) || grid.cols < 1
-      || !Number.isInteger(grid?.rows) || grid.rows < 1) throw new Error('scene_manifest')
+  const rendererManifestPath = [
+    path.join(__dirname, 'renderer', 'replica-ui', 'scenes.json'),
+    path.join(__dirname, '..', 'stage5-source06', 'asar', 'renderer', 'source-shell', 'replica-ui', 'scenes.json'),
+  ].find(file => fs.existsSync(file))
+  if (!rendererManifestPath) throw new Error('scene_manifest')
+  const manifest = JSON.parse(fs.readFileSync(rendererManifestPath, 'utf8'))
+  if (manifest?.version !== 1 || !Array.isArray(manifest.scenes)) throw new Error('scene_manifest')
   const scenes = new Map()
   for (const scene of manifest.scenes) {
     if (!scene || typeof scene.id !== 'string' || !/^[A-Za-z0-9_-]{1,80}$/u.test(scene.id)
+        || !Number.isInteger(scene.cols) || scene.cols < 1
+        || !Number.isInteger(scene.rows) || scene.rows < 1
         || !Array.isArray(scene.panels) || scenes.has(scene.id)) throw new Error('scene_manifest')
     const panels = new Set()
     for (const panel of scene.panels) {
       if (!panel || typeof panel.id !== 'string' || !/^[A-Za-z0-9_-]{1,80}$/u.test(panel.id)) throw new Error('scene_manifest')
       panels.add(panel.id)
     }
-    scenes.set(scene.id, { panels, cols: grid.cols, rows: grid.rows })
+    scenes.set(scene.id, { panels, cols: scene.cols, rows: scene.rows })
+  }
+  // Personal staging adds only the non-optional user-profile panels from the host catalog.
+  if (!scenes.has('user-profile')) {
+    const hostManifestPath = [
+      path.join(__dirname, 'scenes.json'),
+      path.join(__dirname, '../../../packages/tradeloom-shell/scenes.json'),
+    ].find(file => fs.existsSync(file))
+    if (hostManifestPath) {
+      const hostManifest = JSON.parse(fs.readFileSync(hostManifestPath, 'utf8'))
+      const profile = Array.isArray(hostManifest?.scenes)
+        ? hostManifest.scenes.find(scene => scene.id === 'user-profile') : null
+      if (profile && Array.isArray(profile.panels)) {
+        const panels = new Set(profile.panels.filter(panel => panel && !panel.optional
+          && typeof panel.id === 'string' && /^[A-Za-z0-9_-]{1,80}$/u.test(panel.id)).map(panel => panel.id))
+        scenes.set('user-profile', { panels, cols: 4, rows: 4 })
+      }
+    }
   }
   return scenes
 }
@@ -245,4 +266,4 @@ async function runLegacyLayoutReader({ profileDir, outputPath }) {
   }
 }
 
-module.exports = { compactPayload, runLegacyLayoutReader }
+module.exports = { compactPayload, currentScenes, runLegacyLayoutReader }
