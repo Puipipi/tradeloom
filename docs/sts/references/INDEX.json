@@ -21,5 +21,37 @@
       "URL": "https://www.electronjs.org/docs/latest/api/session#sessionfrompathpath-options",
       "版本": "Electron 45.4.1 实测"
     }
+  },
+  {
+    "标题": "UN Comtrade API documentation",
+    "类别": "官方文档",
+    "功能": "明确贸易预览请求、固定维度与公共预览限制",
+    "描述": "使用无凭据 public preview endpoint；请求只包含明确 HS6、年份、报告国、伙伴国与进口流向，不发送 OwnerSku 标识、名称或成本。当前同步将每次工作限制为单 HS6/年份，超时 8 秒且不自动重试，并按覆盖度标注部分报告国结果。",
+    "来源": {
+      "URL": "https://comtrade.un.org/en/api-docs",
+      "版本": "访问于 2026-12-11",
+      "功能": "Public preview endpoint and query parameters"
+    }
+  },
+  {
+    "标题": "UN Comtrade subscription and preview limits",
+    "类别": "官方帮助中心",
+    "功能": "界定免费公共预览的记录数与单商品/期间限制",
+    "描述": "公共预览最多返回 500 条记录；免费预览按一次单商品与单期间查询。本实现拒绝达到或超过预览行上限及服务端计数显示截断的响应，并在 UI 中保持请求进度和失败状态。",
+    "来源": {
+      "URL": "https://uncomtrade.org/docs/subscriptions/",
+      "版本": "访问于 2026-12-11"
+    }
+  },
+  {
+    "标题": "Trade demand tranche from PR 27",
+    "类别": "本地上游提交",
+    "功能": "复用 Comtrade 网络客户端、国家覆盖修正、指标/建议语义与回归用例",
+    "描述": "选择性移植并改造网络客户端、法国报告国代码 251、需求指标和保守建议；保持现有 owner SKU 成本历史与产品版本不变。Customer scene、未适用的旧 generic route/store 与其他 PR 内容不属于本提交。",
+    "来源": {
+      "Git Ref": "refs/codex/rc24-upstream-20261210/pr-27",
+      "版本": "c1b97fefe9da25c6fce494e5d15793d80ff4e3fd",
+      "提交": ["0cb8a47", "cac5778", "7848da1"]
+    }
   }
 ]

@@ -542,6 +542,8 @@ def _read_business(request, kind, *, embedded, import_error="", sku_error="", sk
                 "business_embed": True,
                 "enterprise_business_pane": True,
                 "product_pane_url": reverse("enterprise-workbench-products"),
+                "trade_state_url": reverse("enterprise-workbench-products-trade-state") if embedded else "",
+                "trade_sync_url": reverse("enterprise-workbench-products-trade-sync") if embedded else "",
                 "product_import_token": new_import_token(request.user) if caps["batch_detail"] else "",
                 "product_import_error": import_error,
                 "caps": caps,
