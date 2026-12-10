@@ -1168,6 +1168,28 @@ class ErpNextDraftOperation(models.Model):
     def delete(self, *args, **kwargs):
         raise ValidationError("ERPNext 草稿操作记录不可删除。")
 
+
+class OwnerQuoteErpDraftLink(models.Model):
+    """Binds one owner quote revision/tier to its single ERPNext operation."""
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+                              related_name="owner_quote_erp_draft_links")
+    revision = models.ForeignKey("enterprise_portal.BusinessQuoteRevision", on_delete=models.PROTECT,
+                                 related_name="erp_draft_links")
+    tier_key = models.CharField(max_length=64)
+    mapping = models.JSONField()
+    idempotency_key = models.CharField(max_length=200, unique=True)
+    operation = models.ForeignKey(ErpNextDraftOperation, null=True, blank=True, on_delete=models.PROTECT,
+                                  related_name="owner_quote_links")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["created_at", "id"]
+        constraints = [models.UniqueConstraint(fields=["owner", "revision", "tier_key"],
+                                                name="owner_quote_erp_revision_tier_uniq")]
+
 class NativeArtifactVersion(models.Model):
     """Immutable registered bytes with frozen native terminal provenance."""
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)

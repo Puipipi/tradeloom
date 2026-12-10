@@ -18,6 +18,7 @@ SCALAR_FIELDS: dict[str, frozenset[str]] = {
         "customer_name", "alias", "customer_type", "customer_group", "territory",
         "tax_id", "disabled", "default_currency", "website", "email_id", "mobile_no",
     }),
+    "Company": frozenset({"company_name", "abbr", "default_currency", "country", "is_group"}),
     "Supplier": frozenset({
         "supplier_name", "alias", "supplier_type", "supplier_group", "country",
         "tax_id", "disabled", "default_currency", "website", "email_id", "mobile_no",
@@ -47,6 +48,7 @@ SCALAR_FIELDS: dict[str, frozenset[str]] = {
 DEFAULT_LIST_FIELDS: dict[str, tuple[str, ...]] = {
     "Item": ("item_code", "item_name", "item_group", "stock_uom", "disabled"),
     "Customer": ("customer_name", "customer_type", "customer_group", "territory", "disabled"),
+    "Company": ("company_name", "abbr", "default_currency", "country", "is_group"),
     "Supplier": ("supplier_name", "supplier_type", "supplier_group", "country", "disabled"),
     "Warehouse": ("warehouse_name", "company", "parent_warehouse", "disabled"),
     "Bin": ("item_code", "warehouse", "actual_qty", "reserved_qty", "projected_qty", "stock_uom"),
@@ -68,6 +70,7 @@ SYSTEM_FIELD_ORDER = ("name", "modified")
 FILTER_FIELDS: dict[str, frozenset[str]] = {
     "Item": frozenset({"item_code", "item_name", "item_group", "stock_uom", "disabled"}),
     "Customer": frozenset({"customer_name", "customer_type", "customer_group", "territory", "tax_id", "disabled"}),
+    "Company": frozenset({"company_name", "abbr", "default_currency", "country", "is_group"}),
     "Supplier": frozenset({"supplier_name", "supplier_type", "supplier_group", "country", "tax_id", "disabled"}),
     "Warehouse": frozenset({"warehouse_name", "company", "parent_warehouse", "disabled"}),
     "Bin": frozenset({"item_code", "warehouse", "company", "stock_uom"}),

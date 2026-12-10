@@ -14,6 +14,12 @@ from django.views.decorators.http import require_http_methods
 from .email_login import is_verified_enterprise_session
 from .models import BusinessQuoteDraft
 from .owner_quotes import OwnerQuoteError, create_quote, revise_quote
+from .owner_quote_erp import (
+    OwnerQuoteErpError,
+    create_or_reconcile_owner_quote_draft,
+    reconcile_owner_quote_link,
+)
+from workbench.models import OwnerQuoteErpDraftLink
 from .policy import capability_policy, is_enterprise_owner
 
 _FIELDS = {
@@ -48,6 +54,9 @@ def _context(request, *, draft=None, selected_revision=None, initial=None, error
         history = list(draft.revisions.filter(owner=request.user).order_by("-revision"))
     form_values = initial if initial is not None else _initial(selected_revision.snapshot if selected_revision else None)
     new_values = _initial()
+    erp_links = list(OwnerQuoteErpDraftLink.objects.filter(
+        owner=request.user, revision=selected_revision,
+    ).select_related("operation").order_by("created_at", "id")) if selected_revision else []
     return render(request, "enterprise_portal/owner_quote_drafts.html", {
         "drafts": drafts, "draft": draft, "history": history,
         "selected_revision": selected_revision,
@@ -59,6 +68,7 @@ def _context(request, *, draft=None, selected_revision=None, initial=None, error
                       for i in range(1, 6)],
         "new_request_key": secrets.token_hex(16), "revision_request_key": secrets.token_hex(16),
         "expected_revision": draft.latest_revision if draft else "",
+        "erp_links": erp_links,
         "today": timezone.localdate().isoformat(),
         "error": error,
     }, status=status)
@@ -90,6 +100,39 @@ def owner_quote_drafts(request):
             else:
                 selected = get_object_or_404(draft.revisions, revision=draft.latest_revision, owner=request.user)
         return _context(request, draft=draft, selected_revision=selected)
+
+    action = request.POST.get("action", "")
+    if action in {"erpnext_create_draft", "erpnext_reconcile"}:
+        exact = ({"csrfmiddlewaretoken", "action", "revision_id", "quantity", "company_code",
+                  "customer_code", "item_code", "mapping_confirmed"}
+                 if action == "erpnext_create_draft" else {"csrfmiddlewaretoken", "action", "link_id"})
+        if (request.GET or request.FILES or request.content_type != "application/x-www-form-urlencoded"
+                or set(request.POST) != exact
+                or any(len(request.POST.getlist(key)) != 1 for key in request.POST)):
+            return _context(request, error="ERP 草稿表单内容无效，请刷新页面后重试。", status=400)
+        if action == "erpnext_create_draft" and request.POST.get("mapping_confirmed") != "yes":
+            return _context(request, error="请明确确认所填 ERP 公司、Customer 编号和 Item 编号。", status=400)
+        try:
+            if action == "erpnext_create_draft":
+                result = create_or_reconcile_owner_quote_draft(
+                    request.user, request.POST["revision_id"], request.POST["quantity"], {
+                        "company_code": request.POST["company_code"],
+                        "customer_code": request.POST["customer_code"],
+                        "item_code": request.POST["item_code"],
+                    },
+                )
+            else:
+                result = reconcile_owner_quote_link(request.user, request.POST["link_id"])
+        except OwnerQuoteErpError as exc:
+            return _context(request, error=str(exc), status=exc.status)
+        except Exception:
+            return _context(request, error="ERP 草稿结果未能确认；请查看现有操作记录并安全重试。", status=503)
+        operation = result.operation
+        revision = (OwnerQuoteErpDraftLink.objects.filter(owner=request.user, operation=operation)
+                    .select_related("revision__draft").first())
+        if revision:
+            return redirect(f"{reverse('enterprise-owner-quote-drafts')}?draft={revision.revision.draft_id}&revision={revision.revision.revision}")
+        return _context(request, error="ERP 草稿操作已记录，请重新打开报价版本查看状态。", status=202)
 
     allowed = {"csrfmiddlewaretoken", "action", "request_key", "customer_label", "item_label", "quote_unit",
                 "quote_currency", "quote_date", "valid_until", "basis_evidence", "basis_date", "basis_valid_until",

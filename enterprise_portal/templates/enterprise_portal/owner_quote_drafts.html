@@ -11,6 +11,28 @@
   <div class="table-wrap"><table><thead><tr><th>数量</th><th>单位成本</th><th>输入目标毛利 %</th><th>核算单位售价</th><th>档位金额</th><th>舍入后毛利 %</th></tr></thead><tbody>{% for tier in selected_revision.snapshot.calculation.tiers %}<tr><td>{{ tier.quantity }} {{ selected_revision.snapshot.quote_unit }}</td><td>{{ tier.unit_cost }} {{ selected_revision.snapshot.quote_currency }}</td><td>{{ tier.target_margin_percent }}%</td><td>{{ tier.unit_price }} {{ selected_revision.snapshot.quote_currency }}/{{ selected_revision.snapshot.quote_unit }}</td><td>{{ tier.tier_total }} {{ selected_revision.snapshot.quote_currency }}</td><td>{{ tier.realized_margin_percent }}%</td></tr>{% endfor %}</tbody></table></div>
   <p>方法：{{ selected_revision.snapshot.calculation.method }}；舍入：{{ selected_revision.snapshot.calculation.rounding }}；小数位：{{ selected_revision.snapshot.calculation.precision }}。未计算税、汇率或单位换算；未读取 SKU 成本记录。</p>
   {% if selected_revision.revision == draft.latest_revision %}<details><summary>基于当前版本填写并保存新版本</summary>{% include "enterprise_portal/_owner_quote_form.html" with form_action="revise" form_request_key=revision_request_key %}</details>{% endif %}
+  <section><h3>ERPNext 报价草稿</h3>
+    <p>只对当前报价版本创建未提交的 Quotation 草稿。请填写 ERP 中的精确 Company、Customer、Item 编号；不会从客户称呼或商品名称猜测身份。服务器会用只读适配器逐条核实记录和币种。数量与单价从所选已保存档位读取，表单不接受改价。报价单位必须与该 ERP Item 的库存单位完全相同；此处不做单位换算。不会提交、发送邮件或创建第二份报价。</p>
+    {% if selected_revision.revision == draft.latest_revision %}
+      <form method="post" action="{% url 'enterprise-owner-quote-drafts' %}">{% csrf_token %}
+        <input type="hidden" name="action" value="erpnext_create_draft">
+        <input type="hidden" name="revision_id" value="{{ selected_revision.pk }}">
+        <label>已保存数量档<select name="quantity" required>{% for tier in selected_revision.snapshot.calculation.tiers %}<option value="{{ tier.quantity }}">{{ tier.quantity }} {{ selected_revision.snapshot.quote_unit }} · {{ tier.unit_price }} {{ selected_revision.snapshot.quote_currency }}/{{ selected_revision.snapshot.quote_unit }}</option>{% endfor %}</select></label>
+        <label>ERP Company 编号<input name="company_code" required maxlength="255" autocomplete="off"></label>
+        <label>ERP Customer 编号<input name="customer_code" required maxlength="255" autocomplete="off"></label>
+        <label>ERP Item 编号<input name="item_code" required maxlength="255" autocomplete="off"></label>
+        <label><input type="checkbox" name="mapping_confirmed" value="yes" required>我已在 ERPNext 中核对以上精确记录编号及其含义。</label>
+        <button type="submit">创建 ERPNext 报价草稿</button>
+      </form>
+    {% else %}<p role="status">此版本已过时，不能创建新的 ERP 草稿。</p>{% endif %}
+    {% if erp_links %}<h4>此版本已有 ERP 操作</h4><ul>{% for link in erp_links %}<li>
+      数量档 {{ link.mapping.quantity }}：
+      {% if link.operation %}{{ link.operation.get_status_display }}{% else %}操作准备尚未确认{% endif %}
+      {% if link.operation.remote_name %} · ERP 草稿 {{ link.operation.remote_name }}{% endif %}
+      {% if link.operation.error_code %} · 错误代码 {{ link.operation.error_code }}{% endif %}
+      {% if link.operation.status != "succeeded" %}<form method="post" action="{% url 'enterprise-owner-quote-drafts' %}">{% csrf_token %}<input type="hidden" name="action" value="erpnext_reconcile"><input type="hidden" name="link_id" value="{{ link.pk }}"><button type="submit">读取并调和同一操作</button></form>{% endif %}
+    </li>{% endfor %}</ul>{% endif %}
+  </section>
 </section>
 <section><h2>追加式版本记录</h2><ol>{% for version in history %}<li><a href="?draft={{ draft.pk }}&amp;revision={{ version.revision }}">版本 {{ version.revision }}</a> · {{ version.created_at|date:"Y-m-d H:i:s" }} · {{ version.snapshot.item_label }} · {{ version.snapshot.valid_until }}</li>{% endfor %}</ol></section>{% endif %}
 </main>{% include "enterprise_portal/live_permissions.html" %}</body></html>
