@@ -1,0 +1,192 @@
+from decimal import Decimal
+import re
+from uuid import uuid4
+
+from django.contrib.auth.models import Group, Permission, User
+from django.core.exceptions import ValidationError
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import Client
+from django.urls import reverse
+from django.utils import timezone
+from urllib.parse import urlencode
+
+from enterprise_portal.testing import EmailVerifiedClient, EmailVerifiedTestCase
+from workbench.models import OwnerSku, OwnerSkuCostEntry, OwnerSkuImport, Product, Task
+
+
+class OwnerSkuCatalogRouteTests(EmailVerifiedTestCase):
+    @classmethod
+    def setUpTestData(cls):
+        owner_group = Group.objects.create(name="企业老板")
+        registrar_group = Group.objects.create(name="工厂登记员")
+        grants = Permission.objects.filter(
+            content_type__app_label="enterprise_portal",
+            codename__in=("view_business_data", "view_all_enterpriseentry"),
+        )
+        owner_group.permissions.add(*grants)
+        registrar_group.permissions.add(*grants)
+        cls.owner = User.objects.create_user(username="sku-owner", email="sku-owner@example.test")
+        cls.other_owner = User.objects.create_user(username="sku-other", email="sku-other@example.test")
+        cls.registrar = User.objects.create_user(username="sku-registrar", email="sku-registrar@example.test")
+        cls.owner.groups.add(owner_group)
+        cls.other_owner.groups.add(owner_group)
+        cls.registrar.groups.add(registrar_group)
+
+    def verified_client(self, user):
+        client = EmailVerifiedClient(enforce_csrf_checks=True)
+        client.force_login(user)
+        page = client.get(reverse("enterprise-workbench-products"))
+        self.assertEqual(page.status_code, 200)
+        match = re.search(rb'name="csrfmiddlewaretoken" value="([^"]+)"', page.content)
+        self.assertIsNotNone(match, "the actual pane form must expose its CSRF token")
+        token = match.group(1).decode("ascii")
+        self.assertIn("csrftoken", client.cookies, "the actual pane GET must set the CSRF cookie")
+        return client, token
+
+    @staticmethod
+    def post_form(client, route, csrf, fields):
+        payload = dict(fields)
+        payload["csrfmiddlewaretoken"] = csrf
+        return client.post(route, urlencode(payload), content_type="application/x-www-form-urlencoded")
+
+    @staticmethod
+    def csv_upload(content):
+        return SimpleUploadedFile("owner-skus.csv", content, content_type="text/csv")
+
+    def test_owner_csv_import_reads_back_persisted_costs_and_preserves_existing_catalog(self):
+        now = timezone.now()
+        task = Task.objects.create(title="既有批次哨兵", mode="test", status="completed",
+                                   created_at=now, updated_at=now)
+        old_product = Product.objects.create(task=task, position=0, sku="UNCHANGED-001",
+            name="既有批次商品", category="丝带", material="涤纶", size="38mm", color="红色",
+            image_filename="", image_stored_name="", missing_fields=[], created_at=now, updated_at=now)
+        before = (Product.objects.count(), old_product.sku, old_product.name, old_product.task_id)
+        route = reverse("enterprise-workbench-products")
+        client, csrf = self.verified_client(self.owner)
+        page = client.get(route)
+        self.assertContains(page, 'data-testid="owner-sku-catalog"')
+        self.assertContains(page, "既有批次商品")
+
+        content = (
+            "SKU,商品名称,售价USD,采购价CNY,头程CNY,佣金%,HS编码,在售\n"
+            "OWN-001,Owner-only ribbon,0,12.50,,0,5806.32,是\n"
+        ).encode("utf-8-sig")
+        import_key = uuid4().hex
+        response = client.post(route, {
+            "csrfmiddlewaretoken": csrf,
+            "owner_sku_action": "import",
+            "sku_import_key": import_key,
+            "sku_csv": self.csv_upload(content),
+        })
+        self.assertEqual(response.status_code, 200, response.content[:500])
+        self.assertContains(response, "新增 1")
+
+        sku = OwnerSku.objects.get(owner=self.owner, sku="OWN-001")
+        entry = OwnerSkuCostEntry.objects.get(sku=sku)
+        self.assertEqual(entry.price, Decimal("0"))
+        self.assertEqual(entry.price_currency, "USD")
+        self.assertEqual(entry.cost_cny, Decimal("12.50"))
+        self.assertIsNone(entry.freight_cny)
+        self.assertEqual(entry.commission, Decimal("0"))
+        self.assertEqual(entry.hs_code, "5806.32")
+        self.assertEqual(OwnerSkuImport.objects.get(owner=self.owner).added, 1)
+
+        replay = client.post(route, {
+            "csrfmiddlewaretoken": csrf,
+            "owner_sku_action": "import",
+            "sku_import_key": import_key,
+            "sku_csv": self.csv_upload(content),
+        })
+        self.assertEqual(replay.status_code, 200, replay.content[:500])
+        self.assertContains(replay, "新增 1")
+        self.assertEqual(OwnerSku.objects.filter(owner=self.owner).count(), 1)
+        self.assertEqual(OwnerSkuCostEntry.objects.filter(sku=sku).count(), 1)
+
+        # A fresh verified session reads the persisted owner records back from PostgreSQL.
+        reopened, _ = self.verified_client(self.owner)
+        readback = reopened.get(route)
+        self.assertContains(readback, "OWN-001")
+        self.assertContains(readback, "Owner-only ribbon")
+        self.assertContains(readback, "12.500000")
+        self.assertContains(readback, "USD")
+
+        old_product.refresh_from_db()
+        self.assertEqual((Product.objects.count(), old_product.sku, old_product.name, old_product.task_id), before)
+
+    def test_manual_edit_appends_cost_snapshot_and_blank_never_overwrites_zero_or_value(self):
+        route = reverse("enterprise-workbench-products")
+        client, csrf = self.verified_client(self.owner)
+        key = uuid4().hex
+        created = self.post_form(client, route, csrf, {
+                "owner_sku_action": "save", "request_key": key, "sku": "MANUAL-01",
+                "name": "Manual SKU", "series": "Ribbon", "sub_category": "", "size": "38mm",
+                "material": "Polyester", "active": "yes", "price": "25", "price_currency": "USD",
+                "cost_cny": "0", "freight_cny": "2.5", "units": "", "commission": "15%", "hs_code": "",
+        })
+        self.assertEqual(created.status_code, 200, created.content.decode("utf-8"))
+        sku = OwnerSku.objects.get(owner=self.owner, sku="MANUAL-01")
+        first = sku.cost_entries.get()
+        self.assertEqual(first.price, Decimal("25"))
+        self.assertEqual(first.cost_cny, Decimal("0"))
+        self.assertEqual(first.commission, Decimal("0.15"))
+        self.assertIsNone(first.units)
+        with self.assertRaises(ValidationError):
+            first.save()
+        with self.assertRaises(ValidationError):
+            sku.cost_entries.filter(pk=first.pk).update(price=Decimal("99"))
+
+        edited = self.post_form(client, route, csrf, {
+            "owner_sku_action": "save", "owner_sku_id": sku.pk, "request_key": uuid4().hex,
+            "sku": "MANUAL-01", "name": "Edited SKU", "series": "Ribbon", "sub_category": "",
+            "size": "38mm", "material": "Polyester", "active": "yes", "price": "",
+            "price_currency": "", "cost_cny": "0", "freight_cny": "", "units": "",
+            "commission": "", "hs_code": "",
+        })
+        self.assertEqual(edited.status_code, 200, edited.content[:500])
+        sku.refresh_from_db()
+        latest = sku.cost_entries.order_by("-created_at", "-id").first()
+        self.assertEqual(sku.name, "Edited SKU")
+        self.assertEqual(sku.cost_entries.count(), 2)
+        self.assertEqual(latest.price, Decimal("25"))
+        self.assertEqual(latest.price_currency, "USD")
+        self.assertEqual(latest.cost_cny, Decimal("0"))
+        self.assertEqual(latest.freight_cny, Decimal("2.5"))
+        self.assertEqual(latest.commission, Decimal("0.15"))
+
+    def test_invalid_csv_is_atomic_and_other_owner_and_registrar_cannot_read_or_write(self):
+        route = reverse("enterprise-workbench-products")
+        owner, csrf = self.verified_client(self.owner)
+        invalid = (
+            "SKU,商品名称,采购价CNY\n"
+            "ATOMIC-001,Would be rejected,2.5\n"
+            "ATOMIC-002,Bad number,not-a-number\n"
+        ).encode("utf-8-sig")
+        rejected = owner.post(route, {
+            "csrfmiddlewaretoken": csrf, "owner_sku_action": "import",
+            "sku_import_key": uuid4().hex, "sku_csv": self.csv_upload(invalid),
+        })
+        self.assertEqual(rejected.status_code, 400)
+        self.assertFalse(OwnerSku.objects.filter(owner=self.owner, sku__startswith="ATOMIC-").exists())
+        self.assertFalse(OwnerSkuImport.objects.filter(owner=self.owner).exists())
+
+        owned = OwnerSku.objects.create(owner=self.owner, sku="PRIVATE-OWNER-ONLY", name="Private")
+        other, other_csrf = self.verified_client(self.other_owner)
+        self.assertNotContains(other.get(route), "PRIVATE-OWNER-ONLY")
+        denied = self.post_form(other, route, other_csrf, {"owner_sku_action": "save", "request_key": uuid4().hex,
+            "owner_sku_id": owned.pk, "sku": owned.sku, "name": "Changed by other owner", "series": "",
+            "sub_category": "", "size": "", "material": "", "active": "yes",
+        })
+        self.assertEqual(denied.status_code, 400)
+        owned.refresh_from_db()
+        self.assertEqual(owned.name, "Private")
+
+        registrar = EmailVerifiedClient()
+        registrar.force_login(self.registrar)
+        self.assertEqual(registrar.get(route).status_code, 403)
+        registrar_post = registrar.post(route, {
+            "csrfmiddlewaretoken": "fixture-token", "owner_sku_action": "save", "request_key": uuid4().hex,
+            "sku": "REGISTRAR-SHOULD-FAIL", "name": "No access", "series": "", "sub_category": "",
+            "size": "", "material": "", "active": "yes",
+        }, content_type="application/x-www-form-urlencoded")
+        self.assertEqual(registrar_post.status_code, 403)
+        self.assertFalse(OwnerSku.objects.filter(owner=self.registrar, sku="REGISTRAR-SHOULD-FAIL").exists())

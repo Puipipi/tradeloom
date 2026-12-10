@@ -1539,3 +1539,87 @@ class VariantComponent(models.Model):
         constraints = [
             models.UniqueConstraint(fields=["variant", "position"], name="uniq_variant_component_position"),
         ]
+
+
+class OwnerSku(models.Model):
+    """A private SKU record owned by one verified enterprise account."""
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="owner_skus")
+    sku = models.CharField(max_length=120)
+    name = models.CharField(max_length=300, blank=True, default="")
+    series = models.CharField(max_length=200, blank=True, default="")
+    sub_category = models.CharField(max_length=200, blank=True, default="")
+    size = models.CharField(max_length=120, blank=True, default="")
+    material = models.CharField(max_length=300, blank=True, default="")
+    active = models.BooleanField(default=True)
+    source = models.CharField(max_length=32, default="manual")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["sku", "id"]
+        constraints = [
+            models.UniqueConstraint(Lower("sku"), "owner", name="uniq_owner_sku_code"),
+        ]
+
+
+class OwnerSkuCostEntry(AppendOnlyModel):
+    """Append-only snapshots of explicitly supplied cost and price facts."""
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    sku = models.ForeignKey(OwnerSku, on_delete=models.CASCADE, related_name="cost_entries")
+    request_key = models.CharField(max_length=64)
+    payload_digest = models.CharField(max_length=64)
+    hs_code = models.CharField(max_length=40, blank=True, default="")
+    price = models.DecimalField(max_digits=18, decimal_places=6, null=True, blank=True)
+    price_currency = models.CharField(max_length=3, blank=True, default="")
+    cost_cny = models.DecimalField(max_digits=18, decimal_places=6, null=True, blank=True)
+    freight_cny = models.DecimalField(max_digits=18, decimal_places=6, null=True, blank=True)
+    units = models.DecimalField(max_digits=18, decimal_places=6, null=True, blank=True)
+    commission = models.DecimalField(max_digits=18, decimal_places=6, null=True, blank=True)
+    source = models.CharField(max_length=32, default="manual")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        constraints = [
+            models.UniqueConstraint(fields=["sku", "request_key"], name="uniq_owner_sku_cost_request"),
+        ]
+
+
+class OwnerSkuImport(models.Model):
+    """Idempotency receipt for one owner-scoped CSV submission."""
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="owner_sku_imports")
+    request_key = models.CharField(max_length=64)
+    payload_digest = models.CharField(max_length=64)
+    added = models.PositiveIntegerField(default=0)
+    updated = models.PositiveIntegerField(default=0)
+    skipped = models.PositiveIntegerField(default=0)
+    cost_entries = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        constraints = [
+            models.UniqueConstraint(fields=["owner", "request_key"], name="uniq_owner_sku_import_request"),
+        ]
+
+
+class OwnerSkuMutation(models.Model):
+    """Idempotency receipt for one manual owner SKU create/edit submission."""
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="owner_sku_mutations")
+    sku = models.ForeignKey(OwnerSku, on_delete=models.CASCADE, related_name="mutations")
+    request_key = models.CharField(max_length=64)
+    payload_digest = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        constraints = [
+            models.UniqueConstraint(fields=["owner", "request_key"], name="uniq_owner_sku_mutation_request"),
+        ]

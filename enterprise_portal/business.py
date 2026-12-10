@@ -31,6 +31,13 @@ from workbench.views import SOURCE_LABELS, STATUS_LABELS
 from .email_login import is_verified_enterprise_session
 from .policy import can_view_business_workflows, capability_policy
 from .product_import import new_import_token, validate_import
+from .owner_sku_catalog import (
+    OwnerSkuCatalogError,
+    import_owner_skus,
+    new_request_key as new_owner_sku_request_key,
+    owner_sku_rows,
+    save_owner_sku,
+)
 
 audit = logging.getLogger("tradeloom.operations.audit")
 BATCH_PENDING = "awaiting_confirmation"
@@ -448,6 +455,41 @@ def products_pane(request):
         return read(request, "products", embedded=True)
     if not is_verified_enterprise_session(request) or not capability_policy(request.user)["batch_detail"]:
         raise PermissionDenied
+    action = request.POST.get("owner_sku_action", "")
+    if action in {"save", "import"}:
+        if request.GET:
+            raise PermissionDenied
+        try:
+            if action == "save":
+                allowed = {"csrfmiddlewaretoken", "owner_sku_action", "owner_sku_id", "request_key", "sku",
+                           "name", "series", "sub_category", "size", "material", "active", "hs_code",
+                           "price", "price_currency", "cost_cny", "freight_cny", "units", "commission"}
+                if (request.content_type != "application/x-www-form-urlencoded" or request.FILES
+                        or not set(request.POST) <= allowed
+                        or any(len(request.POST.getlist(key)) != 1 for key in request.POST)):
+                    raise OwnerSkuCatalogError("保存表单内容无效，请刷新产品资料页后重试。")
+                if len(request.POST.getlist("request_key")) != 1:
+                    raise OwnerSkuCatalogError("保存表单内容无效，请刷新产品资料页后重试。")
+                save_owner_sku(request.user, request.POST)
+                return _read_business(request, "products", embedded=True, sku_success="SKU 已保存。")
+
+            allowed = {"csrfmiddlewaretoken", "owner_sku_action", "sku_import_key"}
+            files = request.FILES.getlist("sku_csv")
+            if (request.content_type != "multipart/form-data" or request.GET
+                    or set(request.POST) != allowed
+                    or any(len(request.POST.getlist(key)) != 1 for key in request.POST)
+                    or set(request.FILES) != {"sku_csv"}
+                    or len(files) != 1 or len(request.POST.getlist("sku_import_key")) != 1):
+                raise OwnerSkuCatalogError("CSV 导入表单无效，请刷新产品资料页后重试。")
+            upload = files[0]
+            if not upload.name.lower().endswith(".csv") or upload.size > 1024 * 1024:
+                raise OwnerSkuCatalogError("SKU CSV 须使用 .csv 文件，且不超过 1 MB。")
+            result = import_owner_skus(request.user, upload.read(), request.POST["sku_import_key"])
+            status = (f"SKU CSV 导入完成：新增 {result['added']}，更新 {result['updated']}，"
+                      f"跳过 {result['skipped']}，新增成本记录 {result['cost_entries']}。")
+            return _read_business(request, "products", embedded=True, sku_success=status)
+        except OwnerSkuCatalogError as exc:
+            return _read_business(request, "products", embedded=True, sku_error=str(exc), status=400)
     service = WorkbenchService()
     try:
         if request.GET or request.content_type != "multipart/form-data":
@@ -458,7 +500,7 @@ def products_pane(request):
     return redirect("enterprise-batch-detail", batch_id=task["id"])
 
 
-def _read_business(request, kind, *, embedded, import_error=""):
+def _read_business(request, kind, *, embedded, import_error="", sku_error="", sku_success="", status=200):
     if (embedded or kind == "products") and not is_verified_enterprise_session(request):
         return redirect_to_login(request.get_full_path(), reverse("login"))
     caps = capability_policy(request.user)
@@ -503,6 +545,11 @@ def _read_business(request, kind, *, embedded, import_error=""):
                 "product_import_token": new_import_token(request.user) if caps["batch_detail"] else "",
                 "product_import_error": import_error,
                 "caps": caps,
+                "owner_sku_rows": owner_sku_rows(request.user) if caps["batch_detail"] else [],
+                "owner_sku_request_key": new_owner_sku_request_key(),
+                "owner_sku_import_key": new_owner_sku_request_key(),
+                "owner_sku_error": sku_error,
+                "owner_sku_success": sku_success,
                 "products": rows,
                 "product_page": page,
                 "result_count": page.paginator.count,
@@ -512,7 +559,7 @@ def _read_business(request, kind, *, embedded, import_error=""):
                 "batch_options": [{"id": batch["id"], "label": f'{batch["title"]} · {batch["id"][:8]}'} for batch in batch_choices
                                   if BATCH_ID.fullmatch(batch["id"])],
                 "empty_library": not any(filters.values()) and not page.paginator.count,
-            }, status=400 if import_error else 200)
+            }, status=400 if import_error else status)
         batches = [] if query else list(Task.objects.order_by("-created_at", "id").values(
             "id", "title", "mode", "status", "created_at"
         )[:LIMIT])

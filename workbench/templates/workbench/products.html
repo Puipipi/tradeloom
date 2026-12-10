@@ -5,7 +5,14 @@
 {% block content %}
 <div class="page-stack">
   {% if product_pane_url %}{% include "workbench/enterprise_product_navigation.html" with current="products" %}{% endif %}
-  <section class="panel">
+  {% if caps.batch_detail %}
+  <nav class="customer-context-nav" aria-label="产品资料分区">
+    <a class="customer-context-link" href="#existing-product-catalog">既有批次商品</a>
+    <a class="customer-context-link" href="#owner-sku-cost-ledger">我的 SKU 与成本账</a>
+  </nav>
+  {% include "workbench/owner_sku_catalog.html" %}
+  {% endif %}
+  <section class="panel" id="existing-product-catalog">
     <div class="panel-heading">
       <div>
         <h2>产品资料库</h2>

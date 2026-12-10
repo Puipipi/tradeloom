@@ -1,0 +1,106 @@
+<section class="panel" id="owner-sku-cost-ledger" data-testid="owner-sku-catalog">
+  <div class="panel-heading">
+    <div>
+      <h2>我的 SKU 与成本账</h2>
+      <p>仅当前老板账号可见。此清单与下方既有批次商品资料分开保存，不修改原批次或商品版本。</p>
+    </div>
+  </div>
+  {% if owner_sku_error %}<p class="form-error" role="alert">{{ owner_sku_error }}</p>{% endif %}
+  {% if owner_sku_success %}<p class="form-success" role="status">{{ owner_sku_success }}</p>{% endif %}
+
+  <section aria-labelledby="owner-sku-add-heading">
+    <h3 id="owner-sku-add-heading">登记 SKU</h3>
+    <form method="post" action="{{ product_pane_url }}" class="filter-form">
+      {% csrf_token %}
+      <input type="hidden" name="owner_sku_action" value="save">
+      <input type="hidden" name="request_key" value="{{ owner_sku_request_key }}">
+      <label>SKU <input name="sku" required maxlength="120"></label>
+      <label>商品名称 <input name="name" maxlength="300"></label>
+      <label>系列 <input name="series" maxlength="200"></label>
+      <label>子系列 <input name="sub_category" maxlength="200"></label>
+      <label>规格 <input name="size" maxlength="120"></label>
+      <label>材质 <input name="material" maxlength="300"></label>
+      <label>在售
+        <select name="active" required><option value="yes" selected>是</option><option value="no">否</option></select>
+      </label>
+      <details>
+        <summary>同时登记成本 / 售价（留空表示未提供）</summary>
+        <div class="filter-form">
+          <label>售价 <input name="price" inputmode="decimal"></label>
+          <label>币种 <input name="price_currency" maxlength="3" placeholder="USD"></label>
+          <label>采购价 CNY <input name="cost_cny" inputmode="decimal"></label>
+          <label>头程 CNY <input name="freight_cny" inputmode="decimal"></label>
+          <label>预估月销 <input name="units" inputmode="decimal"></label>
+          <label>佣金率（15、0.15 或 15%） <input name="commission" inputmode="decimal"></label>
+          <label>HS 编码 <input name="hs_code" maxlength="40"></label>
+        </div>
+      </details>
+      <button class="button" type="submit">保存 SKU</button>
+    </form>
+  </section>
+
+  <section aria-labelledby="owner-sku-import-heading">
+    <h3 id="owner-sku-import-heading">导入 CSV</h3>
+    <p>支持 SKU、商品名称、系列、子系列、规格、材质、在售，以及售价、币种、采购价 CNY、头程 CNY、预估月销、佣金率和 HS 编码。空格不覆盖已有内容，数字 0 会作为明确数值保存；整份 CSV 校验通过后才写入。</p>
+    <form method="post" action="{{ product_pane_url }}" enctype="multipart/form-data" class="filter-form">
+      {% csrf_token %}
+      <input type="hidden" name="owner_sku_action" value="import">
+      <input type="hidden" name="sku_import_key" value="{{ owner_sku_import_key }}">
+      <label>SKU CSV <input type="file" name="sku_csv" accept=".csv,text/csv" required></label>
+      <button class="button secondary" type="submit">校验并导入</button>
+    </form>
+  </section>
+
+  <section aria-labelledby="owner-sku-list-heading">
+    <h3 id="owner-sku-list-heading">当前账号 SKU（最多显示 200 条）</h3>
+    {% if owner_sku_rows %}
+    <div class="page-stack">
+      {% for row in owner_sku_rows %}
+      <article class="panel">
+        <form method="post" action="{{ product_pane_url }}" class="filter-form">
+          {% csrf_token %}
+          <input type="hidden" name="owner_sku_action" value="save">
+          <input type="hidden" name="owner_sku_id" value="{{ row.sku.pk }}">
+          <input type="hidden" name="request_key" value="{{ row.request_key }}">
+          <label>SKU <input name="sku" required maxlength="120" value="{{ row.sku.sku }}"></label>
+          <label>商品名称 <input name="name" maxlength="300" value="{{ row.sku.name }}"></label>
+          <label>系列 <input name="series" maxlength="200" value="{{ row.sku.series }}"></label>
+          <label>子系列 <input name="sub_category" maxlength="200" value="{{ row.sku.sub_category }}"></label>
+          <label>规格 <input name="size" maxlength="120" value="{{ row.sku.size }}"></label>
+          <label>材质 <input name="material" maxlength="300" value="{{ row.sku.material }}"></label>
+          <label>在售 <select name="active"><option value="yes"{% if row.sku.active %} selected{% endif %}>是</option><option value="no"{% if not row.sku.active %} selected{% endif %}>否</option></select></label>
+          {% with latest=row.cost_history.0 %}
+          <div>
+            <h4>成本记录</h4>
+            {% if latest %}
+            <p>售价：{% if latest.price is not None %}{{ latest.price }} {{ latest.price_currency }}{% else %}未填{% endif %}</p>
+            <p>采购价 CNY：{% if latest.cost_cny is not None %}{{ latest.cost_cny }}{% else %}未填{% endif %}</p>
+            <p>头程 CNY：{% if latest.freight_cny is not None %}{{ latest.freight_cny }}{% else %}未填{% endif %}</p>
+            <p>预估月销：{% if latest.units is not None %}{{ latest.units }}{% else %}未填{% endif %}</p>
+            <p>佣金率：{% if latest.commission is not None %}{{ latest.commission }}{% else %}未填{% endif %}</p>
+            <p>HS 编码：{{ latest.hs_code|default:"未填" }}</p>
+            <p>最近记录：{{ latest.created_at|date:"Y-m-d H:i" }} · {{ latest.source }}</p>
+            {% else %}<p>尚无成本记录。</p>{% endif %}
+          </div>
+          {% endwith %}
+          {% if row.cost_history|length > 1 %}<details><summary>查看较早记录</summary>{% for entry in row.cost_history|slice:"1:" %}<p>{{ entry.created_at|date:"Y-m-d H:i" }} · 售价 {% if entry.price is not None %}{{ entry.price }} {{ entry.price_currency }}{% else %}未填{% endif %} · 采购价 CNY {% if entry.cost_cny is not None %}{{ entry.cost_cny }}{% else %}未填{% endif %}</p>{% endfor %}</details>{% endif %}
+          <details>
+            <summary>追加成本记录（留空表示未提供）</summary>
+            <div class="filter-form">
+              <label>售价 <input name="price" inputmode="decimal"></label>
+              <label>币种 <input name="price_currency" maxlength="3" placeholder="USD"></label>
+              <label>采购价 CNY <input name="cost_cny" inputmode="decimal"></label>
+              <label>头程 CNY <input name="freight_cny" inputmode="decimal"></label>
+              <label>预估月销 <input name="units" inputmode="decimal"></label>
+              <label>佣金率（15、0.15 或 15%） <input name="commission" inputmode="decimal"></label>
+              <label>HS 编码 <input name="hs_code" maxlength="40"></label>
+            </div>
+          </details>
+          <button class="button secondary" type="submit">保存 / 追加记录</button>
+        </form>
+      </article>
+      {% endfor %}
+    </div>
+    {% else %}<p>当前账号还没有自有 SKU。登记或导入后，记录会显示在这里。</p>{% endif %}
+  </section>
+</section>
