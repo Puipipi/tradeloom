@@ -1,0 +1,16 @@
+{% load static %}<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>个人报价草稿</title><link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}"><link rel="stylesheet" href="{% static 'enterprise_portal/portal.css' %}"></head><body class="portal business-page">
+<header class="portal-header"><h1>个人报价草稿</h1><a href="/enterprise/workbench/panes/overview/">返回工作总览</a></header><main class="portal-content">
+<p>此报价草稿仅创建者可读写。客户称呼是未关联的本地草稿身份；保存不会创建客户、联系 CustomerAlias、写入 ERP 或发送报价。</p>
+{% if error %}<p role="alert">{{ error }}</p>{% endif %}
+<section><h2>新建一份报价草稿</h2>{% include "enterprise_portal/_owner_quote_form.html" with form_action="create" form_request_key=new_request_key initial=new_initial tier_rows=new_tier_rows %}</section>
+{% if drafts %}<section><h2>我创建的草稿</h2><ul>{% for item in drafts %}<li><a href="?draft={{ item.pk }}">报价 {{ item.pk }} · 当前版本 {{ item.latest_revision }} · 更新于 {{ item.updated_at|date:"Y-m-d H:i" }}</a></li>{% endfor %}</ul></section>{% endif %}
+{% if draft and selected_revision %}<section><h2>草稿 {{ draft.pk }} · 查看版本 {{ selected_revision.revision }}</h2>
+  <p>{{ selected_revision.snapshot.customer_label }} · {{ selected_revision.snapshot.item_label }} · {{ selected_revision.snapshot.quote_currency }}/{{ selected_revision.snapshot.quote_unit }} · 有效至 {{ selected_revision.snapshot.valid_until }}</p>
+  <p>依据：{{ selected_revision.snapshot.basis_evidence }}（{{ selected_revision.snapshot.basis_date }} 至 {{ selected_revision.snapshot.basis_valid_until }}；币种 {{ selected_revision.snapshot.basis_currency }}）</p>
+  <p>客户身份：仅由企业老板输入的未关联标签。价格依据按原文记录；不代表系统已独立核实依据真伪。</p>
+  <div class="table-wrap"><table><thead><tr><th>数量</th><th>单位成本</th><th>输入目标毛利 %</th><th>核算单位售价</th><th>档位金额</th><th>舍入后毛利 %</th></tr></thead><tbody>{% for tier in selected_revision.snapshot.calculation.tiers %}<tr><td>{{ tier.quantity }} {{ selected_revision.snapshot.quote_unit }}</td><td>{{ tier.unit_cost }} {{ selected_revision.snapshot.quote_currency }}</td><td>{{ tier.target_margin_percent }}%</td><td>{{ tier.unit_price }} {{ selected_revision.snapshot.quote_currency }}/{{ selected_revision.snapshot.quote_unit }}</td><td>{{ tier.tier_total }} {{ selected_revision.snapshot.quote_currency }}</td><td>{{ tier.realized_margin_percent }}%</td></tr>{% endfor %}</tbody></table></div>
+  <p>方法：{{ selected_revision.snapshot.calculation.method }}；舍入：{{ selected_revision.snapshot.calculation.rounding }}；小数位：{{ selected_revision.snapshot.calculation.precision }}。未计算税、汇率或单位换算；未读取 SKU 成本记录。</p>
+  {% if selected_revision.revision == draft.latest_revision %}<details><summary>基于当前版本填写并保存新版本</summary>{% include "enterprise_portal/_owner_quote_form.html" with form_action="revise" form_request_key=revision_request_key %}</details>{% endif %}
+</section>
+<section><h2>追加式版本记录</h2><ol>{% for version in history %}<li><a href="?draft={{ draft.pk }}&amp;revision={{ version.revision }}">版本 {{ version.revision }}</a> · {{ version.created_at|date:"Y-m-d H:i:s" }} · {{ version.snapshot.item_label }} · {{ version.snapshot.valid_until }}</li>{% endfor %}</ol></section>{% endif %}
+</main>{% include "enterprise_portal/live_permissions.html" %}</body></html>
