@@ -105,6 +105,9 @@ async function verify() {
       BrowserWindow: HiddenWindow, session, backend, dataRoot, configuredConsoleOrigin,
       clipboard: { writeText: text => { copied = text } },
       dialog: { showMessageBox: (_parent, options) => options.type === 'question' ? confirmation() : { response: 0 } },
+      preparePublish: async () => assert.fail('reading the publication page must not contact Cloudflare'),
+      connector: async () => assert.fail('reading the publication page must not write connector state'),
+      acquirePublishLock: async () => assert.fail('reading the publication page must not acquire a publish lock'),
     })
     const parent = new BrowserWindow({ show: false })
     const options = {
@@ -120,6 +123,10 @@ async function verify() {
     assert.equal(await open(options), true)
 
     const run = body => window.webContents.executeJavaScript(body)
+    assert.equal(await run('document.title'), '公网发布与个人端连接')
+    assert.match(await run('document.getElementById("publication-status").textContent'), /本机 HTTP 地址/)
+    assert.equal(await run('document.getElementById("publish-controls").hidden'), false)
+    assert.match(await run('document.getElementById("publication-help").textContent'), /Cloudflare 一键发布/)
     async function click(id, value) {
       const button = JSON.stringify(id)
       return run('(async () => {' +
@@ -176,6 +183,9 @@ async function verify() {
     const httpsParent = new BrowserWindow({ show: false })
     backend.consoleTarget = () => target + '/enterprise/console/'
     assert.equal(await open({ ...options, parent: httpsParent, origin: target }), true)
+    assert.match(await run('document.getElementById("publication-status").textContent'), /当前通过 HTTPS 访问/)
+    assert.match(await run('document.getElementById("publication-help").textContent'), /不提供 Cloudflare 发布或重配/)
+    assert.equal(await run('document.getElementById("publish-controls").hidden'), true)
     const copiedMessage = await click('copy')
     if (trustMode === 'trusted-fixture') {
       assert.match(copiedMessage, /已复制公司连接/)

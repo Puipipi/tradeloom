@@ -3,19 +3,28 @@
 <head>
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
-  <title>个人端连接地址</title>
+  <title>公网发布与个人端连接</title>
   <link rel="stylesheet" href="workbench.css">
   <script src="client-endpoint.js" defer></script>
 </head>
 <body>
   <main>
-    <h1>个人端连接地址</h1>
-    <p id="handoff"></p>
-    <p><output id="current"></output> <button id="copy" type="button" disabled>复制公司连接</button></p>
+    <h1>公网发布与个人端连接</h1>
+    <section aria-labelledby="publication-title">
+      <h2 id="publication-title">当前服务与公网状态</h2>
+      <p id="publication-status" role="status" aria-live="polite">正在读取当前安装状态…</p>
+      <p id="publication-help"></p>
+    </section>
+    <section aria-labelledby="connection-title">
+      <h2 id="connection-title">交给个人端同事使用</h2>
+      <p id="handoff"></p>
+      <p><output id="current"></output> <button id="copy" type="button" disabled>复制公司连接</button></p>
+    </section>
     <label for="company-name">公司名称</label>
     <input id="company-name" type="text" maxlength="160" disabled>
     <p><button id="save-company" type="button" disabled>保存公司名称</button></p>
-    <h2>其他电脑使用的 HTTPS 地址</h2>
+    <section aria-labelledby="manual-https-title">
+    <h2 id="manual-https-title">使用维护人员准备的 HTTPS 地址</h2>
     <p id="instructions">填写维护人员为这套服务器准备的 HTTPS 地址。</p>
     <label for="draft">HTTPS 地址草稿（未启用）</label>
     <input id="draft" type="url" placeholder="https://trade.example.com" maxlength="254" disabled>
@@ -24,9 +33,11 @@
       <button id="save" type="button" disabled>保存未启用草稿</button>
       <button id="activate" type="button" disabled hidden>验证并启用 HTTPS</button>
     </p>
+    </section>
     <section id="publish-controls" hidden>
-      <h2>通过 Cloudflare 发布</h2>
-      <label for="publish-host">工作台网址</label>
+      <h2>Cloudflare 一键发布</h2>
+      <p>仅在服务器本机以有权限的管理员登录时可用。点击发布后，程序会配置本安装的隧道、连接器和目标 DNS，并检查公网 HTTPS 与公司身份。</p>
+      <label for="publish-host">本次发布使用的工作台域名</label>
       <input id="publish-host" type="text" placeholder="workbench.example.com 或 https://workbench.example.com" maxlength="262" spellcheck="false" disabled>
       <label for="publish-token">Cloudflare API 令牌</label>
       <input id="publish-token" type="password" maxlength="128" autocomplete="off" disabled>

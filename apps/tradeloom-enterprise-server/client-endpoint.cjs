@@ -98,8 +98,9 @@ function createClientEndpoint({ BrowserWindow, clipboard, dialog, session, backe
     const allowed = async () => {
       if (!await authorize()) return false
       const status = await backend('manage-status')
-      return status.ok && status.running && status.healthy
-        && configuredConsoleOrigin(await backend.consoleTarget()) === origin && await authorize()
+      if (!status.ok || !status.running || !status.healthy
+          || configuredConsoleOrigin(await backend.consoleTarget()) !== origin || !await authorize()) return false
+      return status
     }
     if (activating || !await allowed()) return false
 
@@ -107,7 +108,7 @@ function createClientEndpoint({ BrowserWindow, clipboard, dialog, session, backe
 
     const window = new BrowserWindow({
       parent, modal: true, show: false, width: 650, height: 720,
-      title: '个人端连接地址', autoHideMenuBar: true,
+      title: '公网发布与个人端连接', autoHideMenuBar: true,
       webPreferences: {
         preload: path.join(__dirname, 'client-endpoint-preload.cjs'),
         partition: 'tradeloom-client-endpoint-editor-' + randomUUID(),
@@ -133,7 +134,8 @@ function createClientEndpoint({ BrowserWindow, clipboard, dialog, session, backe
       if (!exact(event) || busy || !['read', 'save', 'probe', 'copy', 'activate', 'publish', 'company-save'].includes(action)) return { ok: false, message: '当前不能执行此操作。' }
       busy = true
       try {
-        if (!await allowed() || !exact(event)) return { ok: false, message: '请在本机以有权限的管理员账号重新登录。' }
+        const status = await allowed()
+        if (!status || !exact(event)) return { ok: false, message: '请在本机以有权限的管理员账号重新登录。' }
         if (action === 'read') {
           const raw = await fs.readFile(draftPath, 'utf8').catch(error => {
             if (error.code === 'ENOENT') return '{}'
@@ -143,7 +145,9 @@ function createClientEndpoint({ BrowserWindow, clipboard, dialog, session, backe
           const company = companyInfo(local.ok && local.company)
           reusePublished = await hasCompletedCloudflarePublish(dataRoot, origin)
           if (!company || !await authorize() || !exact(event)) return { ok: false, message: '暂时无法读取公司信息。' }
-          return { ok: true, origin, draft: httpsOrigin(JSON.parse(raw).url) || '', canActivate, reusePublished, company }
+          return { ok: true, origin, draft: httpsOrigin(JSON.parse(raw).url) || '', canActivate, reusePublished,
+            serviceStatus: { running: status.running === true, healthy: status.healthy === true,
+              databaseRunning: status.database_running === true }, company }
         }
         if (action === 'company-save') {
           const companyName = typeof input === 'string' ? input.trim() : ''

@@ -6,7 +6,7 @@
   <main class="login-panel">
     <header class="login-heading">
       <h1>{% if email_step %}邮箱验证{% else %}登录织贸企业服务{% endif %}</h1>
-      <p id="login-intro">{% if email_step %}验证码已发送至此账号绑定的邮箱，5 分钟内有效。{% else %}使用织贸企业服务账号登录。{% endif %}</p>
+      <p id="login-intro">{% if email_step %}{{ email_message }}{% else %}使用织贸企业服务账号登录。{% endif %}</p>
     </header>
     {% if login_error %}<p class="login-error" role="alert">{{ login_error }}</p>{% endif %}
     <form method="post">

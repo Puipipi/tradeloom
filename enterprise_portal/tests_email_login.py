@@ -46,6 +46,48 @@ class EmailLoginTests(TestCase):
         self.assertEqual(self.client.get("/enterprise/capabilities/").json()["authentication"], {"email_verified": True})
         self.assertEqual(self.verify().status_code, 400)
 
+    def test_fresh_password_resumes_same_unconsumed_challenge_without_claiming_a_new_email(self):
+        self.assertEqual(self.password().status_code, 202)
+        challenge = EmailLoginChallenge.objects.get(user=self.user)
+        original_token = challenge.token
+        original_code = self.code()
+        reopened = Client()
+        response = reopened.post("/accounts/login/?next=/enterprise/", {
+            "username": self.user.username, "password": "Synthetic-password-918!",
+        })
+        self.assertEqual(response.status_code, 202)
+        self.assertContains(response, "本次未重复发送", status_code=202)
+        self.assertNotContains(response, "验证码已发送至", status_code=202)
+        self.assertEqual(reopened.session.get("enterprise_email_pending"), original_token)
+        challenge.refresh_from_db()
+        self.assertEqual(challenge.token, original_token)
+        self.assertEqual(challenge.sends_in_window, 1)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(self.verify(original_code, reopened).status_code, 302)
+
+    def test_consumed_challenge_cannot_resume_and_new_send_obeys_cooldown(self):
+        self.assertEqual(self.password().status_code, 202)
+        self.assertEqual(self.verify().status_code, 302)
+        row = EmailLoginChallenge.objects.get(user=self.user)
+        old_token = row.token
+        reopened = Client()
+        response = self.password(reopened)
+        self.assertEqual(response.status_code, 400)
+        seconds = re.search(r"(\d+) 秒后", response.json()["error"])
+        self.assertIsNotNone(seconds)
+        self.assertGreaterEqual(int(seconds.group(1)), 1)
+        self.assertLessEqual(int(seconds.group(1)), 60)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertNotIn("enterprise_email_pending", reopened.session)
+        EmailLoginChallenge.objects.filter(user=self.user).update(last_sent_at=timezone.now()-timedelta(seconds=61))
+        sent = self.password(reopened)
+        self.assertEqual(sent.status_code, 202)
+        self.assertIn("验证码已发送", sent.json()["message"])
+        self.assertEqual(len(mail.outbox), 2)
+        row.refresh_from_db()
+        self.assertNotEqual(row.token, old_token)
+        self.assertEqual(row.sends_in_window, 2)
+
     def test_recipient_override_is_rejected_without_sending(self):
         response = self.client.post("/accounts/login/", {"username": self.user.username, "password": "Synthetic-password-918!", "email": "other@example.invalid"}, HTTP_ACCEPT="application/json")
         self.assertEqual(response.status_code, 400)
@@ -82,13 +124,21 @@ class EmailLoginTests(TestCase):
 
     def test_resend_cooldown_hourly_limit_and_old_code_invalidated(self):
         self.password(); first = self.code()
-        self.assertEqual(self.client.post("/accounts/login/", {"action": "resend"}, HTTP_ACCEPT="application/json").status_code, 400)
+        cooldown = self.client.post("/accounts/login/", {"action": "resend"}, HTTP_ACCEPT="application/json")
+        self.assertEqual(cooldown.status_code, 400)
+        remaining = re.search(r"(\d+) 秒后", cooldown.json()["error"])
+        self.assertIsNotNone(remaining)
+        self.assertGreaterEqual(int(remaining.group(1)), 1)
+        self.assertLessEqual(int(remaining.group(1)), 60)
+        self.assertEqual(len(mail.outbox), 1)
         EmailLoginChallenge.objects.filter(user=self.user).update(last_sent_at=timezone.now()-timedelta(seconds=61))
         self.assertEqual(self.client.post("/accounts/login/", {"action": "resend"}, HTTP_ACCEPT="application/json").status_code, 202)
         self.assertEqual(len(mail.outbox), 2)
         if first != self.code(): self.assertEqual(self.verify(first).status_code, 400)
         EmailLoginChallenge.objects.filter(user=self.user).update(last_sent_at=timezone.now()-timedelta(seconds=61), sends_in_window=5)
-        self.assertEqual(self.password().status_code, 400)
+        limited = self.client.post("/accounts/login/", {"action": "resend"}, HTTP_ACCEPT="application/json")
+        self.assertEqual(limited.status_code, 400)
+        self.assertIn("本小时发送次数", limited.json()["error"])
         self.assertEqual(len(mail.outbox), 2)
 
     def test_account_changes_invalidate_pending_code_and_verified_session(self):
@@ -218,8 +268,9 @@ class ConcurrentEmailLoginTests(TransactionTestCase):
             except ValueError: return None
             finally: close_old_connections()
         with ThreadPoolExecutor(2) as pool: tokens = list(pool.map(issue, range(2)))
-        self.assertEqual(sum(bool(x) for x in tokens), 1)
-        token = next(x for x in tokens if x)
+        self.assertEqual(len(set(tokens)), 1)
+        token = tokens[0]
+        self.assertEqual(len(mail.outbox), 1)
         code = re.search(r"\b([0-9]{6})\b", mail.outbox[-1].body).group(1)
         def verify(_):
             close_old_connections()

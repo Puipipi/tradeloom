@@ -31,7 +31,7 @@ function stageRenderer(destination) {
   <script src="replica-ui/assistant-tabs.js"></script>
   <script src="replica-ui/local-files-ui.js"></script>
   <script src="replica-ui/renderer.js">`)
-  entry = replace(entry, '<div class="titlebar-drag">', '<div class="titlebar-drag"><button class="tb-btn" id="enterprise-return-workbench" type="button" hidden>返回工作台</button>')
+  entry = replace(entry, '<div class="titlebar-drag">', '<div class="titlebar-drag"><button class="tb-btn" id="enterprise-return-workbench" type="button" hidden>返回工作台</button><button class="tb-btn" id="enterprise-publication-entry" type="button" hidden>公网发布</button>')
   writeFileSync(path.join(destination, 'source-entry.html'), entry)
   const styleFile = path.join(destination, 'replica-ui/style.css')
   let style = readFileSync(styleFile, 'utf8')
@@ -42,7 +42,7 @@ function stageRenderer(destination) {
     `--ui-panel-header-height:${panelHeader}; --ui-control-size:${control};`)
   writeFileSync(styleFile, style)
   appendFileSync(styleFile, `
-#enterprise-return-workbench[hidden], body.enterprise-account-visible #ui-sidebar-toggle,
+#enterprise-return-workbench[hidden], #enterprise-publication-entry[hidden], body.enterprise-account-visible #ui-sidebar-toggle,
 body.enterprise-account-visible .titlebar-drag .brand, body.enterprise-account-visible .titlebar-ai,
 body.enterprise-account-visible #titlebar-action-controls > :not(#btn-theme),
 body.enterprise-account-visible #btn-toolbar-overflow {
@@ -52,7 +52,7 @@ body.enterprise-account-visible #btn-toolbar-overflow {
 .enterprise-backup p { margin:0; overflow-wrap:anywhere; }
 .enterprise-backup .tb-btn { width:max-content; padding:0 10px; }
 .enterprise-backup-content { flex:1; min-height:0; }
-#enterprise-return-workbench { -webkit-app-region:no-drag; width:auto; padding:0 10px; white-space:nowrap; }
+#enterprise-return-workbench, #enterprise-publication-entry { -webkit-app-region:no-drag; width:auto; padding:0 10px; white-space:nowrap; }
 `)
 
   const interactionsFile = path.join(destination, 'replica-ui/panel-interactions.js')
@@ -168,6 +168,8 @@ let enterpriseWorkbenchMemory = false
 let enterpriseApplicationMenus = false
 let enterpriseSourceEditor
 function initSidebarOverlay() {
+  const publicationEntry = document.getElementById('enterprise-publication-entry')
+  publicationEntry?.addEventListener('click', openEnterpriseConnection)
   if (enterpriseNativeAccount) {
     const bridge = window.enterpriseWorkbench
     const toggle = document.getElementById('ui-sidebar-toggle')
@@ -213,12 +215,12 @@ function initSidebarOverlay() {
   source = replace(source, 'const native = () => window.businessBridge?.isDesktop?.() === true\n  const winAction = action => window.businessBridge?.windowAction?.(action)', `const native = () => Boolean(window.enterpriseWorkbench) || window.businessBridge?.isDesktop?.() === true
   const winAction = action => (window.enterpriseWorkbench || window.businessBridge)?.windowAction?.(action)`)
   source = replace(source, 'function showAppearanceSettings() {', `function enterpriseConnectionLabel() {
-  return enterpriseServerConnection ? '个人端连接地址' : '服务器与账号'
+  return enterpriseServerConnection ? '公网发布' : '服务器与账号'
 }
 
 function openEnterpriseConnection() {
   closeModal()
-  const unavailable = () => setStatus(enterpriseServerConnection ? '暂时无法打开个人端连接地址，请确认以本机管理员登录。' : '暂时无法打开服务器与账号。', true)
+  const unavailable = () => setStatus(enterpriseServerConnection ? '暂时无法打开公网发布，请确认以本机管理员登录。' : '暂时无法打开服务器与账号。', true)
   const openConnection = enterpriseServerConnection
     ? window.enterpriseWorkbench.openServerConnection : window.enterpriseWorkbench.openPersonalConnection
   void openConnection().then(opened => {
@@ -237,7 +239,7 @@ function showAppearanceSettings(includeConnection = false, notice = '') {`)
     }`)
   source = replace(source, "    ['界面大小与动效', '调整字号、组件尺寸与界面动效。', showAppearanceSettings],", `    ['界面大小与动效', '调整字号、组件尺寸与界面动效。', showAppearanceSettings],
     ...((enterprisePersonalConnection || enterpriseServerConnection) ? [
-      [enterpriseConnectionLabel(), enterpriseServerConnection ? '查看和配置个人端连接地址。' : '管理服务器连接和登录账号。', openEnterpriseConnection],
+      [enterpriseConnectionLabel(), enterpriseServerConnection ? '配置公网发布方式并管理个人端公司连接。' : '管理服务器连接和登录账号。', openEnterpriseConnection],
     ] : []),
     ...(enterpriseWorkbenchMemory ? [
       ['工作台记忆', '查看当前场景交接、项目记忆和共享事项。', openEnterpriseMemory],
@@ -320,6 +322,8 @@ async function showSettings() {
     enterpriseAccountTheme = config.initialAccountTheme
     enterprisePersonalConnection = config.personalConnection === true
     enterpriseServerConnection = config.serverConnection === true
+    const publicationEntry = document.getElementById('enterprise-publication-entry')
+    if (publicationEntry) publicationEntry.hidden = !enterpriseServerConnection
     enterpriseErpNextStatus = config.erpnextStatus === true
     enterprisePluginNavigation = config.pluginNavigation === true
     enterpriseWorkbenchMemory = config.workbenchMemory === true
