@@ -9,6 +9,7 @@
   <nav class="customer-context-nav" aria-label="产品资料分区">
     <a class="customer-context-link" href="#existing-product-catalog">既有批次商品</a>
     <a class="customer-context-link" href="#owner-sku-cost-ledger">我的 SKU 与成本账</a>
+    {% if product_pane_url %}<a class="customer-context-link" href="#owner-trade-demand">市场需求</a>{% endif %}
   </nav>
   {% include "workbench/owner_sku_catalog.html" %}
   {% endif %}
@@ -139,5 +140,9 @@
     {% endif %}
   </section>
 </div>
+{% if product_pane_url and caps.batch_detail %}
+<link rel="stylesheet" href="{{ '/static/enterprise_portal/trade-demand.css?v=rc24-trade1'|business_url }}">
+<script src="{{ '/static/enterprise_portal/trade-demand.js?v=rc24-trade1'|business_url }}" defer></script>
+{% endif %}
 {% endblock %}
 {% block scripts %}{% if product_pane_url %}{% include "enterprise_portal/live_permissions.html" %}{% endif %}{% endblock %}

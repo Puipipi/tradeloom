@@ -16,6 +16,7 @@ from enterprise_portal.orders import erpnext_status, order_api, order_search
 from enterprise_portal import erpnext_gateway
 from enterprise_portal import prospecting as enterprise_prospecting
 from enterprise_portal.delivery_versions import download_version, preview_version, version_list
+from enterprise_portal.trade import api as trade_api
 
 
 def admin_login(request, extra_context=None):
@@ -57,6 +58,10 @@ urlpatterns = [
     path("enterprise/workbench/panes/orders/", order_search, {"embedded": True}, name="enterprise-workbench-orders"),
     path("enterprise/workbench/panes/erpnext-status/", erpnext_status, name="enterprise-erpnext-status"),
     path("enterprise/workbench/panes/products/", products_pane, name="enterprise-workbench-products"),
+    path("enterprise/workbench/panes/products/trade/state/", trade_api.state,
+         name="enterprise-workbench-products-trade-state"),
+    path("enterprise/workbench/panes/products/trade/sync/", trade_api.sync,
+         name="enterprise-workbench-products-trade-sync"),
     path("enterprise/workbench/panes/products/<str:product_id>/", product_detail,
          name="enterprise-workbench-product-detail"),
     path("enterprise/workbench/panes/customers/", customer_insights.directory, name="enterprise-workbench-customers"),

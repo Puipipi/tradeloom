@@ -1623,3 +1623,61 @@ class OwnerSkuMutation(models.Model):
         constraints = [
             models.UniqueConstraint(fields=["owner", "request_key"], name="uniq_owner_sku_mutation_request"),
         ]
+
+
+class OwnerTradeRun(models.Model):
+    """One explicitly requested, owner-isolated public trade-data refresh."""
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="trade_runs")
+    markets = models.JSONField(default=list)
+    sku_ids = models.JSONField(default=list)
+    hs6_list = models.JSONField(default=list)
+    years = models.JSONField(default=list)
+    cursor = models.PositiveIntegerField(default=0)
+    requested = models.PositiveIntegerField(default=0)
+    fetched = models.PositiveIntegerField(default=0)
+    observations = models.PositiveIntegerField(default=0)
+    failed = models.JSONField(default=list, blank=True)
+    empty = models.JSONField(default=list, blank=True)
+    status = models.CharField(max_length=16, default="running")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        indexes = [models.Index(fields=["owner", "-created_at"], name="owner_trade_run_recent")]
+
+
+class OwnerTradeSnapshot(AppendOnlyModel):
+    """Immutable raw Comtrade observation tied to one owner and refresh run."""
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="trade_snapshots")
+    run = models.ForeignKey(OwnerTradeRun, on_delete=models.PROTECT, related_name="snapshots")
+    hs6 = models.CharField(max_length=6)
+    reporter_code = models.PositiveIntegerField()
+    reporter_name = models.CharField(max_length=80, blank=True, default="")
+    partner_code = models.PositiveIntegerField(default=0)
+    partner_name = models.CharField(max_length=80, blank=True, default="")
+    flow = models.CharField(max_length=2, default="M")
+    period = models.PositiveIntegerField()
+    primary_value = models.DecimalField(max_digits=26, decimal_places=2, null=True, blank=True)
+    net_wgt = models.DecimalField(max_digits=26, decimal_places=3, null=True, blank=True)
+    qty = models.DecimalField(max_digits=26, decimal_places=3, null=True, blank=True)
+    qty_unit = models.CharField(max_length=16, blank=True, default="")
+    source = models.CharField(max_length=32, default="UN Comtrade")
+    fetched_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["hs6", "period", "reporter_code", "partner_code"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["owner", "run", "hs6", "reporter_code", "partner_code", "flow", "period"],
+                name="owner_trd_run_obs_unique",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["owner", "hs6", "period"], name="owner_trade_hs_period"),
+            models.Index(fields=["owner", "period"], name="owner_trade_period"),
+        ]
