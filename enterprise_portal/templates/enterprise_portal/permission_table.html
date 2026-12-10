@@ -1,4 +1,22 @@
-    <div class="table-wrap" tabindex="0" role="region" aria-label="权限矩阵"><table>
-      <thead><tr><th scope="col">访问权限</th><th scope="col">读取/使用</th><th scope="col">写入/变更</th><th scope="col">数据范围</th><th scope="col">接入状态</th></tr></thead>
-      <tbody>{% for row in rows %}<tr><th scope="row">{{ row.label }}</th><td>{% if row.read %}允许{% else %}不允许{% endif %}</td><td>{% if row.write %}允许{% else %}不允许{% endif %}</td><td>{{ row.scope }}</td><td>{% if row.status == "application_policy" %}已接入应用授权{% elif row.status == "external_not_connected" %}外部管理，未接入{% elif row.status == "not_connected" %}未接入{% elif row.status == "read_only_policy" %}只读声明检查{% elif row.status == "django_admin" %}账号管理员授权{% else %}{{ row.status }}{% endif %}</td></tr>{% empty %}<tr><td colspan="5">暂无可展示的权限。请联系账号管理员核对授权。</td></tr>{% endfor %}</tbody>
+<div class="permission-matrix" data-permission-matrix>
+  <div class="permission-filter">
+    <label for="{{ filter_id }}">筛选权限名称、可执行动作或数据范围</label>
+    <input id="{{ filter_id }}" type="search" data-permission-filter autocomplete="off" aria-describedby="{{ filter_id }}-help {{ filter_id }}-count">
+    <p id="{{ filter_id }}-help" class="muted">仅筛选当前显示；清空搜索可恢复全部权限。</p>
+    <p id="{{ filter_id }}-count" class="permission-count" role="status" aria-live="polite" data-permission-count>{{ rows|length }} 项权限</p>
+  </div>
+  {% for section in sections %}<section class="permission-category" data-permission-category aria-labelledby="{{ filter_id }}-category-{{ forloop.counter }}">
+    <h3 id="{{ filter_id }}-category-{{ forloop.counter }}">{{ section.label }}</h3>
+    <div class="table-wrap" tabindex="0" role="region" aria-label="{{ section.label }}权限表"><table>
+      <thead><tr><th scope="col">权限项</th><th scope="col">读取或使用动作</th><th scope="col">新增或变更动作</th><th scope="col">数据范围与约束</th><th scope="col">策略来源</th></tr></thead>
+      <tbody>{% for row in section.rows %}<tr data-permission-row data-search-text="{{ row.label }} {{ row.read_action }} {{ row.write_action }} {{ row.scope }} {{ row.status }}">
+        <th scope="row">{{ row.label }}</th>
+        <td>{% if row.read %}{{ row.read_action }}{% elif row.status == "not_connected" %}未接入{% elif row.status == "external_not_connected" %}由外部系统管理{% else %}未授权{% endif %}</td>
+        <td>{% if row.write %}{{ row.write_action }}{% elif row.status == "not_connected" %}未接入{% elif row.status == "external_not_connected" %}由外部系统管理{% elif row.read and not row.write_action %}只读，无写入动作{% elif row.write_action %}未授权{% else %}无写入动作{% endif %}</td>
+        <td>{{ row.scope }}</td>
+        <td>{% if row.status == "application_policy" %}服务端应用授权{% elif row.status == "external_not_connected" %}外部系统权限{% elif row.status == "not_connected" %}未接入{% elif row.status == "read_only_policy" %}只读声明检查{% elif row.status == "django_admin" %}Django admin 单项授权{% else %}{{ row.status }}{% endif %}</td>
+      </tr>{% empty %}<tr><td colspan="5">暂无可展示的权限。请联系账号管理员核对授权。</td></tr>{% endfor %}</tbody>
     </table></div>
+  </section>{% endfor %}
+  <p class="permission-empty" data-permission-empty hidden>没有符合此筛选条件的权限。清空搜索即可查看完整清单。</p>
+</div>

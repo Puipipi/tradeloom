@@ -3,7 +3,9 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.models import Group
 from django.core.exceptions import PermissionDenied
+from django.core.paginator import Paginator
 from django.db import connection
+from django.db.models import Q
 from django.http import Http404
 from django.shortcuts import render
 from django.views.decorators.http import require_GET
@@ -21,6 +23,62 @@ PANE_PERMISSIONS = {
     "credentials": "owner",
     "assistant": "operations",
 }
+
+# Presentation labels only. These describe the existing policy rows; they do not
+# grant permissions or change the policy payload's stable keys and meanings.
+PERMISSION_UI = {
+    "records": ("登记记录与工厂范围", "查看获准范围内的登记记录", "新增登记记录"),
+    "factories": ("登记记录与工厂范围", "查看其他工厂的登记记录", "向任意合法工厂新增记录"),
+    "business": ("商品、批次与生产", "查看企业数据库中的固定字段", None),
+    "batch_confirmation": ("商品、批次与生产", "查看批次详情、商品版本和已确认批次 CSV", "确认待确认批次"),
+    "batch_product_facts": ("商品、批次与生产", "查看同批商品及现有图片", "修改六个商品字段；保存后批次重新待确认"),
+    "workbook_requirement_edit": ("商品、批次与生产", "查看本人工作簿候选", "编辑生产要求、修订和文字依据"),
+    "workbook_requirement_confirm": ("商品、批次与生产", "查看本人工作簿候选", "确认已补齐出处的当前生产要求版本"),
+    "workbook_execution_plans": ("商品、批次与生产", "查看本人已确认的生产要求", "编辑物料与工序计划草稿"),
+    "customer_directory": ("客户与商业资料", "查看当前客户名称和时间", None),
+    "customer_aliases": ("客户与商业资料", "查询已确认的客户别名", None),
+    "customer_insights": ("客户与商业资料", "查看已登记事件摘要与跟进状态", None),
+    "customer_event_create": ("客户与商业资料", "查看客户洞察", "登记当前有效商业候选事件"),
+    "customer_alias_create": ("客户与商业资料", "查看客户洞察", "根据商业候选生成待确认别名"),
+    "customer_alias_decide": ("客户与商业资料", "查看待确认别名", "确认或拒绝待确认别名"),
+    "customer_alias_reassign": ("客户与商业资料", "查看已确认别名", "改派当前客户下的已确认别名"),
+    "customer_merge": ("客户与商业资料", "查看所选客户", "将所选客户合并到当前客户并保留原始记录"),
+    "customer_create_from_alias": ("客户与商业资料", "查看待确认别名", "确认别名并新建客户"),
+    "customer_action_decide": ("客户与商业资料", "查看当前客户的跟进建议", "生成规则建议或处理跟进状态"),
+    "quotation_records": ("客户与商业资料", "查看已确认商业来源的报价数值", None),
+    "order_followup": ("客户与商业资料", "按完整订单编号精确查询跟进信息", None),
+    "registrar_assistant": ("人员与授权", "查询普通登记员状态并准备启停提案", "确认登记员启用或停用提案"),
+    "accounts": ("人员与授权", "查看企业控制台账号摘要；Django admin 列表按 view_user 或 change_user 授权", "修改账号（Django admin change_user 单项授权）"),
+    "groups": ("人员与授权", "查看组权限预览；Django admin 列表按 view_group 或 change_group 授权", "修改用户组（Django admin change_group 单项授权）"),
+    "operations": ("连接与系统维护", "检查服务、网站和凭据配置状态", None),
+    "erpnext_status": ("连接与系统维护", "检查已配置的 ERPNext 连接状态", None),
+    "credentials": ("连接与系统维护", "查看固定凭据槽配置状态，不读取密钥", "录入或删除固定凭据槽"),
+    "website_notice": ("连接与系统维护", "查看当前企业网站公告", "确认发布、替换或撤下公告"),
+    "cloudflare": ("连接与系统维护", "查询已配置 Zone 与网站状态", "确认清除该域名下的一个公开资源缓存"),
+    "assistants": ("连接与系统维护", "运行固定服务诊断；登记员管理仅显示在专用权限中", None),
+    "ssh": ("Windows 与外部系统", "只读检查 sshd 状态和默认配置声明", None),
+    "windows_login": ("Windows 与外部系统", "由 Windows、ACL 与 OpenSSH 执行", "由本机管理员通过 Windows 组管理工具维护"),
+    "workbench": ("Windows 与外部系统", "使用离线本地文件工作台", None),
+    "erp_customer_prices": ("未接入能力", "未提供完整 ERP 或商品价目查询", "未接入"),
+    "business_agents": ("未接入能力", "未提供企业业务 AI agent", "未接入"),
+}
+
+
+def permission_table_sections(rows):
+    """Build human-readable table groups without changing authorization data."""
+    sections = []
+    by_label = {}
+    for row in rows:
+        label, read_action, write_action = PERMISSION_UI.get(
+            row["key"], ("其他权限", "查看服务端策略说明", None),
+        )
+        section = by_label.get(label)
+        if section is None:
+            section = {"label": label, "rows": []}
+            by_label[label] = section
+            sections.append(section)
+        section["rows"].append({**row, "read_action": read_action, "write_action": write_action})
+    return sections
 
 
 @login_required
@@ -45,17 +103,25 @@ def console(request, component=None):
     show_accounts = can_view_accounts and component in (None, "accounts", "permissions")
     show_groups = owner and component in (None, "accounts", "groups")
     show_permissions = can_view_accounts and component in (None, "permissions")
-    users = get_user_model().objects.prefetch_related("groups").order_by("username") if show_accounts else get_user_model().objects.none()
+    User = get_user_model()
+    users = User.objects.prefetch_related("groups").order_by("username") if show_accounts else User.objects.none()
+    account_search = request.GET.get("q", "").strip()[:150] if show_accounts else ""
+    account_queryset = users
+    if account_search:
+        account_queryset = account_queryset.filter(
+            Q(username__icontains=account_search) | Q(groups__name__icontains=account_search),
+        ).distinct()
+    accounts_page = Paginator(account_queryset, 25).get_page(request.GET.get("page", 1)) if show_accounts else None
     selected = request.user
     selected_id = request.GET.get("user")
     if selected_id and show_accounts:
         try:
             selected = users.get(pk=int(selected_id))
-        except (ValueError, get_user_model().DoesNotExist):
+        except (ValueError, User.DoesNotExist):
             raise Http404("账号不存在")
     groups = Group.objects.prefetch_related("user_set", "permissions__content_type").order_by("name") if show_groups else Group.objects.none()
-    selected_group = groups.first() if component in (None, "groups") and owner else None
-    if owner and component in (None, "groups") and "group" in request.GET:
+    selected_group = groups.first() if component in (None, "accounts", "groups") and owner else None
+    if owner and component in (None, "accounts", "groups") and "group" in request.GET:
         try:
             selected_group = groups.get(pk=int(request.GET["group"]))
         except (ValueError, Group.DoesNotExist):
@@ -65,6 +131,8 @@ def console(request, component=None):
         sources = [{"name": group.name, "permissions": sorted(
             f"{p.content_type.app_label}.{p.codename}" for p in group.permissions.select_related("content_type").all())}
             for group in selected.groups.all()]
+    selected_permission_rows = permission_rows(selected) if show_permissions else []
+    selected_group_projection = group_permission_projection(selected_group) if selected_group else None
     return render(request, "enterprise_portal/console.html", {
         "component": component,
         "personal_client_origin": request.build_absolute_uri("/").rstrip("/") if component is None else None,
@@ -74,12 +142,30 @@ def console(request, component=None):
         "can_manage_registrars": can_manage_registrars(request.user),
         "accounts": users,
         "can_view_accounts": can_view_accounts,
+        "can_admin_users_view": bool(request.user.is_staff and request.user.has_perm("auth.view_user")),
+        "can_admin_users_list": bool(request.user.is_staff and (request.user.has_perm("auth.view_user") or request.user.has_perm("auth.change_user"))),
+        "can_admin_users_add": bool(request.user.is_staff and request.user.has_perm("auth.add_user")),
+        "can_admin_users_change": bool(request.user.is_staff and request.user.has_perm("auth.change_user")),
+        "can_admin_groups_view": bool(request.user.is_staff and request.user.has_perm("auth.view_group")),
+        "can_admin_groups_list": bool(request.user.is_staff and (request.user.has_perm("auth.view_group") or request.user.has_perm("auth.change_group"))),
+        "can_admin_groups_add": bool(request.user.is_staff and request.user.has_perm("auth.add_group")),
+        "can_admin_groups_change": bool(request.user.is_staff and request.user.has_perm("auth.change_group")),
+        "can_admin_auth_any": bool(request.user.is_staff and request.user.get_all_permissions().intersection({
+            "auth.view_user", "auth.add_user", "auth.change_user", "auth.view_group", "auth.add_group", "auth.change_group",
+        })),
         "can_manage_credentials": owner,
+        "can_operate": can_operate,
         "selected_account": selected,
-        "permission_rows": permission_rows(selected) if show_permissions else [],
+        "permission_rows": selected_permission_rows,
+        "permission_sections": permission_table_sections(selected_permission_rows),
+        "accounts_page": accounts_page,
+        "account_search": account_search,
+        "account_query_count": accounts_page.paginator.count if accounts_page else 0,
         "account_groups": groups,
         "can_view_groups": owner,
-        "group_projection": group_permission_projection(selected_group) if selected_group else None,
+        "group_projection": selected_group_projection,
+        "group_permission_sections": permission_table_sections(selected_group_projection["rows"]) if selected_group_projection else [],
+        "selected_group": selected_group,
         "permission_sources": sources,
         "direct_permissions": sorted(f"{p.content_type.app_label}.{p.codename}"
             for p in selected.user_permissions.select_related("content_type").all()) if owner and show_permissions else [],

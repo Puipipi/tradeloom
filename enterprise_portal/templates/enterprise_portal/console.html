@@ -12,8 +12,9 @@
 <aside class="sidebar" aria-label="企业导航">
   <a class="brand" href="/enterprise/">织贸工作台<span>企业服务</span></a>
   <nav aria-label="控制台导航">
-    {% if can_view_accounts %}<a href="#accounts">用户与用户组</a><a href="#permissions">数据权限</a>{% if can_view_groups %}<a href="#group-permissions">用户组权限</a>{% endif %}{% endif %}
-    <a href="#operations">服务与凭据</a><a href="#cloudflare">Cloudflare 网站</a><a href="#website">企业网站公告</a><a href="#assistant">运营助手</a>
+    {% if can_view_accounts %}<h2 class="nav-heading">人员与权限</h2><a href="#accounts">账号与用户组</a><a href="#permissions">账号生效权限</a>{% if can_view_groups %}<a href="#group-permissions">用户组权限预览</a>{% endif %}{% endif %}
+    {% if not component %}<h2 class="nav-heading">连接与发布</h2><a href="#personal-client-address-title">个人端连接地址</a>{% if can_operate %}<a href="#cloudflare">Cloudflare 网站状态（诊断）</a>{% endif %}{% endif %}
+    {% if can_operate and not component %}<h2 class="nav-heading">系统维护</h2><a href="#operations">服务与凭据</a><a href="#ssh-policy">Windows 与 OpenSSH 状态</a><a href="#website">企业网站公告</a><a href="#assistant">运营助手</a>{% if can_maintain_login_security %}<a href="{% url 'enterprise-login-security' %}">登录安全</a>{% endif %}{% endif %}
   </nav>
   <div class="sidebar-footer"><span>{{ request.user.get_username }}</span>
     <a href="/enterprise/">返回业务登记</a>
@@ -41,25 +42,40 @@
   </section>
   {% endif %}
   {% if can_view_accounts and not component or component == 'accounts' %}<section id="accounts" aria-labelledby="accounts-title">
-    <div class="section-header"><h2 id="accounts-title">用户与用户组</h2>{% if can_manage_registrars %}<a class="button" href="{% url 'enterprise-registrar-setup' %}">工厂与登记员设置</a>{% endif %}{% if request.user.is_staff %}<a class="button" href="/admin/auth/user/">管理账号</a><a class="button" href="/admin/auth/group/">管理用户组</a>{% endif %}</div>
+    <div class="section-header"><h2 id="accounts-title">用户与用户组</h2>{% if can_manage_registrars %}<a class="button" href="{% url 'enterprise-registrar-setup' %}">工厂与登记员设置</a>{% endif %}
+      {% if can_admin_users_list %}<a class="button" href="/admin/auth/user/">{% if can_admin_users_view and can_admin_users_change %}查看和修改账号{% elif can_admin_users_view %}查看账号{% else %}修改账号{% endif %}</a>{% endif %}{% if can_admin_users_add %}<a class="button" href="/admin/auth/user/add/">新增账号</a>{% endif %}
+      {% if can_admin_groups_list %}<a class="button" href="/admin/auth/group/">{% if can_admin_groups_view and can_admin_groups_change %}查看和修改用户组{% elif can_admin_groups_view %}查看用户组{% else %}修改用户组{% endif %}</a>{% endif %}{% if can_admin_groups_add %}<a class="button" href="/admin/auth/group/add/">新增用户组</a>{% endif %}
+    </div>
+    <form method="get" class="account-search" action="{% if component %}{% url 'enterprise-console-pane' 'accounts' %}{% else %}{% url 'enterprise-console' %}{% endif %}#accounts">
+      <label for="account-search">查找账号或用户组成员</label><input id="account-search" type="search" name="q" value="{{ account_search }}" maxlength="150" autocomplete="off" placeholder="输入账号名或用户组名称">
+      <input type="hidden" name="user" value="{{ selected_account.pk }}">{% if request.GET.group %}<input type="hidden" name="group" value="{{ request.GET.group }}">{% endif %}<button type="submit">查找</button>
+      {% if account_search %}<a href="{% if component %}{% url 'enterprise-console-pane' 'accounts' %}{% else %}{% url 'enterprise-console' %}{% endif %}?user={{ selected_account.pk }}{% if request.GET.group %}&amp;group={{ request.GET.group|urlencode }}{% endif %}#accounts">清除搜索</a>{% endif %}
+    </form>
+    <p class="muted" role="status">{% if account_search %}找到 {{ account_query_count }} 个匹配账号。{% else %}共 {{ account_query_count }} 个账号。{% endif %}搜索仅改变列表显示，不修改账号或授权。</p>
     <div class="table-wrap" tabindex="0" role="region" aria-label="账号列表"><table>
       <thead><tr><th scope="col">账号</th><th scope="col">状态</th><th scope="col">用户组</th><th scope="col">数据权限</th></tr></thead>
-      <tbody>{% for account in accounts %}<tr{% if account.pk == selected_account.pk %} class="selected"{% endif %}>
+      <tbody>{% for account in accounts_page.object_list %}<tr{% if account.pk == selected_account.pk %} class="selected"{% endif %}>
         <th scope="row">{{ account.get_username }}</th><td>{% if account.is_active %}正常{% else %}已停用{% endif %}</td>
         <td>{% for group in account.groups.all %}<span class="tag">{{ group.name }}</span>{% empty %}未加入用户组{% endfor %}</td>
-        <td><a href="{% if component %}{% url 'enterprise-console-pane' 'permissions' %}{% endif %}?user={{ account.pk }}#permissions"{% if account.pk == selected_account.pk %} aria-current="true"{% endif %}>查看权限</a></td>
-      </tr>{% empty %}<tr><td colspan="4">暂无账号。</td></tr>{% endfor %}</tbody>
+        <td><a href="{% if component %}{% url 'enterprise-console-pane' 'permissions' %}{% endif %}?user={{ account.pk }}{% if account_search %}&amp;q={{ account_search|urlencode }}{% endif %}{% if request.GET.group %}&amp;group={{ request.GET.group|urlencode }}{% endif %}#permissions"{% if account.pk == selected_account.pk %} aria-current="true"{% endif %}>查看权限</a></td>
+      </tr>{% empty %}<tr><td colspan="4">没有匹配账号。清空搜索可恢复全部账号。</td></tr>{% endfor %}</tbody>
     </table></div>
+    {% if accounts_page.paginator.num_pages > 1 %}<nav class="account-pagination" aria-label="账号列表分页">
+      {% if accounts_page.has_previous %}<a href="?q={{ account_search|urlencode }}&amp;page={{ accounts_page.previous_page_number }}&amp;user={{ selected_account.pk }}{% if request.GET.group %}&amp;group={{ request.GET.group|urlencode }}{% endif %}#accounts">上一页</a>{% endif %}
+      <span>第 {{ accounts_page.number }} / {{ accounts_page.paginator.num_pages }} 页</span>
+      {% if accounts_page.has_next %}<a href="?q={{ account_search|urlencode }}&amp;page={{ accounts_page.next_page_number }}&amp;user={{ selected_account.pk }}{% if request.GET.group %}&amp;group={{ request.GET.group|urlencode }}{% endif %}#accounts">下一页</a>{% endif %}
+    </nav>{% endif %}
     {% if can_view_groups %}<details><summary>查看用户组与成员</summary><div class="group-list">{% for group in account_groups %}<div><strong>{{ group.name }}</strong><p>{% for member in group.user_set.all %}{{ member.get_username }}{% if not forloop.last %}、{% endif %}{% empty %}暂无成员{% endfor %}</p></div>{% empty %}<p>暂无用户组。管理员可在账号管理中配置。</p>{% endfor %}</div></details>{% endif %}
-    {% if not request.user.is_staff %}<p class="muted">账号和用户组调整由账号管理员处理。</p>{% endif %}
+    {% if not can_admin_auth_any %}<p class="muted">账号和用户组调整需具备对应 Django admin 单项授权；仅查看权限总览不会授予管理能力。</p>{% endif %}
   </section>
   {% endif %}
   {% if can_view_accounts and not component or component == 'permissions' %}<section id="permissions" aria-labelledby="permissions-title">
     <div class="section-header"><h2 id="permissions-title">数据权限</h2><span>当前账号：<strong>{{ selected_account.get_username }}</strong></span></div>
     {% if not selected_account.is_active %}<p class="notice">账号已停用，无法登录使用下列权限。</p>{% endif %}
-    {% include "enterprise_portal/permission_table.html" with rows=permission_rows %}
+    <p class="permission-provenance">下表显示此账号当前的生效权限。服务端按账号启用状态、固定角色、直接授权和全部用户组重新计算；数据范围见各权限项说明。实际授权来源明细可在下方展开。</p>
+    {% include "enterprise_portal/permission_table.html" with sections=permission_sections rows=permission_rows filter_id="effective-permission-filter" %}
     <p class="muted">以服务端实际授权为准；未接入的数据能力不能通过用户组开启。</p>
-    {% if can_view_groups %}<details><summary>所选账号的授权来源与组合限制</summary>
+    {% if can_view_groups %}<p class="permission-source-overview"><strong>授权来源：</strong>{{ permission_sources|length }} 个用户组；直接授权 {{ direct_permissions|length }} 项。账号状态、固定角色、直接权限和全部组共同决定当前生效结果。</p><details><summary>查看实际授权记录与组合限制</summary>
       <p>最终权限按账号启用状态、所有组、直接权限、职员/超级管理员状态共同计算。工厂登记员与老板误双角色仍拒绝老板/运维；工厂范围组不单独授予读写。</p>
       <p>职员：{{ selected_account.is_staff|yesno:"是,否" }}；超级管理员：{{ selected_account.is_superuser|yesno:"是,否" }}。</p>
       <p>直接权限：{% for permission in direct_permissions %}<code>{{ permission }}</code> {% empty %}无{% endfor %}</p>
@@ -68,11 +84,11 @@
   </section>
   {% endif %}
   {% if can_view_groups and not component or component == 'groups' %}<section id="group-permissions" aria-labelledby="group-permissions-title">
-    <h2 id="group-permissions-title">用户组权限矩阵</h2>
-    <form method="get" action="#group-permissions"><input type="hidden" name="user" value="{{ selected_account.pk }}"><label>查看用户组 <select name="group">{% for group in account_groups %}<option value="{{ group.pk }}"{% if group.pk == group_projection.group.pk %} selected{% endif %}>{{ group.name }}</option>{% endfor %}</select></label><button type="submit">查看此组权限</button></form>
+    <h2 id="group-permissions-title">用户组权限预览</h2>
+    <form method="get" action="#group-permissions"><input type="hidden" name="user" value="{{ selected_account.pk }}">{% if account_search %}<input type="hidden" name="q" value="{{ account_search }}">{% endif %}{% if request.GET.page %}<input type="hidden" name="page" value="{{ request.GET.page }}">{% endif %}<label>查看用户组 <select name="group">{% for group in account_groups %}<option value="{{ group.pk }}"{% if group.pk == group_projection.group.pk %} selected{% endif %}>{{ group.name }}</option>{% endfor %}</select></label><button type="submit">查看此组权限</button></form>
     {% if group_projection %}<h3>{{ group_projection.group.name }}</h3><p>{{ group_projection.meaning }}</p>
     <p class="notice">仅此组、启用的普通账号投影，不含其他组、直接授权、职员或超级管理员资格；不是该组所有成员的最终权限。{% if component %}请到<a href="{% url 'enterprise-console-pane' 'accounts' %}">账号列表</a>查看实际成员的组合结果。{% else %}实际成员请从上方选择账号查看组合结果。{% endif %}</p>
-    {% include "enterprise_portal/permission_table.html" with rows=group_projection.rows %}
+    {% include "enterprise_portal/permission_table.html" with sections=group_permission_sections rows=group_projection.rows filter_id="group-permission-filter" %}
     <details><summary>该组当前显式权限声明</summary>{% for permission in group_projection.permissions %}<p><code>{{ permission }}</code></p>{% empty %}<p>没有显式权限声明。</p>{% endfor %}</details>
     {% else %}<p>暂无用户组。</p>{% endif %}
   </section>{% endif %}
@@ -83,7 +99,7 @@
     <dl class="status-list"><dt>数据库类型</dt><dd>{{ database_type }}</dd><dt>连接状态</dt><dd>{% if database_health == 'ok' %}正常{% else %}不可用{% endif %}</dd></dl>
   </section>
   {% endif %}
-  {% if not component or component == 'credentials' %}
+  {% if component == 'credentials' or not component and can_operate %}
   <section id="operations" aria-labelledby="operations-title">
     <div class="section-header"><h2 id="operations-title">{% if component %}凭据{% else %}服务与凭据{% endif %}</h2><button id="refresh-status" type="button">刷新状态</button></div>
     <p>{% if not component %}查看网站健康、数据库类型与凭据配置状态。{% endif %}凭据仅显示是否配置，不显示密钥原文。</p>
@@ -93,7 +109,7 @@
     {% if not component %}<dl class="boundaries"><div><dt>企业服务权限</dt><dd>控制业务数据的读取、写入及可见范围，在本控制台查看。</dd></div><div><dt>Windows 与 SSH 权限</dt><dd>由服务器的 Windows 账号与 OpenSSH 管理，不随业务用户组授予。工厂登记员不获得服务器登录、命令或文件管理权限。</dd></div></dl>{% endif %}
   </section>
   {% endif %}
-  {% if not component %}
+  {% if not component and can_operate %}
   <section id="ssh-policy" aria-labelledby="ssh-policy-title">
     <div class="section-header"><h2 id="ssh-policy-title">OpenSSH 权限与状态</h2><button id="check-ssh-policy" type="button">检查 OpenSSH 状态</button></div>
     <p>手动读取服务器服务状态与配置声明。业务账号权限与 Windows 登录权限分别管理。</p>
@@ -104,10 +120,10 @@
     <p class="muted">只读检查，不执行系统操作；配置声明不能判定某个用户最终能否登录。Match、Include、自定义配置及读取权限限制以检查结果为准。</p>
   </section>
   {% endif %}
-  {% if not component or component == 'assistant' %}
+  {% if component == 'assistant' or not component and can_operate %}
   <section id="cloudflare" aria-labelledby="cloudflare-title">
-    <div class="section-header"><h2 id="cloudflare-title">Cloudflare 托管网站</h2><button id="refresh-cloudflare" type="button">查询网站状态</button></div>
-    <p>点击查询后，向 Cloudflare 核对服务器已配置的网站。</p>
+    <div class="section-header"><h2 id="cloudflare-title">Cloudflare 网站状态（诊断）</h2><button id="refresh-cloudflare" type="button">查询网站状态</button></div>
+    <p>此处只查询服务器已配置的 Cloudflare 网站及单个资源的缓存状态，不创建或更改隧道、连接器或 DNS。首次公网发布、重试和域名授权请使用服务端桌面窗口顶部的「公网发布」入口。</p>
     <p id="cloudflare-status" role="status">尚未查询网站状态。</p>
     <div id="cloudflare-site" hidden><dl class="status-list"><dt>核定域名</dt><dd id="cloudflare-domain"></dd><dt>Zone 状态</dt><dd id="cloudflare-zone-status"></dd></dl></div>
     <form id="cloudflare-form" hidden><label class="wide-label" for="cloudflare-path">单个公开 HTTPS 资源路径<input id="cloudflare-path" name="path" value="/" maxlength="2048" required spellcheck="false" autocomplete="off" placeholder="/images/example.png"></label><p>仅请求清除此域名下一个精确资源的缓存。使用字母、数字、下划线、点、短横线或波浪号组成的 / 开头路径，不支持查询参数、编码或相对目录。</p><p id="cloudflare-target" class="plain-text"></p><button type="submit">确认资源并清除缓存</button></form>
@@ -141,7 +157,8 @@
   </section>
   {% endif %}
 </main>
-{% if not component or component == 'credentials' or component == 'assistant' %}
+{% if component == 'credentials' or component == 'assistant' or not component and can_operate %}
 <script src="{% static 'enterprise_portal/console.js' %}" defer></script>
 {% endif %}
+{% if can_view_accounts %}<script src="{% static 'enterprise_portal/permission-filter.js' %}" defer></script>{% endif %}
 {% include "enterprise_portal/live_permissions.html" %}</body></html>
