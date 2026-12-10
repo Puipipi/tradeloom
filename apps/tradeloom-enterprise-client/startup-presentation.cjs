@@ -28,7 +28,20 @@ function startupPresentation(argv, getScreen) {
     return {width, height, x:area.x + Math.floor((area.width-width)/2),
       y:area.y + Math.floor((area.height-height)/2)}
   }
+  const secondarySurface = {
+    options: bounds,
+    show(win) {
+      if (!win.isVisible()) {
+        const {width, height} = win.getBounds()
+        const [minWidth, minHeight] = win.getMinimumSize()
+        win.setBounds(bounds(width, height, minWidth, minHeight))
+      }
+      win.showInactive()
+    },
+    get inactive() { return true },
+  }
   return {
+    secondarySurface,
     options(width, height, minWidth, minHeight) {
       return interactive ? {} : bounds(width, height, minWidth, minHeight)
     },

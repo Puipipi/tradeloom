@@ -109,7 +109,7 @@ async function readPolicy(session, origin, mode, signal) {
     }
     if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)
         || response.redirected || (response.url && response.url !== url)) return null
-    if ([502, 503, 504].includes(response.status) && attempt === 0 && !requestSignal.aborted) {
+    if ([502, 503, 504, 530].includes(response.status) && attempt === 0 && !requestSignal.aborted) {
       try { await delay(120, undefined, { signal: requestSignal }) } catch { return null }
       continue
     }

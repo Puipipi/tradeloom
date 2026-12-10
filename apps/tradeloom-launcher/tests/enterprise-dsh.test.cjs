@@ -397,6 +397,73 @@ test('Server scene switches park only a bounded hidden view and reload it before
   assert.equal(win.views.includes(replacementGroupsView), false)
 })
 
+test('Workbench policy retries one direct Cloudflare 530, while persistent 530 and authorization denial fail closed', async () => {
+  const Module = require('node:module')
+  const originalLoad = Module._load
+  Module._load = function(request, parent, isMain) {
+    if (request === 'electron') return { app: { getPath: () => 'C:/synthetic' }, screen: {}, clipboard: {} }
+    return originalLoad.call(this, request, parent, isMain)
+  }
+  let openEnterpriseWorkbench
+  try { ({ openEnterpriseWorkbench } = require('../enterprise-dsh/host.cjs')) }
+  finally { Module._load = originalLoad }
+  class Contents extends EventEmitter {
+    constructor() {
+      super()
+      this.mainFrame = { url: '' }
+      this.ipc = Object.assign(new EventEmitter(), { handle() {} })
+    }
+    setWindowOpenHandler() {}
+    getURL() { return this.mainFrame.url }
+    isDestroyed() { return this.closed === true }
+    send() {}
+    close() { this.closed = true }
+  }
+  class Window extends EventEmitter {
+    constructor() {
+      super()
+      this.webContents = new Contents()
+      this.contentView = { addChildView() {}, removeChildView() {} }
+    }
+    async loadFile(file) { this.webContents.mainFrame.url = pathToFileURL(file).href }
+    getContentBounds() { return { width: 1200, height: 800 } }
+    isDestroyed() { return this.closed === true }
+    isVisible() { return true }
+    isMinimized() { return false }
+    show() {}
+    destroy() { this.closed = true; this.emit('closed') }
+  }
+  const policy = { ...verified, workbench: { ...verified.workbench, personal: ['records'] } }
+  async function openWith(statuses) {
+    const responses = [...statuses]
+    let requests = 0
+    const session = { async fetch(url) {
+      requests++
+      const response = responses.shift() ?? { status: 200 }
+      const status = typeof response === 'number' ? response : response.status
+      return { ...response, status, ok: status === 200, url, json: async () => policy }
+    } }
+    const win = await openEnterpriseWorkbench({ BrowserWindow: Window, WebContentsView: class {},
+      origin: 'https://example.test', session, mode: 'personal' })
+    return { win, requests }
+  }
+  const recovered = await openWith([530, 200])
+  assert.ok(recovered.win)
+  assert.equal(recovered.requests, 2)
+  recovered.win.destroy()
+  const persistent = await openWith([530, 530])
+  assert.equal(persistent.win, null)
+  assert.equal(persistent.requests, 2)
+  for (const status of [401, 403, 302]) {
+    const denied = await openWith([status, 200])
+    assert.equal(denied.win, null, `HTTP ${status}`)
+    assert.equal(denied.requests, 1, `HTTP ${status} must not retry`)
+  }
+  const redirected = await openWith([{ status: 530, redirected: true }, { status: 200 }])
+  assert.equal(redirected.win, null)
+  assert.equal(redirected.requests, 1, 'a redirected response must not retry')
+})
+
 test('Personal and Server synchronize their own lazy Account and detached Workbench themes', async t => {
   const { openEnterpriseWorkbench } = require('../enterprise-dsh/host.cjs')
   const message = 'enterprise-dsh:account-theme-state'

@@ -4,7 +4,7 @@ const path = require('node:path')
 const os = require('node:os')
 const { createHash, randomUUID } = require('node:crypto')
 const { pathToFileURL } = require('node:url')
-const { COMPANY_CHECK_FALLBACK, CompanyCheckError, CompanyMismatchError, parseCompanyAddress, checkCompany, PERSONAL_OVERVIEW_PATH, isPersonalNavigation, enterpriseUrl, isSameOriginRequest, workbenchSurfaces, availableWorkbenchSurfaces } = require('./security.cjs')
+const { COMPANY_CHECK_FALLBACK, CompanyCheckError, CompanyDiscoveryUnavailableError, CompanyMismatchError, parseCompanyAddress, checkCompany, PERSONAL_OVERVIEW_PATH, isPersonalNavigation, enterpriseUrl, isSameOriginRequest, workbenchSurfaces, availableWorkbenchSurfaces } = require('./security.cjs')
 const { createLocalProviderStore } = require('./local-provider-store.cjs')
 const { signIn, signOut, verifyCode, resendCode, sessionPolicy } = require('./login.cjs')
 const { startupPresentation } = require('./startup-presentation.cjs')
@@ -108,6 +108,7 @@ const assistantScopeHeader = 'x-tradeloom-desktop-scope-request'
 const assistantScopeProof = randomUUID()
 
 const signedOut = Symbol('signed-out')
+const transientPolicyUnavailable = Symbol('transient-policy-unavailable')
 
 function policyContext() {
   const win = productWindow
@@ -123,7 +124,7 @@ function currentContext(context) {
     && context.url === context.win.webContents.getURL()
 }
 
-async function currentPolicy() {
+async function currentPolicyResult() {
   const context = policyContext()
   if (!context) return null
   if (policyRequest) {
@@ -131,7 +132,7 @@ async function currentPolicy() {
     const result = await existing.promise
     if (!currentContext(context)) return null
     if (existing.context.win === context.win && existing.context.epoch === context.epoch && existing.context.url === context.url) return result
-    return currentPolicy()
+    return currentPolicyResult()
   }
   const request = { context }
   request.promise = (async () => {
@@ -141,7 +142,9 @@ async function currentPolicy() {
       if (response.status === 401 || response.type === 'opaqueredirect' || response.status === 302) {
         return currentContext(context) ? signedOut : null
       }
-      if (!response.ok || response.redirected || (response.url && response.url !== url)) return null
+      if (response.redirected || (response.url && response.url !== url)) return null
+      if ([502, 503, 504, 530].includes(response.status)) return currentContext(context) ? transientPolicyUnavailable : null
+      if (!response.ok) return null
       const policy = await response.json()
       if (!currentContext(context)) return null
       return policy.authentication?.email_verified === true ? policy : signedOut
@@ -150,6 +153,11 @@ async function currentPolicy() {
   })()
   policyRequest = request
   return request.promise
+}
+
+async function currentPolicy() {
+  const result = await currentPolicyResult()
+  return result === transientPolicyUnavailable ? null : result
 }
 
 function permits(policy, capability) {
@@ -168,7 +176,9 @@ function returnToSignIn(context) {
   const existing = settingsWindow
   const settings = localSettingsWindow()
   context.win.destroy()
-  if (existing === settings && !pendingSignIns.has(settings.webContents)) settings.webContents.reload()
+  if (existing === settings && !pendingSignIns.has(settings.webContents)) {
+    void settings.loadFile(path.join(__dirname, 'index.html')).catch(() => {})
+  }
 }
 
 function restrictedSurface(url) {
@@ -264,7 +274,7 @@ function saveConfig({ serverOrigin, companyId }) {
   return serverOrigin
 }
 
-function localSettingsWindow(show = true) {
+function localSettingsWindow(show = true, startup = false) {
   if (settingsWindow && !settingsWindow.isDestroyed()) {
     if (show) requestSettingsPresentation()
     return settingsWindow
@@ -282,6 +292,8 @@ function localSettingsWindow(show = true) {
       sandbox: true,
       nodeIntegration: false,
       session: session.fromPartition(SETTINGS_PARTITION),
+      // Keep the sign-in renderer responsive while this window is hidden or backgrounded.
+      backgroundThrottling: false,
     },
   })
   settingsWindow = win
@@ -349,7 +361,7 @@ function localSettingsWindow(show = true) {
   win.webContents.on('will-navigate', (event, target) => {
     if (target !== pathToFileURL(path.join(__dirname, 'index.html')).href) event.preventDefault()
   })
-  const loading = win.loadFile(path.join(__dirname, 'index.html'))
+  const loading = win.loadFile(path.join(__dirname, 'index.html'), startup ? { query: { startup: '1' } } : undefined)
   if (SMOKE_STANDALONE) {
     void loading.then(() => { console.log('standalone-settings-loaded'); app.exit(0) }, () => {
       console.error('standalone-settings-load-failed')
@@ -394,7 +406,7 @@ async function restoreSharedWorkbench(context, productSession) {
   for (let attempt = 0; attempt < 2 && sameConnection(); attempt++) {
     const active = policyContext()
     if (!active) break
-    if (await restoreWorkbenchForContext(active, productSession)) return
+    if (await restoreWorkbenchForContext(active, productSession, attempt === 0)) return
   }
   if (sameConnection()) {
     installLocalMenu(false)
@@ -402,7 +414,7 @@ async function restoreSharedWorkbench(context, productSession) {
   }
 }
 
-async function restoreWorkbenchForContext(context, productSession) {
+async function restoreWorkbenchForContext(context, productSession, allowDiscoveryRetry) {
   try {
     await checkCompany(net.fetch, context.origin, connectedCompanyId)
   } catch (error) {
@@ -412,6 +424,12 @@ async function restoreWorkbenchForContext(context, productSession) {
       closeProductWindow(context.win)
       if (!settings.isDestroyed() && !pendingSignIns.has(settings.webContents)) settings.webContents.reload()
       await clearCompanySession(productSession).catch(() => {})
+    } else if (error instanceof CompanyDiscoveryUnavailableError) {
+      if (allowDiscoveryRetry) {
+        await new Promise(resolve => setTimeout(resolve, 120))
+      }
+      // Let restoreSharedWorkbench make at most one retry with a fresh context.
+      return false
     } else {
       installLocalMenu(false)
       localSettingsWindow()
@@ -419,8 +437,12 @@ async function restoreWorkbenchForContext(context, productSession) {
     return true
   }
   if (!currentContext(context)) return false
-  const policy = await currentPolicy()
+  const policy = await currentPolicyResult()
   if (!currentContext(context)) return false
+  if (policy === transientPolicyUnavailable) {
+    if (allowDiscoveryRetry) await new Promise(resolve => setTimeout(resolve, 120))
+    return false
+  }
   if (policy === signedOut) {
     returnToSignIn(context)
     return true
@@ -524,7 +546,7 @@ async function openSharedWorkbench(parent, origin, productSession, restoreContex
       }
     }
     const shellWindow = await openEnterpriseWorkbench({ BrowserWindow, WebContentsView, parent, origin,
-      startupPresentation: presentation,
+      startupPresentation: presentation?.secondarySurface || presentation,
       canShow: restoreContext ? () => currentContext(restoreContext) : undefined,
       localFilePlatform: { dialog, shell },
       session: productSession, mode: 'personal', nativeAssistant, nativeAccount,
@@ -610,6 +632,7 @@ async function connect(company, settingsWindow) {
   try {
     await candidate.loadURL(targetUrl)
     if (candidate.webContents.getURL() !== targetUrl) throw new Error('登录会话已失效，请重新登录。')
+    if (settingsWindow?.isDestroyed()) throw new Error('登录窗口已关闭。')
     saveConfig(company)
     authorizationEpoch += 1
     connectedOrigin = serverOrigin
@@ -840,16 +863,25 @@ app.whenReady().then(async () => {
   }
   installLocalMenu()
   const { serverOrigin, companyId } = readConfig()
+  const startupWindow = companyId && serverOrigin && !SMOKE_STANDALONE && !SMOKE_ENTERPRISE
+    ? localSettingsWindow(true, true)
+    : null
   if (companyId && serverOrigin && !SMOKE_STANDALONE) {
     try {
       const company = await checkCompany(net.fetch, serverOrigin, companyId)
       if (await sessionPolicy(serverSession(serverOrigin, companyId), serverOrigin)) {
-        await connect(company)
+        if (startupWindow?.isDestroyed()) return
+        await connect(company, startupWindow)
         return
       }
     } catch { /* A connection that cannot be revalidated requires sign-in. */ }
   }
-  localSettingsWindow(!SMOKE_STANDALONE && !SMOKE_ENTERPRISE)
+  if (startupWindow?.isDestroyed()) return
+  if (startupWindow && !startupWindow.isDestroyed()) {
+    await startupWindow.loadFile(path.join(__dirname, 'index.html')).catch(() => {})
+  } else {
+    localSettingsWindow(!SMOKE_STANDALONE && !SMOKE_ENTERPRISE)
+  }
 })
 
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit() })

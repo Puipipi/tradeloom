@@ -37,6 +37,29 @@ test('first and delayed windows are positioned while hidden and shown inactive u
   app.show(win)
   assert.equal(calls.at(-1),'inactive')
 })
+test('an authenticated successor stays on the validated secondary after startup becomes interactive', () => {
+  const {app} = environment()
+  app.setInteractive(true)
+  assert.deepEqual(app.options(1440,920,900,620),{})
+  const successorOptions = app.secondarySurface.options(1440,920,900,620)
+  assert.deepEqual(successorOptions,{x:-960,y:0,width:960,height:800})
+  const calls = []
+  let currentBounds = successorOptions
+  let visible = false
+  const win = {
+    isVisible:()=>visible,
+    getBounds:()=>currentBounds,
+    getMinimumSize:()=>[900,620],
+    setBounds:value=>{currentBounds=value;calls.push('bounds')},
+    showInactive:()=>{visible=true;calls.push('inactive')},
+    show:()=>calls.push('show'),
+    focus:()=>calls.push('focus'),
+  }
+  app.secondarySurface.show(win,true)
+  assert.deepEqual(currentBounds,successorOptions)
+  assert.deepEqual(calls,['bounds','inactive'])
+  assert.equal(app.secondarySurface.inactive,true)
+})
 test('stale display, lost secondary, or unfit minimum dimensions fail before showing', () => {
   const {app,secondary} = environment()
   app.options(500,600,430,560)

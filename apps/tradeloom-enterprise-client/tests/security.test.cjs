@@ -1,6 +1,6 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { checkCompany, CompanyMismatchError, normalizeServerOrigin, enterpriseUrl, isSameOriginRequest } = require('../security.cjs')
+const { checkCompany, CompanyDiscoveryUnavailableError, CompanyMismatchError, normalizeServerOrigin, enterpriseUrl, isSameOriginRequest } = require('../security.cjs')
 
 test('requires HTTPS for enterprise hosts and allows explicit loopback HTTP for local development', () => {
   assert.equal(normalizeServerOrigin('https://trade.example.com/'), 'https://trade.example.com')
@@ -89,7 +89,8 @@ test('reports a direct temporary upstream failure before parsing the response bo
   const message = '公司服务器暂时无法响应，请稍后重试。如果问题持续，请联系公司管理员检查服务状态。'
   for (const status of [502, 503, 504]) {
     const response = { status, url, ok: false, json: () => assert.fail('upstream error body must not be parsed') }
-    await assert.rejects(checkCompany(async () => response, origin), { message })
+    await assert.rejects(checkCompany(async () => response, origin), error =>
+      error instanceof CompanyDiscoveryUnavailableError && error.message === message)
     await assert.rejects(checkCompany(async () => ({ ...response, redirected: true }), origin), /无法确认织贸企业服务/)
     await assert.rejects(checkCompany(async () => ({ ...response, url: 'https://other.invalid/' }), origin), /无法确认织贸企业服务/)
   }
