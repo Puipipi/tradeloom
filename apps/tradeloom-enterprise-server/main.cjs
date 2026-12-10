@@ -164,7 +164,7 @@ async function openLocalConsole(origin, show, openWorkbench = openConfiguredWork
         return backend.databaseBackup(action, cookie.value)
       })
       const child = await openWorkbench({ BrowserWindow, WebContentsView, parent: win, origin,
-        session: wc.session, mode: 'server', startupPresentation: presentation,
+        session: wc.session, mode: 'server', startupPresentation: presentation?.secondarySurface,
         nativeAccountAuthority, openClientEndpoint: openEndpoint, databaseBackup })
       if (!child || child.isDestroyed()) return
       if (win.isDestroyed() || wc.getURL() !== homeUrl) {
@@ -385,7 +385,8 @@ async function start() {
     const backend = makeBackend(packageRoot, options)
     const dataRoot = options.DataRoot ?? path.join(process.env.LOCALAPPDATA, 'TradeLoomEnterpriseServer')
     const openClientEndpoint = createClientEndpoint({
-      BrowserWindow, clipboard, dialog, session, backend, configuredConsoleOrigin, startupPresentation: presentation,
+      BrowserWindow, clipboard, dialog, session, backend, configuredConsoleOrigin,
+      startupPresentation: presentation?.secondarySurface,
       dataRoot,
     })
     const openWorkbench = params => openConfiguredWorkbench({
