@@ -37,6 +37,23 @@ function Get-EnterpriseHttpsEnabled {
   return [bool]$property.Value
 }
 
+function Get-EnterpriseConsoleTarget {
+  param([Parameter(Mandatory)]$Configuration)
+
+  if (Get-EnterpriseHttpsEnabled -Configuration $Configuration) {
+    $https = Get-EnterpriseHttpsConfiguration -ExternalHttpsUrl ([string]$Configuration.external_https_url)
+    if (-not $https.Enabled) { throw '服务器 HTTPS 配置无效；未打开浏览器。' }
+    $origin = $https.Origin
+  } else {
+    $port = 0
+    if (-not [int]::TryParse([string]$Configuration.http_port, [ref]$port) -or $port -lt 1024 -or $port -gt 65535) {
+      throw '服务器本地端口配置无效；未打开浏览器。'
+    }
+    $origin = "http://127.0.0.1:$port"
+  }
+  return "$origin/enterprise/console/"
+}
+
 function Set-EnterpriseHttpsMode {
   param(
     [Parameter(Mandatory)]$Configuration,

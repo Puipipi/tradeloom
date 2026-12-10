@@ -207,9 +207,11 @@ test('managed HTTPS relaunch distinguishes recovery-task enable from ordinary co
     assert.equal(action, 'start')
     return started
   }
-  backend.consoleTarget = () => origin + '/enterprise/console/'
   const open = async () => { opened++; return true }
   const noProbe = async () => { throw new Error('Unexpected public probe') }
+  let consoleTargetReads = 0
+  backend.statusWithConsoleTarget = async () => ({ ...readyWithAdmin, console_target: origin + '/enterprise/console/' })
+  backend.consoleTarget = () => { consoleTargetReads++; return origin + '/enterprise/console/' }
 
   started = { ok: false, reason: 'windows-login-recovery-enable-failed',
     message: '公网连接已配置，但 Windows 登录时自动恢复任务未能启用。请在此重试。' }
@@ -225,6 +227,7 @@ test('managed HTTPS relaunch distinguishes recovery-task enable from ordinary co
   started = { ...readyWithAdmin, reason: 'windows-login-recovery-enable-failed' }
   assert.equal(await openInstalledSignIn(backend, open, dataRoot, noProbe), true)
   assert.equal(opened, 1)
+  assert.equal(consoleTargetReads, 0, 'status returns the target from the same owned configuration snapshot')
 
   assert.deepEqual(publicResult({ ...readyWithAdmin, reason: 'windows-login-recovery-enable-failed' }),
     { ...readyWithAdmin, reason: 'windows-login-recovery-enable-failed' })
@@ -311,6 +314,7 @@ test('packaged startup reports invalid arguments separately from other startup f
 })
 
 test('only exact local action schemas cross IPC', () => {
+  assert.equal(payloadFor('status-console-target'), null)
   assert.deepEqual(payloadFor('manage-stop'), { confirmed: true })
   const activation = { origin: 'https://server.fixture.test', current: 'http://127.0.0.1:27417' }
   assert.deepEqual(payloadFor('manage-activate-https', activation), activation)
@@ -395,6 +399,16 @@ test('state fails closed and strips undeclared data', () => {
   assert.equal(status.database_url, undefined)
   assert.equal(isReady({ ...status, admin_email_state: 'pending' }), false)
   assert.equal(isReady({ ...status, smtp_from_email: '' }), false)
+})
+
+test('status-console-target is validated as the exact configured console URL', () => {
+  const target = 'https://server.fixture.test/enterprise/console/'
+  assert.equal(publicResult({ ok: true, console_target: target }).console_target, target)
+  for (const console_target of [
+    'https://user@server.fixture.test/enterprise/console/',
+    'https://server.fixture.test/enterprise/console/?next=/admin/',
+    'http://localhost:27417/enterprise/console/',
+  ]) assert.throws(() => publicResult({ ok: true, console_target }))
 })
 
 test('profile root is a separate optional local absolute path', () => {

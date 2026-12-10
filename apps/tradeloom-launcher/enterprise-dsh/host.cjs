@@ -39,6 +39,8 @@ const nodeEditorQuery = /^(\?canvas=[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})
 const erpNextStatusPath = '/enterprise/workbench/panes/erpnext-status/'
 const orderScene = 'order-production'
 const orderPanel = orderScene + '/business-main'
+const serverParkedPanelLimit = 4
+const serverParkedPanelTtlMs = 15_000
 
 function currentOrderKey(source, base, route) {
   try {
@@ -180,6 +182,7 @@ async function openEnterpriseWorkbench({
   parent?.once('closed', closeWithParent)
 
   const panels = new Map()
+  const parkedServerPanels = new Map()
   const canDetachWorkflow = mode === 'personal' && (sceneId === undefined || sceneId === workflowScene)
     && projection.scenes.some(scene => scene.id === workflowScene
       && scene.panels.some(panel => panel.id === 'business-main'))
@@ -243,7 +246,19 @@ async function openEnterpriseWorkbench({
     win.enterpriseWorkbenchCloseReason = reason
     win.destroy()
   }
-  function removeView(id) {
+  function panelScene(id) {
+    return projection.scenes.find(scene => scene.panels.some(panel => panel.id === id || `${scene.id}/${panel.id}` === id))
+  }
+  function destroyParkedServerPanel(id, entry) {
+    if (parkedServerPanels.get(id) !== entry) return
+    parkedServerPanels.delete(id)
+    clearTimeout(entry.timer)
+    const view = entry.panel.view
+    if (!view) return
+    if (!win.isDestroyed()) win.contentView.removeChildView(view)
+    if (!view.webContents.isDestroyed()) view.webContents.close({ waitForBeforeUnload: false })
+  }
+  function removeView(id, { reason } = {}) {
     const panel = panels.get(id)
     if (!panel) return
     panels.delete(id)
@@ -257,6 +272,33 @@ async function openEnterpriseWorkbench({
     panel.lifetime?.abort()
     const view = panel.view
     if (!view) return
+    const route = projection.routes.get(id)
+    const ownerScene = panelScene(id)
+    let safeUrl = false
+    try {
+      const url = new URL(view.webContents.getURL())
+      safeUrl = url.origin === base && url.pathname === route && !url.username && !url.password
+        && !url.search && !url.hash
+    } catch { /* Discard surfaces with an unexpected current URL. */ }
+    const canPark = mode === 'server' && reason === 'scene-change' && panel.ready && !panel.loading
+      && id !== workflowPanel && id !== orderPanel && !panel.nodeEditor && !panel.assistantWindow
+      && ownerScene && ownerScene.id !== activeScene && route && safeUrl
+    if (canPark) {
+      if (!win.isDestroyed()) win.contentView.removeChildView(view)
+      panel.bounds = null
+      panel.ready = false
+      panel.parking = true
+      panel.parkedNavigation = view.webContents.loadURL('about:blank').catch(() => {})
+      const entry = { panel, route, sceneId: ownerScene.id }
+      entry.timer = setTimeout(() => destroyParkedServerPanel(id, entry), serverParkedPanelTtlMs)
+      entry.timer.unref?.()
+      parkedServerPanels.set(id, entry)
+      while (parkedServerPanels.size > serverParkedPanelLimit) {
+        const [oldestId, oldest] = parkedServerPanels.entries().next().value
+        destroyParkedServerPanel(oldestId, oldest)
+      }
+      return
+    }
     if (id === workflowPanel && workflowWindow) {
       const child = workflowWindow
       workflowWindow = undefined
@@ -282,6 +324,44 @@ async function openEnterpriseWorkbench({
     if (!valid) closeFor('authorization-changed')
     return valid && stillCurrent()
   }
+  async function resumeParkedServerPanel(id, panel, entry) {
+    const view = panel.view
+    const guest = view?.webContents
+    const current = () => stillCurrent() && panels.get(id) === panel && activeScene === entry.sceneId
+      && projection.routes.get(id) === entry.route && Boolean(panel.bounds) && !accountVisible
+      && guest && !guest.isDestroyed()
+    panel.loading = true
+    panel.ready = false
+    view?.setVisible(false)
+    const keepPending = () => {
+      if (panels.get(id) !== panel || guest?.isDestroyed()) return
+      panel.loading = false
+      panel.parkedEntry = entry
+    }
+    try {
+      if (!current()) { keepPending(); return }
+      await panel.parkedNavigation
+      if (!current()) { keepPending(); return }
+      panel.parkedNavigation = undefined
+      panel.parking = false
+      const target = new URL(entry.route, base).href
+      await guest.loadURL(target)
+      if (!current()) { keepPending(); return }
+      if (guest.getURL() !== target) throw new Error('Parked view did not return to its scoped route.')
+      if (!await authorize()) return
+      if (!current()) { keepPending(); return }
+      win.contentView.addChildView(view)
+      panel.loading = false
+      panel.ready = true
+      panel.parkedEntry = undefined
+      placeView(panel)
+    } catch {
+      if (panels.get(id) === panel && !win.isDestroyed()) {
+        removeView(id)
+        contents.send('enterprise-dsh:panel-unavailable', id)
+      }
+    }
+  }
   const recheck = setInterval(() => { void authorize() }, 15000)
   recheck.unref()
   win.once('closed', () => {
@@ -294,6 +374,7 @@ async function openEnterpriseWorkbench({
     memory?.close()
     parent?.removeListener('closed', closeWithParent)
     for (const id of panels.keys()) removeView(id)
+    for (const [id, entry] of parkedServerPanels) destroyParkedServerPanel(id, entry)
     if (temporary) {
       try { rmSync(temporary, { recursive: true, force: true }) } catch { /* Chromium may still be closing file handles. */ }
     }
@@ -1332,9 +1413,11 @@ async function openEnterpriseWorkbench({
       })
     }
     function guardNavigation(event, target) {
+      const requested = typeof target === 'string' ? target : event.url
+      if (panel.parking && requested === 'about:blank') return
       let url, pathname
       try {
-        url = new URL(typeof target === 'string' ? target : event.url)
+        url = new URL(requested)
         pathname = decodeURIComponent(url.pathname)
       } catch { event.preventDefault(); return }
       const logout = url.origin === base && pathname.startsWith('/accounts/')
@@ -1480,7 +1563,19 @@ async function openEnterpriseWorkbench({
     const [id, rect] = placement
     if (!localSender(event) || (!projection.routes.has(id)
         && (!assistants.has(id) || assistants.get(id).sceneId !== activeScene))) return
+    const route = projection.routes.get(id)
     let panel = panels.get(id)
+    let parked = panel?.parkedEntry
+    if (!panel) {
+      parked = parkedServerPanels.get(id)
+      if (parked && mode === 'server' && parked.route === route && parked.sceneId === activeScene) {
+        clearTimeout(parked.timer)
+        parkedServerPanels.delete(id)
+        panel = parked.panel
+        panel.parkedEntry = parked
+        panels.set(id, panel)
+      } else if (parked) destroyParkedServerPanel(id, parked)
+    }
     if (!panel) {
       panel = {}
       panels.set(id, panel)
@@ -1490,14 +1585,19 @@ async function openEnterpriseWorkbench({
     panel.bounds = bounds
     if (id === workflowPanel && !panel.bounds && !workflowWindow) startingWorkflow?.abort()
     placeView(panel)
-    const route = projection.routes.get(id)
+    parked = panel.parkedEntry ?? parked
+    if (parked && panel.view) {
+      if (panel.loading || !panel.bounds) return
+      void resumeParkedServerPanel(id, panel, parked)
+      return
+    }
     if (panel.loading || panel.view) return
     if (route) void mountPanel(id, panel, route)
     else if (panel.bounds && assistants.has(id)) mountAssistant(id, panel)
   })
 
-  contents.ipc.on('enterprise-dsh:remove', (event, id) => {
-    if (!localSender(event)) return
+  contents.ipc.on('enterprise-dsh:remove', (event, id, reason) => {
+    if (!localSender(event) || (reason !== undefined && !['scene-change', 'discard'].includes(reason))) return
     const panel = panels.get(id)
     if ((id === workflowPanel && workflowWindow) || panel?.assistantWindow) {
       if (panel) {
@@ -1506,7 +1606,7 @@ async function openEnterpriseWorkbench({
       }
       return
     }
-    removeView(id)
+    removeView(id, { reason })
     if (panel) retryAssistantSeats(panel)
   })
   contents.ipc.on('enterprise-dsh:close-assistant-tab', (event, id) => {

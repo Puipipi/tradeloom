@@ -55,6 +55,9 @@ test('staged Server scene tabs have distinct icons when collapsed', t => {
   const entryHtml = readFileSync(path.join(destination, 'source-entry.html'), 'utf8')
   assert.match(entryHtml, /id="enterprise-publication-entry"[^>]*hidden>公网发布/)
   assert.match(source, /publicationEntry\.hidden = !enterpriseServerConnection/)
+  assert.match(source, /function clearScene\(reason\)/)
+  assert.match(source, /cleanup\?\.\(reason\)/)
+  assert.match(source, /clearScene\(window\.enterpriseWorkbench && sceneChanged \? 'scene-change' : 'discard'\)/)
   const iconCode = source.slice(source.indexOf('const SCENE_ICONS'), source.indexOf('function tabListOf'))
   const createSceneIcon = runInNewContext(iconCode + '\ncreateSceneIcon', { createReplicaIcon: shape => shape })
   const serverIds = ['console', 'permissions', 'accounts', 'groups', 'database', 'credentials', 'login-security', 'server-operations']
@@ -273,6 +276,96 @@ const verified = {
     agents: ['server-operations'],
   },
 }
+
+test('Server scene switches park only a bounded hidden view and reload it before reuse', async t => {
+  const Module = require('node:module')
+  const load = Module._load
+  t.mock.method(Module, '_load', function (id, parent, isMain) {
+    if (id === 'electron' && parent?.filename.includes(path.sep + 'enterprise-dsh' + path.sep)) {
+      return { Menu: { buildFromTemplate: items => ({ popup() { return items } }) }, app: { quit() {}, getPath: () => tmpdir() } }
+    }
+    return load.call(this, id, parent, isMain)
+  })
+  const { openEnterpriseWorkbench } = require('../enterprise-dsh/host.cjs')
+  class Contents extends EventEmitter {
+    ipc = Object.assign(new EventEmitter(), { handle() {} })
+    mainFrame = {}
+    loadCount = 0
+    setWindowOpenHandler() {}
+    isDestroyed() { return this.closed === true }
+    getURL() { return this.mainFrame.url }
+    async loadURL(url) { this.loadCount++; this.mainFrame.url = url; this.emit('dom-ready') }
+    async executeJavaScript() {}
+    close() { this.closed = true; this.emit('destroyed') }
+    send(name, ...args) { this.emit(name, ...args) }
+  }
+  class Window extends EventEmitter {
+    webContents = new Contents()
+    views = []
+    contentView = {
+      addChildView: view => { if (!this.views.includes(view)) this.views.push(view) },
+      removeChildView: view => { this.views = this.views.filter(item => item !== view) },
+    }
+    constructor() { super() }
+    async loadFile(file) { this.webContents.mainFrame.url = pathToFileURL(file).href }
+    destroy() { this.closed = true; this.emit('closed') }
+    isDestroyed() { return this.closed === true }
+    getContentBounds() { return { width: 1200, height: 800 } }
+    show() {}
+  }
+  class View {
+    webContents = new Contents()
+    setBounds(bounds) { this.bounds = bounds }
+    setVisible(visible) { this.visible = visible }
+  }
+  let policy = { ...verified, workbench: { ...verified.workbench, server: ['console', 'groups'] } }
+  const session = { fetch: async () => Response.json(policy) }
+  const win = await openEnterpriseWorkbench({
+    BrowserWindow: Window, WebContentsView: View, origin: 'https://example.test', session, mode: 'server',
+  })
+  t.after(() => { if (!win.isDestroyed()) win.destroy() })
+  const { ipc, mainFrame } = win.webContents
+  const local = { senderFrame: mainFrame }
+  const tick = () => new Promise(resolve => setImmediate(resolve))
+  const activate = id => ipc.emit('enterprise-dsh:active-local-scene', local, id)
+  const place = id => ipc.emit('enterprise-dsh:place', local, [id, [0, 0, 600, 600]])
+
+  activate('console')
+  place('console')
+  await tick()
+  const [consoleView] = win.views
+  assert.equal(consoleView.webContents.getURL(), 'https://example.test/enterprise/console/')
+
+  activate('groups')
+  ipc.emit('enterprise-dsh:remove', local, 'console', 'scene-change')
+  await tick()
+  assert.equal(consoleView.webContents.getURL(), 'about:blank', 'park clears the previous page state')
+  assert.equal(consoleView.webContents.isDestroyed(), false)
+  place('groups')
+  await tick()
+  const groupsView = win.views.find(view => view !== consoleView)
+  assert.ok(groupsView)
+
+  activate('console')
+  ipc.emit('enterprise-dsh:remove', local, 'groups', 'scene-change')
+  place('console')
+  await tick()
+  assert.ok(win.views.includes(consoleView), 'the existing view container is reused')
+  assert.equal(consoleView.webContents.getURL(), 'https://example.test/enterprise/console/')
+  assert.equal(consoleView.webContents.loadCount, 3, 'return loads a fresh page after the blank park')
+
+  ipc.emit('enterprise-dsh:remove', local, 'console', 'discard')
+  assert.equal(consoleView.webContents.isDestroyed(), true, 'explicit disposal destroys the cached view')
+
+  policy = { ...policy, ui_revision: 'changed' }
+  activate('groups')
+  place('groups')
+  await tick()
+  await tick()
+  assert.equal(win.isDestroyed(), true, 'changed authorization closes before the parked page is shown')
+  assert.equal(groupsView.webContents.isDestroyed(), true)
+  assert.equal(win.views.includes(groupsView), false)
+})
 
 test('Personal and Server synchronize their own lazy Account and detached Workbench themes', async t => {
   const { openEnterpriseWorkbench } = require('../enterprise-dsh/host.cjs')

@@ -1,5 +1,5 @@
 ﻿param(
-  [ValidateSet('status','start','create','open','mail','manage-status','manage-start','manage-stop','manage-restart','manage-activate-https','company-read','company-save','native-account-scope','backup-status','backup-start','backup-verify')][string]$Action = 'status',
+  [ValidateSet('status','status-console-target','start','create','open','mail','manage-status','manage-start','manage-stop','manage-restart','manage-activate-https','company-read','company-save','native-account-scope','backup-status','backup-start','backup-verify')][string]$Action = 'status',
   [string]$DataRoot = (Join-Path $env:LOCALAPPDATA 'TradeLoomEnterpriseServer'),
   [string]$RuntimeSource = '',
   [int]$Port = 27417,
@@ -35,8 +35,10 @@ function Get-NativeAccountConnections {
     }
   }
 }
-function Assert-DatabaseOwner($Config) {
-  $pgListeners = @(Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort ([int]$Config.postgres_port) -State Listen -ErrorAction SilentlyContinue)
+function Assert-DatabaseOwner($Config, [object[]]$PgListeners = $null, [switch]$UseListenerSnapshot) {
+  $pgListeners = if ($UseListenerSnapshot) { @($PgListeners) } else {
+    @(Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort ([int]$Config.postgres_port) -State Listen -ErrorAction SilentlyContinue)
+  }
   $pgPidFile = Join-Path $Config.postgres_data 'postmaster.pid'
   $pgPid = 0
   if (Test-Path -LiteralPath $pgPidFile) { $null = [int]::TryParse((Get-Content -LiteralPath $pgPidFile -TotalCount 1), [ref]$pgPid) }
@@ -94,9 +96,21 @@ function Read-OwnedConfiguration {
   }
   return $config
 }
-function Get-OwnedState([switch]$AllowUnhealthy, [switch]$AllowStaleWebPid, [switch]$AllowStoppedDatabase) {
+function Get-OwnedState([switch]$AllowUnhealthy, [switch]$AllowStaleWebPid, [switch]$AllowStoppedDatabase, [switch]$BatchListeners, [switch]$IncludeConsoleTarget) {
   $config = Read-OwnedConfiguration
-  $databaseRunning = Assert-DatabaseOwner $config
+  $consoleTarget = if ($IncludeConsoleTarget) { Get-EnterpriseConsoleTarget -Configuration $config } else { $null }
+  if ($BatchListeners) {
+    $ports = @([int]$config.postgres_port, [int]$config.http_port) | Select-Object -Unique
+    $listenerSnapshot = @(Get-NetTCPConnection -State Listen -LocalPort $ports -ErrorAction SilentlyContinue)
+    $pgListeners = @($listenerSnapshot | Where-Object {
+      $_.LocalAddress -eq '127.0.0.1' -and [int]$_.LocalPort -eq [int]$config.postgres_port
+    })
+    $databaseRunning = Assert-DatabaseOwner $config -PgListeners $pgListeners -UseListenerSnapshot
+    $listeners = @($listenerSnapshot | Where-Object { [int]$_.LocalPort -eq [int]$config.http_port })
+  } else {
+    $databaseRunning = Assert-DatabaseOwner $config
+    $listeners = @(Get-NetTCPConnection -State Listen -LocalPort ([int]$config.http_port) -ErrorAction SilentlyContinue)
+  }
   $python = Join-Path $config.runtime_root 'python\python.exe'
   $pidFile = Join-Path $root 'django.pid'
   $owned = $false
@@ -114,9 +128,12 @@ function Get-OwnedState([switch]$AllowUnhealthy, [switch]$AllowStaleWebPid, [swi
       }
     }
   }
-  $listeners = @(Get-NetTCPConnection -State Listen -LocalPort ([int]$config.http_port) -ErrorAction SilentlyContinue)
   if ($listeners.Count -gt 0 -and (-not $owned -or @($listeners | Where-Object OwningProcess -ne $serverPid).Count -gt 0)) { throw 'HTTP 端口由其他进程占用；未操作该进程。' }
-  if (-not $owned) { return @{ installed=$true; running=$false; database_running=$databaseRunning; healthy=$false; message='服务尚未启动。点击“启动服务”后检查管理员。' } }
+  if (-not $owned) {
+    $stopped = @{ installed=$true; running=$false; database_running=$databaseRunning; healthy=$false; message='服务尚未启动。点击“启动服务”后检查管理员。' }
+    if ($IncludeConsoleTarget) { $stopped.console_target = $consoleTarget }
+    return $stopped
+  }
   if ($operation -eq 'native-account-scope' -and ($listeners.Count -ne 1 -or $listeners[0].LocalAddress -ne '127.0.0.1')) { throw '未确认本安装的 HTTP 回环监听。' }
   $httpsEnabled = Get-EnterpriseHttpsEnabled -Configuration $config
   $authority = ''
@@ -125,7 +142,9 @@ function Get-OwnedState([switch]$AllowUnhealthy, [switch]$AllowStaleWebPid, [swi
   $databaseOnly = $AllowStoppedDatabase -and $owned -eq 'waitress' -and -not $databaseRunning
   if (-not $healthy -and -not $AllowUnhealthy -and -not $databaseOnly) { throw '本安装的服务进程存在，但健康检查失败；未停止或重启服务。' }
   if (-not $databaseRunning -and -not $AllowUnhealthy -and -not $databaseOnly) { throw '本安装数据库未运行；未执行管理员操作。' }
-  return @{ installed=$true; running=$true; database_running=$databaseRunning; healthy=($healthy -and $databaseRunning); config=$config; python=$python; server_process=$process }
+  $state = @{ installed=$true; running=$true; database_running=$databaseRunning; healthy=($healthy -and $databaseRunning); config=$config; python=$python; server_process=$process }
+  if ($IncludeConsoleTarget) { $state.console_target = $consoleTarget }
+  return $state
 }
 function Invoke-AdminHelper($State, [string]$Operation, [string]$Payload = '') {
   $info = New-Object Diagnostics.ProcessStartInfo
@@ -327,7 +346,7 @@ try {
     $scope | ConvertTo-Json -Compress
     exit 0
   }
-  $state = Get-OwnedState -AllowUnhealthy:$management -AllowStaleWebPid:($operation -in @('status','start')) -AllowStoppedDatabase:($operation -eq 'start')
+  $state = Get-OwnedState -AllowUnhealthy:$management -AllowStaleWebPid:($operation -in @('status','status-console-target','start')) -AllowStoppedDatabase:($operation -eq 'start') -BatchListeners:($operation -in @('status','status-console-target')) -IncludeConsoleTarget:($operation -eq 'status-console-target')
   if ($backup) {
     if (-not ($state.running -and $state.healthy)) { throw 'The owned server is not healthy.' }
     $payload = [Console]::ReadLine()
@@ -469,6 +488,7 @@ try {
       '服务和管理员登录已就绪。'
     }
   }
+  if ($operation -eq 'status-console-target') { $response.console_target = $state.console_target }
   $response | ConvertTo-Json -Compress
 } catch {
   if ($operation -eq 'native-account-scope') { '{}' }

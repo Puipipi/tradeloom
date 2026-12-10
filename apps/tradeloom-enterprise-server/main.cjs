@@ -248,13 +248,13 @@ async function privateBindingMatches(dataRoot, origin, tunnelId) {
 async function openInstalledSignIn(backend, open = openLocalConsole, dataRoot, probeFetch = (url, options) =>
   session.fromPartition('tradeloom-client-endpoint-probe').fetch(url, options)) {
   try {
-    let status = await backend('status')
+    let status = await (backend.statusWithConsoleTarget ? backend.statusWithConsoleTarget() : backend('status'))
     const stopped = status.ok && status.installed === true && status.running === false
     if (!stopped && !isReady(status)) return false
     // A stopped installation can require startup before consoleTarget is available.
     let started = false
     const readOrigin = async () => configuredConsoleOrigin(await backend.consoleTarget())
-    let origin = await readOrigin().catch(() => null)
+    let origin = configuredConsoleOrigin(status.console_target) || await readOrigin().catch(() => null)
     if (!origin && stopped) {
       status = await backend('start')
       const retryError = managedRecoveryRetryError(status)
@@ -397,6 +397,7 @@ async function start() {
       // Let an in-flight service operation settle. Closing feedback cancels all subsequent steps.
       const checked = (...args) => { feedback.signal.throwIfAborted(); return backend(...args) }
       checked.consoleTarget = () => { feedback.signal.throwIfAborted(); return backend.consoleTarget() }
+      checked.statusWithConsoleTarget = () => { feedback.signal.throwIfAborted(); return backend.statusWithConsoleTarget() }
       const openLogin = (...args) => {
         feedback.signal.throwIfAborted()
         const loading = open(...args)

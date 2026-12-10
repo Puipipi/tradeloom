@@ -65,6 +65,12 @@ body.enterprise-account-visible #btn-toolbar-overflow {
 
   const file = path.join(destination, 'replica-ui/renderer.js')
   let source = readFileSync(file, 'utf8').replaceAll('\r\n', '\n')
+  source = replace(source, 'function clearScene() {', 'function clearScene(reason) {')
+  source = replace(source, 'cleanup?.() } catch { /* ignore */ }', 'cleanup?.(reason) } catch { /* ignore */ }')
+  source = replace(source, `  currentTab = scene.id
+  clearScene()`, `  const sceneChanged = currentTab !== scene.id
+  currentTab = scene.id
+  clearScene(window.enterpriseWorkbench && sceneChanged ? 'scene-change' : 'discard')`)
   source = replace(source, `  const presets = {
     0.9: ['12px', '12px', '10.5px', '34px', '43px', '30px', '28px', '4px', '4px', '24px', '17px', '243px'],
     1: ['13px', '13px', '11.5px', '36px', '46px', '32px', '31px', '4px', '4px', '25px', '18px', '270px'],

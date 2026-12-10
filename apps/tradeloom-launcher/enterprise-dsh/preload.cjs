@@ -65,7 +65,7 @@ contextBridge.exposeInMainWorld('enterpriseWorkbench', {
   windowAction: action => ipcRenderer.invoke('enterprise-dsh:window', action),
   setPanelTheme: theme => ipcRenderer.send('enterprise-dsh:theme', theme),
   placePanel: (id, rect) => ipcRenderer.send('enterprise-dsh:place', [id, rect]),
-  removePanel: id => ipcRenderer.send('enterprise-dsh:remove', id),
+  removePanel: (id, reason) => ipcRenderer.send('enterprise-dsh:remove', id, reason),
   onPanelUnavailable: handler => {
     const receive = (_event, id) => handler(id)
     ipcRenderer.on('enterprise-dsh:panel-unavailable', receive)

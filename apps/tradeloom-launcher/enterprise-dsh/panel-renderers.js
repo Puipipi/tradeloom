@@ -264,7 +264,7 @@ window.enterprisePanelRenderers = {
     document.addEventListener('scroll', schedule, true)
     grid?.addEventListener('transitionend', schedule)
     schedule()
-    const dispose = () => {
+    const dispose = reason => {
       cancelAnimationFrame(frame)
       resize.disconnect()
       changes.disconnect()
@@ -274,7 +274,7 @@ window.enterprisePanelRenderers = {
       window.removeEventListener('resize', schedule)
       document.removeEventListener('scroll', schedule, true)
       grid?.removeEventListener('transitionend', schedule)
-      enterprise.removePanel(panel.surfaceId)
+      enterprise.removePanel(panel.surfaceId, reason)
       content.replaceChildren()
     }
     if (panel.type === 'canvas' || panel.assistantPopout) {

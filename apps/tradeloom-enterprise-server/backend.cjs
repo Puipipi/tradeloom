@@ -4,7 +4,7 @@ const { spawn } = require('node:child_process')
 const path = require('node:path')
 const { httpsOrigin, companyInfo, validCompanyName } = require('./connection-protocol.cjs')
 
-const simple = new Set(['status', 'start', 'open', 'manage-status', 'manage-start', 'manage-stop', 'manage-restart', 'company-read'])
+const simple = new Set(['status', 'status-console-target', 'start', 'open', 'manage-status', 'manage-start', 'manage-stop', 'manage-restart', 'company-read'])
 const emailStates = new Set(['missing', 'inactive', 'unbound', 'pending', 'ready'])
 const boolFields = ['installed', 'running', 'database_running', 'healthy', 'has_admin', 'smtp_configured', 'admin_binding_pending', 'admin_email_verified', 'binding_confirmation_required']
 const primitive = (value, size) => typeof value === 'string' && value.length > 0 && value.length <= size && !/[\0\r\n]/.test(value)
@@ -61,6 +61,12 @@ function publicResult(raw) {
   if (emailStates.has(raw.admin_email_state)) result.admin_email_state = raw.admin_email_state
   if (email(raw.smtp_from_email)) result.smtp_from_email = raw.smtp_from_email
   if (primitive(raw.message, 900)) result.message = raw.message
+  if (raw.console_target !== undefined) {
+    if (typeof raw.console_target !== 'string' || !configuredConsoleOrigin(raw.console_target)) {
+      throw new Error('服务器后端返回的登录地址无效。')
+    }
+    result.console_target = raw.console_target
+  }
   if (raw.reason === 'windows-login-recovery-enable-failed') result.reason = raw.reason
   return result
 }
@@ -125,6 +131,7 @@ function makeBackend(root, { ProfileRoot: _profileRoot, ...options }) {
     for (const [key, value] of Object.entries(options)) args.push('-' + key, value)
     return invoke('ServerGuiBackend.ps1', args, payloadFor(action, input), (line) => publicResult(JSON.parse(line)))
   }
+  backend.statusWithConsoleTarget = () => backend('status-console-target')
   backend.databaseBackup = (action, sessionKey) => {
     if (!['status', 'start', 'verify'].includes(action) || typeof sessionKey !== 'string' || !/^[a-z0-9]{32}$/u.test(sessionKey)) {
       return { ok: false, code: 'denied' }
