@@ -92,11 +92,12 @@ test('Local Owner opens only the same-install loopback target and keeps the sess
   try { main = require('../main.cjs') }
   finally { Module._load = originalLoad }
   const ready = { ok: true, installed: true, running: true, has_admin: true, smtp_configured: true,
-    smtp_from_email: 'owner@fixture.test', admin_email_state: 'ready', console_target: 'https://public.fixture.test' }
+    smtp_from_email: 'owner@fixture.test', admin_email_state: 'ready', console_target: 'https://public.fixture.test',
+    local_console_target: 'http://127.0.0.1:27417/enterprise/console/' }
   let opened = []
   const backend = Object.assign(async () => { throw new Error('unexpected backend action') }, {
     statusWithConsoleTarget: async () => ready,
-    localConsoleTarget: async () => 'http://127.0.0.1:27417/enterprise/console/',
+    localConsoleTarget: async () => { throw new Error('warm Local Owner status already contains its verified loopback target') },
     consoleTarget: async () => { throw new Error('Local Owner must not read or open the public target') },
   })
   assert.equal(await main.openInstalledSignIn(backend, async origin => { opened.push(origin) }, 'unused', async () => null, { localOwner: true }), true)
@@ -105,8 +106,9 @@ test('Local Owner opens only the same-install loopback target and keeps the sess
   opened = []
   backend.localConsoleTarget = async () => undefined
   let starts = 0
-  backend.statusWithConsoleTarget = async () => ready
-  const refusedBackend = Object.assign(async action => { if (action === 'start') starts++; return ready }, backend)
+  const noLoopbackTarget = { ...ready, local_console_target: undefined }
+  backend.statusWithConsoleTarget = async () => noLoopbackTarget
+  const refusedBackend = Object.assign(async action => { if (action === 'start') starts++; return noLoopbackTarget }, backend)
   assert.equal(await main.openInstalledSignIn(refusedBackend, async origin => { opened.push(origin) }, 'unused', async () => null, { localOwner: true }), false)
   assert.deepEqual(opened, [])
   assert.equal(starts, 0, 'a public-only or unverified target cannot reach the manual start fallback')
@@ -588,6 +590,7 @@ test('Local Owner packaging has one edition launcher and keeps split Server beha
   assert.match(serverBackend, /Get-EnterpriseHttpsEnabled -Configuration \$config/)
   assert.match(serverBackend, /\$stopped\.local_console_target = \$localConsoleTarget/)
   assert.match(serverBackend, /\$state\.local_console_target = \$localConsoleTarget/)
+  assert.match(serverBackend, /\$response\.local_console_target = \$state\.local_console_target/)
 })
 
 test('profile root is a separate optional local absolute path', () => {

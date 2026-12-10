@@ -293,8 +293,8 @@ async function openInstalledSignIn(backend, open = openLocalConsole, dataRoot, p
     if (!stopped && !isReady(status)) return false
     // A stopped installation can require startup before consoleTarget is available.
     let started = false
-    const readOrigin = async () => localOwner
-      ? localOwnerConsoleOrigin(await backend.localConsoleTarget())
+    const readOrigin = async (current = status) => localOwner
+      ? localOwnerConsoleOrigin(current.local_console_target || await backend.localConsoleTarget())
       : configuredConsoleOrigin(await backend.consoleTarget())
     let origin = localOwner
       ? await readOrigin().catch(() => null)
