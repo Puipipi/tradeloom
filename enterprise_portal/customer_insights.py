@@ -339,4 +339,7 @@ def render_detail(request, customer_id, *, backtest=None, backtest_fields=None):
                 "start": (today - timedelta(days=180)).isoformat(), "end": today.isoformat(), "step_days": 30,
             },
         })
+    if caps["owner_tools"]:
+        from .customer_evidence import owner_customer_evidence_context
+        context.update(owner_customer_evidence_context(request.user, customer_id))
     return render(request, "workbench/enterprise_customer_detail.html", context)

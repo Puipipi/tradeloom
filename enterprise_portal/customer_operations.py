@@ -38,6 +38,7 @@ from .customer_insights import (
     CUSTOMER_ID, EVENT_LABELS, OUTCOME_LABELS, PREDICTION_LABELS, _family_ids, _filters, _projection_context, _query_string,
     detail, followup_actions, render_detail,
 )
+from .customer_evidence import CustomerEvidenceError, save_owner_customer_review
 from .email_login import is_verified_enterprise_session
 from .policy import capability_policy
 from .models import WorkbookCustomerCandidate, WorkbookImport
@@ -170,6 +171,10 @@ def _error(request, exc, back_url):
         "invalid_backtest_range": "请输入有效的回测日期和间隔。结束日期不能晚于今天，且最多评估 100 次。",
         "invalid_reconciliation_date": "请输入有效的观察截止日期，日期不能晚于今天。",
         "invalid_event_date": "请输入有效的发生日期，日期不能晚于今天。",
+        "customer_inquiry_not_found": "此询盘不属于当前账号可复核的工作簿来源。",
+        "customer_source_unavailable": "原始工作簿行引用不完整或来源已变更，无法保存复核。",
+        "invalid_customer_review": "复核字段、评估状态或说明无效。",
+        "customer_review_fields_required": "请至少选择一个已复核字段。",
     }
     return render(request, "workbench/enterprise_customer_operation_error.html", {
         "message": labels.get(exc.code, "提交的操作无效。"),
@@ -481,6 +486,33 @@ def customer_detail(request, customer_id):
         return detail(request, customer_id)
 
     operation = request.POST.get("operation")
+    if operation == "save_customer_review":
+        _post_caps(request, "owner_tools")
+        if not CUSTOMER_ID.fullmatch(customer_id):
+            raise Http404
+        detail_url = reverse("enterprise-workbench-customer-detail", args=[customer_id])
+        params = request.POST
+        scalar_fields = {"operation", "event_id", "assessment", "note"}
+        repeated_fields = {"reviewed_fields", "unsupported_fields"}
+        allowed_fields = scalar_fields | repeated_fields | {"csrfmiddlewaretoken"}
+        if (request.FILES or set(params) - allowed_fields
+                or not scalar_fields <= set(params)
+                or any(len(params.getlist(name)) != 1 for name in scalar_fields)
+                or any(len(params.getlist(name)) > 9 for name in repeated_fields)):
+            return _error(request, CustomerEvidenceError("invalid_customer_review"), detail_url)
+        try:
+            review = save_owner_customer_review(
+                request.user, customer_id, params["event_id"],
+                reviewed_fields=params.getlist("reviewed_fields"),
+                unsupported_fields=params.getlist("unsupported_fields"),
+                assessment=params["assessment"], note=params["note"],
+            )
+        except CustomerEvidenceError as exc:
+            return _error(request, exc, detail_url)
+        audit.info("customer_evidence_review actor_id=%s review_id=%s assessment=%s",
+                   request.user.pk, review.pk, review.assessment)
+        messages.success(request, "客户资料复核已保存，来源快照与行引用已保留。")
+        return redirect(detail_url)
     if operation in ("reassign_alias", "merge_customer"):
         return _change_customer_identity(request, customer_id, operation)
     if operation in ("backtest", "reconcile"):

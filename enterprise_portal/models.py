@@ -310,3 +310,46 @@ class BusinessQuoteRevision(AppendOnlyModel):
             models.UniqueConstraint(fields=["draft", "revision"], name="biz_quote_revision_number_uniq"),
             models.UniqueConstraint(fields=["draft", "request_key"], name="biz_quote_revision_request_uniq"),
         ]
+
+
+class OwnerCustomerEvidenceReview(AppendOnlyModel):
+    """An owner's immutable review of an inquiry tied to that owner's workbook rows."""
+
+    class Assessment(models.TextChoices):
+        UNKNOWN = "unknown", "信息不足"
+        NEEDS_INFORMATION = "needs_information", "需要补充信息"
+        QUOTE_READY = "quote_ready", "可准备本次报价"
+        STOP_QUOTE = "stop_quote", "停止本次报价"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+                              related_name="customer_evidence_reviews")
+    customer = models.ForeignKey("workbench.Customer", on_delete=models.PROTECT,
+                                 related_name="owner_evidence_reviews")
+    event = models.ForeignKey("workbench.CustomerEvent", on_delete=models.PROTECT,
+                              related_name="owner_evidence_reviews")
+    source_candidate = models.ForeignKey("workbench.IntakeCandidate", on_delete=models.PROTECT,
+                                        related_name="owner_evidence_reviews")
+    workbook = models.ForeignKey("enterprise_portal.WorkbookImport", on_delete=models.PROTECT,
+                                 related_name="customer_evidence_reviews")
+    source_mapping = models.ForeignKey("enterprise_portal.WorkbookFieldMapping", on_delete=models.PROTECT,
+                                       related_name="customer_evidence_reviews")
+    source_snapshot = models.ForeignKey("workbench.WorkbookSnapshot", on_delete=models.PROTECT,
+                                        related_name="owner_evidence_reviews")
+    source_sha256 = models.CharField(max_length=64)
+    source_row_refs = models.JSONField()
+    reviewed_fields = models.JSONField(default=list)
+    unsupported_fields = models.JSONField(default=list)
+    assessment = models.CharField(max_length=24, choices=Assessment.choices)
+    note = models.TextField(blank=True, default="")
+    revision = models.PositiveIntegerField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "id"]
+        constraints = [
+            models.UniqueConstraint(fields=["owner", "event", "revision"],
+                                    name="owner_customer_evidence_revision_uniq"),
+        ]
+        indexes = [models.Index(fields=["owner", "customer", "-created_at"],
+                                name="owner_cust_evidence_recent")]

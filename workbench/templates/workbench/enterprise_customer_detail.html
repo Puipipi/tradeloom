@@ -89,6 +89,52 @@
     </nav>
     {% endif %}
   </section>
+  {% if caps.owner_tools %}
+  <section class="panel" aria-labelledby="owner-customer-evidence-heading">
+    <div class="panel-heading"><div><h2 id="owner-customer-evidence-heading">我的客户资料复核</h2>
+      <p>仅显示由本人工作簿明确转入、已确认客户别名并登记为询盘的来源。保存的是人工判断和来源定位，不会写入 ERP 或发送报价。</p></div></div>
+    {% for inquiry in owner_inquiries %}
+    <article class="alias-resolve-card" data-testid="owner-customer-inquiry">
+      <h3>询盘 · {{ inquiry.occurred_on|date:"Y-m-d" }}</h3>
+      <p>工作簿快照 <code>{{ inquiry.snapshot_id }}</code> · 来源 SHA-256 <code>{{ inquiry.source_sha256 }}</code></p>
+      <p>来源行：{% for ref in inquiry.row_refs %}工作表索引 {{ ref.sheet_index }} / {{ ref.coordinate }}{% if not forloop.last %}，{% endif %}{% endfor %}</p>
+      <form class="identity-operation-form" method="post" action="{% url 'enterprise-workbench-customer-detail' customer.id %}">
+        {% csrf_token %}
+        <input type="hidden" name="operation" value="save_customer_review">
+        <input type="hidden" name="event_id" value="{{ inquiry.id }}">
+        <div class="field"><span>本次已复核字段</span><div class="checkbox-grid">
+          {% for field in owner_review_fields %}<label><input type="checkbox" name="reviewed_fields" value="{{ field.name }}"> {{ field.label }}</label>{% endfor %}
+        </div></div>
+        <div class="field"><span>其中缺少依据或暂不支持的字段</span><div class="checkbox-grid">
+          {% for field in owner_review_fields %}<label><input type="checkbox" name="unsupported_fields" value="{{ field.name }}"> {{ field.label }}</label>{% endfor %}
+        </div></div>
+        <div class="field"><label for="owner-review-assessment-{{ inquiry.id }}">本次询盘评估</label>
+          <select id="owner-review-assessment-{{ inquiry.id }}" name="assessment" required>
+            <option value="unknown">信息不足，保留未知</option>
+            <option value="needs_information">需要补充信息</option>
+            <option value="quote_ready">可准备本次报价</option>
+            <option value="stop_quote">停止本次报价</option>
+          </select></div>
+        <div class="field"><label for="owner-review-note-{{ inquiry.id }}">个人复核备注</label>
+          <textarea id="owner-review-note-{{ inquiry.id }}" name="note" maxlength="2000" rows="3"></textarea></div>
+        <button class="button primary" type="submit">保存复核版本</button>
+      </form>
+    </article>
+    {% empty %}<p>当前没有可由此账号复核的本人工作簿询盘。客户名录或全局客户名称本身不代表资料归属。</p>{% endfor %}
+    {% if owner_evidence_reviews %}
+    <h3>已保存复核（最近 50 条）</h3>
+    <div class="table-wrap"><table><thead><tr><th scope="col">日期 / 版本</th><th scope="col">评估</th><th scope="col">复核字段</th><th scope="col">暂不支持</th><th scope="col">来源定位</th><th scope="col">个人备注</th></tr></thead>
+      <tbody>{% for review in owner_evidence_reviews %}<tr>
+        <td class="mono">{{ review.created_at|date:"Y-m-d H:i" }} / {{ review.revision }}</td>
+        <td>{{ review.get_assessment_display }}</td>
+        <td>{{ review.reviewed_fields|join:", " }}</td>
+        <td>{{ review.unsupported_fields|join:", "|default:"—" }}</td>
+        <td><code>{{ review.source_snapshot_id }}</code> · {% for ref in review.source_row_refs %}{{ ref.sheet_index }}:{{ ref.coordinate }}{% if not forloop.last %}, {% endif %}{% endfor %}</td>
+        <td>{{ review.note|default:"—" }}</td>
+      </tr>{% endfor %}</tbody></table></div>
+    {% endif %}
+  </section>
+  {% endif %}
   <section class="panel" aria-labelledby="customer-follow-up-heading">
     <div class="panel-heading"><h2 id="customer-follow-up-heading">跟进建议</h2><p>最近 30 条</p></div>
     {% if caps.customer_action_decide %}
