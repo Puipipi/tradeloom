@@ -14,7 +14,7 @@
     {% for message in messages %}<p role="status" class="intake-message">{{ message }}</p>{% endfor %}
     {% if error %}<p role="alert" class="intake-message">{{ error }}</p>{% endif %}
     {% if mode == "materials" %}
-      <p>每行按物料、数量、单位填写三个工作簿单元格，中间用空格分隔。例如 <code>2:A1 2:B1 2:C1</code>。</p>
+      <p>每行填写物料和数量两个工作簿单元格，可选第三个单位单元格，中间用空格分隔。例如 <code>2:A1 2:B1 2:C1</code>；省略单位时系统保留为空，不猜测。</p>
       <a class="button secondary small" href="{{ source_url }}">查看工作簿单元格</a>
       {% if can_material %}
       <form method="post" action="{{ return_url }}" data-testid="intake-material-lines">
@@ -23,6 +23,27 @@
         <label>物料单元格坐标<textarea name="cells" rows="5" maxlength="3000" data-testid="intake-material-cells">{{ material_text }}</textarea></label>
         <button class="button primary small" type="submit" name="action" value="save" data-testid="intake-save-material-lines">保存物料明细</button>
       </form>
+      <details class="intake-subpanel">
+        <summary>维护本人机型与组件清单</summary>
+        <p>机型主数据仅属于当前老板账号。每行填写物料编码、组件数量和可选角色，例如 <code>MAT-CTRL-001 1 main</code>；空清单表示 BOM 未登记，确认时仍会提示。</p>
+        <form method="post" action="{{ return_url }}" data-testid="intake-variant-save">
+          {% csrf_token %}
+          <input type="hidden" name="expected" value="{{ summary.revision }}">
+          <label>机型编码<input name="variant_code" maxlength="140" required></label>
+          <label>机型名称<input name="name" maxlength="200" required></label>
+          <label>组件清单<textarea name="components" rows="4" maxlength="3000"></textarea></label>
+          <button class="button secondary small" type="submit" name="action" value="variant_save">保存机型清单</button>
+        </form>
+        {% if variants %}
+        <ul data-testid="intake-owned-variants">
+          {% for variant in variants %}
+          <li>{{ variant.variant_code }} · {{ variant.name }}{% if variant.disabled %} · 已停用{% endif %}
+            {% if variant.components.all %}：{% for component in variant.components.all %}{{ component.item_ref }} × {{ component.quantity }}（{{ component.role }}）{% if not forloop.last %}、{% endif %}{% empty %}无组件{% endfor %}{% else %} · 未登记 BOM{% endif %}
+          </li>
+          {% endfor %}
+        </ul>
+        {% endif %}
+      </details>
       {% endif %}
       {% if summary.lines %}
       <p>明细版本 {{ summary.revision }} · 共 {{ summary.lines|length }} 行 · 阻断 {{ summary.blocked }} 行</p>
@@ -32,9 +53,10 @@
           {% for row in summary.lines %}
           <tr>
             <td>{{ row.material }}</td><td>{{ row.quantity }}</td><td>{{ row.unit }}</td>
-            <td>{{ row.source.material.sheet_index }}:{{ row.source.material.coordinate }} · {{ row.source.quantity.sheet_index }}:{{ row.source.quantity.coordinate }} · {{ row.source.unit.sheet_index }}:{{ row.source.unit.coordinate }}</td>
+            <td>{{ row.source.material.sheet_index }}:{{ row.source.material.coordinate }} · {{ row.source.quantity.sheet_index }}:{{ row.source.quantity.coordinate }}{% if row.source.unit %} · {{ row.source.unit.sheet_index }}:{{ row.source.unit.coordinate }}{% else %} · 单位未提供{% endif %}</td>
             <td>
-              {% if row.item_ref %}物料编码 {{ row.item_ref.name }}{% endif %}
+              {% if row.variant_ref %}机型编码 {{ row.variant_ref.name }}{% elif row.item_ref %}物料编码 {{ row.item_ref.name }}{% endif %}
+              {% if row.variant_snapshot %}<small>机型快照：{{ row.variant_snapshot.name }} · {% for component in row.variant_snapshot.components %}{{ component.item_ref }} × {{ component.quantity }}（{{ component.role }}）{% if not forloop.last %}、{% endif %}{% empty %}无组件清单{% endfor %}</small>{% endif %}
               {% if row.issues %}<ul>{% for issue in row.issues %}<li>{% if issue.severity == "blocking" %}阻断 · {% endif %}{{ issue.question }}</li>{% endfor %}</ul>{% elif row.item_ref %} · 已核对{% endif %}
             </td>
           </tr>

@@ -217,6 +217,7 @@ class WorkbookRequirementRevision(AppendOnlyModel):
     unresolved_fields = models.JSONField()
     evidence = models.JSONField()
     confirmed_unit_pair = models.JSONField(null=True, blank=True)
+    delegated_fields = models.JSONField(default=dict, blank=True)
     status = models.CharField(max_length=24, choices=ProductionRequirementRevision.Status.choices)
     material_revision = models.ForeignKey(
         "WorkbookMaterialRevision", on_delete=models.SET_NULL, null=True, blank=True,

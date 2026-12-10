@@ -1,6 +1,7 @@
 """Private workbook material checks and execution plan drafts."""
 
 import re
+from decimal import Decimal, InvalidOperation
 from urllib.parse import urlencode
 
 from django.contrib import messages
@@ -13,7 +14,7 @@ from django.urls import reverse
 from workbench.execution_plans.schemas import MAX_MATERIALS, MAX_OPERATIONS, validate_materials, validate_operations
 from workbench.intake.mapping import build_mapping, fingerprint
 from workbench.intake.schemas import SCHEMA_VERSION, MappingError
-from workbench.materials.rules import BLOCKING, evaluate_line
+from workbench.materials.rules import BLOCKING, CONFIRM, evaluate_line
 from workbench.materials.store import load_items
 from workbench.models import ProductionRequirementRevision
 
@@ -21,6 +22,7 @@ from .models import WorkbookRequirementDraft
 from .policy import capability_policy
 from .production_requirements import LABELS, _number, _url
 from .source_fields import COORDINATE, _source_snapshot
+from .variant_catalog import VariantCatalogError, load_variants, parse_components, resolve_variant, save_variant
 from .workbook_plan_sources import bind_source_selections, plan_source_choices, source_tokens
 from .workbooks import UNAVAILABLE, own_imports
 
@@ -55,6 +57,7 @@ def material_summary(revision):
         "revision": revision.revision if revision else 0,
         "lines": lines,
         "blocked": sum(any(issue["severity"] == BLOCKING for issue in row["issues"]) for row in lines),
+        "confirm_prompts": sum(any(issue["severity"] == CONFIRM for issue in row.get("issues", [])) for row in lines),
     }
 
 
@@ -70,25 +73,74 @@ def _version(text, *, zero=False):
     return _number(text)
 
 
-def _check_row(reference, quantity, unit, items, ref):
+def _check_row(reference, quantity, unit, items, ref, owner_id, variants):
+    variant = resolve_variant(reference, owner_id=owner_id, variants=variants)
+    if variant is not None:
+        issues = []
+        if variant.disabled:
+            issues.append({"issue_key": "disabled_variant", "item_ref": ref,
+                           "question": "该机型已停用，请确认是否仍适用。", "severity": BLOCKING,
+                           "detail": {"variant_code": variant.variant_code}})
+        try:
+            parsed_quantity = Decimal(quantity)
+            valid_quantity = parsed_quantity.is_finite() and parsed_quantity > 0
+        except (InvalidOperation, TypeError):
+            valid_quantity = False
+        if not valid_quantity:
+            issues.append({"issue_key": "invalid_variant_quantity", "item_ref": ref,
+                           "question": "机型数量必须大于 0。", "severity": BLOCKING,
+                           "detail": {"quantity": quantity}})
+        components = list(variant.components.all())
+        if not components:
+            issues.append({"issue_key": "missing_variant_bom", "item_ref": ref,
+                           "question": "该机型尚无组件清单，请在确认前补充或核实。", "severity": "confirm",
+                           "detail": {"variant_code": variant.variant_code}})
+        for component in components:
+            check = evaluate_line(ref=f"{ref}:component:{component.position}",
+                                  reference=component.item_ref, quantity=component.quantity,
+                                  unit=None, items=items)
+            for issue in check.issues:
+                row = issue.to_dict()
+                row["detail"].update({"variant_code": variant.variant_code,
+                                      "component_position": component.position,
+                                      "component_role": component.role})
+                row["question"] = f"组件 {component.position}（{component.role}）：{row['question']}"
+                issues.append(row)
+        return {
+            "item_ref": {"doctype": "ProductVariant", "name": variant.variant_code},
+            "variant_ref": {"doctype": "ProductVariant", "name": variant.variant_code},
+            "variant_status": "resolved", "resolution": "resolved", "issues": issues,
+            "variant_snapshot": {
+                "variant_code": variant.variant_code, "name": variant.name,
+                "disabled": variant.disabled, "source": variant.source,
+                "components": [{"position": row.position, "item_ref": row.item_ref,
+                                "quantity": row.quantity, "role": row.role}
+                               for row in components],
+            },
+        }
     check = evaluate_line(ref=ref, reference=reference, quantity=quantity, unit=unit, items=items)
     item = check.resolution.item
     return {
         "item_ref": {"doctype": "Item", "name": item.item_code} if item else None,
+        "variant_ref": None,
+        "variant_status": "unresolved",
+        "variant_snapshot": None,
         "resolution": check.resolution.status,
         "issues": [issue.to_dict() for issue in check.issues],
     }
 
 
-def _material_values(snapshot, text):
+def _material_values(snapshot, text, owner_id):
     lines = [line.split() for line in text.splitlines() if line.strip()]
-    if len(lines) > 50 or any(len(line) != 3 for line in lines):
+    widths = {len(line) for line in lines}
+    if len(lines) > 50 or len(widths) > 1 or (widths and next(iter(widths)) not in {2, 3}):
         raise MappingError("invalid_material_cells")
     if not lines:
         return []
-    fields = {name: {"cells": []} for name in COLUMNS}
+    mapped_columns = COLUMNS if 3 in widths else COLUMNS[:2]
+    fields = {name: {"cells": []} for name in mapped_columns}
     for row in lines:
-        for name, coordinate in zip(COLUMNS, row):
+        for name, coordinate in zip(mapped_columns, row):
             match = COORDINATE.fullmatch(coordinate.upper())
             if match is None:
                 raise MappingError("invalid_material_cells")
@@ -102,26 +154,43 @@ def _material_values(snapshot, text):
     except MappingError:
         raise MappingError("invalid_material_cells") from None
     values = typed["fields"]
+    unit_values = values.get("unit", [{"state": "empty", "value": None}] * len(lines))
     items = load_items()
+    variants = load_variants(owner_id)
     output = []
     for index in range(len(lines)):
-        if any(values[name][index]["state"] != "present" for name in COLUMNS):
+        if any(values[name][index]["state"] != "present" for name in ("material", "quantity")):
             raise MappingError("invalid_material_cells")
-        material, quantity, unit = (values[name][index]["value"].strip() for name in COLUMNS)
-        if not material or not unit or len(material) > 500 or len(unit) > 64:
+        material, quantity = (values[name][index]["value"].strip() for name in ("material", "quantity"))
+        unit_cell = unit_values[index]
+        unit = unit_cell.get("value", "") if unit_cell.get("state") == "present" else ""
+        unit = unit.strip() if isinstance(unit, str) else ""
+        if not material or len(material) > 500 or len(unit) > 64:
             raise MappingError("invalid_material_cells")
+        checked = _check_row(material, quantity, unit or None, items, f"material:{index + 1}", owner_id, variants)
+        source = {field: sources[field][index] for field in ("material", "quantity")}
+        source["unit"] = sources["unit"][index] if "unit" in sources else None
         output.append({
             "material": material, "quantity": quantity, "unit": unit,
-            "source": {field: sources[field][index] for field in COLUMNS},
-            **_check_row(material, quantity, unit, items, f"material:{index + 1}"),
+            "source": source,
+            **checked,
         })
     return output
 
 
 def _material_text(revision):
-    return "\n".join(" ".join(
-        f'{row["source"][field]["sheet_index"]}:{row["source"][field]["coordinate"]}' for field in COLUMNS
-    ) for row in revision.lines) if revision else ""
+    if not revision:
+        return ""
+    rows = []
+    for row in revision.lines:
+        fields = ["material", "quantity"]
+        if row.get("source", {}).get("unit"):
+            fields.append("unit")
+        rows.append(" ".join(
+            f'{row["source"][field]["sheet_index"]}:{row["source"][field]["coordinate"]}'
+            for field in fields
+        ))
+    return "\n".join(rows)
 
 
 def _save_materials(draft, requirement, snapshot, data):
@@ -133,7 +202,7 @@ def _save_materials(draft, requirement, snapshot, data):
     expected = _version(data["expected"], zero=True)
     existing = current_materials(draft)
     number = existing.revision if existing else 0
-    lines = _material_values(snapshot, data["cells"])
+    lines = _material_values(snapshot, data["cells"], draft.candidate.mapping.workbook.owner_id)
     operation = fingerprint({"requirement": current.pk, "expected": expected, "lines": lines})
     if draft.material_revisions.filter(revision=expected + 1, operation_hash=operation).exists():
         return "该物料明细已保存。"
@@ -284,7 +353,15 @@ def _validate_post(request, tab):
     if request.FILES or not common <= names or any(len(data.getlist(key)) != 1 for key in common):
         raise ValueError
     if tab == "materials":
-        if action != "save" or names != common | {"cells"} or len(data.getlist("cells")) != 1 or len(data["cells"]) > 3000:
+        if action == "save":
+            if names != common | {"cells"} or len(data.getlist("cells")) != 1 or len(data["cells"]) > 3000:
+                raise ValueError
+        elif action == "variant_save":
+            if names != common | {"variant_code", "name", "components"} or any(
+                len(data.getlist(key)) != 1 for key in ("variant_code", "name", "components")
+            ) or len(data["variant_code"]) > 140 or len(data["name"]) > 200 or len(data["components"]) > 3000:
+                raise ValueError
+        else:
             raise ValueError
     elif action == "save":
         if names - (common | {"requirement_refs", *MATERIALS, *OPERATIONS, *SOURCE_INPUTS.values()}):
@@ -363,8 +440,25 @@ def plan_or_material_page(request, import_id):
                     raise PermissionDenied
                 data = _validate_post(request, tab)
                 if tab == "materials":
-                    submitted = data["cells"]
-                    message = _save_materials(draft, requirement, snapshot, data)
+                    if data["action"] == "variant_save":
+                        if not flags["workbook_requirement_edit"]:
+                            raise PermissionDenied
+                        latest = draft.revisions.order_by("-revision").first()
+                        if latest is None or latest.pk != requirement.pk:
+                            raise MappingError("stale_materials")
+                        if requirement.status == CONFIRMED:
+                            raise MappingError("confirmed_requirement")
+                        current_material = current_materials(draft)
+                        current_material_number = current_material.revision if current_material else 0
+                        if _version(data["expected"], zero=True) != current_material_number:
+                            raise MappingError("stale_materials")
+                        components = parse_components(data["components"])
+                        save_variant(owner=request.user, variant_code=data["variant_code"],
+                                     name=data["name"], components=components)
+                        message = "机型主数据已保存；既有需求和物料版本保持不变。"
+                    else:
+                        submitted = data["cells"]
+                        message = _save_materials(draft, requirement, snapshot, data)
                     next_url = return_url
                 else:
                     if data["action"] == "save":
@@ -374,6 +468,8 @@ def plan_or_material_page(request, import_id):
         except MappingError as exc:
             error = ERRORS.get(exc.code, "无法保存该内容。")
             response_status = 409 if exc.code in CONFLICTS else 422
+        except VariantCatalogError as exc:
+            error, response_status = str(exc), 422
         except ValueError:
             return HttpResponseBadRequest("提交参数无效。")
         else:
@@ -390,6 +486,7 @@ def plan_or_material_page(request, import_id):
     }
     if response_status != 503:
         if tab == "materials":
+            context["variants"] = load_variants(record.owner_id)
             material = current_materials(draft) if latest.pk == requirement.pk and requirement.status != CONFIRMED else requirement.material_revision
             context.update(
                 summary=material_summary(material),
