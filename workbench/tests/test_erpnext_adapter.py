@@ -154,6 +154,30 @@ class ErpNextAdapterTests(unittest.TestCase):
                 self.assertIn("currency", fields)
                 self.assertIn(party_field, fields)
 
+    def test_stock_entry_is_read_only_with_fixed_safe_projection(self):
+        transport = FakeTransport([response({"data": [{
+            "name": "STE-1", "purpose": "Material Transfer", "company": "Example Co",
+            "posting_date": "2026-12-10", "stock_entry_type": "Material Transfer",
+            "from_warehouse": "Stores - EX", "to_warehouse": "WIP - EX",
+            "total_amount": 12.5, "private_note": "drop",
+        }]})])
+
+        page = client(transport).list_records("Stock Entry")
+
+        query = parse_qs(urlsplit(transport.calls[0][1]).query)
+        self.assertEqual(json.loads(query["fields"][0]), [
+            "name", "modified", "purpose", "company", "posting_date", "stock_entry_type",
+            "from_warehouse", "to_warehouse", "total_amount",
+        ])
+        self.assertEqual(page.records[0].data, {
+            "name": "STE-1", "purpose": "Material Transfer", "company": "Example Co",
+            "posting_date": "2026-12-10", "stock_entry_type": "Material Transfer",
+            "from_warehouse": "Stores - EX", "to_warehouse": "WIP - EX", "total_amount": 12.5,
+        })
+        self.assertEqual(page.records[0].external_ref["doctype"], "Stock Entry")
+        with self.assertRaises(ValueError):
+            client(FakeTransport([])).list_records("Stock Entry", fields=["private_note"])
+
     def test_rejects_invalid_system_docstatus_in_detail_response(self):
         for docstatus in (True, -1, 3, "Submitted"):
             with self.subTest(docstatus=docstatus):

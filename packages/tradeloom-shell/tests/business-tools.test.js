@@ -431,7 +431,7 @@ test('ERPNext tools use closed arguments, fixed Django paths, and project bounde
   const listTool = tools.get('tradeloom_erpnext_list')
   assert.deepEqual(listTool.parameters.required, ['doctype'])
   assert.deepEqual(listTool.parameters.properties.doctype.enum, [
-    'Item', 'Customer', 'Supplier', 'Warehouse', 'Bin', 'Sales Order', 'Purchase Order',
+    'Item', 'Customer', 'Supplier', 'Warehouse', 'Bin', 'Sales Order', 'Purchase Order', 'Stock Entry',
   ])
   assert.equal(listTool.parameters.additionalProperties, false)
 
