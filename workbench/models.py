@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import uuid
 
+from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models, router, transaction
 from django.db.models import Q
+from django.db.models.functions import Lower
 
 
 def hex_uuid() -> str:
@@ -1497,3 +1499,43 @@ class ProspectPass(models.Model):
     search = models.ForeignKey(ProspectSearch, on_delete=models.CASCADE, related_name="passes")
     created = models.DateTimeField(auto_now_add=True)
     receipt = models.JSONField(default=dict)
+
+
+class ProductVariant(models.Model):
+    """Owner-scoped finished-product variant catalog for private workbook checks."""
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="product_variants")
+    variant_code = models.CharField(max_length=140)
+    name = models.CharField(max_length=200)
+    disabled = models.BooleanField(default=False)
+    source = models.CharField(max_length=64, default="manual")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["variant_code"]
+        constraints = [
+            models.UniqueConstraint(Lower("variant_code"), "owner", name="uniq_owner_product_variant_code"),
+        ]
+
+
+class VariantComponent(models.Model):
+    class Role(models.TextChoices):
+        MAIN = "main", "标配"
+        OPTIONAL = "optional", "选配"
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    variant = models.ForeignKey(ProductVariant, on_delete=models.CASCADE, related_name="components")
+    position = models.PositiveIntegerField()
+    item_ref = models.CharField(max_length=140)
+    quantity = models.CharField(max_length=40)
+    role = models.CharField(max_length=16, choices=Role.choices, default=Role.MAIN)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["variant_id", "position", "id"]
+        constraints = [
+            models.UniqueConstraint(fields=["variant", "position"], name="uniq_variant_component_position"),
+        ]
