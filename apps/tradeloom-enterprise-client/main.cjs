@@ -229,6 +229,8 @@ function localSettingsWindow(show = true) {
       sandbox: true,
       nodeIntegration: false,
       session: session.fromPartition(SETTINGS_PARTITION),
+      // Keep the sign-in renderer responsive while this window is hidden or backgrounded.
+      backgroundThrottling: false,
     },
   })
   settingsWindow = win
