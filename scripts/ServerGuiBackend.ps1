@@ -497,7 +497,10 @@ try {
       '服务和管理员登录已就绪。'
     }
   }
-  if ($operation -eq 'status-console-target') { $response.console_target = $state.console_target }
+  if ($operation -eq 'status-console-target') {
+    if ($state.console_target) { $response.console_target = $state.console_target }
+    if ($state.local_console_target) { $response.local_console_target = $state.local_console_target }
+  }
   $response | ConvertTo-Json -Compress
 } catch {
   if ($operation -eq 'native-account-scope') { '{}' }
