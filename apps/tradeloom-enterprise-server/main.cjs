@@ -164,7 +164,8 @@ async function openLocalConsole(origin, show, openWorkbench = openConfiguredWork
         return backend.databaseBackup(action, cookie.value)
       })
       const child = await openWorkbench({ BrowserWindow, WebContentsView, parent: win, origin,
-        session: wc.session, mode: 'server', nativeAccountAuthority, openClientEndpoint: openEndpoint, databaseBackup })
+        session: wc.session, mode: 'server', startupPresentation: presentation,
+        nativeAccountAuthority, openClientEndpoint: openEndpoint, databaseBackup })
       if (!child || child.isDestroyed()) return
       if (win.isDestroyed() || wc.getURL() !== homeUrl) {
         child.destroy()

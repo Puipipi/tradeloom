@@ -57,9 +57,11 @@ async function workflow() {
   let shellCalls = 0
   let shell
   let workbenchSession
-  const win = openServerWindow(backend, { show: false, openWorkbench: async ({ origin, parent, session, mode }) => {
+  const win = openServerWindow(backend, { show: false, openWorkbench: async options => {
+    const { origin, parent, session, mode } = options
     shellCalls++
     assert.equal(mode, 'server')
+    assert.ok(Object.hasOwn(options, 'startupPresentation'), 'the authenticated workbench inherits the native window presentation')
     assert.equal(parent.webContents.getURL(), origin + '/enterprise/')
     assert.equal(parent.webContents.session, session)
     assert.equal((await session.cookies.get({ name: 'synthetic_session' })).length, 1)
