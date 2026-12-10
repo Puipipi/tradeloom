@@ -291,10 +291,19 @@ test('Server scene switches park only a bounded hidden view and reload it before
     ipc = Object.assign(new EventEmitter(), { handle() {} })
     mainFrame = {}
     loadCount = 0
+    failNextBlank = false
     setWindowOpenHandler() {}
     isDestroyed() { return this.closed === true }
     getURL() { return this.mainFrame.url }
-    async loadURL(url) { this.loadCount++; this.mainFrame.url = url; this.emit('dom-ready') }
+    async loadURL(url) {
+      this.loadCount++
+      if (url === 'about:blank' && this.failNextBlank) {
+        this.failNextBlank = false
+        throw new Error('simulated blank navigation failure')
+      }
+      this.mainFrame.url = url
+      this.emit('dom-ready')
+    }
     async executeJavaScript() {}
     close() { this.closed = true; this.emit('destroyed') }
     send(name, ...args) { this.emit(name, ...args) }
@@ -354,17 +363,38 @@ test('Server scene switches park only a bounded hidden view and reload it before
   assert.equal(consoleView.webContents.getURL(), 'https://example.test/enterprise/console/')
   assert.equal(consoleView.webContents.loadCount, 3, 'return loads a fresh page after the blank park')
 
+  activate('groups')
+  place('groups')
+  await tick()
+  assert.ok(win.views.includes(groupsView), 'the parked group view reloads after fresh authorization')
+  activate('console')
+  groupsView.webContents.failNextBlank = true
+  ipc.emit('enterprise-dsh:remove', local, 'groups', 'scene-change')
+  place('console')
+  await tick()
+  activate('groups')
+  place('groups')
+  await tick()
+  const replacementGroupsView = win.views.find(view => view !== consoleView)
+  assert.notEqual(replacementGroupsView, groupsView, 'failed blank navigation discards the old WebContentsView')
+  assert.equal(groupsView.webContents.isDestroyed(), true)
+  assert.equal(replacementGroupsView.webContents.getURL(), 'https://example.test/enterprise/console/panes/groups/')
+
   ipc.emit('enterprise-dsh:remove', local, 'console', 'discard')
   assert.equal(consoleView.webContents.isDestroyed(), true, 'explicit disposal destroys the cached view')
 
   policy = { ...policy, ui_revision: 'changed' }
+  activate('console')
+  ipc.emit('enterprise-dsh:remove', local, 'groups', 'scene-change')
+  place('console')
   activate('groups')
   place('groups')
   await tick()
   await tick()
   assert.equal(win.isDestroyed(), true, 'changed authorization closes before the parked page is shown')
-  assert.equal(groupsView.webContents.isDestroyed(), true)
-  assert.equal(win.views.includes(groupsView), false)
+  assert.equal(replacementGroupsView.webContents.loadCount, 2, 'changed authorization blocks the protected route reload')
+  assert.equal(replacementGroupsView.webContents.isDestroyed(), true)
+  assert.equal(win.views.includes(replacementGroupsView), false)
 })
 
 test('Personal and Server synchronize their own lazy Account and detached Workbench themes', async t => {

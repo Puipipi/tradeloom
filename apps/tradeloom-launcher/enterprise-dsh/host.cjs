@@ -288,7 +288,8 @@ async function openEnterpriseWorkbench({
       panel.bounds = null
       panel.ready = false
       panel.parking = true
-      panel.parkedNavigation = view.webContents.loadURL('about:blank').catch(() => {})
+      panel.parkedNavigation = view.webContents.loadURL('about:blank')
+        .then(() => view.webContents.getURL() === 'about:blank', () => false)
       const entry = { panel, route, sceneId: ownerScene.id }
       entry.timer = setTimeout(() => destroyParkedServerPanel(id, entry), serverParkedPanelTtlMs)
       entry.timer.unref?.()
@@ -338,12 +339,23 @@ async function openEnterpriseWorkbench({
       panel.loading = false
       panel.parkedEntry = entry
     }
+    const replaceWithFreshView = () => {
+      const bounds = panel.bounds
+      if (!current() || !bounds) { keepPending(); return }
+      removeView(id)
+      if (!stillCurrent() || activeScene !== entry.sceneId) return
+      const fresh = { bounds }
+      panels.set(id, fresh)
+      void mountPanel(id, fresh, entry.route)
+    }
     try {
       if (!current()) { keepPending(); return }
-      await panel.parkedNavigation
+      const cleared = await panel.parkedNavigation
       if (!current()) { keepPending(); return }
+      if (cleared !== true || guest.getURL() !== 'about:blank') { replaceWithFreshView(); return }
       panel.parkedNavigation = undefined
       panel.parking = false
+      if (!await authorize() || !current()) return
       const target = new URL(entry.route, base).href
       await guest.loadURL(target)
       if (!current()) { keepPending(); return }
