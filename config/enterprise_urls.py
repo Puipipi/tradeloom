@@ -13,6 +13,7 @@ from enterprise_portal.company_identity import connection_info
 from enterprise_portal.connection_contract import CONNECTION_INFO_PATH
 from enterprise_portal.email_login import sign_in
 from enterprise_portal.orders import erpnext_status, order_api, order_search
+from enterprise_portal import erpnext_gateway
 from enterprise_portal.delivery_versions import download_version, preview_version, version_list
 
 
@@ -44,6 +45,11 @@ urlpatterns = [
     path("enterprise/business/quotations/", business_read, {"kind": "quotations"}, name="enterprise-quotations"),
     path("enterprise/business/orders/", order_search, name="enterprise-orders"),
     path("enterprise/business/api/orders", order_api, name="enterprise-orders-api"),
+    path("enterprise/business/api/erpnext/records", erpnext_gateway.records, name="enterprise-erpnext-records"),
+    path("enterprise/business/api/erpnext/record", erpnext_gateway.record, name="enterprise-erpnext-record"),
+    path("enterprise/business/api/erpnext/po-drafts", erpnext_gateway.po_drafts, name="enterprise-erpnext-po-drafts"),
+    path("enterprise/business/api/erpnext/po-drafts/<str:operation_id>", erpnext_gateway.po_draft_operation,
+         name="enterprise-erpnext-po-draft-operation"),
     path("enterprise/workbench/panes/overview/", views.workbench_overview, name="enterprise-workbench-overview"),
     path("enterprise/workbench/panes/orders/", order_search, {"embedded": True}, name="enterprise-workbench-orders"),
     path("enterprise/workbench/panes/erpnext-status/", erpnext_status, name="enterprise-erpnext-status"),
