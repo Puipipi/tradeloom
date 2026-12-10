@@ -15,6 +15,7 @@ from enterprise_portal.email_login import sign_in
 from enterprise_portal.orders import erpnext_status, order_api, order_search
 from enterprise_portal import erpnext_gateway
 from enterprise_portal import prospecting as enterprise_prospecting
+from enterprise_portal.owner_quote_views import owner_quote_drafts
 from enterprise_portal.delivery_versions import download_version, preview_version, version_list
 
 
@@ -44,6 +45,7 @@ urlpatterns = [
     path("enterprise/business/batches/<str:batch_id>/export.csv", batch_csv, name="enterprise-batch-csv"),
     path("enterprise/business/customers/", business_read, {"kind": "customers"}, name="enterprise-customers"),
     path("enterprise/business/quotations/", business_read, {"kind": "quotations"}, name="enterprise-quotations"),
+    path("enterprise/business/quotation-drafts/", owner_quote_drafts, name="enterprise-owner-quote-drafts"),
     path("enterprise/business/orders/", order_search, name="enterprise-orders"),
     path("enterprise/business/api/orders", order_api, name="enterprise-orders-api"),
     path("enterprise/business/api/erpnext/records", erpnext_gateway.records, name="enterprise-erpnext-records"),

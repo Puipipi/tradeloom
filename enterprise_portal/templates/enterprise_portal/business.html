@@ -14,7 +14,7 @@
 {% else %}
 <p>只读当前企业数据库中的资料，每类最多{{ limit }}条；未连接完整 ERP。</p>
 {% endif %}
-{% if kind == "quotations" %}<p>最近{{ limit }}条来源中仅展示关系和数值校验通过的报价记录；不是商品价目或正式售价，不推算数量、单位或价格性质。</p>{% elif kind == "customers" %}<p>仅客户名称与时间，不含联系方式、备注或来源原文。</p>{% endif %}
+{% if kind == "quotations" %}<p>最近{{ limit }}条来源中仅展示关系和数值校验通过的报价记录；不是商品价目或正式售价，不推算数量、单位或价格性质。</p>{% if caps.owner_tools %}<p><a class="button" href="/enterprise/business/quotation-drafts/">创建个人报价草稿</a> <span>草稿仅对创建者可见，不写入客户名录或 ERP。</span></p>{% endif %}{% elif kind == "customers" %}<p>仅客户名称与时间，不含联系方式、备注或来源原文。</p>{% endif %}
 {% if kind == "customers" and caps.customer_insights %}<p><a class="button" href="{% url 'enterprise-prospect-discovery' %}">寻找新客户</a></p>{% endif %}
 <section><div class="table-wrap"><table><thead><tr>{% for column in columns %}<th scope="col">{{ column }}</th>{% endfor %}</tr></thead><tbody>{% for row in rows %}<tr>{% for cell in row %}<td>{{ cell|default_if_none:"—" }}</td>{% endfor %}</tr>{% empty %}<tr><td colspan="{{ columns|length }}">本次受限查询中没有符合条件的资料。</td></tr>{% endfor %}</tbody></table></div></section>
 {% if page.paginator.num_pages > 1 %}

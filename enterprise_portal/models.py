@@ -274,3 +274,39 @@ class WorkbookExecutionPlanRevision(AppendOnlyModel):
         constraints = [
             models.UniqueConstraint(fields=["requirement_revision", "revision"], name="enterprise_workbook_exec_plan_rev_uniq"),
         ]
+
+
+class BusinessQuoteDraft(models.Model):
+    """Owner-private quote identity and current revision pointer; commercial terms live in immutable revisions."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="business_quote_drafts")
+    create_request_key = models.CharField(max_length=64)
+    create_payload_digest = models.CharField(max_length=64)
+    latest_revision = models.PositiveBigIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-updated_at", "id"]
+        constraints = [models.UniqueConstraint(fields=["owner", "create_request_key"], name="biz_quote_owner_create_key_uniq")]
+
+
+class BusinessQuoteRevision(AppendOnlyModel):
+    """Full owner-private quote snapshot, including entered evidence and deterministic tier calculations."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    draft = models.ForeignKey(BusinessQuoteDraft, on_delete=models.PROTECT, related_name="revisions")
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="business_quote_revisions")
+    revision = models.PositiveBigIntegerField()
+    request_key = models.CharField(max_length=64)
+    payload_digest = models.CharField(max_length=64)
+    snapshot = models.JSONField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["revision"]
+        constraints = [
+            models.UniqueConstraint(fields=["draft", "revision"], name="biz_quote_revision_number_uniq"),
+            models.UniqueConstraint(fields=["draft", "request_key"], name="biz_quote_revision_request_uniq"),
+        ]
