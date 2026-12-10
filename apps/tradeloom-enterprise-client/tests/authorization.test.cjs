@@ -7,9 +7,9 @@ const { EventEmitter } = require('node:events')
 const root = path.resolve(__dirname, '..')
 const flush = () => new Promise(resolve => setImmediate(resolve))
 const flushRecovery = async () => { for (let turn = 0; turn < 4; turn++) await flush() }
-async function harness(edition, argv = [], openEnterpriseWorkbench, savedConfig, { stage = false, legacy = true } = {}) {
+async function harness(edition, argv = [], openEnterpriseWorkbench, savedConfig, { stage = false, legacy = true, companyGate: initialCompanyGate } = {}) {
   const paths = {}; let ready = false
-  let companyId = '12345678-1234-4321-9876-123456789abc'; let product = 'tradeloom-enterprise'; let companyGate; let companyOffline = false; let storageClears = 0; let cacheClears = 0
+  let companyId = '12345678-1234-4321-9876-123456789abc'; let product = 'tradeloom-enterprise'; let companyGate = initialCompanyGate; let companyOffline = false; let storageClears = 0; let cacheClears = 0
   let ownerScope
   const keys = new Map()
   const mapKey = (origin, companyId, scope) => JSON.stringify([origin, companyId, scope])
@@ -142,6 +142,20 @@ test('saved profile presents a neutral startup surface before revalidation and r
   assert.deepEqual(h.fileLoads().map(({ options }) => options?.query?.startup || null), ['1', null])
   assert.deepEqual(h.restored, [serverOrigin])
   assert.equal(h.window().url.endsWith('/index.html'), true)
+})
+
+test('closing the neutral startup surface during saved-company validation does not reopen login', async () => {
+  let release
+  const companyGate = new Promise(resolve => { release = resolve })
+  const h = await harness('owner', [], null, {
+    serverOrigin: 'https://example.invalid', companyId: '12345678-1234-4321-9876-123456789abc',
+  }, { companyGate })
+  h.window().close()
+  release()
+  await flushRecovery()
+  assert.equal(h.closed(), 1)
+  assert.equal(h.fileLoads().length, 1)
+  assert.equal(h.window().isDestroyed(), true)
 })
 
 test('packaged editions select distinct profile and session paths before ready; generic unchanged', async () => {

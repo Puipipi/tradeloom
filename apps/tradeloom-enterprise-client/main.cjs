@@ -176,7 +176,9 @@ function returnToSignIn(context) {
   const existing = settingsWindow
   const settings = localSettingsWindow()
   context.win.destroy()
-  if (existing === settings && !pendingSignIns.has(settings.webContents)) settings.loadFile(path.join(__dirname, 'index.html'))
+  if (existing === settings && !pendingSignIns.has(settings.webContents)) {
+    void settings.loadFile(path.join(__dirname, 'index.html')).catch(() => {})
+  }
 }
 
 function restrictedSurface(url) {
@@ -630,6 +632,7 @@ async function connect(company, settingsWindow) {
   try {
     await candidate.loadURL(targetUrl)
     if (candidate.webContents.getURL() !== targetUrl) throw new Error('登录会话已失效，请重新登录。')
+    if (settingsWindow?.isDestroyed()) throw new Error('登录窗口已关闭。')
     saveConfig(company)
     authorizationEpoch += 1
     connectedOrigin = serverOrigin
@@ -867,13 +870,15 @@ app.whenReady().then(async () => {
     try {
       const company = await checkCompany(net.fetch, serverOrigin, companyId)
       if (await sessionPolicy(serverSession(serverOrigin, companyId), serverOrigin)) {
+        if (startupWindow?.isDestroyed()) return
         await connect(company, startupWindow)
         return
       }
     } catch { /* A connection that cannot be revalidated requires sign-in. */ }
   }
+  if (startupWindow?.isDestroyed()) return
   if (startupWindow && !startupWindow.isDestroyed()) {
-    await startupWindow.loadFile(path.join(__dirname, 'index.html'))
+    await startupWindow.loadFile(path.join(__dirname, 'index.html')).catch(() => {})
   } else {
     localSettingsWindow(!SMOKE_STANDALONE && !SMOKE_ENTERPRISE)
   }
