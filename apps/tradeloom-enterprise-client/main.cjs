@@ -176,7 +176,7 @@ function returnToSignIn(context) {
   const existing = settingsWindow
   const settings = localSettingsWindow()
   context.win.destroy()
-  if (existing === settings && !pendingSignIns.has(settings.webContents)) settings.webContents.reload()
+  if (existing === settings && !pendingSignIns.has(settings.webContents)) settings.loadFile(path.join(__dirname, 'index.html'))
 }
 
 function restrictedSurface(url) {
@@ -272,7 +272,7 @@ function saveConfig({ serverOrigin, companyId }) {
   return serverOrigin
 }
 
-function localSettingsWindow(show = true) {
+function localSettingsWindow(show = true, startup = false) {
   if (settingsWindow && !settingsWindow.isDestroyed()) {
     if (show) requestSettingsPresentation()
     return settingsWindow
@@ -359,7 +359,7 @@ function localSettingsWindow(show = true) {
   win.webContents.on('will-navigate', (event, target) => {
     if (target !== pathToFileURL(path.join(__dirname, 'index.html')).href) event.preventDefault()
   })
-  const loading = win.loadFile(path.join(__dirname, 'index.html'))
+  const loading = win.loadFile(path.join(__dirname, 'index.html'), startup ? { query: { startup: '1' } } : undefined)
   if (SMOKE_STANDALONE) {
     void loading.then(() => { console.log('standalone-settings-loaded'); app.exit(0) }, () => {
       console.error('standalone-settings-load-failed')
@@ -860,16 +860,23 @@ app.whenReady().then(async () => {
   }
   installLocalMenu()
   const { serverOrigin, companyId } = readConfig()
+  const startupWindow = companyId && serverOrigin && !SMOKE_STANDALONE && !SMOKE_ENTERPRISE
+    ? localSettingsWindow(true, true)
+    : null
   if (companyId && serverOrigin && !SMOKE_STANDALONE) {
     try {
       const company = await checkCompany(net.fetch, serverOrigin, companyId)
       if (await sessionPolicy(serverSession(serverOrigin, companyId), serverOrigin)) {
-        await connect(company)
+        await connect(company, startupWindow)
         return
       }
     } catch { /* A connection that cannot be revalidated requires sign-in. */ }
   }
-  localSettingsWindow(!SMOKE_STANDALONE && !SMOKE_ENTERPRISE)
+  if (startupWindow && !startupWindow.isDestroyed()) {
+    await startupWindow.loadFile(path.join(__dirname, 'index.html'))
+  } else {
+    localSettingsWindow(!SMOKE_STANDALONE && !SMOKE_ENTERPRISE)
+  }
 })
 
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit() })

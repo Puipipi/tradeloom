@@ -25,7 +25,7 @@ async function harness(edition, argv = [], openEnterpriseWorkbench, savedConfig,
   let failAccountInitialization = false
   let config = savedConfig && JSON.stringify(savedConfig); let confirmation = 0, signOutError, otpError, logoutGate
   const signedOutOrigins = []
-  const handlers = {}; const windows = []; const timers = []; let menu; let menuBuilds = 0; let opened = 0; let policy = null; let gate = null; let fetches = 0; let active = 0; let maxActive = 0; let companyResponses = []
+  const handlers = {}; const windows = []; const fileLoads = []; const timers = []; let menu; let menuBuilds = 0; let opened = 0; let policy = null; let gate = null; let fetches = 0; let active = 0; let maxActive = 0; let companyResponses = []
   const ses = { async clearStorageData() { storageClears++ }, async clearCache() { cacheClears++ }, webRequest: { onBeforeRequest() {}, onBeforeSendHeaders(_filter, listener) { requestFence = listener } }, async fetch(url) {
     fetches++; active++; maxActive = Math.max(maxActive, active); const snapshot = policyResponses.shift() || policy; const pending = gate;
     try { if (pending) await pending; if (snapshot instanceof Error) throw snapshot; return { ok: !!snapshot && !snapshot.status, status: snapshot?.status, url, json: async () => snapshot } } finally { active-- }
@@ -33,7 +33,7 @@ async function harness(edition, argv = [], openEnterpriseWorkbench, savedConfig,
   let closed = 0; let retryDelays = 0; let policyResponses = []
   class Window extends EventEmitter {
     constructor() { super(); this.url = ''; this.webContents = new EventEmitter(); this.webContents.session = ses; this.webContents.getURL = () => this.url; this.webContents.mainFrame = {}; this.webContents.setWindowOpenHandler = () => {}; this.webContents.reload = () => {}; windows.push(this) }
-    loadFile(file) { this.url = require('node:url').pathToFileURL(file).href; this.emit('ready-to-show'); return Promise.resolve() }
+    loadFile(file, options) { fileLoads.push({ file, options }); this.url = require('node:url').pathToFileURL(file).href + (options?.query ? '?' + new URLSearchParams(options.query) : ''); this.emit('ready-to-show'); return Promise.resolve() }
     loadURL(url) { this.url = url; this.webContents.emit('did-finish-load'); return Promise.resolve() }
     isDestroyed() { return Boolean(this.destroyed) }
     isVisible() { return true }
@@ -104,7 +104,7 @@ async function harness(edition, argv = [], openEnterpriseWorkbench, savedConfig,
   settings.webContents.mainFrame.url = settings.url;
   const event = { sender: settings.webContents, senderFrame: settings.webContents.mainFrame }
   const item = label => menu[0].submenu.find(x => x.label === label)
-  return { paths, item, schemes, providerOptions: () => providerOptions, accountOptions: () => accountOptions, retryDelays: () => retryDelays,
+  return { paths, item, schemes, providerOptions: () => providerOptions, accountOptions: () => accountOptions, retryDelays: () => retryDelays, fileLoads: () => fileLoads,
     setOwnerScope(value) { ownerScope = value },
     failAccountInitialization() { failAccountInitialization = true },
     filterHeaders: details => new Promise(resolve => requestFence(details, resolve)), tick: async () => { timers.at(-1)(); await flush() }, focus: async () => { windows.at(-1).emit('focus'); await flush() }, window: () => windows.at(-1), stats: () => ({ fetches, maxActive, menuBuilds }), setGate: value => { gate = value }, opened: () => opened, setPolicy: value => {
@@ -135,6 +135,14 @@ async function harness(edition, argv = [], openEnterpriseWorkbench, savedConfig,
     await flush()
   }, handlers, event }
 }
+
+test('saved profile presents a neutral startup surface before revalidation and restores ordinary login on failure', async () => {
+  const serverOrigin = 'https://example.invalid'
+  const h = await harness('owner', [], null, { serverOrigin, companyId: '12345678-1234-4321-9876-123456789abc' })
+  assert.deepEqual(h.fileLoads().map(({ options }) => options?.query?.startup || null), ['1', null])
+  assert.deepEqual(h.restored, [serverOrigin])
+  assert.equal(h.window().url.endsWith('/index.html'), true)
+})
 
 test('packaged editions select distinct profile and session paths before ready; generic unchanged', async () => {
   const owner = await harness('owner'); const factory = await harness('factory'); const generic = await harness()

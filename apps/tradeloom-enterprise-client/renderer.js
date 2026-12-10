@@ -122,16 +122,25 @@ function showConnection(changing = false) {
   username.value = ''
   status.textContent = ''
 }
-window.tradeloomEnterprise.getConfig().then(config => {
-  connection = config
-  const recent = document.querySelector('#recent-connections')
-  for (const origin of config.recentOrigins) {
-    const option = document.createElement('option')
-    option.value = origin
-    recent.append(option)
-  }
-  showConnection()
-})
+if (new URLSearchParams(location.search).get('startup') === '1') {
+  heading.textContent = '织贸'
+  intro.textContent = '正在检查已保存的公司连接…'
+  form.hidden = true
+  actions.hidden = true
+  deepSeekSettings.hidden = true
+  status.textContent = '正在验证公司与登录会话。'
+} else {
+  window.tradeloomEnterprise.getConfig().then(config => {
+    connection = config
+    const recent = document.querySelector('#recent-connections')
+    for (const origin of config.recentOrigins) {
+      const option = document.createElement('option')
+      option.value = origin
+      recent.append(option)
+    }
+    showConnection()
+  })
+}
 async function perform(operation) {
   if (busy) return
   busy = true
