@@ -11,8 +11,8 @@ from .requirements import api as requirement_api
 from .execution_plans import api as execution_plan_api
 from .procurement import api as procurement_api
 from .materials import api as material_api
-from . import canvas_workflow_api, native_artifact_api, dispatch_api, canvas_workflow_definition_api
 from .prospecting.views import discovery
+from . import canvas_workflow_api, native_artifact_api, dispatch_api, canvas_workflow_definition_api
 from . import orders_api
 
 

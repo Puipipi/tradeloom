@@ -13,7 +13,8 @@ DIRECTORIES = {"rep", "brand", "gca", "directory"}
 
 
 @transaction.atomic
-def start(mode, product, market, usage="", url="", notes=""):
+def start(mode, product, market, usage="", url="", notes="", *, owner=None):
+    owner_key = str(owner.pk) if owner is not None else None
     key, words, country = routes.criteria(mode, product, market)
     frontier = routes.seed(mode, country)
     site = {}
@@ -31,6 +32,7 @@ def start(mode, product, market, usage="", url="", notes=""):
         ]
     search, _ = ProspectSearch.objects.select_for_update().get_or_create(
         criteria=key,
+        owner_key=owner_key,
         defaults={"mode": mode, "product": product, "market": market, "frontier": frontier, "site": site},
     )
     if usage == "direct" and notes and notes not in search.site["notes"]:
@@ -231,8 +233,11 @@ def expand_across_companies(search, company_host, terms, receipt):
 
 
 @transaction.atomic
-def advance(search_id, *, recheck_pass=None):
-    search = ProspectSearch.objects.select_for_update().get(pk=search_id)
+def advance(search_id, *, owner=None, recheck_pass=None):
+    search_query = ProspectSearch.objects.select_for_update().filter(pk=search_id)
+    owner_key = str(owner.pk) if owner is not None else None
+    search_query = search_query.filter(owner_key=owner_key) if owner_key is not None else search_query.filter(owner_key__isnull=True)
+    search = search_query.get()
     recheck = recheck_pass is not None
     if recheck:
         last = search.passes.order_by("-pk").first()
@@ -476,8 +481,11 @@ def advance(search_id, *, recheck_pass=None):
 
 
 @transaction.atomic
-def retry(search_id):
-    search = ProspectSearch.objects.select_for_update().get(pk=search_id)
+def retry(search_id, *, owner=None):
+    search_query = ProspectSearch.objects.select_for_update().filter(pk=search_id)
+    owner_key = str(owner.pk) if owner is not None else None
+    search_query = search_query.filter(owner_key=owner_key) if owner_key is not None else search_query.filter(owner_key__isnull=True)
+    search = search_query.get()
     restored = []
     for run in search.passes.order_by("-pk"):
         jobs = run.receipt.get("retry_urls", [])

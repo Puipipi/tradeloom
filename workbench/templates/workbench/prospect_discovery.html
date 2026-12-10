@@ -3,7 +3,7 @@
 {% block page_title %}寻找新客户{% endblock %}
 {% block content %}
 <div class="page-stack">
-<section class="panel"><a href="{% business_path '/customers' %}">返回客户洞察</a><h2>寻找新客户</h2>
+<section class="panel">{% if enterprise_business_pane %}<a href="{% url 'enterprise-workbench-customers' %}">返回客户洞察</a>{% else %}<a href="{% business_path '/customers' %}">返回客户洞察</a>{% endif %}<h2>寻找新客户</h2>
 <p>零售商需有目标商品和面向消费者销售的证据；中间人需有代理品类及下游零售买家证据。缺少地区或渠道依据的线索标为待核实。只做批发的供应商从零售结果中排除。</p>
 <p>美国和英国均有多公司行业名录。加拿大的中间人来源为代理名录和代理官网，零售商来源为一家礼品包装店的公开目录；其他市场目前没有自动入口。</p>
 <form method="post">{% csrf_token %}{{ form.as_p }}<button class="button primary">查找公开网页 / 继续下一批</button></form>

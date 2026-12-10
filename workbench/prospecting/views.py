@@ -1,5 +1,9 @@
+import ipaddress
+
 from django import forms
+from django.conf import settings
 from django.core.paginator import Paginator
+from django.http import HttpResponseForbidden
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods
@@ -50,8 +54,16 @@ class SearchForm(forms.Form):
 @never_cache
 @require_http_methods(["GET", "POST"])
 def discovery(request):
+    try:
+        local_peer = ipaddress.ip_address(request.META.get("REMOTE_ADDR", "")).is_loopback
+    except ValueError:
+        local_peer = False
+    if settings.ROOT_URLCONF != "config.urls" or not local_peer:
+        return HttpResponseForbidden("此旧工作台入口仅供本机回环连接使用")
+    if request.headers.get("Sec-Fetch-Site") == "cross-site":
+        return HttpResponseForbidden("拒绝跨站请求")
     key = request.GET.get("search", "")
-    selected = get_object_or_404(ProspectSearch, criteria=key) if key else None
+    selected = get_object_or_404(ProspectSearch, criteria=key, owner_key__isnull=True) if key else None
     form = SearchForm(
         request.POST if request.method == "POST" else None,
         initial=(
@@ -80,7 +92,7 @@ def discovery(request):
     ctx = {
         "form": form,
         "selected": selected,
-        "history": Paginator(ProspectSearch.objects.order_by("-updated", "-pk"), 20).get_page(
+        "history": Paginator(ProspectSearch.objects.filter(owner_key__isnull=True).order_by("-updated", "-pk"), 20).get_page(
             request.GET.get("history_page")
         ),
     }

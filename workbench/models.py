@@ -1451,7 +1451,8 @@ class MaterialItem(models.Model):
 
 class ProspectSearch(models.Model):
     site = models.JSONField(default=dict)
-    criteria = models.CharField(max_length=64, unique=True)
+    owner_key = models.CharField(max_length=64, null=True, blank=True)
+    criteria = models.CharField(max_length=64)
     mode = models.CharField(max_length=16)
     product = models.CharField(max_length=100)
     market = models.CharField(max_length=80)
@@ -1461,6 +1462,17 @@ class ProspectSearch(models.Model):
     term_origins = models.JSONField(default=dict)
     visited = models.JSONField(default=list)
     updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["criteria"], condition=Q(owner_key__isnull=True), name="prospect_search_legacy_criteria",
+            ),
+            models.UniqueConstraint(
+                fields=["owner_key", "criteria"], condition=Q(owner_key__isnull=False),
+                name="prospect_search_owner_criteria",
+            ),
+        ]
 
 
 class ProspectPage(models.Model):

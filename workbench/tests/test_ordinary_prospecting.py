@@ -16,6 +16,16 @@ class OrdinarySites(TestCase):
             follow=True,
         )
 
+    def test_legacy_prospecting_route_refuses_non_loopback_peers_before_service_calls(self):
+        with patch.object(service, "start") as start:
+            response = self.client.post(
+                reverse("prospect-discovery"),
+                {"mode": "retailer", "product": "ribbon", "market": "UK"},
+                REMOTE_ADDR="192.0.2.44",
+            )
+        self.assertEqual(response.status_code, 403)
+        start.assert_not_called()
+
     def test_direct_physical_store_and_about_manufacturer(self):
         def load(url, **kwargs):
             if url.endswith("/about"):
