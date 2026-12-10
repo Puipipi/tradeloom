@@ -594,6 +594,9 @@ async function showSettings() {
           if (config.registrar && scene.id === 'center' && panel.hostPanelId === 'business-main') {
             panel = { ...panel, h: scene.rows }
           }
+          if (config.registrar && scene.id === 'center' && panel.hostPanelId === 'preview') {
+            panel = { ...panel, col: scene.cols }
+          }
           const surfaceId = scene.id + '/' + panel.hostPanelId
           const fixedAssistant = assistantSeats.find(seat => seat.fixed && seat.id === surfaceId)
           if (fixedAssistant) return { ...panel, surfaceId, fixedAssistant, enterpriseType: 'enterprise-assistant-tabs',
