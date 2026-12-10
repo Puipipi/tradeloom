@@ -385,7 +385,7 @@ async function start() {
     const backend = makeBackend(packageRoot, options)
     const dataRoot = options.DataRoot ?? path.join(process.env.LOCALAPPDATA, 'TradeLoomEnterpriseServer')
     const openClientEndpoint = createClientEndpoint({
-      BrowserWindow, clipboard, dialog, session, backend, configuredConsoleOrigin,
+      BrowserWindow, clipboard, dialog, session, backend, configuredConsoleOrigin, startupPresentation: presentation,
       dataRoot,
     })
     const openWorkbench = params => openConfiguredWorkbench({

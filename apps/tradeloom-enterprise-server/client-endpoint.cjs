@@ -86,7 +86,7 @@ async function verifiedCompanyLink(origin, expected, fetch) {
   try { return await readVerifiedCompanyLink(origin, expected, fetch) } catch { return null }
 }
 
-function createClientEndpoint({ BrowserWindow, clipboard, dialog, session, backend, dataRoot, configuredConsoleOrigin, resolvePublish = resolveCloudflareTarget, preparePublish = prepareCloudflare, connector = cloudflareConnector, acquirePublishLock = cloudflarePublishLock }) {
+function createClientEndpoint({ BrowserWindow, clipboard, dialog, session, backend, dataRoot, configuredConsoleOrigin, startupPresentation, resolvePublish = resolveCloudflareTarget, preparePublish = prepareCloudflare, connector = cloudflareConnector, acquirePublishLock = cloudflarePublishLock }) {
   const page = path.join(__dirname, 'client-endpoint.html')
   const pageUrl = pathToFileURL(page).href
   const draftPath = path.join(dataRoot, 'personal-client-endpoint-draft.json')
@@ -108,6 +108,7 @@ function createClientEndpoint({ BrowserWindow, clipboard, dialog, session, backe
 
     const window = new BrowserWindow({
       parent, modal: true, show: false, width: 650, height: 720,
+      ...startupPresentation?.options(650, 720),
       title: '公网发布与个人端连接', autoHideMenuBar: true,
       webPreferences: {
         preload: path.join(__dirname, 'client-endpoint-preload.cjs'),
@@ -268,7 +269,8 @@ function createClientEndpoint({ BrowserWindow, clipboard, dialog, session, backe
     try {
       await window.loadFile(page)
       if (window.isDestroyed()) return false
-      window.show()
+      if (startupPresentation) startupPresentation.show(window)
+      else window.show()
       return true
     } catch {
       if (!window.isDestroyed()) window.destroy()

@@ -77,6 +77,7 @@ async function verify() {
     let window
     let confirmation = () => ({ response: 0 })
     let activation = null
+    let presentedWindow
     let completeTransition
     const transition = new Promise(resolve => { completeTransition = resolve })
     function HiddenWindow(options) {
@@ -101,8 +102,16 @@ async function verify() {
       return { ok: owner, running: owner, healthy: owner }
     }
     backend.consoleTarget = () => origin + '/enterprise/console/'
+    const startupPresentation = {
+      options: (width, height) => {
+        assert.deepEqual([width, height], [650, 720])
+        return { x: 2600, y: 30 }
+      },
+      show: target => { presentedWindow = target; target.show() },
+    }
     const open = createClientEndpoint({
       BrowserWindow: HiddenWindow, session, backend, dataRoot, configuredConsoleOrigin,
+      startupPresentation,
       clipboard: { writeText: text => { copied = text } },
       dialog: { showMessageBox: (_parent, options) => options.type === 'question' ? confirmation() : { response: 0 } },
       preparePublish: async () => assert.fail('reading the publication page must not contact Cloudflare'),
@@ -121,6 +130,8 @@ async function verify() {
     assert.equal(await open(options), false)
     owner = true
     assert.equal(await open(options), true)
+    assert.deepEqual([window.getBounds().x, window.getBounds().y], [2600, 30])
+    assert.equal(presentedWindow, window, 'the publication modal uses the cooperative presentation show behavior')
 
     const run = body => window.webContents.executeJavaScript(body)
     assert.equal(await run('document.title'), '公网发布与个人端连接')
