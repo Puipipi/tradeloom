@@ -50,8 +50,10 @@ void run(endpoint.read, response => {
   document.getElementById('publish-controls').hidden = !response.canActivate
   const isHttps = response.origin.startsWith('https:')
   const serviceStatus = response.serviceStatus
+  const databaseSummary = serviceStatus?.databaseRunning === true ? '运行中'
+    : serviceStatus?.databaseRunning === false ? '已停止' : '状态未提供'
   const serviceSummary = serviceStatus
-    ? `本机产品状态：${serviceStatus.running && serviceStatus.healthy ? '运行正常' : '需要检查'}；数据库：${serviceStatus.databaseRunning ? '运行中' : '未确认运行'}。`
+    ? `本机产品状态：${serviceStatus.running && serviceStatus.healthy ? '运行正常' : '需要检查'}；数据库：${databaseSummary}。`
     : '无法读取本机产品状态。'
   const publicSummary = response.reusePublished
     ? '发布记录：本安装已记录此 HTTPS 地址；复制公司连接时仍会重新检查服务健康与公司身份。'

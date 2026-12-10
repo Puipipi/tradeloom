@@ -148,7 +148,7 @@ function createClientEndpoint({ BrowserWindow, clipboard, dialog, session, backe
           if (!company || !await authorize() || !exact(event)) return { ok: false, message: '暂时无法读取公司信息。' }
           return { ok: true, origin, draft: httpsOrigin(JSON.parse(raw).url) || '', canActivate, reusePublished,
             serviceStatus: { running: status.running === true, healthy: status.healthy === true,
-              databaseRunning: status.database_running === true }, company }
+              databaseRunning: typeof status.database_running === 'boolean' ? status.database_running : null }, company }
         }
         if (action === 'company-save') {
           const companyName = typeof input === 'string' ? input.trim() : ''

@@ -206,7 +206,7 @@ async function openLocalConsole(origin, show, openWorkbench = openConfiguredWork
   if (show && presentation) win.once('ready-to-show', () => { if (!win.isDestroyed()) showWindow(win) })
   win.setMenu(Menu.buildFromTemplate([{
     id: 'personal-client-address',
-    label: '个人端连接地址',
+    label: '公网发布与个人端连接',
     submenu: [
       { label: origin, enabled: false },
       { label: origin.startsWith('https:') ? '已配置的 HTTPS 入口' : '仅供本机个人端使用', enabled: false },

@@ -40,7 +40,8 @@
       <label for="publish-host">本次发布使用的工作台域名</label>
       <input id="publish-host" type="text" placeholder="workbench.example.com 或 https://workbench.example.com" maxlength="262" spellcheck="false" disabled>
       <label for="publish-token">Cloudflare API 令牌</label>
-      <input id="publish-token" type="password" maxlength="128" autocomplete="off" disabled>
+      <p id="publish-token-help">令牌需在同一账户具备 Cloudflare Tunnel Write，并在目标区域具备 Zone Read 和 DNS Write；令牌范围须覆盖所选账户与区域。令牌有效不代表权限已足够。</p>
+      <input id="publish-token" type="password" maxlength="128" autocomplete="off" aria-describedby="publish-token-help" disabled>
       <p><button id="publish" type="button" disabled>发布并验证 HTTPS</button></p>
     </section>
     <p id="result" role="status" aria-live="polite"></p>
