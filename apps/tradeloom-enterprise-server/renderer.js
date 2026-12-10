@@ -225,4 +225,12 @@ $('code-form').addEventListener('submit', (event) => {
     $('binding-form').reset()
   })
 })
-run('status', undefined, undefined, true)
+window.tradeLoomServer.onStartupHint(autoStartFresh => {
+  if (autoStartFresh) {
+    state = { ok: true, installed: false, running: false }
+    paint()
+    void run('start')
+  } else {
+    void run('status', undefined, undefined, true)
+  }
+})

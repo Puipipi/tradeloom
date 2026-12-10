@@ -34,7 +34,7 @@ function showWindow(win) {
 const mainPage = path.join(__dirname, 'index.html')
 const pageUrl = pathToFileURL(mainPage).href
 
-function openServerWindow(backend, { show = true, openWorkbench, openClientEndpoint, openConsole, startupSignal } = {}) {
+function openServerWindow(backend, { show = true, openWorkbench, openClientEndpoint, openConsole, startupSignal, autoStartFresh = false } = {}) {
   const openSignIn = openConsole ?? ((origin, visible) => openLocalConsole(origin, visible, openWorkbench, openClientEndpoint))
   const win = new BrowserWindow({
     width: 940, height: 710, minWidth: 450, minHeight: 500,
@@ -47,6 +47,9 @@ function openServerWindow(backend, { show = true, openWorkbench, openClientEndpo
   })
   let busy = false
   const wc = win.webContents
+  wc.once('did-finish-load', () => {
+    if (!win.isDestroyed()) wc.send('tl-server:startup-hint', { autoStartFresh: autoStartFresh === true })
+  })
   wc.setWindowOpenHandler(() => ({ action: 'deny' }))
   wc.on('will-navigate', (event) => event.preventDefault())
   wc.on('will-redirect', (event) => event.preventDefault())
@@ -286,11 +289,14 @@ async function privateBindingMatches(dataRoot, origin, tunnelId) {
 }
 
 async function openInstalledSignIn(backend, open = openLocalConsole, dataRoot, probeFetch = (url, options) =>
-  session.fromPartition('tradeloom-client-endpoint-probe').fetch(url, options), { localOwner = false } = {}) {
+  session.fromPartition('tradeloom-client-endpoint-probe').fetch(url, options), { localOwner = false, onFreshUninstalled } = {}) {
   try {
     let status = await (backend.statusWithConsoleTarget ? backend.statusWithConsoleTarget() : backend('status'))
     const stopped = status.ok && status.installed === true && status.running === false
-    if (!stopped && !isReady(status)) return false
+    if (!stopped && !isReady(status)) {
+      if (status.ok === true && status.installed === false && status.running === false) onFreshUninstalled?.()
+      return false
+    }
     // A stopped installation can require startup before consoleTarget is available.
     let started = false
     const readOrigin = async (current = status) => localOwner
@@ -454,6 +460,7 @@ async function start() {
     async function resumeSignIn() {
       const feedback = startupFeedback()
       let setupWindow = null
+      let autoStartFresh = false
       // Let an in-flight service operation settle. Closing feedback cancels all subsequent steps.
       const checked = (...args) => { feedback.signal.throwIfAborted(); return backend(...args) }
       checked.consoleTarget = () => { feedback.signal.throwIfAborted(); return backend.consoleTarget() }
@@ -471,9 +478,9 @@ async function start() {
             const opened = await openInstalledSignIn(checked, openLogin, dataRoot, (url, options) => {
               feedback.signal.throwIfAborted()
               return session.fromPartition('tradeloom-client-endpoint-probe').fetch(url, options)
-            }, { localOwner })
+            }, { localOwner, onFreshUninstalled: () => { autoStartFresh = true } })
             if (!opened && !feedback.signal.aborted) {
-              setupWindow = openServerWindow(backend, { openConsole: open, startupSignal: feedback.signal })
+              setupWindow = openServerWindow(backend, { openConsole: open, startupSignal: feedback.signal, autoStartFresh })
               const finishSetup = () => {
                 feedback.signal.removeEventListener('abort', cancelSetup)
                 feedback.finish()

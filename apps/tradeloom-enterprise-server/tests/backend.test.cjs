@@ -321,6 +321,42 @@ test('setup distinguishes login failure stages and allows a later manual open', 
   }
 })
 
+test('automatic fresh-install hint is limited to the exact uninstalled status result', async () => {
+  const { readFileSync } = require('node:fs')
+  const { createRequire } = require('node:module')
+  const { dirname } = require('node:path')
+  const { compileFunction } = require('node:vm')
+  const entry = require.resolve('../main.cjs')
+  const load = createRequire(entry)
+  const instance = { exports: {} }
+  const electron = { app: {}, BrowserWindow: class {}, Menu: {}, WebContentsView: class {}, clipboard: {},
+    dialog: {}, ipcMain: {}, protocol: {}, session: {} }
+  compileFunction(readFileSync(entry, 'utf8'), ['require', 'module', '__dirname'])(
+    name => name === 'electron' ? electron : load(name), instance, dirname(entry))
+  const { openInstalledSignIn } = instance.exports
+  let hints = 0
+  const backend = Object.assign(async action => { assert.fail(`unexpected backend action ${action}`) }, {
+    statusWithConsoleTarget: async () => ({ ok: true, installed: false, running: false }),
+  })
+  assert.equal(await openInstalledSignIn(backend, async () => {}, undefined, undefined, {
+    onFreshUninstalled: () => { hints++ },
+  }), false)
+  assert.equal(hints, 1)
+
+  for (const status of [
+    { ok: false, installed: false, running: false },
+    { ok: true, installed: false, running: true },
+    { ok: true, installed: true, running: false },
+    { ok: true, installed: true, running: true },
+  ]) {
+    backend.statusWithConsoleTarget = async () => status
+    assert.equal(await openInstalledSignIn(backend, async () => {}, undefined, undefined, {
+      onFreshUninstalled: () => { hints++ },
+    }), false)
+  }
+  assert.equal(hints, 1)
+})
+
 test('managed HTTPS relaunch distinguishes recovery-task enable from ordinary connector failure', async t => {
   const fs = require('node:fs/promises')
   const { readFileSync } = require('node:fs')
@@ -426,16 +462,20 @@ test('packaged startup reports invalid arguments separately from other startup f
           this.isVisible = options.show
           assert.equal(options.show, false)
         }
-        webContents = {
-          setWindowOpenHandler() {}, on() {},
+        webContents = Object.assign(new EventEmitter(), {
+          setWindowOpenHandler() {},
+          send: (channel, payload) => events.push([channel, payload]),
           session: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} },
-        }
+        })
         isDestroyed() { return false }
         show() { this.isVisible = true; events.push('show') }
         async loadFile() {
           assert.equal(this.isVisible, false)
           events.push('setup')
-          setImmediate(() => this.emit('ready-to-show'))
+          setImmediate(() => {
+            this.webContents.emit('did-finish-load')
+            this.emit('ready-to-show')
+          })
         }
       },
       ipcMain: { handle() {} },
@@ -443,12 +483,15 @@ test('packaged startup reports invalid arguments separately from other startup f
     }
     const backend = { ...load('./backend.cjs'), makeBackend: (_root, options) => {
       events.push(['backend', options.DataRoot, options.Port, options.PostgresPort])
-      return async () => ({ ok: true, installed: false, running: false })
+      const call = async () => ({ ok: true, installed: false, running: false })
+      call.statusWithConsoleTarget = call
+      return call
     } }
     const instance = { exports: {} }
     evaluate(name => name === 'electron' ? electron : name === './backend.cjs' ? backend : load(name),
       instance, path.dirname(entry), { argv: [exe, ...args] })
     await instance.exports.start()
+    await new Promise(resolve => setImmediate(resolve))
     return events
   }
 
@@ -456,7 +499,10 @@ test('packaged startup reports invalid arguments separately from other startup f
     ['无法打开织贸企业服务器', '启动参数无效。请先完整解压服务器包，再双击包内的 Start-ServerGui.vbs。如果使用自定义快捷方式，请检查启动参数。'],
     ['exit', 64],
   ])
-  assert.deepEqual(await start(valid), ['ready', ['backend', 'D:/isolated', '27824', '56824'], 'setup'])
+  assert.deepEqual(await start(valid), [
+    'ready', ['backend', 'D:/isolated', '27824', '56824'], 'setup',
+    ['tl-server:startup-hint', { autoStartFresh: true }], 'show',
+  ])
   assert.deepEqual(await start(valid, true), [
     'ready', ['无法打开织贸企业服务器', '请确认启动参数和服务器包完整，或使用 WinForms 恢复入口。'], ['exit', 1],
   ])

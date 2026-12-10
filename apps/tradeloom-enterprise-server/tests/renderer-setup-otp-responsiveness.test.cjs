@@ -43,7 +43,7 @@ class Element {
   removeAttribute(name) { this.attributes.delete(name) }
 }
 
-function createRenderer(initialState = {}) {
+function createRenderer(initialState = {}, autoStartFresh = false) {
   const ids = [
     'notice', 'overview', 'mail', 'admin', 'binding', 'server-state', 'database-state', 'health-state',
     'start', 'install-note', 'open-console', 'admin-status', 'mail-tab', 'smtp-saved', 'smtp-unreadable',
@@ -101,6 +101,7 @@ function createRenderer(initialState = {}) {
   const deferred = []
   const window = {
     tradeLoomServer: {
+      onStartupHint(callback) { callback(autoStartFresh) },
       invoke(action, payload) {
         calls.push({ action, payload })
         if (action === 'status') return Promise.resolve(state)
@@ -126,6 +127,14 @@ function createRenderer(initialState = {}) {
 async function drainMicrotasks() {
   for (let index = 0; index < 8; index++) await Promise.resolve()
 }
+
+test('fresh uninstalled startup uses its owned probe result without repeating status before autoprepare', async () => {
+  const renderer = createRenderer({}, true)
+  await drainMicrotasks()
+  assert.deepEqual(renderer.calls.map(call => call.action), ['start'])
+  assert.equal(renderer.elements.get('install-note').hidden, false)
+  assert.match(renderer.elements.get('notice').textContent, /正在准备本机数据库和服务/)
+})
 
 test('first-admin code delivery keeps identity editable while its IPC request is pending', async () => {
   const html = fs.readFileSync(htmlPath, 'utf8')
