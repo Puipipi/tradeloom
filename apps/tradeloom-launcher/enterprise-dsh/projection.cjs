@@ -7,6 +7,7 @@ const personalCatalog = require(existsSync(installedCatalog) ? installedCatalog 
 const originalPaneRoutes = Object.freeze({
   overview: '/enterprise/workbench/panes/overview/',
   products: '/enterprise/workbench/panes/products/',
+  customers: '/enterprise/workbench/panes/customers/',
   orders: '/enterprise/workbench/panes/orders/',
   files: '/enterprise/workbench/panes/files/',
   sources: '/enterprise/workbench/panes/sources/',
@@ -26,10 +27,30 @@ const PERSONAL = {
   center: { main: originalPaneRoutes.overview, keys: ['records', 'customers', 'quotations'] },
   'user-profile': { main: originalPaneRoutes.sources, keys: ['workflows'] },
   products: { main: originalPaneRoutes.products, keys: ['products'] },
+  customers: { main: originalPaneRoutes.customers, keys: ['customers'] },
   'order-production': { main: originalPaneRoutes.orders, keys: ['orders'] },
   'agent-center': { main: originalPaneRoutes.workflowCanvas, keys: ['workflows'] },
   deliverables: { main: originalPaneRoutes.deliverables, keys: ['deliveries'] },
   runs: { main: originalPaneRoutes.runs, keys: ['workflows'] },
+}
+
+const customerScene = Object.freeze({
+  id: 'customers', label: '客户', roleId: 'product', cols: 4, rows: 4,
+  panels: Object.freeze([Object.freeze({
+    id: 'business-main', title: '客户', type: 'business-iframe', path: originalPaneRoutes.customers,
+    col: 1, row: 1, w: 4, h: 4,
+  })]),
+})
+
+function customerSceneTemplate(scene) {
+  return {
+    id: scene.id, name: scene.label, cols: scene.cols, rows: scene.rows,
+    panels: scene.panels.filter(panel => panel.optional !== true).map(panel => ({
+      id: 'customer-' + panel.id, title: panel.title,
+      type: panel.type === 'native-chat' ? 'chat' : 'doc', path: panel.path || '/customers',
+      hostPanelId: panel.id, col: panel.col, row: panel.row, w: panel.w, h: panel.h,
+    })),
+  }
 }
 const SERVER = {
   console: ['服务总览', '/enterprise/console/'],
@@ -54,7 +75,15 @@ function projectWorkbench(policy, mode) {
   let scenes
   if (mode === 'personal') {
     const keys = registrar ? allowed.filter(key => key === 'records') : allowed
+    const productAssistantAllowed = policy.role === 'owner' && keys.includes('products')
     scenes = personalCatalog.scenes.filter(scene => PERSONAL[scene.id]?.keys.some(key => keys.includes(key)))
+      .map(scene => scene.id === 'customers' && !productAssistantAllowed
+        ? { ...scene, panels: scene.panels.filter(panel => panel.type !== 'native-chat') }
+        : scene)
+    if (keys.includes('customers') && !scenes.some(scene => scene.id === customerScene.id)) {
+      const orderIndex = scenes.findIndex(scene => scene.id === 'order-production')
+      scenes.splice(orderIndex < 0 ? scenes.length : orderIndex + 1, 0, customerScene)
+    }
     for (const scene of scenes) {
       const id = scene.id
       routes.set(id + '/business-main', PERSONAL[id].main)
@@ -95,6 +124,7 @@ function projectWorkbench(policy, mode) {
       }
     }
     for (const scene of scenes) {
+      if (scene.id === 'customers' && !scene.panels.some(panel => panel.id === 'native-chat' && panel.type === 'native-chat')) continue
       const seatedRoles = new Set()
       for (const panel of scene.panels) {
         const roleId = panel.optional ? panel.roleId : scene.roleId
@@ -120,4 +150,4 @@ function projectWorkbench(policy, mode) {
   return scenes.length ? { mode, revision: policy.ui_revision, scenes, routes, assistantSeats, owner, registrar, erpnextStatus } : null
 }
 
-module.exports = { projectWorkbench, originalPaneRoutes }
+module.exports = { projectWorkbench, originalPaneRoutes, customerSceneTemplate }

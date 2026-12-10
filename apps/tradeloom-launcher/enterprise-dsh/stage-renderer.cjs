@@ -1,6 +1,7 @@
 const { appendFileSync, copyFileSync, cpSync, mkdirSync, readFileSync, writeFileSync } = require('node:fs')
 const path = require('node:path')
 const { paletteKeys } = require('./panel-theme.cjs')
+const { customerSceneTemplate } = require('./projection.cjs')
 
 const original = path.join(__dirname, '../stage5-source06/asar/renderer/source-shell')
 
@@ -76,6 +77,8 @@ body.enterprise-account-visible #btn-toolbar-overflow {
 
   const file = path.join(destination, 'replica-ui/renderer.js')
   let source = readFileSync(file, 'utf8').replaceAll('\r\n', '\n')
+  source = replace(source, "  products: 'm10 2.5 7 4v7l-7 4-7-4v-7l7-4ZM3 6.5l7 4 7-4M10 10.5v7',", `  products: 'm10 2.5 7 4v7l-7 4-7-4v-7l7-4ZM3 6.5l7 4 7-4M10 10.5v7',
+  customers: 'M13 6.5a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM3.5 17c.7-3.1 3.1-4.8 6.5-4.8s5.8 1.7 6.5 4.8',`)
   source = replace(source, 'function clearScene() {', 'function clearScene(reason) {')
   source = replace(source, 'cleanup?.() } catch { /* ignore */ }', 'cleanup?.(reason) } catch { /* ignore */ }')
   source = replace(source, `  currentTab = scene.id
@@ -579,6 +582,10 @@ async function showSettings() {
             type: panel.type === 'native-chat' ? 'chat' : 'doc',
           })),
         })
+      }
+      const customers = config.scenes.find(scene => scene.id === 'customers')
+      if (customers && !configurationTemplates.some(scene => scene.id === customers.id)) {
+        configurationTemplates.push((${customerSceneTemplate.toString()})(customers))
       }
       data.scenes = visibleConfiguredScenes(config).map(projectTrustedScene).map(scene => ({
         ...scene,
