@@ -26,8 +26,9 @@
     :focus-visible { outline:3px solid var(--accent); outline-offset:3px; }
     #account-fields { min-width:0; border:0; padding:0; margin:0; }
     #account-fields[hidden] { display:none; }
-    #login-button { width:100%; margin-top:24px; background:var(--accent); color:var(--on-accent); border-color:var(--accent); font-weight:600; }
-    #login-button:not(:disabled):hover { background:var(--accent); filter:brightness(.92); }
+    .primary { background:var(--accent); color:var(--on-accent); border-color:var(--accent); font-weight:600; }
+    .primary:not(:disabled):hover { background:var(--accent); filter:brightness(.92); }
+    #login-button { width:100%; margin-top:24px; }
     #email-step>p { margin:0 0 20px; }
     #email-code { font-variant-numeric:tabular-nums; letter-spacing:.12em; }
     .secondary-actions { display:flex; flex-wrap:wrap; gap:10px; margin-top:16px; }
@@ -36,13 +37,13 @@
     #deepseek-settings .secondary-actions { margin-top:8px; }
     #status { min-height:1.6em; margin-top:16px; overflow-wrap:anywhere; }
     @media (max-width:440px) { h1 { font-size:22px; } }
-    @media (forced-colors:active) { #login-button { border:2px solid Highlight; } }
+    @media (forced-colors:active) { .primary { border:2px solid Highlight; } }
   </style>
 </head>
 <body>
   <main>
   <header><h1>登录织贸</h1>
-  <p id="login-intro">使用企业提供的域名或公网 IP 和织贸内部账号登录。</p></header>
+  <p id="login-intro">请粘贴完整企业连接地址，也可输入企业域名或公网 IP:端口；检查并确认后再输入织贸账号。</p></header>
   <section id="connection-actions" hidden aria-label="当前连接">
     <p>当前服务器 <strong id="current-server"></strong></p>
     <div class="secondary-actions">
@@ -61,11 +62,11 @@
     </div>
   </form>
   <form id="connect-form">
-    <div id="password-step" class="fields"><div><label for="server-origin">域名或公网 IP</label>
-    <input id="server-origin" list="recent-connections" type="text" autocomplete="off" spellcheck="false" placeholder="trade.example.com 或 203.0.113.10:8443" aria-describedby="login-intro" required><datalist id="recent-connections"></datalist></div>
-    <button id="check-company" type="button">检查连接</button>
+    <div id="password-step" class="fields"><div><label for="server-origin">企业连接地址</label>
+    <input id="server-origin" list="recent-connections" type="text" autocomplete="off" spellcheck="false" placeholder="完整连接地址、企业域名或公网 IP:端口" aria-describedby="login-intro" required><datalist id="recent-connections"></datalist></div>
+    <button id="check-company" class="primary" type="button">检查连接</button>
     <p id="company-info" hidden></p>
-    <button id="confirm-company" type="button" hidden>确认连接</button>
+    <button id="confirm-company" class="primary" type="button" hidden>确认连接</button>
     <fieldset id="account-fields" class="fields" disabled hidden>
     <div><label for="username">织贸内部账号</label>
     <input id="username" autocomplete="off" maxlength="150" required></div>
@@ -74,7 +75,7 @@
     </fieldset>
     </div>
     <div id="email-step" hidden><p id="email-hint">验证码已发送至管理员绑定的邮箱，5 分钟内有效。</p><label for="email-code">邮箱验证码</label><input id="email-code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" aria-describedby="email-hint"><div class="secondary-actions"><button id="resend-code" type="button">重新发送验证码</button><button id="restart-login" type="button">返回账号密码</button></div></div>
-    <button id="login-button" type="submit" disabled>登录</button>
+    <button id="login-button" class="primary" type="submit" hidden disabled>登录</button>
     <div class="secondary-actions"><button id="cancel-change" type="button" hidden>取消更换</button></div>
   </form>
   <p id="status" role="status" aria-live="polite"></p>

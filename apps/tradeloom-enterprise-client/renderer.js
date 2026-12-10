@@ -83,8 +83,10 @@ function resetCompany() {
   account.disabled = true
   companyInfo.hidden = true
   confirmButton.hidden = true
+  checkButton.hidden = false
   username.value = ''
   password.value = ''
+  button.hidden = true
   button.disabled = true
 }
 let busy = false
@@ -99,6 +101,7 @@ function setStep(value) {
   code.disabled = !value
   code.value = ''
   password.value = ''
+  button.hidden = !value && !confirmed
   button.disabled = !value && !confirmed
   button.textContent = value ? '验证并登录' : '登录'
 }
@@ -179,6 +182,7 @@ checkButton.addEventListener('click', () => perform(async () => {
   }
   if (address !== input.value) return
   checked = true
+  checkButton.hidden = true
   companyInfo.textContent = `企业名称：${company.companyName} · 企业标识：${company.companyId} · 连接地址：${company.serverOrigin}`
   companyInfo.hidden = false
   confirmButton.hidden = false
@@ -193,6 +197,8 @@ confirmButton.addEventListener('click', () => perform(async () => {
   account.hidden = false
   account.disabled = false
   confirmButton.hidden = true
+  button.hidden = false
+  button.disabled = false
   status.textContent = ''
   username.focus()
 }))
