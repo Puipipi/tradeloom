@@ -546,7 +546,7 @@ async function openSharedWorkbench(parent, origin, productSession, restoreContex
       }
     }
     const shellWindow = await openEnterpriseWorkbench({ BrowserWindow, WebContentsView, parent, origin,
-      startupPresentation: presentation,
+      startupPresentation: presentation?.secondarySurface || presentation,
       canShow: restoreContext ? () => currentContext(restoreContext) : undefined,
       localFilePlatform: { dialog, shell },
       session: productSession, mode: 'personal', nativeAssistant, nativeAccount,
