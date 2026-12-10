@@ -4,6 +4,153 @@ const assert = require('node:assert/strict')
 const { backendConfig, configuredConsoleOrigin, isReady, localConsoleOrigin, payloadFor, permitsConsoleRequest, publicBackupResult, publicResult } = require('../backend.cjs')
 const { checkEndpoint, createClientEndpoint, verifiedCompanyLink } = require('../client-endpoint.cjs')
 const { localAccountAuthority } = require('../local-account.cjs')
+const { localOwnerBackend, localOwnerConsoleOrigin, localOwnerOptions, localOwnerPaths, packagedEdition } = require('../local-owner-edition.cjs')
+
+test('Local Owner uses a dedicated process-scoped data/profile identity and rejects split roots', t => {
+  const os = require('node:os')
+  const path = require('node:path')
+  const fs = require('node:fs')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-local-owner-identity-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const paths = localOwnerPaths(root)
+  assert.equal(paths.dataRoot, path.join(root, 'TradeLoomLocalOwner', 'Data'))
+  assert.equal(paths.profileRoot, path.join(root, 'TradeLoomLocalOwner', 'Profile'))
+  const packageRoot = path.join(root, 'package')
+  fs.mkdirSync(packageRoot)
+  assert.deepEqual(localOwnerOptions({ RuntimeSource: path.join(packageRoot, 'enterprise-runtime-bundle'), Port: '28924' }, root, packageRoot), {
+    RuntimeSource: path.join(packageRoot, 'enterprise-runtime-bundle'), Port: '28924',
+    DataRoot: paths.dataRoot, ProfileRoot: paths.profileRoot,
+  })
+  assert.throws(() => localOwnerOptions({ RuntimeSource: path.join(packageRoot, 'enterprise-runtime-bundle'), DataRoot: path.join(root, 'TradeLoomEnterpriseServer') }, root, packageRoot), /Do not point it at another Server installation/)
+  assert.throws(() => localOwnerOptions({ RuntimeSource: path.join(root, 'another-runtime') }, root, packageRoot), /packaged runtime/)
+  assert.equal(localOwnerConsoleOrigin('http://127.0.0.1:28924/enterprise/console/'), 'http://127.0.0.1:28924')
+  for (const value of ['https://public.fixture.test/enterprise/console/', 'http://localhost:28924/enterprise/console/',
+    'http://127.1:28924/enterprise/console/', 'http://127.0.0.1:80/enterprise/console/']) {
+    assert.equal(localOwnerConsoleOrigin(value), null, value)
+  }
+  fs.writeFileSync(path.join(packageRoot, 'local-owner-edition.json'), '{"format":1,"edition":"local-owner"}', 'utf8')
+  assert.equal(packagedEdition(packageRoot, true), 'local-owner')
+  assert.equal(packagedEdition(packageRoot, false), 'server')
+})
+
+test('Local Owner blocks start and publication when its isolated root has public HTTPS enabled', async t => {
+  const fs = require('node:fs/promises')
+  const { join } = require('node:path')
+  const root = await fs.mkdtemp(join(require('node:os').tmpdir(), 'tl-local-owner-public-'))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  let called = []
+  const backend = Object.assign(async action => { called.push(action); return { ok: true } }, {
+    statusWithConsoleTarget: async () => ({ ok: true }),
+  })
+  const guarded = localOwnerBackend(backend, root)
+  assert.deepEqual(await guarded('start'), { ok: true })
+  await fs.writeFile(join(root, 'server-config.json'), JSON.stringify({ https_enabled: true, external_https_url: 'https://fixture.invalid' }))
+  for (const action of ['start', 'manage-start', 'manage-restart', 'manage-activate-https', 'company-save']) {
+    const result = await guarded(action)
+    assert.equal(result.ok, false, action)
+    assert.equal(result.stage, 'local-owner-policy', action)
+  }
+  assert.deepEqual(called, ['start'])
+  assert.deepEqual(await guarded('status'), { ok: true })
+  assert.deepEqual(await guarded('manage-stop'), { ok: true })
+  assert.deepEqual(called, ['start', 'status', 'manage-stop'])
+})
+
+test('Local Owner opens only the same-install loopback target and keeps the session on protected mode switches', async t => {
+  const { EventEmitter } = require('node:events')
+  const Module = require('node:module')
+  const originalLoad = Module._load
+  const session = {
+    cookies: { cleared: 0, async get() { return [] } },
+    webRequest: { onBeforeRequest() {} },
+    async clearStorageData() { this.cookies.cleared++ },
+    setPermissionRequestHandler() {}, setPermissionCheckHandler() {},
+  }
+  let parent
+  class WebContents extends EventEmitter {
+    constructor() { super(); this.mainFrame = { url: '' }; this.session = session }
+    getURL() { return this.mainFrame.url }
+    isDestroyed() { return false }
+    setWindowOpenHandler() {}
+    async loadURL(url) { this.mainFrame.url = url }
+  }
+  class BrowserWindow extends EventEmitter {
+    constructor() { super(); this.webContents = new WebContents(); parent = this }
+    isDestroyed() { return this.closed === true }
+    async loadURL(url) { await this.webContents.loadURL(url) }
+    hide() {}
+    setMenu() {}
+    destroy() { this.closed = true; this.emit('closed') }
+  }
+  const electron = { app: { getPath: () => require('node:os').tmpdir() }, BrowserWindow,
+    Menu: { buildFromTemplate: () => ({}) }, session: { fromPartition: () => session } }
+  Module._load = function(request, parentModule, isMain) {
+    if (request === 'electron') return electron
+    return originalLoad.call(this, request, parentModule, isMain)
+  }
+  let main
+  try { main = require('../main.cjs') }
+  finally { Module._load = originalLoad }
+  const ready = { ok: true, installed: true, running: true, has_admin: true, smtp_configured: true,
+    smtp_from_email: 'owner@fixture.test', admin_email_state: 'ready', console_target: 'https://public.fixture.test' }
+  let opened = []
+  const backend = Object.assign(async () => { throw new Error('unexpected backend action') }, {
+    statusWithConsoleTarget: async () => ready,
+    localConsoleTarget: async () => 'http://127.0.0.1:27417/enterprise/console/',
+    consoleTarget: async () => { throw new Error('Local Owner must not read or open the public target') },
+  })
+  assert.equal(await main.openInstalledSignIn(backend, async origin => { opened.push(origin) }, 'unused', async () => null, { localOwner: true }), true)
+  assert.deepEqual(opened, ['http://127.0.0.1:27417'])
+
+  opened = []
+  backend.localConsoleTarget = async () => undefined
+  let starts = 0
+  backend.statusWithConsoleTarget = async () => ready
+  const refusedBackend = Object.assign(async action => { if (action === 'start') starts++; return ready }, backend)
+  assert.equal(await main.openInstalledSignIn(refusedBackend, async origin => { opened.push(origin) }, 'unused', async () => null, { localOwner: true }), false)
+  assert.deepEqual(opened, [])
+  assert.equal(starts, 0, 'a public-only or unverified target cannot reach the manual start fallback')
+  await assert.rejects(main.openLocalConsole('https://public.fixture.test', true, async () => null,
+    undefined, undefined, undefined, 'local-owner'), /loopback server/)
+
+  const shells = []
+  const openWorkbench = async options => {
+    const shell = new EventEmitter()
+    shell.options = options
+    shell.destroyed = false
+    shell.isDestroyed = () => shell.destroyed
+    shell.destroy = () => { shell.destroyed = true; shell.emit('closed') }
+    shells.push(shell)
+    return shell
+  }
+  const portal = await main.openLocalConsole('http://127.0.0.1:27417', true, openWorkbench,
+    undefined, undefined, backend, 'local-owner')
+  parent = portal
+  portal.webContents.mainFrame.url = 'http://127.0.0.1:27417/enterprise/'
+  portal.webContents.emit('did-finish-load')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(shells[0].options.mode, 'personal')
+  assert.equal(shells[0].options.requireOwner, true)
+  assert.equal(shells[0].options.origin, 'http://127.0.0.1:27417')
+  const first = shells[0]
+  assert.equal(await first.options.onEditionSwitch('server'), true)
+  const second = shells[1]
+  assert.equal(second.options.mode, 'server')
+  assert.equal(second.options.session, session)
+  assert.equal(await second.options.onEditionSwitch('personal'), true)
+  assert.equal(shells[2].options.mode, 'personal')
+  assert.equal(shells[2].options.session, session)
+  first.destroy()
+  second.destroy()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(session.cookies.cleared, 0, 'intentional successor switches never clear the verified login session')
+  portal.destroy()
+  for (const shell of shells) if (!shell.isDestroyed()) shell.destroy()
+  t.after(() => {
+    for (const shell of shells) if (!shell.isDestroyed()) shell.destroy()
+    if (portal && !portal.isDestroyed()) portal.destroy()
+  })
+})
 
 test('completed Cloudflare reuse verifies the existing company and leaves publishing untouched', async t => {
   const fs = require('node:fs/promises')
@@ -409,6 +556,38 @@ test('status-console-target is validated as the exact configured console URL', (
     'https://server.fixture.test/enterprise/console/?next=/admin/',
     'http://localhost:27417/enterprise/console/',
   ]) assert.throws(() => publicResult({ ok: true, console_target }))
+  assert.equal(publicResult({ ok: true, local_console_target: 'http://127.0.0.1:27417/enterprise/console/' }).local_console_target,
+    'http://127.0.0.1:27417/enterprise/console/')
+  for (const local_console_target of ['https://server.example/enterprise/console/', 'http://localhost:27417/enterprise/console/']) {
+    assert.throws(() => publicResult({ ok: true, local_console_target }))
+  }
+})
+
+test('Local Owner packaging has one edition launcher and keeps split Server behavior as default', () => {
+  const fs = require('node:fs')
+  const path = require('node:path')
+  const root = path.resolve(__dirname, '../../..')
+  const packageScript = fs.readFileSync(path.join(root, 'scripts/package-enterprise-server.ps1'), 'utf8')
+  const launcher = fs.readFileSync(path.join(root, 'Start-ServerGui.vbs'), 'utf8')
+  assert.match(packageScript, /\[ValidateSet\('Server','LocalOwner'\)\]/)
+  assert.match(packageScript, /TradeLoom-LocalOwner/)
+  assert.match(packageScript, /Start-LocalOwner\.vbs/)
+  assert.match(packageScript, /README-Windows-LocalOwner\.txt/)
+  assert.match(packageScript, /local-owner-edition\.json/)
+  assert.match(packageScript, /local-owner-edition\.cjs/)
+  assert.match(packageScript, /\$Edition = 'Server'/)
+  assert.match(launcher, /local-owner-edition\.json/)
+  assert.match(launcher, /TradeLoom Local Owner\.exe/)
+  assert.match(launcher, /If Not fso\.FileExists\(workbench\) Then[\s\S]*?WScript\.Quit 1/)
+  assert.match(packageScript, /if \(\$Edition -eq 'Server'\) \{\s*\$download/)
+  assert.match(packageScript, /README-Windows-LocalOwner\.txt/)
+  const localOwnerEntries = /if \(\$Edition -eq 'LocalOwner'\) \{\s*foreach \(\$entry in @\(([^)]*)\)\)/.exec(packageScript)?.[1]
+  assert.ok(localOwnerEntries)
+  assert.doesNotMatch(localOwnerEntries, /Install-EnterpriseServer|Start-EnterpriseServer|Start-Server\.ps1|Manage-SshAccess/)
+  const serverBackend = fs.readFileSync(path.join(root, 'scripts/ServerGuiBackend.ps1'), 'utf8')
+  assert.match(serverBackend, /Get-EnterpriseHttpsEnabled -Configuration \$config/)
+  assert.match(serverBackend, /\$stopped\.local_console_target = \$localConsoleTarget/)
+  assert.match(serverBackend, /\$state\.local_console_target = \$localConsoleTarget/)
 })
 
 test('profile root is a separate optional local absolute path', () => {

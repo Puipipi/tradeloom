@@ -183,6 +183,7 @@ let enterpriseErpNextStatus = false
 let enterprisePluginNavigation = false
 let enterpriseWorkbenchMemory = false
 let enterpriseApplicationMenus = false
+let enterpriseLocalOwnerEdition = false
 let enterpriseSourceEditor
 function initSidebarOverlay() {
   const publicationEntry = document.getElementById('enterprise-publication-entry')
@@ -245,6 +246,15 @@ function openEnterpriseConnection() {
   }, unavailable)
 }
 
+function switchLocalOwnerEdition() {
+  const target = enterpriseServerConnection ? 'personal' : 'server'
+  const label = target === 'personal' ? '老板工作台' : '服务器管理'
+  closeModal()
+  void window.enterpriseWorkbench.switchLocalOwnerEdition(target).then(opened => {
+    if (!opened) setStatus('暂时无法切换到' + label + '，请确认本机老板账号仍有管理权限。', true)
+  }, () => setStatus('暂时无法切换到' + label + '。', true))
+}
+
 function showAppearanceSettings(includeConnection = false, notice = '') {`)
   source = replace(source, "  openModal('界面大小与动效', body => {", `  openModal(includeConnection ? '设置' : '界面大小与动效', body => {
     if (notice) body.append(el('div', 'modal-note', notice))
@@ -257,6 +267,9 @@ function showAppearanceSettings(includeConnection = false, notice = '') {`)
   source = replace(source, "    ['界面大小与动效', '调整字号、组件尺寸与界面动效。', showAppearanceSettings],", `    ['界面大小与动效', '调整字号、组件尺寸与界面动效。', showAppearanceSettings],
     ...((enterprisePersonalConnection || enterpriseServerConnection) ? [
       [enterpriseConnectionLabel(), enterpriseServerConnection ? '配置公网发布方式并管理个人端公司连接。' : '管理服务器连接和登录账号。', openEnterpriseConnection],
+    ] : []),
+    ...(enterpriseLocalOwnerEdition ? [
+      [enterpriseServerConnection ? '老板工作台' : '服务器管理', '在同一已验证的本机老板会话中切换工作台。', switchLocalOwnerEdition],
     ] : []),
     ...(enterpriseWorkbenchMemory ? [
       ['工作台记忆', '查看当前场景交接、项目记忆和共享事项。', openEnterpriseMemory],
@@ -534,6 +547,7 @@ async function showSettings() {
     enterprisePluginNavigation = config.pluginNavigation === true
     enterpriseWorkbenchMemory = config.workbenchMemory === true
     enterpriseApplicationMenus = config.applicationMenus === true
+    enterpriseLocalOwnerEdition = config.localOwnerEdition === true
     if (enterpriseApplicationMenus) {
       function trackLocalEditFocus(event) {
         const target = event.target

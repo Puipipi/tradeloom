@@ -67,6 +67,12 @@ function publicResult(raw) {
     }
     result.console_target = raw.console_target
   }
+  if (raw.local_console_target !== undefined) {
+    if (typeof raw.local_console_target !== 'string' || !localConsoleOrigin(raw.local_console_target)) {
+      throw new Error('服务器后端返回的本机登录地址无效。')
+    }
+    result.local_console_target = raw.local_console_target
+  }
   if (raw.reason === 'windows-login-recovery-enable-failed') result.reason = raw.reason
   return result
 }
@@ -147,6 +153,7 @@ function makeBackend(root, { ProfileRoot: _profileRoot, ...options }) {
     if (options.DataRoot) args.push('-DataRoot', options.DataRoot)
     return invoke('Open-ServerConsole.ps1', args, null, (line) => line)
   }
+  backend.localConsoleTarget = async () => (await backend.statusWithConsoleTarget()).local_console_target
   backend.readNativeAccountScope = (origin, sessionKey, signal, identity = '') => {
     if (httpsOrigin(origin) !== origin || !/^[a-z0-9]{32}$/u.test(sessionKey) || signal.aborted
         || (identity && !/^\d{4,5}:\d+:\d+$/u.test(identity))) return null

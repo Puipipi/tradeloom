@@ -11,6 +11,7 @@ const { randomUUID } = require('node:crypto')
 const { localAccountAuthority } = require('./local-account.cjs')
 const { backendConfig, isReady, makeBackend, payloadFor, publicResult, configuredConsoleOrigin, permitsConsoleRequest } = require('./backend.cjs')
 const { startupPresentation } = require('./startup-presentation.cjs')
+const { packagedEdition, localOwnerOptions, localOwnerConsoleOrigin, localOwnerBackend } = require('./local-owner-edition.cjs')
 
 const presentationSwitch = '--tradeloom-cua-secondary-inactive='
 let presentation = null
@@ -125,7 +126,9 @@ function openConfiguredWorkbench(options) {
   })
 }
 
-async function openLocalConsole(origin, show, openWorkbench = openConfiguredWorkbench, openClientEndpoint, onActivationResult, backend) {
+async function openLocalConsole(origin, show, openWorkbench = openConfiguredWorkbench, openClientEndpoint, onActivationResult, backend, edition = 'server') {
+  const localOwner = edition === 'local-owner'
+  if (localOwner && !localOwnerConsoleOrigin(origin + '/enterprise/console/')) throw new Error('Local Owner only opens its exact loopback server.')
   const consoleUrl = origin + '/enterprise/console/'
   const signInUrl = origin + '/accounts/login/'
   const homeUrl = origin + '/enterprise/'
@@ -140,50 +143,86 @@ async function openLocalConsole(origin, show, openWorkbench = openConfiguredWork
   const wc = win.webContents
   let openingWorkbench = false
   let shellWindow = null
+  let activeMode = localOwner ? 'personal' : 'server'
+  let switchingMode = false
+  const sessionForConsole = wc.session
+  const parentOwnsOrigin = () => !win.isDestroyed() && !wc.isDestroyed()
+    && wc.getURL() === homeUrl && wc.mainFrame.url === homeUrl && wc.session === sessionForConsole
+  let openMode
+  const switchMode = async (current, currentMode, targetMode) => {
+    const expectedTarget = currentMode === 'personal' ? 'server' : 'personal'
+    if (!localOwner || targetMode !== expectedTarget || switchingMode || shellWindow !== current
+        || activeMode !== currentMode || !parentOwnsOrigin()
+        || !localOwnerConsoleOrigin(origin + '/enterprise/console/')) return false
+    switchingMode = true
+    try {
+      const successor = await openMode(targetMode)
+      if (!successor || successor.isDestroyed() || shellWindow !== current || activeMode !== currentMode || !parentOwnsOrigin()) {
+        if (successor && !successor.isDestroyed()) successor.destroy()
+        return false
+      }
+      shellWindow = successor
+      activeMode = targetMode
+      return true
+    } finally { switchingMode = false }
+  }
+  openMode = async mode => {
+    if (!parentOwnsOrigin() || (localOwner && !localOwnerConsoleOrigin(origin + '/enterprise/console/'))) return null
+    const nativeAccountAuthority = localAccountAuthority(origin, win, wc, homeUrl, backend)
+    const openEndpoint = openClientEndpoint && (options => openClientEndpoint({
+      ...options, consoleSession: wc.session, onActivationResult,
+      onActivationStart: () => { if (!win.isDestroyed()) win.destroy() },
+    }))
+    const databaseBackup = typeof backend?.databaseBackup === 'function' && (async (action, authorize) => {
+      const currentTarget = localOwner
+        ? localOwnerConsoleOrigin(await backend.localConsoleTarget())
+        : configuredConsoleOrigin(await backend.consoleTarget())
+      if (!await authorize() || currentTarget !== origin || !parentOwnsOrigin()) return { ok: false, code: 'denied' }
+      const cookies = await wc.session.cookies.get({ url: homeUrl, name: 'sessionid' })
+      const [cookie] = cookies
+      if (cookies.length !== 1 || !cookie.hostOnly || !cookie.httpOnly || cookie.path !== '/'
+          || cookie.domain !== new URL(origin).hostname || cookie.secure !== origin.startsWith('https:')
+          || typeof cookie.value !== 'string' || !/^[a-z0-9]{32}$/.test(cookie.value)
+          || !await authorize() || !parentOwnsOrigin()) {
+        return { ok: false, code: 'denied' }
+      }
+      return backend.databaseBackup(action, cookie.value)
+    })
+    let child
+    child = await openWorkbench({ BrowserWindow, WebContentsView, parent: win, origin,
+      session: wc.session, mode, requireOwner: localOwner,
+      startupPresentation: presentation?.secondarySurface, nativeAccountAuthority,
+      openClientEndpoint: localOwner ? undefined : openEndpoint, databaseBackup,
+      onEditionSwitch: localOwner ? targetMode => switchMode(child, mode, targetMode) : undefined,
+    })
+    if (!child || child.isDestroyed() || !parentOwnsOrigin()) {
+      if (child && !child.isDestroyed()) child.destroy()
+      return null
+    }
+    child.once('closed', async () => {
+      if (shellWindow !== child) return
+      shellWindow = null
+      if (win.isDestroyed()) return
+      try {
+        await wc.session.clearStorageData({ origin, storages: ['cookies'] })
+        await win.loadURL(signInUrl)
+        if (show && !win.isDestroyed()) showWindow(win)
+      } catch {
+        if (!win.isDestroyed()) win.destroy()
+      }
+    })
+    return child
+  }
   wc.on('did-finish-load', async () => {
     if (openingWorkbench || shellWindow || wc.getURL() !== homeUrl) return
     openingWorkbench = true
     try {
-      const nativeAccountAuthority = localAccountAuthority(origin, win, wc, homeUrl, backend)
-      const openEndpoint = openClientEndpoint && (options => openClientEndpoint({
-        ...options, consoleSession: wc.session, onActivationResult,
-        onActivationStart: () => { if (!win.isDestroyed()) win.destroy() },
-      }))
-      const databaseBackup = typeof backend?.databaseBackup === 'function' && (async (action, authorize) => {
-        if (!await authorize() || configuredConsoleOrigin(await backend.consoleTarget()) !== origin) {
-          return { ok: false, code: 'denied' }
-        }
-        const cookies = await wc.session.cookies.get({ url: homeUrl, name: 'sessionid' })
-        const [cookie] = cookies
-        if (cookies.length !== 1 || !cookie.hostOnly || !cookie.httpOnly || cookie.path !== '/'
-            || cookie.domain !== new URL(origin).hostname || cookie.secure !== origin.startsWith('https:')
-            || typeof cookie.value !== 'string' || !/^[a-z0-9]{32}$/.test(cookie.value)
-            || !await authorize()) {
-          return { ok: false, code: 'denied' }
-        }
-        return backend.databaseBackup(action, cookie.value)
-      })
-      const child = await openWorkbench({ BrowserWindow, WebContentsView, parent: win, origin,
-        session: wc.session, mode: 'server', startupPresentation: presentation?.secondarySurface,
-        nativeAccountAuthority, openClientEndpoint: openEndpoint, databaseBackup })
+      const mode = localOwner ? 'personal' : 'server'
+      const child = await openMode(mode)
       if (!child || child.isDestroyed()) return
-      if (win.isDestroyed() || wc.getURL() !== homeUrl) {
-        child.destroy()
-        return
-      }
       shellWindow = child
+      activeMode = mode
       win.hide()
-      child.once('closed', async () => {
-        shellWindow = null
-        if (win.isDestroyed()) return
-        try {
-          await wc.session.clearStorageData({ origin, storages: ['cookies'] })
-          await win.loadURL(signInUrl)
-          if (show && !win.isDestroyed()) showWindow(win)
-        } catch {
-          if (!win.isDestroyed()) win.destroy()
-        }
-      })
     } catch {
       // Keep the authenticated web portal if the optional shell cannot open.
     } finally {
@@ -247,15 +286,20 @@ async function privateBindingMatches(dataRoot, origin, tunnelId) {
 }
 
 async function openInstalledSignIn(backend, open = openLocalConsole, dataRoot, probeFetch = (url, options) =>
-  session.fromPartition('tradeloom-client-endpoint-probe').fetch(url, options)) {
+  session.fromPartition('tradeloom-client-endpoint-probe').fetch(url, options), { localOwner = false } = {}) {
   try {
     let status = await (backend.statusWithConsoleTarget ? backend.statusWithConsoleTarget() : backend('status'))
     const stopped = status.ok && status.installed === true && status.running === false
     if (!stopped && !isReady(status)) return false
     // A stopped installation can require startup before consoleTarget is available.
     let started = false
-    const readOrigin = async () => configuredConsoleOrigin(await backend.consoleTarget())
-    let origin = configuredConsoleOrigin(status.console_target) || await readOrigin().catch(() => null)
+    const readOrigin = async () => localOwner
+      ? localOwnerConsoleOrigin(await backend.localConsoleTarget())
+      : configuredConsoleOrigin(await backend.consoleTarget())
+    let origin = localOwner
+      ? await readOrigin().catch(() => null)
+      : configuredConsoleOrigin(status.console_target) || await readOrigin().catch(() => null)
+    if (!origin && localOwner) return false
     if (!origin && stopped) {
       status = await backend('start')
       const retryError = managedRecoveryRetryError(status)
@@ -265,7 +309,7 @@ async function openInstalledSignIn(backend, open = openLocalConsole, dataRoot, p
       origin = await readOrigin()
     }
     if (!origin) return false
-    const tunnelId = dataRoot && await completedCloudflareTunnelId(dataRoot, origin)
+    const tunnelId = !localOwner && dataRoot && await completedCloudflareTunnelId(dataRoot, origin)
     if (tunnelId && !await privateBindingMatches(dataRoot, origin, tunnelId)) {
       // A separately managed connector may still serve this installation.
       try {
@@ -350,7 +394,16 @@ function startupFeedback() {
 }
 
 async function start() {
-  app.setName('TradeLoom Enterprise Server Workbench')
+  const packageRoot = app.isPackaged ? path.resolve(path.dirname(app.getPath('exe')), '..') : path.resolve(__dirname, '..', '..')
+  let edition
+  try { edition = packagedEdition(packageRoot, app.isPackaged) }
+  catch {
+    dialog.showErrorBox('无法打开织贸工作台', '本机版本标记无效，请使用完整的同一版本安装包。')
+    app.exit(64)
+    return
+  }
+  const localOwner = edition === 'local-owner'
+  app.setName(localOwner ? 'TradeLoom Local Owner' : 'TradeLoom Enterprise Server Workbench')
   if (secondaryRequested) {
     try { presentation = startupPresentation(process.argv, () => require('electron').screen) }
     catch { app.exit(64); return }
@@ -358,13 +411,15 @@ async function start() {
     app.on('browser-window-blur', () => presentation.setInteractive(false))
   }
   try {
-    const packageRoot = app.isPackaged ? path.resolve(path.dirname(app.getPath('exe')), '..') : path.resolve(__dirname, '..', '..')
     let options
     try {
       options = backendConfig(withoutPresentationSwitch(process.argv.slice(app.isPackaged ? 1 : 2)), packageRoot)
+      if (localOwner) options = localOwnerOptions(options, process.env.LOCALAPPDATA, packageRoot)
     } catch {
       if (presentation) { app.exit(64); return }
-      dialog.showErrorBox('无法打开织贸企业服务器', '启动参数无效。请先完整解压服务器包，再双击包内的 Start-ServerGui.vbs。如果使用自定义快捷方式，请检查启动参数。')
+      dialog.showErrorBox(localOwner ? '无法打开织贸工作台' : '无法打开织贸企业服务器', localOwner
+        ? '启动参数或本机数据目录无效。请从 Start-LocalOwner.vbs 启动，不要指定其他 Server 安装的数据目录。'
+        : '启动参数无效。请先完整解压服务器包，再双击包内的 Start-ServerGui.vbs。如果使用自定义快捷方式，请检查启动参数。')
       // Start-ServerGui.vbs recognizes this already-reported argument error.
       app.exit(64)
       return
@@ -374,7 +429,9 @@ async function start() {
       app.setPath('userData', options.ProfileRoot)
       app.setPath('sessionData', options.ProfileRoot)
     } else {
-      app.setPath('userData', path.join(app.getPath('appData'), 'TradeLoom Enterprise Server Workbench'))
+      app.setPath('userData', localOwner
+        ? path.join(process.env.LOCALAPPDATA, 'TradeLoomLocalOwner', 'Profile')
+        : path.join(app.getPath('appData'), 'TradeLoom Enterprise Server Workbench'))
     }
     protocol.registerSchemesAsPrivileged([{
       scheme: 'dsh-app',
@@ -382,8 +439,9 @@ async function start() {
     }])
     await app.whenReady()
     Menu.setApplicationMenu(null)
-    const backend = makeBackend(packageRoot, options)
     const dataRoot = options.DataRoot ?? path.join(process.env.LOCALAPPDATA, 'TradeLoomEnterpriseServer')
+    const rawBackend = makeBackend(packageRoot, options)
+    const backend = localOwner ? localOwnerBackend(rawBackend, dataRoot) : rawBackend
     const openClientEndpoint = createClientEndpoint({
       BrowserWindow, clipboard, dialog, session, backend, configuredConsoleOrigin,
       startupPresentation: presentation?.secondarySurface,
@@ -392,13 +450,14 @@ async function start() {
     const openWorkbench = params => openConfiguredWorkbench({
       ...params, themePreferencePath: path.join(dataRoot, 'workbench-theme.json'),
     })
-    const open = (origin, show) => openLocalConsole(origin, show, openWorkbench, openClientEndpoint, resumeSignIn, backend)
+    const open = (origin, show) => openLocalConsole(origin, show, openWorkbench, openClientEndpoint, resumeSignIn, backend, edition)
     async function resumeSignIn() {
       const feedback = startupFeedback()
       let setupWindow = null
       // Let an in-flight service operation settle. Closing feedback cancels all subsequent steps.
       const checked = (...args) => { feedback.signal.throwIfAborted(); return backend(...args) }
       checked.consoleTarget = () => { feedback.signal.throwIfAborted(); return backend.consoleTarget() }
+      checked.localConsoleTarget = () => { feedback.signal.throwIfAborted(); return backend.localConsoleTarget() }
       checked.statusWithConsoleTarget = () => { feedback.signal.throwIfAborted(); return backend.statusWithConsoleTarget() }
       const openLogin = (...args) => {
         feedback.signal.throwIfAborted()
@@ -412,7 +471,7 @@ async function start() {
             const opened = await openInstalledSignIn(checked, openLogin, dataRoot, (url, options) => {
               feedback.signal.throwIfAborted()
               return session.fromPartition('tradeloom-client-endpoint-probe').fetch(url, options)
-            })
+            }, { localOwner })
             if (!opened && !feedback.signal.aborted) {
               setupWindow = openServerWindow(backend, { openConsole: open, startupSignal: feedback.signal })
               const finishSetup = () => {
@@ -453,4 +512,4 @@ async function start() {
   app.on('window-all-closed', () => app.quit())
 }
 
-module.exports = { openInstalledSignIn, openServerWindow, start }
+module.exports = { openInstalledSignIn, openLocalConsole, openServerWindow, start }

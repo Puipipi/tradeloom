@@ -26,7 +26,15 @@ Do While i < args.Count
   End If
 Loop
 hasSecondary = (secondaryCount > 0)
-workbench = root & "\server-workbench\TradeLoom Enterprise Server.exe"
+If fso.FileExists(root & "\local-owner-edition.json") Then
+  workbench = root & "\server-workbench\TradeLoom Local Owner.exe"
+  If Not fso.FileExists(workbench) Then
+    MsgBox "The Local Owner application files are incomplete. Extract the complete Local Owner package and try again.", 16, "TradeLoom Local Owner"
+    WScript.Quit 1
+  End If
+Else
+  workbench = root & "\server-workbench\TradeLoom Enterprise Server.exe"
+End If
 command = nativeCommand
 useElectron = (Not forceLegacy) And fso.FileExists(workbench)
 If useElectron Then command = Q(workbench)

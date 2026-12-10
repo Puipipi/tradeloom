@@ -99,6 +99,9 @@ function Read-OwnedConfiguration {
 function Get-OwnedState([switch]$AllowUnhealthy, [switch]$AllowStaleWebPid, [switch]$AllowStoppedDatabase, [switch]$BatchListeners, [switch]$IncludeConsoleTarget) {
   $config = Read-OwnedConfiguration
   $consoleTarget = if ($IncludeConsoleTarget) { Get-EnterpriseConsoleTarget -Configuration $config } else { $null }
+  $localConsoleTarget = if ($IncludeConsoleTarget -and -not (Get-EnterpriseHttpsEnabled -Configuration $config)) {
+    "http://127.0.0.1:$([int]$config.http_port)/enterprise/console/"
+  } else { $null }
   if ($BatchListeners) {
     $ports = @([int]$config.postgres_port, [int]$config.http_port) | Select-Object -Unique
     $listenerSnapshot = @(Get-NetTCPConnection -State Listen -LocalPort $ports -ErrorAction SilentlyContinue)
@@ -131,7 +134,10 @@ function Get-OwnedState([switch]$AllowUnhealthy, [switch]$AllowStaleWebPid, [swi
   if ($listeners.Count -gt 0 -and (-not $owned -or @($listeners | Where-Object OwningProcess -ne $serverPid).Count -gt 0)) { throw 'HTTP 端口由其他进程占用；未操作该进程。' }
   if (-not $owned) {
     $stopped = @{ installed=$true; running=$false; database_running=$databaseRunning; healthy=$false; message='服务尚未启动。点击“启动服务”后检查管理员。' }
-    if ($IncludeConsoleTarget) { $stopped.console_target = $consoleTarget }
+    if ($IncludeConsoleTarget) {
+      $stopped.console_target = $consoleTarget
+      if ($localConsoleTarget) { $stopped.local_console_target = $localConsoleTarget }
+    }
     return $stopped
   }
   if ($operation -eq 'native-account-scope' -and ($listeners.Count -ne 1 -or $listeners[0].LocalAddress -ne '127.0.0.1')) { throw '未确认本安装的 HTTP 回环监听。' }
@@ -143,7 +149,10 @@ function Get-OwnedState([switch]$AllowUnhealthy, [switch]$AllowStaleWebPid, [swi
   if (-not $healthy -and -not $AllowUnhealthy -and -not $databaseOnly) { throw '本安装的服务进程存在，但健康检查失败；未停止或重启服务。' }
   if (-not $databaseRunning -and -not $AllowUnhealthy -and -not $databaseOnly) { throw '本安装数据库未运行；未执行管理员操作。' }
   $state = @{ installed=$true; running=$true; database_running=$databaseRunning; healthy=($healthy -and $databaseRunning); config=$config; python=$python; server_process=$process }
-  if ($IncludeConsoleTarget) { $state.console_target = $consoleTarget }
+  if ($IncludeConsoleTarget) {
+    $state.console_target = $consoleTarget
+    if ($localConsoleTarget) { $state.local_console_target = $localConsoleTarget }
+  }
   return $state
 }
 function Invoke-AdminHelper($State, [string]$Operation, [string]$Payload = '') {

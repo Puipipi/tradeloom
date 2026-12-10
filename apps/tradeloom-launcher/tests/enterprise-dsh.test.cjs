@@ -160,6 +160,7 @@ test('staged Settings retains edition-specific connections and owner memory in W
   let pending = Promise.withResolvers()
   const context = {
     enterpriseNativeAccount: true, enterprisePersonalConnection: true, enterpriseServerConnection: false,
+    enterpriseLocalOwnerEdition: false,
     enterpriseWorkbenchMemory: true,
     enterpriseErpNextStatus: true, enterprisePluginNavigation: true, enterpriseApplicationMenus: true, enterpriseSourceEditor: undefined,
     toolModalBack: null, el: element, make: element, readUiScale: () => 1, ensureScaleOption() {},
@@ -276,6 +277,93 @@ const verified = {
     agents: ['server-operations'],
   },
 }
+
+test('Local Owner switch is owner-only, rechecks policy and keeps a failed successor attempt in place', async t => {
+  const Module = require('node:module')
+  const originalLoad = Module._load
+  Module._load = function(request, parent, isMain) {
+    if (request === 'electron') return { app: { getPath: () => tmpdir() }, Menu: { buildFromTemplate: items => ({ popup() { return items } }) }, screen: {} }
+    return originalLoad.call(this, request, parent, isMain)
+  }
+  let openEnterpriseWorkbench
+  try { ({ openEnterpriseWorkbench } = require('../enterprise-dsh/host.cjs')) }
+  finally { Module._load = originalLoad }
+  class Contents extends EventEmitter {
+    constructor() {
+      super()
+      this.mainFrame = { url: '' }
+      this.handlers = new Map()
+      this.ipc = Object.assign(new EventEmitter(), { handle: (key, handler) => this.handlers.set(key, handler) })
+    }
+    setWindowOpenHandler() {}
+    getURL() { return this.mainFrame.url }
+    isDestroyed() { return this.closed === true }
+    send() {}
+    close() { this.closed = true }
+    invoke(key, event, ...args) { return this.handlers.get(key)(event, ...args) }
+  }
+  class Window extends EventEmitter {
+    constructor() {
+      super()
+      this.webContents = new Contents()
+      this.contentView = { addChildView() {}, removeChildView() {} }
+    }
+    async loadFile(file) { this.webContents.mainFrame.url = pathToFileURL(file).href }
+    getContentBounds() { return { width: 1200, height: 800 } }
+    isDestroyed() { return this.closed === true }
+    show() {}
+    destroy() { this.closed = true; this.emit('closed') }
+  }
+  const opened = []
+  let policy = verified
+  let reads = 0
+  const session = { fetch: async () => { reads++; return Response.json(policy) } }
+  const create = async onEditionSwitch => {
+    const win = await openEnterpriseWorkbench({ BrowserWindow: Window, WebContentsView: class {},
+      origin: 'http://127.0.0.1:27417', session, mode: 'personal', requireOwner: true,
+      localOwnerEdition: true, onEditionSwitch })
+    if (win) opened.push(win)
+    return win
+  }
+  let transitions = []
+  let win = await create(async mode => { transitions.push(mode); return false })
+  assert.ok(win)
+  const event = { sender: win.webContents, senderFrame: win.webContents.mainFrame }
+  assert.equal((await win.webContents.invoke('enterprise-dsh:scenes', event)).localOwnerEdition, true)
+  assert.equal(await win.webContents.invoke('enterprise-dsh:local-owner-switch', event, 'server'), false)
+  assert.deepEqual(transitions, ['server'])
+  assert.equal(win.isDestroyed(), false, 'failed successor leaves current workbench active')
+  assert.equal(await win.webContents.invoke('enterprise-dsh:local-owner-switch', event, 'personal'), false, 'wrong target is rejected')
+  win.destroy()
+
+  transitions = []
+  win = await create(async mode => { transitions.push(mode); return true })
+  const switchEvent = { sender: win.webContents, senderFrame: win.webContents.mainFrame }
+  const readsBeforeSwitch = reads
+  assert.equal(await win.webContents.invoke('enterprise-dsh:local-owner-switch', switchEvent, 'server'), true)
+  assert.equal(reads - readsBeforeSwitch, 1, 'the current Personal owner policy was re-read before transition')
+  assert.deepEqual(transitions, ['server'])
+  assert.equal(win.enterpriseWorkbenchCloseReason, 'edition-switch')
+  assert.equal(win.isDestroyed(), true)
+
+  policy = { ...verified, role: 'registrar', workbench: { ...verified.workbench, personal: ['records'] } }
+  assert.equal(await create(async () => assert.fail('A non-owner must never receive the Local Owner shell')), null)
+  for (const candidate of opened) if (!candidate.isDestroyed()) candidate.destroy()
+  t.after(() => { for (const candidate of opened) if (!candidate.isDestroyed()) candidate.destroy() })
+})
+
+test('staged DSH tools expose Local Owner mode switches only when the authenticated edition flag is present', t => {
+  const { stageRenderer } = require('../enterprise-dsh/stage-renderer.cjs')
+  const destination = mkdtempSync(path.join(tmpdir(), 'tl-local-owner-menu-'))
+  t.after(() => rmSync(destination, { recursive: true, force: true }))
+  stageRenderer(destination)
+  const source = readFileSync(path.join(destination, 'replica-ui/renderer.js'), 'utf8')
+  assert.match(source, /enterpriseLocalOwnerEdition = config\.localOwnerEdition === true/)
+  assert.match(source, /enterpriseLocalOwnerEdition \? \[/)
+  assert.match(source, /enterpriseServerConnection \? '老板工作台' : '服务器管理'/)
+  assert.match(source, /switchLocalOwnerEdition\(\)/)
+  assert.match(source, /window\.enterpriseWorkbench\.switchLocalOwnerEdition\(target\)/)
+})
 
 test('Server scene switches park only a bounded hidden view and reload it before reuse', async t => {
   const Module = require('node:module')

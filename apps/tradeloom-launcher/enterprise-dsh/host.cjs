@@ -135,6 +135,7 @@ function panelBounds(rect, win) {
 async function openEnterpriseWorkbench({
   BrowserWindow, WebContentsView, parent, origin, session, mode, sceneId, canShow = () => true, startupPresentation,
   nativeAssistant, nativeAccount, sessionFromPartition, providerWindows, openPersonalConnection, localFilePlatform, openClientEndpoint, databaseBackup,
+  requireOwner = false, onEditionSwitch,
   themePreferencePath, workflowFolderPath,
   panelThemeState = { colorScheme: 'dark', variables: {}, listeners: new Set() },
 }) {
@@ -144,6 +145,7 @@ async function openEnterpriseWorkbench({
   try { projection = await readPolicy(session, base, mode, lifecycle.signal) }
   catch { return null }
   if (!projection || parent?.isDestroyed()) return null
+  if (requireOwner && !projection.owner) return null
   if (sceneId !== undefined && !projection.scenes.some(scene => scene.id === sceneId)) return null
 
   let temporary
@@ -537,6 +539,7 @@ async function openEnterpriseWorkbench({
     workbenchMemory: Boolean(memory && memoryAvailable()),
     pluginNavigation: accountPluginNavigation(),
     applicationMenus: mode === 'personal',
+    localOwnerEdition: typeof onEditionSwitch === 'function' && projection.owner,
     accountTheme: panelThemeState.accountManaged === true,
     accountThemeOwner: accountAvailable(),
     initialAccountTheme: panelThemeState.accountDisplay,
@@ -551,6 +554,17 @@ async function openEnterpriseWorkbench({
   contents.ipc.handle('enterprise-dsh:personal-connection', event => {
     if (!localSender(event) || mode !== 'personal' || typeof openPersonalConnection !== 'function') return false
     return openPersonalConnection()
+  })
+  contents.ipc.handle('enterprise-dsh:local-owner-switch', async (event, targetMode) => {
+    const expected = mode === 'personal' ? 'server' : 'personal'
+    if (!localSender(event) || typeof onEditionSwitch !== 'function' || !projection.owner
+        || targetMode !== expected || !stillCurrent() || !await authorize() || !stillCurrent()) return false
+    let opened = false
+    try { opened = await onEditionSwitch(targetMode) } catch { opened = false }
+    if (!opened || !stillCurrent()) return false
+    win.enterpriseWorkbenchCloseReason = 'edition-switch'
+    win.destroy()
+    return true
   })
   let openingEndpoint = false
   contents.ipc.handle('enterprise-dsh:server-connection', async event => {
