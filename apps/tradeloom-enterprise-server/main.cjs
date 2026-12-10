@@ -46,9 +46,13 @@ function openServerWindow(backend, { show = true, openWorkbench, openClientEndpo
     },
   })
   let busy = false
+  let autoStartFreshHintPending = autoStartFresh === true
   const wc = win.webContents
-  wc.once('did-finish-load', () => {
-    if (!win.isDestroyed()) wc.send('tl-server:startup-hint', { autoStartFresh: autoStartFresh === true })
+  wc.on('did-finish-load', () => {
+    if (win.isDestroyed()) return
+    const shouldStartFresh = autoStartFreshHintPending
+    autoStartFreshHintPending = false
+    wc.send('tl-server:startup-hint', { autoStartFresh: shouldStartFresh })
   })
   wc.setWindowOpenHandler(() => ({ action: 'deny' }))
   wc.on('will-navigate', (event) => event.preventDefault())

@@ -357,6 +357,23 @@ test('automatic fresh-install hint is limited to the exact uninstalled status re
   assert.equal(hints, 1)
 })
 
+test('preload startup hint returns no Electron event and exposes only the boolean decision', () => {
+  const { readFileSync } = require('node:fs')
+  const { compileFunction } = require('node:vm')
+  let api
+  let listener
+  const ipcRenderer = { once: (_channel, callback) => { listener = callback; return { privateEvent: true } } }
+  compileFunction(readFileSync(require.resolve('../preload.cjs'), 'utf8'), ['require'])(
+    name => name === 'electron' ? {
+      ipcRenderer,
+      contextBridge: { exposeInMainWorld: (_name, value) => { api = value } },
+    } : require(name))
+  let received
+  assert.equal(api.onStartupHint(value => { received = value }), undefined)
+  listener({ sender: 'private-event' }, { autoStartFresh: true })
+  assert.equal(received, true)
+})
+
 test('managed HTTPS relaunch distinguishes recovery-task enable from ordinary connector failure', async t => {
   const fs = require('node:fs/promises')
   const { readFileSync } = require('node:fs')
@@ -445,6 +462,7 @@ test('packaged startup reports invalid arguments separately from other startup f
 
   async function start(args, failReady = false) {
     const events = []
+    const windows = []
     const electron = {
       app: {
         isPackaged: true, getPath: () => exe, setName() {}, setPath() {}, on() {},
@@ -461,6 +479,7 @@ test('packaged startup reports invalid arguments separately from other startup f
           super()
           this.isVisible = options.show
           assert.equal(options.show, false)
+          windows.push(this)
         }
         webContents = Object.assign(new EventEmitter(), {
           setWindowOpenHandler() {},
@@ -492,6 +511,7 @@ test('packaged startup reports invalid arguments separately from other startup f
       instance, path.dirname(entry), { argv: [exe, ...args] })
     await instance.exports.start()
     await new Promise(resolve => setImmediate(resolve))
+    if (windows[0]) windows[0].webContents.emit('did-finish-load')
     return events
   }
 
@@ -502,6 +522,7 @@ test('packaged startup reports invalid arguments separately from other startup f
   assert.deepEqual(await start(valid), [
     'ready', ['backend', 'D:/isolated', '27824', '56824'], 'setup',
     ['tl-server:startup-hint', { autoStartFresh: true }], 'show',
+    ['tl-server:startup-hint', { autoStartFresh: false }],
   ])
   assert.deepEqual(await start(valid, true), [
     'ready', ['无法打开织贸企业服务器', '请确认启动参数和服务器包完整，或使用 WinForms 恢复入口。'], ['exit', 1],
