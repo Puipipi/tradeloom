@@ -181,7 +181,31 @@
         <form method="post" action="{% url 'enterprise-owner-sitemap-monitor-automatic-checks' owner_sitemap_monitor.id %}">{% csrf_token %}<input type="hidden" name="revision" value="{{ owner_sitemap_monitor.revision }}"><label>每小时自动检查站点地图 <select name="enabled"><option value="no"{% if not owner_sitemap_monitor.automatic_checks_enabled %} selected{% endif %}>关闭</option><option value="yes"{% if owner_sitemap_monitor.automatic_checks_enabled %} selected{% endif %}>开启</option></select></label><button type="submit">保存自动检查设置</button></form>
         <form method="post" action="{% url 'enterprise-owner-sitemap-monitor-rebind' owner_sitemap_monitor.id %}">{% csrf_token %}<label>重新绑定站点 HTTPS 源 <input type="url" name="site_origin" value="{{ owner_sitemap_monitor.site_origin }}" maxlength="512" required autocomplete="url" placeholder="https://www.example.com"></label><label class="consent"><input type="checkbox" name="confirm" value="yes" required>我确认清除当前基线、关闭每小时自动检查并重新绑定；历史摘要会保留</label><button type="submit">明确重新绑定站点</button></form>
         <h4>最近站点地图变更摘要</h4>
-        {% if owner_sitemap_monitor_events %}<ul>{% for event in owner_sitemap_monitor_events %}<li>修订 {{ event.revision }}，{{ event.observed_at|date:"Y-m-d H:i:s" }}：新增 {{ event.summary.added }}，移除 {{ event.summary.removed }}，更新时间变化 {{ event.summary.modified }}，当前条目 {{ event.summary.total }}，读取地图 {{ event.summary.sitemaps }}。</li>{% endfor %}</ul>{% else %}<p>尚无基线后的变更事件。</p>{% endif %}
+        {% if owner_sitemap_monitor_events %}
+          <ul>
+            {% for event in owner_sitemap_monitor_events %}
+              <li>
+                来源修订 {{ event.revision }}，{{ event.observed_at|date:"Y-m-d H:i:s" }}：新增 {{ event.summary.added }}，
+                移除 {{ event.summary.removed }}，更新时间信号变化 {{ event.summary.modified }}，
+                当前条目 {{ event.summary.total }}，读取地图 {{ event.summary.sitemaps }}。
+                {% if event.summary.added or event.summary.modified or event.summary.removed %}
+                  <p>建议：{{ event.review_text }}。</p>
+                {% endif %}
+                {% if event.review_disposition %}
+                  <p>此变更已记录{% if event.review_disposition == 'reviewed' %}复核{% else %}忽略{% endif %}。</p>
+                {% elif event.summary.added or event.summary.modified or event.summary.removed %}
+                  <form method="post" action="{% url 'enterprise-owner-sitemap-event-review' event.id %}">
+                    {% csrf_token %}
+                    <button name="disposition" value="reviewed" type="submit">记录已复核</button>
+                    <button name="disposition" value="dismissed" type="submit">忽略此建议</button>
+                  </form>
+                {% endif %}
+              </li>
+            {% endfor %}
+          </ul>
+        {% else %}
+          <p>尚无基线后的变更事件。</p>
+        {% endif %}
       {% else %}
         <form method="post" action="{% url 'enterprise-owner-sitemap-monitor-register' %}">{% csrf_token %}<label>站点 HTTPS 源（仅输入主机名） <input type="url" name="site_origin" maxlength="512" required autocomplete="url" placeholder="https://www.example.com"></label><button type="submit">启用手动站点地图监控</button></form>
       {% endif %}

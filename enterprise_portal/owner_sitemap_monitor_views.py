@@ -7,6 +7,7 @@ from django.views.decorators.csrf import csrf_protect
 from django.views.decorators.http import require_GET, require_POST
 
 from .email_login import is_verified_enterprise_session
+from .models import EnterpriseOwnerSitemapChangeEvent, EnterpriseOwnerSitemapReview
 from .owner_sitemap_monitor import (SitemapFailure, check, projection, public_status,
                                     rebind, register, set_automatic_checks)
 from .policy import is_enterprise_owner
@@ -94,3 +95,26 @@ def rebind_monitor(request, monitor_id):
     except SitemapFailure as exc:
         return redirect(f"/enterprise/console/panes/assistant/?sitemap_result={exc.code}")
     return redirect("/enterprise/console/panes/assistant/?sitemap_result=rebound")
+
+
+@login_required
+@csrf_protect
+@require_POST
+def review_change(request, event_id):
+    if not _owner_allowed(request):
+        return JsonResponse({"detail": "站点地图复核仅供已验证的企业老板使用。"}, status=403)
+    if set(request.POST) - {"csrfmiddlewaretoken", "disposition"} or request.FILES:
+        return JsonResponse({"detail": "站点地图复核请求无效。"}, status=400)
+    disposition = request.POST.get("disposition")
+    if disposition not in {"reviewed", "dismissed"}:
+        return JsonResponse({"detail": "站点地图复核状态无效。"}, status=400)
+    event = EnterpriseOwnerSitemapChangeEvent.objects.filter(
+        owner=request.user, monitor__owner=request.user, pk=event_id,
+    ).first()
+    if event is None:
+        return JsonResponse({"detail": "未找到此账号的站点地图变更。"}, status=404)
+    review, _created = EnterpriseOwnerSitemapReview.objects.get_or_create(
+        event=event, defaults={"disposition": disposition})
+    if review.disposition != disposition:
+        return JsonResponse({"detail": "此变更已记录相反的复核状态。"}, status=409)
+    return redirect("/enterprise/console/panes/assistant/?sitemap_result=review_recorded")

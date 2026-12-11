@@ -10,7 +10,8 @@ from django.contrib.auth.models import Group
 from django.core.management import call_command
 
 from . import owner_sitemap_monitor as sitemap
-from .models import EnterpriseOwnerSitemapChangeEvent, EnterpriseOwnerSitemapMonitor
+from .models import (EnterpriseOwnerSitemapChangeEvent, EnterpriseOwnerSitemapMonitor,
+                     EnterpriseOwnerSitemapReview)
 from .owner_sitemap_scheduler import run_due_checks
 from .testing import EmailVerifiedClient, EmailVerifiedTestCase
 
@@ -210,6 +211,41 @@ class OwnerSitemapMonitorTests(EmailVerifiedTestCase):
                                          "https://new.example.com/sitemap.xml": (200, {}, xml_urlset([]),
                                                                                  "https://new.example.com/sitemap.xml")}))
         self.assertEqual(next_baseline["status"], "baseline_created")
+
+    def test_product_review_projection_and_immutable_owner_disposition(self):
+        product = ORIGIN + "/product/new"
+        self.checked(self.direct_responses([(product, "2026-01-01")]))
+        self.checked(self.direct_responses([(product, "2026-02-01"), (ORIGIN + "/product/added", "2026-02-01")]))
+        event = EnterpriseOwnerSitemapChangeEvent.objects.get(owner=self.owner, monitor=self.monitor)
+        self.checked(self.direct_responses([(product, "2026-02-01")]))
+        page = self.client.get("/enterprise/console/panes/assistant/")
+        self.assertContains(page, f"来源修订 {event.revision}")
+        self.assertContains(page, "按实际页面核对相关商品资料")
+        self.assertContains(page, "检查被移除页面的商品链接")
+        url = f"/enterprise/workbench/assistant/sitemap-events/{event.pk}/review/"
+        csrf_client = EmailVerifiedClient(enforce_csrf_checks=True)
+        csrf_client.force_login(self.owner)
+        self.assertEqual(csrf_client.post(url, {"disposition": "reviewed"}).status_code, 403)
+        self.assertEqual(self.client.post(url, {"disposition": "reviewed"}).status_code, 302)
+        recorded = EnterpriseOwnerSitemapReview.objects.get(event=event)
+        self.assertEqual(recorded.disposition, "reviewed")
+        self.assertEqual(self.client.post(url, {"disposition": "reviewed"}).status_code, 302)
+        self.assertEqual(EnterpriseOwnerSitemapReview.objects.filter(event=event).count(), 1)
+        self.assertEqual(self.client.post(url, {"disposition": "dismissed"}).status_code, 409)
+        self.assertEqual(EnterpriseOwnerSitemapReview.objects.filter(event=event).get().disposition, "reviewed")
+        removed_event = EnterpriseOwnerSitemapChangeEvent.objects.exclude(pk=event.pk).get(
+            owner=self.owner, monitor=self.monitor)
+        removed_url = f"/enterprise/workbench/assistant/sitemap-events/{removed_event.pk}/review/"
+        self.assertEqual(self.client.post(removed_url, {"disposition": "dismissed"}).status_code, 302)
+        self.assertEqual(self.client.get("/enterprise/console/panes/assistant/").status_code, 200)
+        recorded_page = self.client.get("/enterprise/console/panes/assistant/")
+        self.assertContains(recorded_page, "此变更已记录复核")
+        self.assertContains(recorded_page, "此变更已记录忽略")
+        self.assertContains(recorded_page, f"来源修订 {event.revision}")
+        self.client.force_login(self.other)
+        self.assertEqual(self.client.post(url, {"disposition": "reviewed"}).status_code, 404)
+        self.client.force_login(self.registrar)
+        self.assertEqual(self.client.post(url, {"disposition": "reviewed"}).status_code, 403)
 
     def test_hourly_opt_in_is_owner_only_revision_bound_and_rebind_disables_it(self):
         route = f"/enterprise/workbench/assistant/sitemap-monitors/{self.monitor.pk}/automatic-checks/"

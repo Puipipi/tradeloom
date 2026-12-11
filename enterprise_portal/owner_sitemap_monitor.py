@@ -388,7 +388,14 @@ def projection(owner):
     if not monitor:
         return None, []
     events = list(EnterpriseOwnerSitemapChangeEvent.objects.filter(owner=owner, monitor=monitor)
+                  .select_related("owner_review")
                   .order_by("-revision")[:20])
+    for event in events:
+        review = event.owner_review if hasattr(event, "owner_review") else None
+        event.review_disposition = review.disposition if review else ""
+        summary = event.summary if isinstance(event.summary, dict) else {}
+        event.review_text = ("按实际页面核对相关商品资料" if summary.get("added", 0) or summary.get("modified", 0)
+                             else "检查被移除页面的商品链接")
     return monitor, events
 
 

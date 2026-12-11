@@ -35,6 +35,8 @@ urlpatterns = [
          owner_sitemap_monitor_views.automatic_checks, name="enterprise-owner-sitemap-monitor-automatic-checks"),
     path("workbench/assistant/sitemap-monitors/<str:monitor_id>/rebind/", owner_sitemap_monitor_views.rebind_monitor,
          name="enterprise-owner-sitemap-monitor-rebind"),
+    path("workbench/assistant/sitemap-events/<str:event_id>/review/", owner_sitemap_monitor_views.review_change,
+         name="enterprise-owner-sitemap-event-review"),
     path("workbench/assistant/mailbox-monitor/", owner_mailbox_monitor_views.status,
          name="enterprise-owner-mailbox-monitor-status"),
     path("workbench/assistant/mailbox-monitor/bind/", owner_mailbox_monitor_views.bind,

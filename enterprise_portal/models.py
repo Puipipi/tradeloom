@@ -515,6 +515,16 @@ class EnterpriseOwnerSitemapChangeEvent(AppendOnlyModel):
                                 name="owner_sitemap_event_recent")]
 
 
+class EnterpriseOwnerSitemapReview(AppendOnlyModel):
+    """One immutable owner disposition for an exact sitemap change event."""
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    event = models.OneToOneField(EnterpriseOwnerSitemapChangeEvent, on_delete=models.CASCADE,
+                                 related_name="owner_review")
+    disposition = models.CharField(max_length=16, choices=[("reviewed", "reviewed"), ("dismissed", "dismissed")])
+    recorded_at = models.DateTimeField(auto_now_add=True)
+
+
 class EnterpriseOwnerMailboxMonitor(models.Model):
     """Manual, owner-private POP3S count checks; UID values are never stored."""
 

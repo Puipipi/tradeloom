@@ -189,6 +189,7 @@ def console(request, component=None):
         sitemap_monitor_result = {
             "registered": "已登记站点；点击“立即检查”建立站点地图基线。",
             "checked": "检查已完成；请查看站点状态和变更摘要。",
+            "review_recorded": "站点地图变更复核状态已记录。",
             "rebound": "新站点已绑定；请明确检查并建立新基线。",
             "automatic_checks_enabled": "已启用每小时站点地图检查。",
             "automatic_checks_disabled": "已关闭自动检查；仍可手动检查。",
