@@ -56,6 +56,26 @@ test('Local Owner blocks start and publication when its isolated root has public
   assert.deepEqual(called, ['start', 'status', 'manage-stop'])
 })
 
+test('Local Owner reads PowerShell UTF-8 BOM config while keeping malformed config fail-closed', async t => {
+  const fs = require('node:fs/promises')
+  const { join } = require('node:path')
+  const root = await fs.mkdtemp(join(require('node:os').tmpdir(), 'tl-local-owner-bom-'))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const calls = []
+  const guarded = localOwnerBackend(async action => { calls.push(action); return { ok: true } }, root)
+  const writeBomConfig = value => fs.writeFile(join(root, 'server-config.json'), Buffer.concat([
+    Buffer.from([0xEF, 0xBB, 0xBF]), Buffer.from(JSON.stringify({ https_enabled: value }), 'utf8'),
+  ]))
+
+  await writeBomConfig(false)
+  assert.deepEqual(await guarded('start'), { ok: true }, 'BOM-prefixed local HTTP config remains startable')
+  await writeBomConfig(true)
+  assert.equal((await guarded('start')).stage, 'local-owner-policy', 'BOM-prefixed public HTTPS config is refused')
+  await fs.writeFile(join(root, 'server-config.json'), Buffer.concat([Buffer.from([0xEF, 0xBB, 0xBF]), Buffer.from('{bad', 'utf8')]))
+  assert.equal((await guarded('start')).stage, 'local-owner-policy', 'malformed config still fails closed')
+  assert.deepEqual(calls, ['start'])
+})
+
 test('Local Owner opens only the same-install loopback target and keeps the session on protected mode switches', async t => {
   const { EventEmitter } = require('node:events')
   const Module = require('node:module')

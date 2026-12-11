@@ -50,7 +50,10 @@ function localOwnerConsoleOrigin(value) {
 function publicHttpsConfigured(dataRoot) {
   const config = path.join(dataRoot, 'server-config.json')
   if (!fs.existsSync(config)) return false
-  try { return Boolean(JSON.parse(fs.readFileSync(config, 'utf8')).https_enabled) }
+  try {
+    const contents = fs.readFileSync(config, 'utf8')
+    return Boolean(JSON.parse(contents.charCodeAt(0) === 0xFEFF ? contents.slice(1) : contents).https_enabled)
+  }
   catch { return true }
 }
 
