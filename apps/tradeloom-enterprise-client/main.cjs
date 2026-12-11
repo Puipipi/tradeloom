@@ -129,16 +129,23 @@ async function currentPolicyResult() {
   if (!context) return null
   if (policyRequest) {
     const existing = policyRequest
+    const sameContext = existing.context.win === context.win && existing.context.epoch === context.epoch && existing.context.url === context.url
+    if (!sameContext) {
+      // A replacement policy must not wait for an obsolete navigation's timeout.
+      existing.controller.abort()
+    }
     const result = await existing.promise
     if (!currentContext(context)) return null
-    if (existing.context.win === context.win && existing.context.epoch === context.epoch && existing.context.url === context.url) return result
+    if (sameContext) return result
     return currentPolicyResult()
   }
-  const request = { context }
+  const controller = new AbortController()
+  const request = { context, controller }
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8000)])
   request.promise = (async () => {
     try {
       const url = `${context.origin}/enterprise/capabilities/?ui=1`
-      const response = await context.win.webContents.session.fetch(url, { redirect: 'manual', cache: 'no-store', credentials: 'include', signal: AbortSignal.timeout(8000) })
+      const response = await context.win.webContents.session.fetch(url, { redirect: 'manual', cache: 'no-store', credentials: 'include', signal })
       if (response.status === 401 || response.type === 'opaqueredirect' || response.status === 302) {
         return currentContext(context) ? signedOut : null
       }

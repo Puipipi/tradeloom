@@ -25,12 +25,20 @@ async function harness(edition, argv = [], openEnterpriseWorkbench, savedConfig,
   let failAccountInitialization = false
   let config = savedConfig && JSON.stringify(savedConfig); let confirmation = 0, signOutError, otpError, logoutGate
   const signedOutOrigins = []
-  const handlers = {}; const windows = []; const fileLoads = []; const timers = []; let menu; let menuBuilds = 0; let opened = 0; let policy = null; let gate = null; let fetches = 0; let active = 0; let maxActive = 0; let companyResponses = []
-  const ses = { async clearStorageData() { storageClears++ }, async clearCache() { cacheClears++ }, webRequest: { onBeforeRequest() {}, onBeforeSendHeaders(_filter, listener) { requestFence = listener } }, async fetch(url) {
-    fetches++; active++; maxActive = Math.max(maxActive, active); const snapshot = policyResponses.shift() || policy; const pending = gate;
-    try { if (pending) await pending; if (snapshot instanceof Error) throw snapshot; return { ok: !!snapshot && !snapshot.status, status: snapshot?.status, url, json: async () => snapshot } } finally { active-- }
+  const handlers = {}; const windows = []; const fileLoads = []; const timers = []; let menu; let menuBuilds = 0; let opened = 0; let policy = null; let gate = null; let fetches = 0; let active = 0; let maxActive = 0; let companyResponses = []; let policyResponses = []; const namedGates = new Map(); const nextPolicyRequestNames = []; const policyRequestStarts = []
+  const ses = { async clearStorageData() { storageClears++ }, async clearCache() { cacheClears++ }, webRequest: { onBeforeRequest() {}, onBeforeSendHeaders(_filter, listener) { requestFence = listener } }, async fetch(url, options = {}) {
+    fetches++; active++; maxActive = Math.max(maxActive, active); const snapshot = policyResponses.shift() || policy; const name = nextPolicyRequestNames.shift() || `request-${fetches}`; policyRequestStarts.push(name); const pending = namedGates.has(name) ? namedGates.get(name) : gate; const signal = options.signal
+    try {
+      if (pending) {
+        let abort
+        try { await Promise.race([pending, new Promise((_, reject) => { abort = () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })); if (signal?.aborted) abort(); else signal?.addEventListener('abort', abort, { once: true }) })]) }
+        finally { signal?.removeEventListener('abort', abort) }
+      }
+      if (snapshot instanceof Error) throw snapshot
+      return { ok: !!snapshot && !snapshot.status, status: snapshot?.status, url, json: async () => snapshot }
+    } finally { active-- }
   } }
-  let closed = 0; let retryDelays = 0; let policyResponses = []
+  let closed = 0; let retryDelays = 0
   class Window extends EventEmitter {
     constructor() { super(); this.url = ''; this.webContents = new EventEmitter(); this.webContents.session = ses; this.webContents.getURL = () => this.url; this.webContents.mainFrame = {}; this.webContents.setWindowOpenHandler = () => {}; this.webContents.reload = () => {}; windows.push(this) }
     loadFile(file, options) { fileLoads.push({ file, options }); this.url = require('node:url').pathToFileURL(file).href + (options?.query ? '?' + new URLSearchParams(options.query) : ''); this.emit('ready-to-show'); return Promise.resolve() }
@@ -97,7 +105,7 @@ async function harness(edition, argv = [], openEnterpriseWorkbench, savedConfig,
     __dirname: root, process: { argv, platform: 'win32' }, setTimeout: (fn, delay) => {
       if (delay === 120) { retryDelays++; return setImmediate(fn) }
       return 0
-    }, clearTimeout() {}, setInterval: fn => { timers.push(fn); return timers.length }, clearInterval() {}, AbortSignal, console, URL,
+    }, clearTimeout() {}, setInterval: fn => { timers.push(fn); return timers.length }, clearInterval() {}, AbortController, AbortSignal, console, URL,
   })
   await flush()
   const settings = windows[0]
@@ -121,6 +129,7 @@ async function harness(edition, argv = [], openEnterpriseWorkbench, savedConfig,
   secretsSent, partitions, restored, setCompany: value => { companyId = value }, setProduct: value => { product = value },
   setCompanyGate: value => { companyGate = value }, setCompanyOffline: value => { companyOffline = value }, setCompanyResponses: value => { companyResponses = [...value] }, companyResponsesRemaining: () => companyResponses.length,
   clears: () => [storageClears, cacheClears],
+  nameNextPolicyRequest: name => nextPolicyRequestNames.push(name), setNamedPolicyGate: (name, value) => namedGates.set(name, value), policyRequestStarts: () => [...policyRequestStarts],
   async check(serverOrigin) {
     const result = await handlers['enterprise:check-company'](event, serverOrigin)
     if (result?.ok === false) return { ok: false, message: result.message }
@@ -252,19 +261,24 @@ test('visible poll/focus revocation and network recovery update native menus wit
   h.setPolicy(owner);await h.tick();assert.equal(h.item('打开本地完整工作台').enabled,true)
 })
 
-test('slow policy checks are single flight and stale navigation cannot re-enable old privileges', async () => {
+test('slow policy checks cancel an obsolete request before starting current navigation and cannot re-enable old privileges', async () => {
   const h = await harness()
   const owner = { role:'owner',capabilities:{local_workbench:true,owner_tools:true,server_ops:true} }
   h.setPolicy(owner);await h.connect()
-  let release;h.setGate(new Promise(r=>release=r))
+  let release;const staleGate = new Promise(r=>release=r);h.setNamedPolicyGate('old-navigation', staleGate);h.nameNextPolicyRequest('old-navigation')
   const before=h.stats().fetches;await h.tick();await h.tick();await h.focus()
   assert.equal(h.stats().fetches,before+1)
+  assert.deepEqual(h.policyRequestStarts().at(-1),'old-navigation')
   const win=h.window()
   win.webContents.emit('did-start-navigation',{},'https://example.invalid/enterprise/console/',false,true)
   win.url='https://example.invalid/enterprise/console/'
   h.setPolicy({role:'registrar',capabilities:{}})
-  win.webContents.emit('did-finish-load');h.setGate(null);release();await flush();await flush()
+  h.nameNextPolicyRequest('current-navigation')
+  win.webContents.emit('did-finish-load');await flush();await flush()
+  assert.ok(h.policyRequestStarts().includes('current-navigation'), 'current policy fetch should start before the stale gate is released')
   assert.equal(h.stats().maxActive,1)
+  assert.equal(h.item('打开本地完整工作台').enabled,false)
+  release();await flush();await flush()
   assert.equal(h.item('打开本地完整工作台').enabled,false)
 })
 
