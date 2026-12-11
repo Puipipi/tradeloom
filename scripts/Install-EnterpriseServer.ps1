@@ -58,6 +58,86 @@ function Invoke-Checked([string]$Executable, [string[]]$Arguments, [string]$Fail
   if ($LASTEXITCODE -ne 0) { throw $Failure }
 }
 
+function Test-PlainDirectoryTree([string]$Root) {
+  try {
+    $rootPath = [IO.Path]::GetFullPath($Root).TrimEnd('\')
+    if (-not [IO.Directory]::Exists($rootPath)) { return $false }
+    if (([IO.File]::GetAttributes($rootPath) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { return $false }
+
+    $pending = New-Object System.Collections.Stack
+    $pending.Push($rootPath)
+    while ($pending.Count -gt 0) {
+      $directory = $pending.Pop()
+      foreach ($entry in [IO.Directory]::GetFileSystemEntries($directory)) {
+        $attributes = [IO.File]::GetAttributes($entry)
+        if (($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { return $false }
+        if (($attributes -band [IO.FileAttributes]::Directory) -ne 0) { $pending.Push($entry) }
+      }
+    }
+    return $true
+  } catch {
+    return $false
+  }
+}
+
+function Copy-BundledPythonPackages([string]$Source, [string]$Destination, [string]$RuntimeRoot) {
+  try {
+    $bundledRoot = Join-Path $PSScriptRoot '..\enterprise-runtime-bundle'
+    if (-not (Test-Path -LiteralPath $bundledRoot -PathType Container)) { return $false }
+    if (([IO.File]::GetAttributes($bundledRoot) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { return $false }
+    $bundledPackages = [IO.Path]::GetFullPath((Join-Path $bundledRoot 'python-packages'))
+    $sourcePackages = [IO.Path]::GetFullPath($Source)
+    if (-not $sourcePackages.Equals($bundledPackages, [StringComparison]::OrdinalIgnoreCase)) { return $false }
+
+    $runtimePath = [IO.Path]::GetFullPath($RuntimeRoot).TrimEnd('\')
+    $destinationPath = [IO.Path]::GetFullPath($Destination).TrimEnd('\')
+    $expectedDestination = [IO.Path]::Combine($runtimePath, 'python-packages')
+    if (-not $destinationPath.Equals($expectedDestination, [StringComparison]::OrdinalIgnoreCase)) { return $false }
+    $installRoot = [IO.Directory]::GetParent($runtimePath).FullName
+    if (-not [IO.Directory]::Exists($runtimePath)) { return $false }
+    $runtimeAttributes = [IO.File]::GetAttributes($runtimePath)
+    $installAttributes = [IO.File]::GetAttributes($installRoot)
+    if ((($runtimeAttributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) -or (($installAttributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) -or (Test-Path -LiteralPath $destinationPath)) { return $false }
+
+    # Use the measured parallel copy only for the trusted bundled tree; custom layouts keep Copy-Item behavior.
+    if (-not (Test-PlainDirectoryTree $sourcePackages)) { return $false }
+    $robocopy = Join-Path ([Environment]::SystemDirectory) 'robocopy.exe'
+    if (-not (Test-Path -LiteralPath $robocopy -PathType Leaf)) { return $false }
+  } catch {
+    return $false
+  }
+
+  $arguments = '"{0}" "{1}" /E /COPY:DAT /DCOPY:DA /MT:8 /XJ /R:1 /W:1 /NFL /NDL /NJH /NJS /NP /NS /NC' -f $sourcePackages, $destinationPath
+  $startInfo = New-Object Diagnostics.ProcessStartInfo
+  $startInfo.FileName = $robocopy
+  $startInfo.Arguments = $arguments
+  $startInfo.UseShellExecute = $false
+  $startInfo.CreateNoWindow = $true
+  $process = New-Object Diagnostics.Process
+  $process.StartInfo = $startInfo
+  try {
+    if (-not $process.Start()) { throw 'Windows file copy could not start.' }
+    $process.WaitForExit()
+    $copyExitCode = $process.ExitCode
+  } finally {
+    $process.Dispose()
+  }
+
+  # Robocopy 0/1 are success; after dispatch, any other result must fail without a partial-copy fallback.
+  if ($copyExitCode -notin @(0, 1)) { throw "Bundled Python package copy failed (robocopy exit $copyExitCode)." }
+  if (-not [IO.Directory]::Exists($destinationPath)) {
+    throw 'Bundled Python package copy did not create its expected directory.'
+  }
+  $destinationAttributes = [IO.File]::GetAttributes($destinationPath)
+  if (($destinationAttributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Bundled Python package copy created a reparse point.' }
+  foreach ($requiredPackageFile in @('django\__init__.py', 'psycopg\__init__.py', 'waitress\__init__.py', 'whitenoise\__init__.py')) {
+    if (-not (Test-Path -LiteralPath (Join-Path $destinationPath $requiredPackageFile) -PathType Leaf)) {
+      throw "Bundled Python package copy is incomplete: $requiredPackageFile is missing."
+    }
+  }
+  return $true
+}
+
 function Assert-FirstInstallLoopbackPort([int]$Port, [string]$Service) {
   # A port can be bound without appearing in the Windows Listen table.
   $socket = [Net.Sockets.Socket]::new([Net.Sockets.AddressFamily]::InterNetwork,
@@ -122,7 +202,9 @@ foreach ($entry in @('config', 'workbench', 'enterprise_portal')) {
 }
 Copy-Item -LiteralPath (Join-Path $appSource 'manage.py') -Destination $appRoot
 Copy-Item -LiteralPath $sourceRuntime.Python -Destination $pythonRoot -Recurse
-Copy-Item -LiteralPath $sourceRuntime.Packages -Destination $packagesRoot -Recurse
+if (-not (Copy-BundledPythonPackages $sourceRuntime.Packages $packagesRoot $runtimeRoot)) {
+  Copy-Item -LiteralPath $sourceRuntime.Packages -Destination $packagesRoot -Recurse
+}
 Copy-Item -LiteralPath $sourceRuntime.Postgres -Destination $postgresRoot -Recurse
 
 $pgData = Join-Path $dataPath 'postgres-data'
