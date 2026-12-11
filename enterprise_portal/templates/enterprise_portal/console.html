@@ -28,11 +28,11 @@
   <section aria-labelledby="personal-client-address-title">
     <h2 id="personal-client-address-title">个人端连接地址</h2>
     {% if request.is_secure %}
-    <p>如果公司已启用 HTTPS，请在织贸企业服务端桌面应用的齿轮菜单中打开「工作台工具 → 个人端连接地址」，点击「复制公司连接」，把包含公司标识的完整链接发给使用个人端的同事。</p>
+    <p>如果公司已启用 HTTPS，请通过该 HTTPS 地址登录后，在服务器桌面应用顶部的「公网发布」按钮或「设置 → 公网发布」页面点击「复制公司连接」，把包含公司标识的完整链接发给使用个人端的同事。</p>
     <label for="personal-client-address">当前控制台的 HTTPS 地址</label>
     {% else %}
     <p>其他设备无法通过当前 HTTP 地址连接。</p>
-    <p>请在织贸企业服务端桌面应用的齿轮菜单中打开「工作台工具 → 个人端连接地址」，填入公司已配置的 HTTPS 地址，再点击「验证并启用 HTTPS」。启用后重新登录，回到同一设置点击「复制公司连接」，把包含公司标识的完整链接发给使用个人端的同事。</p>
+    <p>请在服务器桌面应用本机 HTTP 工作台顶部的「公网发布」按钮或「设置 → 公网发布」页面，填入维护人员已配置的 HTTPS 地址，再点击「验证并启用 HTTPS」。启用后通过新地址重新登录，回到「公网发布」页面点击「复制公司连接」，把包含公司标识的完整链接发给使用个人端的同事。</p>
     <label for="personal-client-address">本机 HTTP 地址（仅限同一台电脑）</label>
     {% endif %}
     <input id="personal-client-address" type="text" value="{{ personal_client_origin }}" readonly>
