@@ -6,9 +6,11 @@ from django.contrib.auth.models import Group, Permission, User
 from django.test import Client
 from django.urls import reverse
 
-from enterprise_portal.models import OwnerMarketTrial, OwnerMarketTrialOutcome
+from enterprise_portal.models import (BusinessQuoteDraft, BusinessQuoteRevision, OwnerMarketTrial,
+    OwnerMarketTrialOutcome)
 from enterprise_portal.testing import EmailVerifiedClient, EmailVerifiedTestCase
-from workbench.models import OwnerSku
+from workbench.models import (OwnerSku, OwnerSkuCostEntry, OwnerTradeRun, OwnerTradeSnapshot,
+    ProspectCompany, ProspectSearch)
 
 
 class OwnerMarketTrialTests(EmailVerifiedTestCase):
@@ -118,3 +120,78 @@ class OwnerMarketTrialTests(EmailVerifiedTestCase):
         self.assertEqual(registrar.post(route, {"owner_sku_action": "market_trial_create"}).status_code, 403)
         self.assertEqual(Client().post(route, {"owner_sku_action": "market_trial_create"}).status_code, 403)
         self.assertFalse(OwnerMarketTrial.objects.exists())
+
+    def test_creation_pins_owner_cost_and_exact_saved_trade_context_then_retry_returns_same_basis(self):
+        cost = OwnerSkuCostEntry.objects.create(sku=self.sku, request_key=uuid4().hex,
+            payload_digest="c" * 64, hs_code="58063200", cost_cny="12.500000", source="manual")
+        run = OwnerTradeRun.objects.create(owner=self.owner, markets=["US"], sku_ids=[self.sku.pk],
+            hs6_list=["580632"], years=[2025], cursor=1, status="complete")
+        snapshot = OwnerTradeSnapshot.objects.create(owner=self.owner, run=run, hs6="580632",
+            reporter_code=842, reporter_name="美国", partner_code=0, partner_name="世界", flow="M",
+            period=2025, primary_value="12345.67", source="UN Comtrade")
+        client, csrf = self.verified_client(self.owner)
+        fields = self.create_trial_fields()
+        fields["window_start"] = "2026-10-01"
+        fields["window_end"] = "2026-10-31"
+        self.assertEqual(self.post(client, csrf, fields).status_code, 200)
+        trial = OwnerMarketTrial.objects.get(owner=self.owner)
+        basis = trial.basis
+        self.assertEqual(basis["cost"]["id"], cost.pk)
+        self.assertEqual(basis["cost"]["cost_cny"], "12.500000")
+        self.assertEqual(basis["trade"]["status"], "available")
+        self.assertEqual(basis["trade"]["hs6"], "580632")
+        self.assertEqual(basis["trade"]["records"][0]["snapshot_id"], snapshot.pk)
+        self.assertTrue(basis["trade"]["context_only"])
+        self.assertIsNone(basis["reviewed_product"])
+
+        OwnerSkuCostEntry.objects.create(sku=self.sku, request_key=uuid4().hex,
+            payload_digest="d" * 64, hs_code="58063200", cost_cny="99.000000", source="manual")
+        self.assertEqual(self.post(client, csrf, fields).status_code, 200)
+        trial.refresh_from_db()
+        self.assertEqual(trial.basis, basis)
+
+    def test_same_owner_market_quote_is_deduplicated_across_revisions_and_legacy_is_unknown(self):
+        client, csrf = self.verified_client(self.owner)
+        fields = self.create_trial_fields()
+        fields["window_start"] = "2026-10-01"
+        fields["window_end"] = "2026-10-31"
+        self.assertEqual(self.post(client, csrf, fields).status_code, 200)
+        trial = OwnerMarketTrial.objects.get(owner=self.owner)
+        search = ProspectSearch.objects.create(owner_key=str(self.owner.pk), criteria="a" * 64,
+            mode="test", product="测试商品", market="US")
+        candidate = ProspectCompany.objects.create(search=search, identity="b" * 64,
+            name="示例潜在客户", evidence=[{"url": "https://example.test/product"}])
+        origin = {"type": "owner_market_trial_selected_prospect.v1", "owner_id": str(self.owner.pk),
+            "trial_id": trial.pk, "sku_id": self.sku.pk, "sku_code": self.sku.sku,
+            "country": trial.country, "window_start": trial.window_start.isoformat(),
+            "window_end": trial.window_end.isoformat(), "search_id": search.pk,
+            "search_criteria": search.criteria, "search_mode": search.mode, "search_product": search.product,
+            "search_market": search.market, "candidate_id": candidate.pk, "candidate_label": candidate.name,
+            "candidate_evidence_present": True}
+        draft = BusinessQuoteDraft.objects.create(owner=self.owner, create_request_key=uuid4().hex,
+            create_payload_digest="e" * 64, latest_revision=2)
+        BusinessQuoteDraft.objects.filter(pk=draft.pk).update(created_at="2026-10-15T12:00:00Z")
+        for number in (1, 2):
+            BusinessQuoteRevision.objects.create(draft=draft, owner=self.owner, revision=number,
+                request_key=uuid4().hex, payload_digest=str(number) * 64,
+                snapshot={"customer_label": "手工客户称呼", "quote_date": "2026-12-03",
+                          "valid_until": "2026-12-20", "origin": origin})
+        foreign_draft = BusinessQuoteDraft.objects.create(owner=self.other, create_request_key=uuid4().hex,
+            create_payload_digest="a" * 64, latest_revision=1)
+        BusinessQuoteRevision.objects.create(draft=foreign_draft, owner=self.other, revision=1,
+            request_key=uuid4().hex, payload_digest="b" * 64,
+            snapshot={"customer_label": "跨账号报价不应显示", "origin": origin})
+        legacy = OwnerMarketTrial.objects.create(owner=self.owner, sku=self.sku, country="US", cohort="legacy",
+            window_start="2026-11-01", window_end="2026-11-30", request_key=uuid4().hex,
+            payload_digest="f" * 64)
+        response = client.get(reverse("enterprise-workbench-products"))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "报价已准备")
+        self.assertContains(response, "未证明已发送或成交")
+        self.assertContains(response, "第 2 版")
+        self.assertContains(response, f"{reverse('enterprise-owner-quote-drafts')}?draft={draft.pk}&amp;revision=2")
+        self.assertEqual(response.content.count("报价已准备".encode()), 1)
+        self.assertNotContains(response, "跨账号报价不应显示")
+        self.assertNotContains(response, "初次创建日期在试验窗口外")
+        self.assertContains(response, "历史记录没有保存创建时依据")
+        self.assertTrue(OwnerMarketTrial.objects.get(pk=legacy.pk).basis is None)

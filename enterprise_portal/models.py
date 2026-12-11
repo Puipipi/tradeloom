@@ -431,6 +431,9 @@ class OwnerMarketTrial(AppendOnlyModel):
     window_end = models.DateField()
     request_key = models.CharField(max_length=64)
     payload_digest = models.CharField(max_length=64)
+    # Immutable evidence captured at trial creation; NULL identifies legacy rows
+    # whose source basis cannot be reconstructed safely.
+    basis = models.JSONField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

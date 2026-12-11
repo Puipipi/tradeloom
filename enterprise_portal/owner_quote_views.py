@@ -49,13 +49,14 @@ _PROSPECTS_PER_PAGE = 50
 
 def _market_source_snapshot(owner, trial, search, candidate):
     sku = trial.sku
+    saved_sku = (trial.basis or {}).get("sku") or {}
     return {
         "type": "owner_market_trial_selected_prospect.v1",
         "owner_id": str(owner.pk),
         "trial_id": trial.pk,
         "sku_id": sku.pk,
-        "sku_code": sku.sku,
-        "sku_label": sku.name or sku.sku,
+        "sku_code": saved_sku.get("code") or sku.sku,
+        "sku_label": saved_sku.get("name") or sku.name or sku.sku,
         "country": trial.country,
         "window_start": trial.window_start.isoformat(),
         "window_end": trial.window_end.isoformat(),

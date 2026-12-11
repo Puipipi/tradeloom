@@ -8,10 +8,13 @@ import re
 from uuid import uuid4
 
 from django.db import IntegrityError, transaction
-from django.db.models import Prefetch
+from django.db.models import F, Prefetch, Window
+from django.db.models.functions import RowNumber
+from django.utils import timezone
 
-from .models import OwnerMarketTrial, OwnerMarketTrialOutcome
-from workbench.models import OwnerSku
+from .models import BusinessQuoteDraft, BusinessQuoteRevision, OwnerMarketTrial, OwnerMarketTrialOutcome
+from workbench.models import OwnerSku, OwnerSkuCostEntry, OwnerTradeRun, OwnerTradeSnapshot
+from .trade import client as trade_client, metrics as trade_metrics
 
 _KEY = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 _COUNTRY = re.compile(r"^[A-Z]{2}$")
@@ -52,6 +55,105 @@ def _digest(payload):
     return sha256(serialized.encode()).hexdigest()
 
 
+def _trial_basis(owner, sku, country):
+    """Capture only owner-scoped inputs that exist now; never fetch or infer demand."""
+    cost = OwnerSkuCostEntry.objects.filter(sku=sku, sku__owner=owner).order_by("-created_at", "-id").first()
+    raw_hs = str(cost.hs_code or "").strip() if cost else ""
+    hs6 = trade_client.normalize_hs6(raw_hs)
+    basis = {
+        "schema": "owner-market-trial-basis.v1",
+        "captured_at": timezone.now().isoformat(),
+        "sku": {"id": sku.pk, "code": sku.sku, "name": sku.name, "series": sku.series,
+                "sub_category": sku.sub_category, "size": sku.size, "material": sku.material},
+        "cost": ({"id": cost.pk, "as_of": cost.created_at.isoformat(), "hs_code": raw_hs,
+                  "price": str(cost.price) if cost.price is not None else None,
+                  "price_currency": cost.price_currency or None,
+                  "cost_cny": str(cost.cost_cny) if cost.cost_cny is not None else None,
+                  "freight_cny": str(cost.freight_cny) if cost.freight_cny is not None else None,
+                  "units": str(cost.units) if cost.units is not None else None,
+                  "commission": str(cost.commission) if cost.commission is not None else None,
+                  "source": cost.source} if cost else None),
+        # The imported Product/ProductRevision tables have no owner-confirmed binding
+        # to OwnerSku. Matching on a globally visible SKU string is not proof of ownership.
+        "reviewed_product": None,
+        "gaps": [],
+    }
+    if not cost:
+        basis["gaps"].append("未录入老板名下的 SKU 成本依据")
+    elif cost.cost_cny is None:
+        basis["gaps"].append("缺少明确的人民币单位成本，不能计算毛利")
+    if cost and cost.price is None:
+        basis["gaps"].append("缺少老板填写的售价")
+    if not sku.name:
+        basis["gaps"].append("缺少老板 SKU 名称")
+    basis["gaps"].append("无可验证的老板 SKU 与已审核商品版本绑定；起订量未知")
+    if not hs6:
+        basis["trade"] = {"status": "missing_hs6", "hs6": None, "records": [], "as_of": None,
+                           "latest_year": None, "context_only": True}
+        basis["gaps"].append("成本依据缺少有效 HS6，未关联贸易分类背景")
+        return basis
+
+    market_reporters = set(trade_client.MARKET_REPORTERS.get(country, ()))
+    if not market_reporters:
+        basis["trade"] = {"status": "unsupported_market", "hs6": hs6, "records": [], "as_of": None,
+                           "latest_year": None, "context_only": True}
+        basis["gaps"].append("当前贸易数据聚合未覆盖此市场")
+        return basis
+
+    # The run's selected SKU ids are the available owner-reviewed linkage from a
+    # cost-derived HS6 back to the exact private SKU. No cross-owner records enter.
+    eligible_runs = OwnerTradeRun.objects.filter(owner=owner, sku_ids__contains=[sku.pk],
+                                                  hs6_list__contains=[hs6]).values_list("pk", flat=True)
+    records = []
+    if eligible_runs:
+        latest = {}
+        rows = OwnerTradeSnapshot.objects.filter(
+            owner=owner, run_id__in=eligible_runs, hs6=hs6,
+            reporter_code__in=market_reporters, partner_code__in=(trade_client.PARTNER_WORLD, trade_client.PARTNER_CHINA),
+            flow="M", period__lt=timezone.localdate().year,
+        ).order_by("-fetched_at", "-id")
+        for row in rows:
+            ident = (row.reporter_code, row.partner_code, row.flow, row.period)
+            if ident in latest:
+                continue
+            latest[ident] = row
+        records = [{"hs6": row.hs6, "reporter_code": row.reporter_code, "partner_code": row.partner_code,
+                    "flow": row.flow, "period": row.period,
+                    "primary_value": str(row.primary_value) if row.primary_value is not None else None,
+                    "net_wgt": str(row.net_wgt) if row.net_wgt is not None else None,
+                    "qty": str(row.qty) if row.qty is not None else None,
+                    "qty_unit": row.qty_unit, "source": row.source,
+                    "snapshot_id": row.pk, "fetched_at": row.fetched_at.isoformat()} for row in latest.values()]
+    records.sort(key=lambda row: (row["period"], row["reporter_code"], row["partner_code"]))
+    as_of = max((item["fetched_at"] for item in records), default=None)
+    world_records = [item for item in records if item["partner_code"] == trade_client.PARTNER_WORLD]
+    years = sorted({item["period"] for item in world_records if item["primary_value"] is not None})
+    stale = bool(years and years[-1] < timezone.localdate().year - 2)
+    state = ("missing" if not records else "value_missing" if not years
+             else "stale" if stale else "available")
+    market_metric = trade_metrics.market_metrics(records, country)
+    complete_years = []
+    expected_reporters = market_reporters
+    for year in years:
+        valued_reporters = {item["reporter_code"] for item in world_records
+                            if item["partner_code"] == trade_client.PARTNER_WORLD
+                            and item["period"] == year and item["primary_value"] is not None}
+        if valued_reporters == expected_reporters:
+            complete_years.append(year)
+    basis["trade"] = {"status": state, "hs6": hs6, "records": records, "as_of": as_of,
+                       "latest_year": years[-1] if years else None,
+                       "market_metric": market_metric, "context_only": True,
+                       "complete_world_years": complete_years,
+                       "category_caveat": "HS6 年度贸易额仅为分类背景，不代表本 SKU 需求、销量或买家意向。"}
+    if state == "missing":
+        basis["gaps"].append("尚无与此老板 SKU、HS6 和目标市场匹配的已保存贸易数据")
+    elif state == "stale":
+        basis["gaps"].append("匹配的贸易数据最近年度较旧")
+    elif state == "value_missing":
+        basis["gaps"].append("已有贸易查询记录，但没有可用进口额")
+    return basis
+
+
 def create_trial(owner, raw):
     key = _key(raw)
     sku_id = _text(raw, "sku_id", 32, required=True)
@@ -80,7 +182,8 @@ def create_trial(owner, raw):
         try:
             with transaction.atomic():
                 return OwnerMarketTrial.objects.create(owner=owner, sku=sku, country=country, cohort=cohort,
-                    window_start=start, window_end=end, request_key=key, payload_digest=digest)
+                    window_start=start, window_end=end, request_key=key, payload_digest=digest,
+                    basis=_trial_basis(owner, sku, country))
         except IntegrityError:
             prior = OwnerMarketTrial.objects.filter(owner=owner, request_key=key).first()
             if prior and prior.payload_digest == digest:
@@ -132,4 +235,59 @@ def trial_rows(owner):
     for row in rows:
         row.outcome_request_key = new_request_key()
         row.market_outcomes = list(row.outcomes.all())
+    ids = [row.pk for row in rows]
+    revisions = BusinessQuoteRevision.objects.filter(
+        owner=owner, draft__owner=owner, snapshot__origin__type="owner_market_trial_selected_prospect.v1",
+        snapshot__origin__trial_id__in=ids,
+    ).annotate(position=Window(expression=RowNumber(), partition_by=[F("draft_id")],
+                                order_by=[F("revision").desc(), F("created_at").desc()]))
+    revisions = list(revisions.filter(position=1).select_related("draft"))
+    row_by_id = {row.pk: row for row in rows}
+    quotes_by_trial = {row.pk: [] for row in rows}
+    for revision in revisions:
+        origin = (revision.snapshot or {}).get("origin") or {}
+        trial_id = origin.get("trial_id")
+        trial = row_by_id.get(trial_id)
+        if (trial is None or origin.get("owner_id") != str(owner.pk)
+                or origin.get("sku_id") != trial.sku_id
+                or origin.get("country") != trial.country
+                or origin.get("window_start") != trial.window_start.isoformat()
+                or origin.get("window_end") != trial.window_end.isoformat()
+                or not origin.get("candidate_id") or not origin.get("search_id")
+                or not origin.get("candidate_evidence_present")):
+            continue
+        draft_created_at = revision.draft.created_at
+        quotes_by_trial[trial.pk].append({"draft_id": str(revision.draft_id),
+            "revision": revision.revision, "created_at": revision.created_at,
+            "draft_created_at": draft_created_at,
+            "customer_label": (revision.snapshot or {}).get("customer_label", ""),
+            "quote_date": (revision.snapshot or {}).get("quote_date"),
+            "valid_until": (revision.snapshot or {}).get("valid_until"),
+            "candidate_label": origin.get("candidate_label", ""),
+            "window_eligible": (trial.window_start <= timezone.localdate(draft_created_at) <= trial.window_end)})
+    rows_by_key = {}
+    for row in rows:
+        if row.basis is None:
+            continue
+        trade = row.basis.get("trade") or {}
+        if trade.get("hs6") and row.basis.get("cost"):
+            group = (row.country, row.cohort, row.window_start, row.window_end)
+            rows_by_key.setdefault(group, []).append(row)
+    for row in rows:
+        row.market_quote_drafts = quotes_by_trial[row.pk]
+        row.basis_status = "unknown" if row.basis is None else "captured"
+        trade = (row.basis or {}).get("trade") or {}
+        group = (row.country, row.cohort, row.window_start, row.window_end)
+        peers = rows_by_key.get(group, []) if trade.get("hs6") and row.basis.get("cost") else []
+        row.market_trial_comparison = []
+        if len(peers) > 1:
+            row.market_trial_comparison = [{"sku": (peer.basis.get("sku") or {}).get("code", peer.sku.sku),
+                "cost": (peer.basis.get("cost") or {}).get("cost_cny"),
+                "price": (peer.basis.get("cost") or {}).get("price"),
+                "price_currency": (peer.basis.get("cost") or {}).get("price_currency"),
+                "hs6": (peer.basis.get("trade") or {}).get("hs6"),
+                "latest_year": (peer.basis.get("trade") or {}).get("latest_year"),
+                "import_value": ((peer.basis.get("trade") or {}).get("market_metric") or {}).get("import_value"),
+                "coverage_complete": ((peer.basis.get("trade") or {}).get("market_metric") or {}).get("coverage_complete")}
+                for peer in peers]
     return rows
