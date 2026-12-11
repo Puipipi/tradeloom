@@ -1168,11 +1168,12 @@ async function openEnterpriseWorkbench({
     const canBindFolder = mode === 'personal' && projection.owner && id === workflowPanel
       && route === originalPaneRoutes.workflowCanvas && localFiles?.sceneIds.includes(workflowScene)
       && typeof workflowFolderPath === 'function'
+    const productAssistantSeat = assistants.get(productAssistant)
     const canDeliverSitemap = mode === 'personal' && projection.owner && id === productPanel
-      && route === originalPaneRoutes.products && projection.assistantSeats.get(productAssistant)?.fixed === true
-      && projection.assistantSeats.get(productAssistant)?.sceneId === productScene
-      && projection.assistantSeats.get(productAssistant)?.panelId === 'native-chat'
-      && projection.assistantSeats.get(productAssistant)?.roleId === 'product'
+      && route === originalPaneRoutes.products && productAssistantSeat?.fixed === true
+      && productAssistantSeat.sceneId === productScene
+      && productAssistantSeat.panelId === 'native-chat'
+      && productAssistantSeat.roleId === 'product'
     const view = new WebContentsView({ webPreferences: {
       session, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true,
       ...(canStartWorkflow || canBindFolder || canDeliverSitemap ? {

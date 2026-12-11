@@ -1531,6 +1531,16 @@ test('the isolated host themes fixed panes and opens authenticated previews in t
     const request = ipc.handlers.get('enterprise-dsh:local-files')
     await assert.rejects(request(event, 'products', { operation: 'current' }), /素材目录不可用/)
     ipc.emit('enterprise-dsh:active-local-scene', event, 'products')
+    ipc.emit('enterprise-dsh:place', event, ['products/business-main', [0, 0, 600, 700]])
+    for (let i = 0; i < 20 && !personalFiles.views.some(view =>
+      view.webContents.getURL().startsWith('https://example.test/enterprise/workbench/panes/products/'));
+    i++) await new Promise(resolve => setImmediate(resolve))
+    const productWithoutAssistant = personalFiles.views.find(view =>
+      view.webContents.getURL().startsWith('https://example.test/enterprise/workbench/panes/products/'))
+    assert.ok(productWithoutAssistant)
+    assert.equal(productWithoutAssistant.options.webPreferences.preload, undefined,
+      'owner inbox handoff preload requires an actual native assistant binding')
+    assert.equal(productWithoutAssistant.webContents.ipc.handlers.has('enterprise-dsh:sitemap-deliveries-list'), false)
     assert.equal(await request(event, 'products', { operation: 'current' }), null)
     ipc.emit('enterprise-dsh:active-local-scene', event, 'agent-center')
     await assert.rejects(request(event, 'products', { operation: 'current' }), /素材目录不可用/)
