@@ -91,5 +91,27 @@
       "版本": "Frankfurter API v2",
       "章节": "Currency conversion；Historical rates；Response format"
     }
+  },
+  {
+    "标题": "Python 3.12 poplib POP3_SSL",
+    "类别": "official documentation",
+    "功能": "服务端老板邮箱手动只读检查",
+    "描述": "在 enterprise_portal/owner_mailbox_monitor.py 用 poplib.POP3_SSL 建立 TLS 邮箱连接，并只读取 STAT 与 UIDL 元数据；不读取 RETR 邮件正文。",
+    "来源": {
+      "URL": "https://docs.python.org/3.12/library/poplib.html",
+      "版本": "Python 3.12",
+      "章节": "POP3_SSL Objects；POP3.uidl；POP3.stat"
+    }
+  },
+  {
+    "标题": "RFC 8314 Implicit TLS for Email",
+    "类别": "IETF standards-track RFC",
+    "功能": "POP3S 邮箱传输安全",
+    "描述": "POP3S 邮箱接入继续使用显式配置的 TLS 端点；服务端以受信任 CA 验证证书和主机名，并拒绝重定向或非公网地址。",
+    "来源": {
+      "URL": "https://www.rfc-editor.org/info/rfc8314",
+      "版本": "RFC 8314",
+      "章节": "3.3 Implicit TLS for POP3 and IMAP"
+    }
   }
 ]
