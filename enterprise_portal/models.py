@@ -447,3 +447,46 @@ class EnterpriseOwnerDnsChangeEvent(AppendOnlyModel):
         ordering = ["-revision", "-id"]
         constraints = [models.UniqueConstraint(fields=["monitor", "revision"], name="owner_dns_event_revision_uniq")]
         indexes = [models.Index(fields=["owner", "monitor", "-observed_at"], name="owner_dns_event_recent")]
+
+
+class EnterpriseOwnerSitemapMonitor(models.Model):
+    """One explicitly selected public HTTPS origin per owner, checked only on request."""
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    owner = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+                                 related_name="sitemap_monitor")
+    site_origin = models.CharField(max_length=256)
+    baseline_fingerprint = models.CharField(max_length=64, blank=True, default="")
+    current_fingerprint = models.CharField(max_length=64, blank=True, default="")
+    entry_hashes = models.JSONField(default=list, blank=True)
+    sitemap_count = models.PositiveIntegerField(default=0)
+    revision = models.PositiveBigIntegerField(default=0)
+    status = models.CharField(max_length=24, default="registered")
+    last_checked_at = models.DateTimeField(null=True, blank=True)
+    baseline_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["owner", "updated_at"], name="owner_sitemap_recent")]
+
+
+class EnterpriseOwnerSitemapChangeEvent(AppendOnlyModel):
+    """Append-only counts and opaque snapshot digests for one owner's sitemap changes."""
+
+    monitor = models.ForeignKey(EnterpriseOwnerSitemapMonitor, on_delete=models.CASCADE,
+                                related_name="events")
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+                              related_name="sitemap_change_events")
+    revision = models.PositiveBigIntegerField()
+    previous_fingerprint = models.CharField(max_length=64)
+    current_fingerprint = models.CharField(max_length=64)
+    summary = models.JSONField()
+    observed_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-revision", "-id"]
+        constraints = [models.UniqueConstraint(fields=["monitor", "revision"],
+                                                name="owner_sitemap_event_revision_uniq")]
+        indexes = [models.Index(fields=["owner", "monitor", "-observed_at"],
+                                name="owner_sitemap_event_recent")]

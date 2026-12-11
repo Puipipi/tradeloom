@@ -137,6 +137,10 @@ def console(request, component=None):
     dns_monitor_events = []
     dns_monitor_result = ""
     dns_monitor_label = ""
+    sitemap_monitor = None
+    sitemap_monitor_events = []
+    sitemap_monitor_result = ""
+    sitemap_monitor_label = ""
     can_manage_dns_monitor = False
     if owner and component in (None, "assistant"):
         from .email_login import is_verified_enterprise_session
@@ -176,6 +180,51 @@ def console(request, component=None):
             "zone_changed": "Zone 配置已变化，需要明确重绑",
             "unavailable": "暂不可用，可重试",
         }.get(dns_monitor.status if dns_monitor else "", "")
+        from .owner_sitemap_monitor import projection as sitemap_projection
+        sitemap_monitor, sitemap_monitor_events = sitemap_projection(request.user)
+        sitemap_code = request.GET.get("sitemap_result", "")[:64]
+        sitemap_monitor_result = {
+            "registered": "已登记站点；点击“立即检查”建立站点地图基线。",
+            "checked": "检查已完成；请查看站点状态和变更摘要。",
+            "rebound": "新站点已绑定；请明确检查并建立新基线。",
+            "site_origin_invalid": "请输入仅含主机名的公开 HTTPS 站点源，且使用默认 HTTPS 端口。",
+            "sitemap_site_changed_rebind_required": "要监控其他站点，请明确重新绑定。",
+            "sitemap_monitor_not_found": "未找到此账号的站点地图监控。",
+            "site_dns_timeout": "站点 DNS 检查超时，未保存快照。",
+            "site_dns_unavailable": "站点 DNS 暂不可用，未保存快照。",
+            "site_dns_invalid": "站点 DNS 返回无效地址，未保存快照。",
+            "site_not_public": "站点解析到非公网地址，已拒绝读取。",
+            "site_check_timeout": "站点完整读取超出时间上限，未保存快照。",
+            "site_fetch_unavailable": "站点文档暂不可读，未保存快照，可稍后重试。",
+            "site_response_invalid": "站点响应无效，未保存快照。",
+            "site_redirect_refused": "站点返回重定向，已拒绝读取。",
+            "sitemap_response_too_large": "站点文档超过读取上限，未保存快照。",
+            "robots_http_error": "robots.txt 暂不可读，未保存快照。",
+            "robots_encoding_invalid": "robots.txt 编码无效，未保存快照。",
+            "sitemap_http_error": "站点地图文档暂不可读，未保存快照。",
+            "sitemap_encoding_unsupported": "站点地图使用了不支持的压缩，未保存快照。",
+            "sitemap_decompression_limit": "站点地图解压超过上限，未保存快照。",
+            "sitemap_gzip_invalid": "站点地图 gzip 数据无效，未保存快照。",
+            "sitemap_count_limit": "站点地图数量超过上限，未保存快照。",
+            "sitemap_entry_limit": "站点地图超过 5000 个页面条目的支持上限，未保存快照。",
+            "sitemap_xml_entities_refused": "站点地图包含拒绝处理的 XML 实体声明。",
+            "sitemap_xml_invalid": "站点地图 XML 无效，未保存快照。",
+            "sitemap_root_invalid": "站点地图根元素无效，未保存快照。",
+            "sitemap_url_invalid": "站点地图位置无效，未保存快照。",
+            "sitemap_cross_origin_refused": "站点地图指向其他来源，已拒绝读取。",
+            "sitemap_nested_index_refused": "拒绝递归处理多层站点地图索引。",
+            "sitemap_loc_invalid": "站点地图中存在无效页面位置。",
+            "sitemap_lastmod_invalid": "站点地图更新时间无效。",
+            "sitemap_duplicate_entry_conflict": "站点地图包含相互冲突的重复条目。",
+            "stored_snapshot_invalid": "本地快照格式无效，未写入新结果。",
+            "stale_observation": "检查结果已过期；请重新执行一次显式检查。",
+            "site_check_failed": "站点地图检查失败，未保存快照，可稍后重试。",
+        }.get(sitemap_code, "")
+        sitemap_monitor_label = {
+            "registered": "尚未检查",
+            "ready": "正常",
+            "unavailable": "暂不可用，可重试",
+        }.get(sitemap_monitor.status if sitemap_monitor else "", "")
     return render(request, "enterprise_portal/console.html", {
         "component": component,
         "personal_client_origin": request.build_absolute_uri("/").rstrip("/") if component is None else None,
@@ -203,6 +252,10 @@ def console(request, component=None):
         "owner_dns_monitor_result": dns_monitor_result,
         "owner_dns_monitor_label": dns_monitor_label,
         "can_manage_dns_monitor": can_manage_dns_monitor,
+        "owner_sitemap_monitor": sitemap_monitor,
+        "owner_sitemap_monitor_events": sitemap_monitor_events,
+        "owner_sitemap_monitor_result": sitemap_monitor_result,
+        "owner_sitemap_monitor_label": sitemap_monitor_label,
         "selected_account": selected,
         "permission_rows": selected_permission_rows,
         "permission_sections": permission_table_sections(selected_permission_rows),

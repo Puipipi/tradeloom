@@ -1,0 +1,209 @@
+"""Synthetic-only owner sitemap monitoring tests; no DNS or HTTP egress."""
+import gzip
+import json
+import socket
+from unittest.mock import patch
+
+from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group
+from django.core.management import call_command
+
+from . import owner_sitemap_monitor as sitemap
+from .models import EnterpriseOwnerSitemapChangeEvent, EnterpriseOwnerSitemapMonitor
+from .testing import EmailVerifiedClient, EmailVerifiedTestCase
+
+ORIGIN = "https://www.example.com"
+PUBLIC = (socket.AF_INET, socket.SOCK_STREAM, 6, ("93.184.216.34", 443))
+PUBLIC_DNS = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))
+PRIVATE_DNS = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))
+
+
+def xml_urlset(entries):
+    rows = "".join(f"<url><loc>{loc}</loc>{f'<lastmod>{lastmod}</lastmod>' if lastmod else ''}</url>"
+                   for loc, lastmod in entries)
+    return f'<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="{sitemap.SITEMAP_NS}">{rows}</urlset>'.encode()
+
+
+def xml_index(children):
+    rows = "".join(f"<sitemap><loc>{child}</loc></sitemap>" for child in children)
+    return f'<sitemapindex xmlns="{sitemap.SITEMAP_NS}">{rows}</sitemapindex>'.encode()
+
+
+class FakeTransport:
+    def __init__(self, responses):
+        self.responses = responses
+        self.calls = []
+
+    def __call__(self, url, host, address, timeout):
+        self.calls.append((url, host, address, timeout))
+        result = self.responses.get(url)
+        if result is None:
+            return 404, {}, b"", url
+        return result[0], result[1], result[2], url
+
+
+class OwnerSitemapMonitorTests(EmailVerifiedTestCase):
+    @classmethod
+    def setUpTestData(cls):
+        call_command("configure_enterprise_groups", verbosity=0)
+        User = get_user_model()
+        cls.owner = User.objects.create_user("sitemap-owner", email="sitemap-owner@example.invalid")
+        cls.owner.groups.add(Group.objects.get(name="企业老板"))
+        cls.other = User.objects.create_user("sitemap-other", email="sitemap-other@example.invalid")
+        cls.other.groups.add(Group.objects.get(name="企业老板"))
+        cls.registrar = User.objects.create_user("sitemap-factory", email="sitemap-factory@example.invalid")
+        cls.registrar.groups.add(Group.objects.get(name="工厂登记员"))
+
+    def setUp(self):
+        super().setUp()
+        self.client.force_login(self.owner)
+        self.monitor, _ = sitemap.register(self.owner, ORIGIN)
+
+    def direct_responses(self, entries, *, robots_status=200, gzip_xml=False):
+        body = xml_urlset(entries)
+        headers = {"content-type": "application/xml", "content-encoding": "identity"}
+        url = ORIGIN + "/sitemap.xml"
+        if gzip_xml:
+            headers["content-encoding"] = "gzip"
+            body = gzip.compress(body)
+        return FakeTransport({
+            ORIGIN + "/robots.txt": (robots_status, {"content-type": "text/plain"}, b"", ORIGIN + "/robots.txt"),
+            url: (200, headers, body, url),
+        })
+
+    def checked(self, fake, monitor=None):
+        with patch.object(sitemap, "_resolve_public", return_value=PUBLIC) as resolver:
+            result = sitemap.check(self.owner, (monitor or self.monitor).pk,
+                                   transport=fake, resolver=resolver)
+        resolver.assert_called_once_with("www.example.com", sitemap.MAX_DNS_SECONDS)
+        return result
+
+    def test_robots_sitemapindex_baseline_diff_order_and_idempotence(self):
+        index_url = ORIGIN + "/index.xml"
+        a_url, b_url = ORIGIN + "/maps/a.xml", ORIGIN + "/maps/b.xml"
+        a_loc, b_loc, c_loc = ORIGIN + "/product/a", ORIGIN + "/product/b", ORIGIN + "/product/c"
+
+        def indexed(a_entries, b_entries, child_order=(a_url, b_url)):
+            return FakeTransport({
+                ORIGIN + "/robots.txt": (200, {"content-type": "text/plain"},
+                    f"User-agent: *\nSitemap: {index_url}\n".encode(), ORIGIN + "/robots.txt"),
+                index_url: (200, {"content-type": "application/xml"}, xml_index(child_order), index_url),
+                a_url: (200, {"content-type": "application/xml"}, xml_urlset(a_entries), a_url),
+                b_url: (200, {"content-type": "application/xml"}, xml_urlset(b_entries), b_url),
+            })
+
+        baseline = self.checked(indexed([(a_loc, "2026-01-01")], [(b_loc, "2026-01-02")]))
+        self.assertEqual(baseline["status"], "baseline_created")
+        self.assertEqual(baseline["entry_count"], 2)
+        self.assertEqual(baseline["sitemap_count"], 3)
+        self.assertEqual(EnterpriseOwnerSitemapChangeEvent.objects.count(), 0)
+
+        reordered_transport = indexed([(a_loc, "2026-01-01")], [(b_loc, "2026-01-02")],
+                                      child_order=(b_url, a_url))
+        reordered = self.checked(reordered_transport)
+        self.assertEqual(reordered["status"], "unchanged")
+        self.assertEqual(EnterpriseOwnerSitemapChangeEvent.objects.count(), 0)
+
+        changed = self.checked(indexed([(a_loc, "2026-02-01"), (c_loc, "2026-02-03")], []))
+        self.assertEqual(changed["status"], "changed")
+        event = EnterpriseOwnerSitemapChangeEvent.objects.get(owner=self.owner, monitor=self.monitor)
+        self.assertEqual(event.summary, {"added": 1, "removed": 1, "modified": 1, "total": 2, "sitemaps": 3})
+        self.monitor.refresh_from_db()
+        stored = json.dumps(self.monitor.entry_hashes)
+        self.assertNotIn(a_loc, stored)
+        self.assertNotIn(b_loc, stored)
+        self.assertNotIn(c_loc, stored)
+        self.assertNotIn("previous_fingerprint", self.client.get(
+            "/enterprise/workbench/assistant/sitemap-monitors/").content.decode())
+
+        replay = self.checked(indexed([(a_loc, "2026-02-01"), (c_loc, "2026-02-03")], []))
+        self.assertEqual(replay["status"], "unchanged")
+        self.assertEqual(EnterpriseOwnerSitemapChangeEvent.objects.count(), 1)
+        self.assertFalse(any(url.endswith(("/product/a", "/product/b", "/product/c"))
+                             for url, _host, _address, _timeout in reordered_transport.calls))
+
+    def test_fallback_gzip_xml_namespace_and_utf8_entity_refusal(self):
+        loc = ORIGIN + "/page"
+        gzipped = self.checked(self.direct_responses([(loc, "2026-03-10")], robots_status=404, gzip_xml=True))
+        self.assertEqual(gzipped["status"], "baseline_created")
+
+        self.monitor.refresh_from_db()
+        old_fp = self.monitor.current_fingerprint
+        bad = FakeTransport({
+            ORIGIN + "/robots.txt": (200, {}, b"", ORIGIN + "/robots.txt"),
+            ORIGIN + "/sitemap.xml": (200, {}, b'<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE x [<!ENTITY e "x">]>'
+                                                     + f'<urlset xmlns="{sitemap.SITEMAP_NS}"/>'.encode(),
+                                      ORIGIN + "/sitemap.xml"),
+        })
+        with patch.object(sitemap, "_resolve_public", return_value=PUBLIC):
+            with self.assertRaises(sitemap.SitemapFailure) as refused:
+                sitemap.check(self.owner, self.monitor.pk, transport=bad)
+        self.assertEqual(refused.exception.code, "sitemap_xml_entities_refused")
+        self.monitor.refresh_from_db()
+        self.assertEqual(self.monitor.current_fingerprint, old_fp)
+        self.assertEqual(EnterpriseOwnerSitemapChangeEvent.objects.count(), 0)
+
+    def test_same_origin_public_dns_pinning_and_limits_fail_closed(self):
+        with patch.object(sitemap.socket, "getaddrinfo", return_value=[PUBLIC_DNS]):
+            self.assertEqual(sitemap._resolve_public("public.example", 1), PUBLIC)
+        with patch.object(sitemap.socket, "getaddrinfo", return_value=[PUBLIC_DNS, PRIVATE_DNS]):
+            with self.assertRaises(sitemap.SitemapFailure) as blocked:
+                sitemap._resolve_public("mixed.example", 1)
+        self.assertEqual(blocked.exception.code, "site_not_public")
+
+        cross = FakeTransport({
+            ORIGIN + "/robots.txt": (200, {}, f"Sitemap: https://evil.example/sitemap.xml\n".encode(),
+                                      ORIGIN + "/robots.txt"),
+        })
+        with patch.object(sitemap, "_resolve_public", return_value=PUBLIC):
+            with self.assertRaises(sitemap.SitemapFailure) as refused:
+                sitemap.check(self.owner, self.monitor.pk, transport=cross)
+        self.assertEqual(refused.exception.code, "sitemap_cross_origin_refused")
+        self.assertEqual(len(cross.calls), 1)
+
+        child_index = ORIGIN + "/index.xml"
+        other = ORIGIN + "/nested.xml"
+        nested = FakeTransport({
+            ORIGIN + "/robots.txt": (200, {}, f"Sitemap: {child_index}\n".encode(), ORIGIN + "/robots.txt"),
+            child_index: (200, {}, xml_index([other]), child_index),
+            other: (200, {}, xml_index([]), other),
+        })
+        with patch.object(sitemap, "_resolve_public", return_value=PUBLIC):
+            with self.assertRaises(sitemap.SitemapFailure) as refused_nested:
+                sitemap.check(self.owner, self.monitor.pk, transport=nested)
+        self.assertEqual(refused_nested.exception.code, "sitemap_nested_index_refused")
+
+    def test_authentication_owner_isolation_csrf_and_rebind_history(self):
+        self.assertContains(self.client.get("/enterprise/console/panes/assistant/"), "立即检查站点地图")
+        self.assertContains(self.client.get("/enterprise/console/"), "站点地图变更监控")
+        csrf_client = EmailVerifiedClient(enforce_csrf_checks=True)
+        csrf_client.force_login(self.owner)
+        self.assertEqual(csrf_client.post(f"/enterprise/workbench/assistant/sitemap-monitors/{self.monitor.pk}/check/").status_code, 403)
+        self.client.force_login(self.other)
+        self.assertEqual(self.client.get("/enterprise/workbench/assistant/sitemap-monitors/").json(), {"monitors": []})
+        with self.assertRaises(sitemap.SitemapFailure) as missing:
+            sitemap.check(self.other, self.monitor.pk, transport=FakeTransport({}), resolver=lambda *_: PUBLIC)
+        self.assertEqual(missing.exception.code, "sitemap_monitor_not_found")
+        self.client.force_login(self.registrar)
+        self.assertEqual(self.client.get("/enterprise/workbench/assistant/sitemap-monitors/").status_code, 403)
+
+        self.client.force_login(self.owner)
+        loc = ORIGIN + "/historical"
+        with patch.object(sitemap, "_resolve_public", return_value=PUBLIC):
+            sitemap.check(self.owner, self.monitor.pk, transport=self.direct_responses([(loc, "2026-01-01")]))
+            sitemap.check(self.owner, self.monitor.pk, transport=self.direct_responses([(loc, "2026-01-02")]))
+        old_events = EnterpriseOwnerSitemapChangeEvent.objects.count()
+        response = self.client.post(f"/enterprise/workbench/assistant/sitemap-monitors/{self.monitor.pk}/rebind/",
+                                    {"site_origin": "https://new.example.com", "confirm": "yes"})
+        self.assertEqual(response.status_code, 302)
+        self.monitor.refresh_from_db()
+        self.assertEqual(self.monitor.site_origin, "https://new.example.com")
+        self.assertEqual(self.monitor.baseline_fingerprint, "")
+        self.assertEqual(self.monitor.entry_hashes, [])
+        self.assertEqual(EnterpriseOwnerSitemapChangeEvent.objects.count(), old_events)
+        with patch.object(sitemap, "_resolve_public", return_value=PUBLIC):
+            next_baseline = sitemap.check(self.owner, self.monitor.pk,
+                transport=FakeTransport({"https://new.example.com/robots.txt": (404, {}, b"", "https://new.example.com/robots.txt"),
+                                         "https://new.example.com/sitemap.xml": (200, {}, xml_urlset([]),
+                                                                                 "https://new.example.com/sitemap.xml")}))
+        self.assertEqual(next_baseline["status"], "baseline_created")

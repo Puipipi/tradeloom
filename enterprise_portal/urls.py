@@ -2,6 +2,7 @@ from django.urls import path
 
 from . import portable_canvas, source_fields, views, workbooks
 from . import owner_dns_monitor_views
+from . import owner_sitemap_monitor_views
 
 urlpatterns = [
     path("workbench/panes/sources/", workbooks.workbook_list, {"embedded": True}, name="enterprise-workbench-sources"),
@@ -23,6 +24,14 @@ urlpatterns = [
          name="enterprise-owner-dns-monitor-check"),
     path("workbench/assistant/dns-monitors/<str:monitor_id>/rebind/", owner_dns_monitor_views.rebind_monitor,
          name="enterprise-owner-dns-monitor-rebind"),
+    path("workbench/assistant/sitemap-monitors/", owner_sitemap_monitor_views.monitors,
+         name="enterprise-owner-sitemap-monitors"),
+    path("workbench/assistant/sitemap-monitors/register/", owner_sitemap_monitor_views.register_monitor,
+         name="enterprise-owner-sitemap-monitor-register"),
+    path("workbench/assistant/sitemap-monitors/<str:monitor_id>/check/", owner_sitemap_monitor_views.check_monitor,
+         name="enterprise-owner-sitemap-monitor-check"),
+    path("workbench/assistant/sitemap-monitors/<str:monitor_id>/rebind/", owner_sitemap_monitor_views.rebind_monitor,
+         name="enterprise-owner-sitemap-monitor-rebind"),
     path("portable-canvas/", portable_canvas.canvas_list, name="enterprise-portable-canvas"),
     path("portable-canvas/<uuid:canvas_id>/export/", portable_canvas.canvas_export, name="enterprise-portable-canvas-export"),
     path("portable-canvas/<uuid:canvas_id>/", portable_canvas.canvas_detail, name="enterprise-portable-canvas-detail"),
