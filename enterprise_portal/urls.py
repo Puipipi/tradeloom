@@ -4,6 +4,7 @@ from . import portable_canvas, source_fields, views, workbooks
 from . import owner_dns_monitor_views
 from . import owner_mailbox_monitor_views
 from . import owner_sitemap_monitor_views
+from . import owner_sitemap_delivery_views
 
 urlpatterns = [
     path("workbench/panes/sources/", workbooks.workbook_list, {"embedded": True}, name="enterprise-workbench-sources"),
@@ -41,6 +42,12 @@ urlpatterns = [
          owner_sitemap_monitor_views.accept_change_task, name="enterprise-owner-sitemap-event-accept"),
     path("workbench/assistant/sitemap-review-tasks/<str:task_id>/complete/",
          owner_sitemap_monitor_views.complete_change_task, name="enterprise-owner-sitemap-task-complete"),
+    path("workbench/assistant/sitemap-deliveries/", owner_sitemap_delivery_views.inbox,
+         name="enterprise-owner-sitemap-deliveries"),
+    path("workbench/assistant/sitemap-deliveries/<str:task_id>/claim/",
+         owner_sitemap_delivery_views.claim, name="enterprise-owner-sitemap-delivery-claim"),
+    path("workbench/assistant/sitemap-deliveries/<str:task_id>/receipt/",
+         owner_sitemap_delivery_views.receipt, name="enterprise-owner-sitemap-delivery-receipt"),
     path("workbench/assistant/mailbox-monitor/", owner_mailbox_monitor_views.status,
          name="enterprise-owner-mailbox-monitor-status"),
     path("workbench/assistant/mailbox-monitor/bind/", owner_mailbox_monitor_views.bind,

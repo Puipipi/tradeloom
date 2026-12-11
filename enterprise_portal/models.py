@@ -764,6 +764,39 @@ class OwnerSitemapReviewTask(models.Model):
         return super().save(*args, **kwargs)
 
 
+class OwnerSitemapDelivery(models.Model):
+    """One owner-session-bound attempt to hand an accepted sitemap task to the local Product assistant."""
+
+    class Status(models.TextChoices):
+        READY = "ready", "可发送"
+        SENDING = "sending", "等待本地工作台确认"
+        QUEUED = "queued", "本地工作台已确认入队"
+        UNCONFIRMED = "unconfirmed", "结果未确认"
+        NOT_SENT = "not_sent", "本地工作台确认未发送"
+
+    task = models.OneToOneField(OwnerSitemapReviewTask, primary_key=True, on_delete=models.CASCADE,
+                                related_name="delivery")
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.READY)
+    attempt_id = models.CharField(max_length=32, blank=True, default="")
+    session_salt = models.CharField(max_length=32, blank=True, default="")
+    session_digest = models.CharField(max_length=64, blank=True, default="")
+    claimed_at = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=(
+                models.Q(status__in=["ready", "sending", "queued", "unconfirmed", "not_sent"])
+            ), name="owner_sitemap_delivery_status_valid"),
+            models.CheckConstraint(condition=(
+                models.Q(attempt_id="", session_salt="", session_digest="", claimed_at__isnull=True,
+                         status="ready")
+                | models.Q(attempt_id__gt="", session_salt__gt="", session_digest__gt="",
+                           claimed_at__isnull=False, status__in=["sending", "queued", "unconfirmed", "not_sent"])
+            ), name="owner_sitemap_delivery_attempt_consistent"),
+        ]
+
+
 class EnterpriseOwnerMailboxMonitor(models.Model):
     """Manual, owner-private POP3S count checks; UID values are never stored."""
 
