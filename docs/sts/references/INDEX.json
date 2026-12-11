@@ -52,7 +52,11 @@
       "URL": "https://github.com/Puipipi/tradeloom/pull/27",
       "Git Ref": "refs/codex/rc24-upstream-20261210/pr-27",
       "版本": "c1b97fefe9da25c6fce494e5d15793d80ff4e3fd",
-      "提交": ["0cb8a47", "cac5778", "7848da1"]
+      "提交": [
+        "0cb8a47",
+        "cac5778",
+        "7848da1"
+      ]
     }
   },
   {
@@ -64,6 +68,17 @@
       "URL": "https://developers.cloudflare.com/api/dns/records/methods/list/",
       "版本": "Cloudflare Client API v4",
       "章节": "List DNS Records；Authorization；Query parameters；result_info"
+    }
+  },
+  {
+    "标题": "Sitemaps XML Protocol",
+    "类别": "official protocol",
+    "功能": "服务端老板私有站点地图巡检",
+    "描述": "在 enterprise_portal/owner_sitemap_monitor.py 按 robots.txt Sitemap 指令或 /sitemap.xml 读取 UTF-8 urlset 与同站点一层 sitemapindex；支持有界 gzip 解压，并仅持久化 HMAC 条目摘要。实现使用低于协议最大值的本地读取上限。",
+    "来源": {
+      "URL": "https://www.sitemaps.org/protocol.html",
+      "版本": "Sitemaps Protocol",
+      "章节": "Sitemaps XML format；Using Sitemap index files；Sitemap file location；Specifying the Sitemap location in robots.txt"
     }
   }
 ]
