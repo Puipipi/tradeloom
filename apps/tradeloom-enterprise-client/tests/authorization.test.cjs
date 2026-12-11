@@ -8,7 +8,7 @@ const root = path.resolve(__dirname, '..')
 const flush = () => new Promise(resolve => setImmediate(resolve))
 const flushRecovery = async () => { for (let turn = 0; turn < 4; turn++) await flush() }
 async function harness(edition, argv = [], openEnterpriseWorkbench, savedConfig, { stage = false, legacy = true, companyGate: initialCompanyGate } = {}) {
-  const paths = {}; let ready = false
+  const paths = {}; const createdDirectories = []; const commandLineSwitches = []; let legacyWorkerArgs; let ready = false
   let companyId = '12345678-1234-4321-9876-123456789abc'; let product = 'tradeloom-enterprise'; let companyGate = initialCompanyGate; let companyOffline = false; let storageClears = 0; let cacheClears = 0
   let ownerScope
   const keys = new Map()
@@ -57,7 +57,7 @@ async function harness(edition, argv = [], openEnterpriseWorkbench, savedConfig,
     static fromWebContents(contents) { return windows.find(w => w.webContents === contents) }
   }
   const electron = {
-    app: Object.assign(new EventEmitter(), { setName() {}, getPath: name => paths[name] || 'C:/synthetic', setPath(name, value) { assert.equal(ready, false); paths[name] = value }, whenReady: () => { ready = true; return Promise.resolve() } }),
+    app: Object.assign(new EventEmitter(), { commandLine: { appendSwitch(name, value) { commandLineSwitches.push([name, value]) } }, setName() {}, getPath: name => paths[name] || 'C:/synthetic', setPath(name, value) { assert.equal(ready, false); paths[name] = value }, whenReady: () => { ready = true; return Promise.resolve() } }),
     safeStorage: {}, BrowserWindow: Window, WebContentsView: openEnterpriseWorkbench ? class View {} : undefined, ipcMain: { handle(name, fn) { handlers[name] = fn } }, session: { fromPartition: name => { partitions.push(name); return ses } },
     net: { async fetch(url, options) {
       assert.match(url, /\/api\/connection-info\/$/)
@@ -73,11 +73,32 @@ async function harness(edition, argv = [], openEnterpriseWorkbench, savedConfig,
     protocol: { registerSchemesAsPrivileged(value) { assert.equal(ready, false); schemes = value } },
     Menu: { buildFromTemplate: x => x, setApplicationMenu: x => { menu = x; menuBuilds++ } }, dialog: { showErrorBox() {}, async showMessageBox() { return { response: confirmation } } }, shell: { openPath: async () => { opened++; return '' } },
   }
+  const readerRoot = argv.find(value => value.startsWith('--tradeloom-legacy-layout-root='))?.slice('--tradeloom-legacy-layout-root='.length)
+  const readerProfile = readerRoot && path.join(readerRoot, 'profile')
+  const readerUserData = readerRoot && path.join(readerRoot, 'reader-user-data')
+  const readerLocalStorage = readerProfile && path.join(readerProfile, 'Local Storage')
+  const readerLevelDb = readerLocalStorage && path.join(readerLocalStorage, 'leveldb')
+  const readerDirectories = readerRoot ? new Map([
+    [path.resolve(readerRoot), ['profile', 'reader-user-data']], [path.resolve(readerProfile), ['Local Storage']],
+    [path.resolve(readerUserData), []], [path.resolve(readerLocalStorage), ['leveldb']],
+    [path.resolve(readerLevelDb), ['CURRENT', 'MANIFEST-000001']],
+  ]) : new Map()
+  const readerFiles = new Set(readerLevelDb ? ['CURRENT', 'MANIFEST-000001'].map(name => path.resolve(readerLevelDb, name)) : [])
   const fakeFs = { existsSync: file => {
+    if (readerRoot && path.resolve(file) === path.resolve(readerRoot, 'result.json')) return false
     if (file.endsWith(path.join('original-runtime-stage617', 'release-manifest.json'))) return stage
     if (file.endsWith(path.join('original-runtime', 'release-manifest.json'))) return legacy
     return true
-  }, readFileSync: file => { if (edition && file.endsWith('edition.json')) return JSON.stringify({ edition }); if (config && file.endsWith('enterprise-client.json')) return config; throw Object.assign(Error('empty config'), { code: 'ENOENT' }) }, mkdirSync() {}, writeFileSync(_path, value) { config = value }, renameSync() {} }
+  }, lstatSync: file => {
+    const target = path.resolve(file)
+    if (readerDirectories.has(target)) return { isDirectory: () => true, isSymbolicLink: () => false, isFile: () => false }
+    if (readerFiles.has(target)) return { isDirectory: () => false, isSymbolicLink: () => false, isFile: () => true }
+    throw new Error('Unexpected synthetic filesystem stat')
+  }, realpathSync: { native: file => path.resolve(file) }, readdirSync: file => {
+    const entries = readerDirectories.get(path.resolve(file))
+    if (!entries) throw new Error('Unexpected synthetic filesystem read')
+    return [...entries]
+  }, readFileSync: file => { if (edition && file.endsWith('edition.json')) return JSON.stringify({ edition }); if (config && file.endsWith('enterprise-client.json')) return config; throw Object.assign(Error('empty config'), { code: 'ENOENT' }) }, mkdirSync(file, options) { createdDirectories.push([file, options]) }, writeFileSync(_path, value) { config = value }, renameSync() {} }
   vm.runInNewContext(fs.readFileSync(path.join(root, 'main.cjs'), 'utf8'), {
     require: name => name === './startup-presentation.cjs' ? require('../startup-presentation.cjs')
       : name === './local-provider-store.cjs' ? { createLocalProviderStore: () => localProviderStore }
@@ -95,7 +116,8 @@ async function harness(edition, argv = [], openEnterpriseWorkbench, savedConfig,
           assert.equal(typeof headers['x-tradeloom-desktop-scope-request'], 'string')
           return ownerScope
         },
-      } : name.endsWith('enterprise-dsh\\host.cjs') || name.endsWith('enterprise-dsh/host.cjs') ? { openEnterpriseWorkbench } : name === 'electron' ? electron : name === 'node:fs' ? fakeFs : name === './security.cjs' ? require('../security.cjs') : name === './login.cjs' ? {
+      } : name === './enterprise-dsh/legacy-layout-reader.cjs' ? { async runLegacyLayoutReader(args) { legacyWorkerArgs = args } }
+        : name.endsWith('enterprise-dsh\\host.cjs') || name.endsWith('enterprise-dsh/host.cjs') ? { openEnterpriseWorkbench } : name === 'electron' ? electron : name === 'node:fs' ? fakeFs : name === './security.cjs' ? require('../security.cjs') : name === './login.cjs' ? {
       signIn: async () => { secretsSent.push('password'); return { step: 'email_code' } },
       async signOut(_session, origin) { if (logoutGate) await logoutGate; if (signOutError) throw signOutError; signedOutOrigins.push(origin) },
       async verifyCode() { secretsSent.push('otp'); if (otpError) throw otpError },
@@ -109,10 +131,10 @@ async function harness(edition, argv = [], openEnterpriseWorkbench, savedConfig,
   })
   await flush()
   const settings = windows[0]
-  settings.webContents.mainFrame.url = settings.url;
-  const event = { sender: settings.webContents, senderFrame: settings.webContents.mainFrame }
+  if (settings) settings.webContents.mainFrame.url = settings.url
+  const event = settings && { sender: settings.webContents, senderFrame: settings.webContents.mainFrame }
   const item = label => menu[0].submenu.find(x => x.label === label)
-  return { paths, item, schemes, providerOptions: () => providerOptions, accountOptions: () => accountOptions, retryDelays: () => retryDelays, fileLoads: () => fileLoads,
+  return { paths, createdDirectories: () => createdDirectories, commandLineSwitches: () => commandLineSwitches, legacyWorkerArgs: () => legacyWorkerArgs, item, schemes, providerOptions: () => providerOptions, accountOptions: () => accountOptions, retryDelays: () => retryDelays, fileLoads: () => fileLoads,
     setOwnerScope(value) { ownerScope = value },
     failAccountInitialization() { failAccountInitialization = true },
     filterHeaders: details => new Promise(resolve => requestFence(details, resolve)), tick: async () => { timers.at(-1)(); await flush() }, focus: async () => { windows.at(-1).emit('focus'); await flush() }, window: () => windows.at(-1), stats: () => ({ fetches, maxActive, menuBuilds }), setGate: value => { gate = value }, opened: () => opened, setPolicy: value => {
@@ -174,15 +196,40 @@ test('packaged editions select distinct profile and session paths before ready; 
   assert.deepEqual(generic.paths, {})
   assert.match(owner.paths.userData, /Enterprise-owner$/)
   assert.match(factory.paths.userData, /Enterprise-factory$/)
+  const ignoredEditionOverride = await harness('owner', ['--user-data-dir=C:/Users/QA/Alternate Profile'])
+  assert.match(ignoredEditionOverride.paths.userData, /Enterprise-owner$/)
   await assert.rejects(harness('remote-role'), /Invalid client edition/)
   const shared = ['--smoke-enterprise', '--enterprise-qa-root=C:/same-test-base']
   const qaOwner = await harness('owner', shared); const qaFactory = await harness('factory', shared)
   assert.match(qaOwner.paths.userData, /same-test-base/)
   assert.match(qaFactory.paths.userData, /same-test-base/)
   assert.notEqual(qaOwner.paths.userData, qaFactory.paths.userData)
+  const ignoredSmokeOverride = await harness(undefined, [...shared, '--user-data-dir=C:/Users/QA/Alternate Profile'])
+  assert.equal(ignoredSmokeOverride.paths.userData, path.join('C:/same-test-base', 'TradeLoom Enterprise Client'))
   await assert.rejects(harness('owner', ['--smoke-enterprise', '--enterprise-qa-root=']), /QA root must be absolute/)
   await assert.rejects(harness('owner', ['--smoke-enterprise', '--enterprise-qa-root=relative']), /QA root must be absolute/)
   assert.match((await harness('owner', ['--smoke-enterprise'])).paths.userData, /TradeLoomEnterpriseSmoke/)
+})
+
+test('generic Personal applies only an explicit absolute local profile before ready', async () => {
+  const profile = 'C:/Users/QA/Test Profile With Spaces'
+  const generic = await harness(undefined, [`--user-data-dir=${profile}`])
+  assert.equal(generic.paths.userData, path.win32.resolve(profile))
+  assert.equal(generic.paths.sessionData, path.win32.resolve(profile))
+  assert.equal(generic.createdDirectories()[0][0], path.win32.resolve(profile))
+  assert.equal(generic.createdDirectories()[0][1].recursive, true)
+  await assert.rejects(harness(undefined, ['--user-data-dir=relative/profile']), /absolute local path/)
+  await assert.rejects(harness(undefined, ['--user-data-dir=\\\\server\\share\\profile']), /absolute local path/)
+  await assert.rejects(harness(undefined, [`--user-data-dir=${profile}`, `--user-data-dir=${profile}`]), /single absolute local path/)
+
+  const root = path.join(require('node:os').tmpdir(), 'tradeloom-layout-import-policy-test')
+  const legacy = await harness(undefined, ['--tradeloom-legacy-layout-reader', `--tradeloom-legacy-layout-root=${root}`, `--user-data-dir=${profile}`])
+  assert.equal(legacy.paths.userData, path.join(root, 'reader-user-data'))
+  assert.equal(legacy.paths.sessionData, path.join(root, 'reader-user-data'))
+  assert.deepEqual(legacy.commandLineSwitches(), [['user-data-dir', path.join(root, 'reader-user-data')]])
+  assert.deepEqual(JSON.parse(JSON.stringify(legacy.legacyWorkerArgs())), {
+    profileDir: path.join(root, 'profile'), userDataDir: path.join(root, 'reader-user-data'), outputPath: path.join(root, 'result.json'),
+  })
 })
 
 test('an unavailable native account leaves the existing Personal workbench and role assistant open', async () => {

@@ -78,6 +78,19 @@ if (!LEGACY_LAYOUT_READER) {
 const qaRootArgument = process.argv.find(value => value.startsWith('--enterprise-qa-root='))
 const qaRoot = (SMOKE_STANDALONE || SMOKE_ENTERPRISE) && qaRootArgument ? qaRootArgument.slice('--enterprise-qa-root='.length) : null
 if (qaRoot !== null && !path.isAbsolute(qaRoot)) throw new Error('QA root must be absolute')
+const userDataDirArguments = process.argv.filter(value => value.startsWith('--user-data-dir='))
+if (!LEGACY_LAYOUT_READER && !SMOKE_STANDALONE && !SMOKE_ENTERPRISE && edition === 'generic' && userDataDirArguments.length) {
+  if (userDataDirArguments.length !== 1) throw new Error('User data directory must be a single absolute local path')
+  const requestedProfile = userDataDirArguments[0].slice('--user-data-dir='.length)
+  const isLocalAbsolute = process.platform === 'win32'
+    ? path.win32.isAbsolute(requestedProfile) && /^[a-z]:[\\/]/iu.test(requestedProfile)
+    : path.isAbsolute(requestedProfile)
+  if (!isLocalAbsolute) throw new Error('User data directory must be an absolute local path')
+  const profile = process.platform === 'win32' ? path.win32.resolve(requestedProfile) : path.resolve(requestedProfile)
+  fs.mkdirSync(profile, { recursive: true })
+  app.setPath('userData', profile)
+  app.setPath('sessionData', profile)
+}
 if (!LEGACY_LAYOUT_READER && edition !== 'generic') {
   const base = qaRoot || ((SMOKE_STANDALONE || SMOKE_ENTERPRISE) ? path.join(app.getPath('temp'), 'TradeLoomEnterpriseSmoke', String(process.pid)) : app.getPath('appData'))
   const profile = path.join(base, 'TradeLoom', `Enterprise-${edition}`)
