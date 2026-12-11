@@ -11,6 +11,7 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.views import redirect_to_login
 from django.core.exceptions import PermissionDenied
+from django.core import signing
 from django.core.paginator import Paginator
 from django.db import transaction
 from django.db.models import Exists, F, OuterRef, Q, Subquery
@@ -29,6 +30,7 @@ from workbench.models import (Customer, CustomerEvent, IntakeMappingRevision, Ow
                               Product, ProductRevision, Task, TaskFile)
 from workbench.sku.catalog import CatalogError, parse_decimal
 from workbench.sku.unit_cost import calculate_unit_cost
+from workbench.sku.fx_reference import FxReferenceError, fetch_reference_rate
 from workbench.products.query import PRODUCT_LIBRARY_STATUSES
 from workbench.services import FIELD_LABELS, UploadValidationError, WorkbenchService, confirm_task_record
 from workbench.views import SOURCE_LABELS, STATUS_LABELS
@@ -497,11 +499,17 @@ def products_pane(request):
                               owner_sku_period_values=request.POST,
                               owner_sku_period_error=error, owner_sku_period_success=success,
                               status=400 if error else 200)
-    if action == "unit_cost_preview":
+    if action in {"unit_cost_preview", "unit_cost_preview_reference"}:
         owner_sku_keys = {"owner_sku_q", "owner_sku_active", "owner_sku_page"}
-        allowed = {"csrfmiddlewaretoken", "owner_sku_action", "sku_id", "duty_rate", "fx_rate"} | owner_sku_keys
+        period_keys = {"period_market", "period_month"}
+        allowed = {"csrfmiddlewaretoken", "owner_sku_action", "sku_id", "duty_rate"} | owner_sku_keys
+        if action == "unit_cost_preview":
+            allowed.add("fx_rate")
+        else:
+            allowed.update({"fx_reference_token", "fx_rate"})
+        allowed_with_period = allowed | period_keys
         if (request.content_type != "application/x-www-form-urlencoded" or request.GET or request.FILES
-                or set(request.POST) != allowed
+                or set(request.POST) not in (allowed, allowed_with_period)
                 or any(len(request.POST.getlist(key)) != 1 for key in request.POST)):
             raise PermissionDenied
         sku = get_object_or_404(OwnerSku.objects.filter(owner=request.user), pk=request.POST["sku_id"])
@@ -509,7 +517,8 @@ def products_pane(request):
         result = None
         error = ""
         duty_text = request.POST["duty_rate"]
-        fx_text = request.POST["fx_rate"]
+        fx_text = request.POST.get("fx_rate", "")
+        fx_reference = None
         try:
             if snapshot is None:
                 raise OwnerSkuCatalogError("该 SKU 尚无成本快照，不能测算。")
@@ -523,8 +532,24 @@ def products_pane(request):
             if len(duty_text) > 64 or len(fx_text) > 64:
                 raise OwnerSkuCatalogError("关税率和汇率输入不得超过 64 个字符。")
             duty = parse_decimal(duty_text, "关税率", percent=True)
-            fx = Decimal("1") if snapshot.price_currency == "CNY" else parse_decimal(
-                fx_text, "汇率（每外币兑 CNY）")
+            if action == "unit_cost_preview_reference":
+                try:
+                    fx_reference = signing.loads(request.POST["fx_reference_token"],
+                                                 salt="owner-sku-fx-reference", max_age=600)
+                except (signing.BadSignature, signing.SignatureExpired) as exc:
+                    raise OwnerSkuCatalogError("参考汇率已失效，请重新查询。") from exc
+                if (not isinstance(fx_reference, dict)
+                        or fx_reference.get("owner_id") != request.user.pk
+                        or fx_reference.get("sku_id") != sku.pk
+                        or fx_reference.get("snapshot_id") != snapshot.pk
+                        or fx_reference.get("currency") != snapshot.price_currency
+                        or fx_reference.get("quote") != "CNY"):
+                    raise OwnerSkuCatalogError("参考汇率与当前 SKU 成本快照不匹配，请重新查询。")
+                reference_rate_text = fx_reference.get("rate", "")
+                fx = parse_decimal(reference_rate_text, "参考汇率（每外币兑 CNY）")
+            else:
+                fx = Decimal("1") if snapshot.price_currency == "CNY" else parse_decimal(
+                    fx_text, "汇率（每外币兑 CNY）")
             if duty is None:
                 raise OwnerSkuCatalogError("请输入关税率。")
             if fx is None or fx <= 0:
@@ -545,6 +570,10 @@ def products_pane(request):
                                   if values["roi"] is not None else None)
             result = {"sku_id": sku.pk, "sku": sku.sku, "currency": snapshot.price_currency,
                       "snapshot_created_at": snapshot.created_at, "values": values, "display": display}
+            if fx_reference is not None:
+                result["fx_reference_rate"] = fx
+                result["fx_reference_date"] = fx_reference.get("date", "")
+                result["fx_reference_source"] = fx_reference.get("source", "")
         except (CatalogError, OwnerSkuCatalogError) as exc:
             error = str(exc)
         return _read_business(request, "products", embedded=True, owner_sku_cost_result=result,
@@ -552,6 +581,7 @@ def products_pane(request):
                               owner_sku_cost_duty=duty_text[:64],
                               owner_sku_cost_fx=fx_text[:64], owner_sku_cost_error=error,
                               owner_sku_params=request.POST,
+                              owner_sku_period_values=(request.POST if period_keys <= set(request.POST) else None),
                               status=400 if error else 200)
     if action in {"save", "import"}:
         if request.GET:
@@ -622,11 +652,65 @@ def products_pane(request):
     return redirect("enterprise-batch-detail", batch_id=task["id"])
 
 
+@require_POST
+@csrf_protect
+@never_cache
+def owner_sku_fx_reference(request):
+    """Fetch a reference quote only for the verified owner's latest SKU snapshot."""
+    if not is_verified_enterprise_session(request) or not capability_policy(request.user)["batch_detail"]:
+        raise PermissionDenied
+    filter_keys = {"owner_sku_q", "owner_sku_active", "owner_sku_page"}
+    period_keys = {"period_market", "period_month"}
+    required = {"csrfmiddlewaretoken", "sku_id", "owner_sku_action", "owner_sku_fx_action"}
+    allowed = required | filter_keys | period_keys | {"duty_rate", "fx_rate"}
+    if (request.content_type != "application/x-www-form-urlencoded" or request.GET or request.FILES
+            or not required <= set(request.POST) or not set(request.POST) <= allowed
+            or (bool(period_keys & set(request.POST)) and not period_keys <= set(request.POST))
+            or request.POST["owner_sku_action"] != "unit_cost_preview"
+            or request.POST["owner_sku_fx_action"] != "fetch_reference"
+            or any(len(request.POST.getlist(key)) != 1 for key in request.POST)):
+        raise PermissionDenied
+    sku = get_object_or_404(OwnerSku.objects.filter(owner=request.user), pk=request.POST["sku_id"])
+    snapshot = OwnerSkuCostEntry.objects.filter(sku=sku).order_by("-created_at", "-id").first()
+    quote = None
+    error = ""
+    try:
+        duty_text = request.POST.get("duty_rate", "")
+        fx_text = request.POST.get("fx_rate", "")
+        if len(duty_text) > 64 or len(fx_text) > 64:
+            raise FxReferenceError("关税率和汇率输入不得超过 64 个字符。")
+        if snapshot is None or not snapshot.price_currency:
+            raise FxReferenceError("该 SKU 最新成本快照缺少售价币种。")
+        if snapshot.price_currency == "CNY":
+            raise FxReferenceError("售价币种为 CNY，汇率固定为 1，无需查询。")
+        quote = fetch_reference_rate(snapshot.price_currency, "CNY")
+        quote["token"] = signing.dumps({
+            "owner_id": request.user.pk,
+            "sku_id": sku.pk,
+            "snapshot_id": snapshot.pk,
+            "currency": snapshot.price_currency,
+            "quote": "CNY",
+            "rate": str(quote["rate"]),
+            "date": quote["date"],
+            "source": quote["source"],
+        }, salt="owner-sku-fx-reference")
+    except FxReferenceError as exc:
+        error = str(exc)
+    return _read_business(request, "products", embedded=True,
+                          owner_sku_fx_reference=quote, owner_sku_fx_reference_sku_id=sku.pk,
+                          owner_sku_fx_reference_error=error, owner_sku_params=request.POST,
+                          owner_sku_period_values=(request.POST if period_keys <= set(request.POST) else None),
+                          owner_sku_cost_sku_id=sku.pk, owner_sku_cost_duty=duty_text[:64],
+                          owner_sku_cost_fx=fx_text[:64],
+                          status=400 if error else 200)
+
+
 def _read_business(request, kind, *, embedded, import_error="", sku_error="", sku_success="",
                    market_trial_error="", market_trial_success="", status=200, owner_sku_params=None,
                    owner_sku_cost_result=None, owner_sku_cost_sku_id="", owner_sku_cost_duty="",
                    owner_sku_cost_fx="", owner_sku_cost_error="", owner_sku_period_values=None,
-                   owner_sku_period_error="", owner_sku_period_success=""):
+                   owner_sku_period_error="", owner_sku_period_success="", owner_sku_fx_reference=None,
+                   owner_sku_fx_reference_sku_id="", owner_sku_fx_reference_error=""):
     if (embedded or kind == "products") and not is_verified_enterprise_session(request):
         return redirect_to_login(request.get_full_path(), reverse("login"))
     caps = capability_policy(request.user)
@@ -779,6 +863,9 @@ def _read_business(request, kind, *, embedded, import_error="", sku_error="", sk
                                                   for item in owner_sku_period["expense_rows"]},
                 "owner_sku_period_error": period_error,
                 "owner_sku_period_success": owner_sku_period_success,
+                "owner_sku_fx_reference": owner_sku_fx_reference,
+                "owner_sku_fx_reference_sku_id": owner_sku_fx_reference_sku_id,
+                "owner_sku_fx_reference_error": owner_sku_fx_reference_error,
                 "owner_market_trial_rows": trial_rows(request.user) if caps["batch_detail"] else [],
                 "owner_market_trial_request_key": new_market_trial_request_key(),
                 "owner_market_trial_error": market_trial_error,

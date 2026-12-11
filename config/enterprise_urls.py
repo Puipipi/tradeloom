@@ -7,7 +7,9 @@ from django.urls import include, path, reverse_lazy
 from django.views.generic import RedirectView
 
 from enterprise_portal import business_workflows, customer_insights, customer_operations, views, workflow_creation, workflow_handoff
-from enterprise_portal.business import batch_confirm, batch_csv, batch_detail, batch_product_edit, batch_product_photo, product_detail, products_pane
+from enterprise_portal.business import (batch_confirm, batch_csv, batch_detail, batch_product_edit,
+                                        batch_product_photo, owner_sku_fx_reference, product_detail,
+                                        products_pane)
 from enterprise_portal.business import read as business_read
 from enterprise_portal.company_identity import connection_info
 from enterprise_portal.connection_contract import CONNECTION_INFO_PATH
@@ -60,6 +62,8 @@ urlpatterns = [
     path("enterprise/workbench/panes/orders/", order_search, {"embedded": True}, name="enterprise-workbench-orders"),
     path("enterprise/workbench/panes/erpnext-status/", erpnext_status, name="enterprise-erpnext-status"),
     path("enterprise/workbench/panes/products/", products_pane, name="enterprise-workbench-products"),
+    path("enterprise/workbench/panes/products/fx-reference/", owner_sku_fx_reference,
+         name="enterprise-workbench-products-fx-reference"),
     path("enterprise/workbench/panes/products/trade/state/", trade_api.state,
          name="enterprise-workbench-products-trade-state"),
     path("enterprise/workbench/panes/products/trade/sync/", trade_api.sync,

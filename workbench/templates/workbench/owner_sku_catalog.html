@@ -195,12 +195,16 @@
             <input type="hidden" name="owner_sku_q" value="{{ owner_sku_filters.q }}">
             <input type="hidden" name="owner_sku_active" value="{{ owner_sku_filters.active }}">
             <input type="hidden" name="owner_sku_page" value="{{ owner_sku_page.number }}">
+            <input type="hidden" name="period_market" value="{{ owner_sku_period.market }}">
+            <input type="hidden" name="period_month" value="{{ owner_sku_period.month }}">
             <label>关税率（15、0.15 或 15%） <input name="duty_rate" inputmode="decimal" required
               value="{% if owner_sku_cost_sku_id == row.sku.pk %}{{ owner_sku_cost_duty }}{% endif %}"></label>
             {% with latest=row.cost_history.0 %}
             {% if latest.price_currency == "CNY" %}<p>售价币种为 CNY，汇率固定为 1。</p><input type="hidden" name="fx_rate" value="1">
             {% else %}<label>汇率（每 1 {{ latest.price_currency|default:"外币" }} 兑 CNY） <input name="fx_rate" inputmode="decimal" required
-              value="{% if owner_sku_cost_sku_id == row.sku.pk %}{{ owner_sku_cost_fx }}{% endif %}"></label>{% endif %}
+              maxlength="64" value="{% if owner_sku_cost_sku_id == row.sku.pk %}{{ owner_sku_cost_fx }}{% endif %}"></label>
+              <button class="button secondary" type="submit" name="owner_sku_fx_action" value="fetch_reference"
+                formaction="{% url 'enterprise-workbench-products-fx-reference' %}" formnovalidate>查询参考汇率</button>{% endif %}
             {% endwith %}
             <button class="button secondary" type="submit">测算当前成本快照</button>
           </form>
@@ -209,6 +213,7 @@
             {% if owner_sku_cost_result %}
             {% with values=owner_sku_cost_result.values %}
             <p>成本快照时间：{{ owner_sku_cost_result.snapshot_created_at|date:"Y-m-d H:i" }} · 售价币种：{{ owner_sku_cost_result.currency }}</p>
+            {% if owner_sku_cost_result.fx_reference_date %}<p>本次测算明确使用参考汇率 {{ owner_sku_cost_result.fx_reference_rate }} · 日期 {{ owner_sku_cost_result.fx_reference_date }} · 来源 {{ owner_sku_cost_result.fx_reference_source }}。此值未写入成本历史。</p>{% endif %}
             <dl>
               <dt>售价折合 CNY</dt><dd>{{ owner_sku_cost_result.display.price_cny }}</dd>
               <dt>关税计税基数</dt><dd>{{ owner_sku_cost_result.display.duty_base }}</dd>
@@ -224,6 +229,26 @@
             {% endif %}
           {% endif %}
         </details>
+        {% if owner_sku_fx_reference_sku_id == row.sku.pk %}
+          {% if owner_sku_fx_reference_error %}<p class="form-error" role="alert">{{ owner_sku_fx_reference_error }}</p>{% endif %}
+          {% if owner_sku_fx_reference %}
+          <p role="status">参考汇率：1 {{ owner_sku_fx_reference.base }} = {{ owner_sku_fx_reference.rate }} {{ owner_sku_fx_reference.quote }} · 日期 {{ owner_sku_fx_reference.date }} · 来源 {{ owner_sku_fx_reference.source }}。仅供参考，不代表官方金融汇率。</p>
+          <form method="post" action="{{ product_pane_url }}" class="filter-form">
+            {% csrf_token %}
+            <input type="hidden" name="owner_sku_action" value="unit_cost_preview_reference">
+            <input type="hidden" name="sku_id" value="{{ row.sku.pk }}">
+            <input type="hidden" name="fx_reference_token" value="{{ owner_sku_fx_reference.token }}">
+            <input type="hidden" name="fx_rate" value="{{ owner_sku_cost_fx }}">
+            <input type="hidden" name="owner_sku_q" value="{{ owner_sku_filters.q }}">
+            <input type="hidden" name="owner_sku_active" value="{{ owner_sku_filters.active }}">
+            <input type="hidden" name="owner_sku_page" value="{{ owner_sku_page.number }}">
+            <input type="hidden" name="period_market" value="{{ owner_sku_period.market }}">
+            <input type="hidden" name="period_month" value="{{ owner_sku_period.month }}">
+            <label>关税率（15、0.15 或 15%） <input name="duty_rate" inputmode="decimal" required maxlength="64" value="{{ owner_sku_cost_duty }}"></label>
+            <button class="button secondary" type="submit">明确使用此参考汇率测算</button>
+          </form>
+          {% endif %}
+        {% endif %}
         <details class="period-sku-estimate"{% if owner_sku_period_sku_id == row.sku.pk %} open{% endif %}>
           <summary>录入本月销量估算</summary>
           {% if owner_sku_period.market %}
