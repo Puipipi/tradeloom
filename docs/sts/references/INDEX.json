@@ -80,5 +80,16 @@
       "版本": "Sitemaps Protocol",
       "章节": "Sitemaps XML format；Using Sitemap index files；Sitemap file location；Specifying the Sitemap location in robots.txt"
     }
+  },
+  {
+    "标题": "Frankfurter v2 Reference Currency Pair",
+    "类别": "official documentation",
+    "功能": "用户触发的 SKU 成本参考汇率",
+    "描述": "在 workbench/sku/fx_reference.py 按用户明确操作读取固定 Frankfurter API v2 货币对，结果带日期且只用于当次预览；保存销量估算时仍由用户手动填写汇率。",
+    "来源": {
+      "URL": "https://frankfurter.dev/javascript/",
+      "版本": "Frankfurter API v2",
+      "章节": "Currency conversion；Historical rates；Response format"
+    }
   }
 ]
