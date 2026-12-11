@@ -64,11 +64,11 @@ function incompleteSetupState(status) {
   return safe
 }
 
-function openServerWindow(backend, { show = true, openWorkbench, openClientEndpoint, openConsole, startupSignal, autoStartFresh = false, initialSetupState = null } = {}) {
+function openServerWindow(backend, { show = true, openWorkbench, openClientEndpoint, openConsole, startupSignal, autoStartFresh = false, initialSetupState = null, localOwner = false } = {}) {
   const openSignIn = openConsole ?? ((origin, visible) => openLocalConsole(origin, visible, openWorkbench, openClientEndpoint))
   const win = new BrowserWindow({
     width: 940, height: 710, minWidth: 450, minHeight: 500,
-    ...presentationOptions(940, 710, 450, 500), show: false, title: '织贸企业服务器',
+    ...presentationOptions(940, 710, 450, 500), show: false, title: localOwner ? '织贸本机老板版' : '织贸企业服务器',
     autoHideMenuBar: true, webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true,
       nodeIntegration: false, webviewTag: false, devTools: false, backgroundThrottling: false,
@@ -88,6 +88,7 @@ function openServerWindow(backend, { show = true, openWorkbench, openClientEndpo
     wc.send('tl-server:startup-hint', {
       autoStartFresh: shouldStartFresh,
       initialSetupState: shouldStartFresh ? null : setupState,
+      localOwner: localOwner === true,
     })
   })
   wc.setWindowOpenHandler(() => ({ action: 'deny' }))
@@ -390,7 +391,7 @@ async function openInstalledSignIn(backend, open = openLocalConsole, dataRoot, p
   }
 }
 
-function startupFeedback() {
+function startupFeedback(localOwner = false) {
   let win
   const controller = new AbortController()
   let timer
@@ -401,7 +402,7 @@ function startupFeedback() {
       if (!win) {
         win = new BrowserWindow({
           show: false, width: 480, height: 190, ...presentationOptions(480, 190), resizable: false, maximizable: false,
-          title: '织贸企业服务器 · 正在启动', autoHideMenuBar: true, backgroundColor: '#f8fafc',
+          title: localOwner ? '织贸本机老板版 · 正在启动' : '织贸企业服务器 · 正在启动', autoHideMenuBar: true, backgroundColor: '#f8fafc',
           webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, devTools: false },
         })
         win.once('closed', cancel)
@@ -504,7 +505,7 @@ async function start() {
     })
     const open = (origin, show) => openLocalConsole(origin, show, openWorkbench, openClientEndpoint, resumeSignIn, backend, edition)
     async function resumeSignIn() {
-      const feedback = startupFeedback()
+      const feedback = startupFeedback(localOwner)
       let setupWindow = null
       let autoStartFresh = false
       let initialSetupState = null
@@ -531,7 +532,7 @@ async function start() {
               onIncompleteSetup: value => { initialSetupState = value },
             })
             if (!opened && !feedback.signal.aborted) {
-              setupWindow = openServerWindow(backend, { openConsole: open, startupSignal: feedback.signal, autoStartFresh, initialSetupState })
+              setupWindow = openServerWindow(backend, { openConsole: open, startupSignal: feedback.signal, autoStartFresh, initialSetupState, localOwner })
               const finishSetup = () => {
                 feedback.signal.removeEventListener('abort', cancelSetup)
                 feedback.finish()

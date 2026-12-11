@@ -372,7 +372,7 @@ test('preload startup hint returns no Electron event and exposes only startup de
   assert.equal(api.onStartupHint(value => { received = value }), undefined)
   const initialSetupState = { ok: true, installed: true, running: true, has_admin: false }
   listener({ sender: 'private-event' }, { autoStartFresh: false, initialSetupState })
-  assert.deepEqual(received, { autoStartFresh: false, initialSetupState })
+  assert.deepEqual(received, { autoStartFresh: false, initialSetupState, localOwner: false })
 })
 
 test('incomplete installed startup status is checked once and projected without console or message fields', async () => {
@@ -558,12 +558,51 @@ test('packaged startup reports invalid arguments separately from other startup f
   ])
   assert.deepEqual(await start(valid), [
     'ready', ['backend', 'D:/isolated', '27824', '56824'], 'setup',
-    ['tl-server:startup-hint', { autoStartFresh: true, initialSetupState: null }], 'show',
-    ['tl-server:startup-hint', { autoStartFresh: false, initialSetupState: null }],
+    ['tl-server:startup-hint', { autoStartFresh: true, initialSetupState: null, localOwner: false }], 'show',
+    ['tl-server:startup-hint', { autoStartFresh: false, initialSetupState: null, localOwner: false }],
   ])
   assert.deepEqual(await start(valid, true), [
     'ready', ['无法打开织贸企业服务器', '请确认启动参数和服务器包完整，或使用 WinForms 恢复入口。'], ['exit', 1],
   ])
+})
+
+test('Local Owner setup uses its edition title and one-shot hint while Server remains unchanged', () => {
+  const { EventEmitter } = require('node:events')
+  const { readFileSync } = require('node:fs')
+  const { createRequire } = require('node:module')
+  const { dirname } = require('node:path')
+  const { compileFunction } = require('node:vm')
+  const entry = require.resolve('../main.cjs')
+  const load = createRequire(entry)
+  for (const [localOwner, expectedTitle] of [[false, '织贸企业服务器'], [true, '织贸本机老板版']]) {
+    let options
+    const hints = []
+    class FixtureWindow extends EventEmitter {
+      constructor(value) {
+        super()
+        options = value
+        this.webContents = Object.assign(new EventEmitter(), {
+          session: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} },
+          setWindowOpenHandler() {},
+          send: (channel, hint) => hints.push([channel, hint]),
+        })
+      }
+      isDestroyed() { return false }
+      loadFile() { this.webContents.emit('did-finish-load'); return Promise.resolve() }
+    }
+    const electron = {
+      app: { exit() {} }, BrowserWindow: FixtureWindow, Menu: {}, WebContentsView: class {}, clipboard: {},
+      dialog: {}, ipcMain: { handle() {}, removeHandler() {} }, protocol: {}, session: {},
+    }
+    const instance = { exports: {} }
+    compileFunction(readFileSync(entry, 'utf8'), ['require', 'module', '__dirname'])(
+      name => name === 'electron' ? electron : load(name), instance, dirname(entry))
+    instance.exports.openServerWindow(async () => {}, { show: false, localOwner })
+    assert.equal(options.title, expectedTitle)
+    assert.deepEqual(hints, [['tl-server:startup-hint', {
+      autoStartFresh: false, initialSetupState: null, localOwner,
+    }]])
+  }
 })
 
 test('only exact local action schemas cross IPC', () => {

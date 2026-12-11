@@ -43,9 +43,9 @@ class Element {
   removeAttribute(name) { this.attributes.delete(name) }
 }
 
-function createRenderer(initialState = {}, autoStartFresh = false, initialSetupState = null) {
+function createRenderer(initialState = {}, autoStartFresh = false, initialSetupState = null, localOwner = false) {
   const ids = [
-    'notice', 'overview', 'mail', 'admin', 'binding', 'server-state', 'database-state', 'health-state',
+    'setup-title', 'setup-subtitle', 'notice', 'overview', 'mail', 'admin', 'binding', 'server-state', 'database-state', 'health-state',
     'start', 'install-note', 'open-console', 'admin-status', 'mail-tab', 'smtp-saved', 'smtp-unreadable',
     'sender-address', 'smtp-edit', 'smtp-cancel', 'smtp-form', 'smtp-back', 'smtp-first-admin-next', 'smtp-title',
     'inactive-note', 'binding-form', 'resend-binding', 'code-form', 'refresh', 'send-admin-code', 'admin-form',
@@ -89,6 +89,7 @@ function createRenderer(initialState = {}, autoStartFresh = false, initialSetupS
   addField('smtp-form', 'password')
   const buttons = [...elements.values()].filter(element => element.tagName === 'BUTTON')
   const document = {
+    title: '织贸企业服务器',
     getElementById(id) { return elements.get(id) || null },
     querySelectorAll(selector) {
       if (selector === 'button, input, select') return [...buttons, ...controls]
@@ -101,7 +102,7 @@ function createRenderer(initialState = {}, autoStartFresh = false, initialSetupS
   const deferred = []
   const window = {
     tradeLoomServer: {
-      onStartupHint(callback) { callback({ autoStartFresh, initialSetupState }) },
+      onStartupHint(callback) { callback({ autoStartFresh, initialSetupState, localOwner }) },
       invoke(action, payload) {
         calls.push({ action, payload })
         if (action === 'status') return Promise.resolve(state)
@@ -109,13 +110,15 @@ function createRenderer(initialState = {}, autoStartFresh = false, initialSetupS
       },
     },
   }
+  elements.get('setup-title').textContent = '织贸企业服务器'
+  elements.get('setup-subtitle').textContent = '管理本机服务、验证码发信和管理员登录。'
   class FormDataFixture {
     constructor(form) { this.form = form }
     entries() { return Object.entries(this.form.elements).map(([name, field]) => [name, field.value]) }
   }
   vm.runInNewContext(fs.readFileSync(rendererPath, 'utf8'), { document, window, FormData: FormDataFixture })
   return {
-    elements, controls, calls, state,
+    elements, controls, calls, state, document,
     resolve(action, result) {
       const index = deferred.findIndex(item => item.action === action)
       assert.notEqual(index, -1, `no deferred ${action} call`)
@@ -162,6 +165,20 @@ test('malformed startup hint retains a real status fallback', async () => {
   const renderer = createRenderer({}, false, { ok: true, installed: true })
   await drainMicrotasks()
   assert.deepEqual(renderer.calls.map(call => call.action), ['status'])
+})
+
+test('Local Owner setup applies its local-only title and email-verification subtitle from the one-shot flag', async () => {
+  const server = createRenderer()
+  await drainMicrotasks()
+  assert.equal(server.document.title, '织贸企业服务器')
+  assert.equal(server.elements.get('setup-title').textContent, '织贸企业服务器')
+  assert.equal(server.elements.get('setup-subtitle').textContent, '管理本机服务、验证码发信和管理员登录。')
+
+  const owner = createRenderer({}, false, null, true)
+  await drainMicrotasks()
+  assert.equal(owner.document.title, '织贸本机老板版')
+  assert.equal(owner.elements.get('setup-title').textContent, '织贸本机老板版')
+  assert.equal(owner.elements.get('setup-subtitle').textContent, '仅管理本机服务。首位管理员通过邮箱验证码验证。')
 })
 
 test('first-admin code delivery keeps identity editable while its IPC request is pending', async () => {

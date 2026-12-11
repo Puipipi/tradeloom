@@ -227,6 +227,11 @@ $('code-form').addEventListener('submit', (event) => {
 })
 window.tradeLoomServer.onStartupHint(hint => {
   const autoStartFresh = hint?.autoStartFresh === true
+  if (hint?.localOwner === true) {
+    document.title = '织贸本机老板版'
+    $('setup-title').textContent = '织贸本机老板版'
+    $('setup-subtitle').textContent = '仅管理本机服务。首位管理员通过邮箱验证码验证。'
+  }
   if (autoStartFresh) {
     state = { ok: true, installed: false, running: false }
     paint()
