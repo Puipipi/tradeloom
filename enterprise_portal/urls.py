@@ -2,6 +2,7 @@ from django.urls import path
 
 from . import portable_canvas, source_fields, views, workbooks
 from . import owner_dns_monitor_views
+from . import owner_mailbox_monitor_views
 from . import owner_sitemap_monitor_views
 
 urlpatterns = [
@@ -32,6 +33,12 @@ urlpatterns = [
          name="enterprise-owner-sitemap-monitor-check"),
     path("workbench/assistant/sitemap-monitors/<str:monitor_id>/rebind/", owner_sitemap_monitor_views.rebind_monitor,
          name="enterprise-owner-sitemap-monitor-rebind"),
+    path("workbench/assistant/mailbox-monitor/", owner_mailbox_monitor_views.status,
+         name="enterprise-owner-mailbox-monitor-status"),
+    path("workbench/assistant/mailbox-monitor/bind/", owner_mailbox_monitor_views.bind,
+         name="enterprise-owner-mailbox-monitor-bind"),
+    path("workbench/assistant/mailbox-monitor/<str:monitor_id>/check/", owner_mailbox_monitor_views.check_monitor,
+         name="enterprise-owner-mailbox-monitor-check"),
     path("portable-canvas/", portable_canvas.canvas_list, name="enterprise-portable-canvas"),
     path("portable-canvas/<uuid:canvas_id>/export/", portable_canvas.canvas_export, name="enterprise-portable-canvas-export"),
     path("portable-canvas/<uuid:canvas_id>/", portable_canvas.canvas_detail, name="enterprise-portable-canvas-detail"),

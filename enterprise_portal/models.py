@@ -490,3 +490,24 @@ class EnterpriseOwnerSitemapChangeEvent(AppendOnlyModel):
                                                 name="owner_sitemap_event_revision_uniq")]
         indexes = [models.Index(fields=["owner", "monitor", "-observed_at"],
                                 name="owner_sitemap_event_recent")]
+
+
+class EnterpriseOwnerMailboxMonitor(models.Model):
+    """Manual, owner-private POP3S count checks; UID values are never stored."""
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    owner = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+                                 related_name="mailbox_monitor")
+    binding_id = models.CharField(max_length=32, blank=True, default="")
+    uid_fingerprints = models.JSONField(default=list, blank=True)
+    message_count = models.PositiveIntegerField(default=0)
+    new_message_count = models.PositiveIntegerField(default=0)
+    revision = models.PositiveBigIntegerField(default=0)
+    status = models.CharField(max_length=24, default="unconfigured")
+    last_checked_at = models.DateTimeField(null=True, blank=True)
+    baseline_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["owner", "updated_at"], name="owner_mail_monitor_recent")]

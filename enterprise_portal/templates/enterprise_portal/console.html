@@ -186,6 +186,29 @@
       {% endif %}
     </section>
     {% endif %}
+    {% if can_manage_dns_monitor %}
+    <section aria-labelledby="mailbox-monitor-title">
+      <h3 id="mailbox-monitor-title">邮箱新邮件手动检查</h3>
+      <p>仅在你明确点击操作时通过已验证的 TLS 读取 POP3 邮件数量和 UIDL 标识；不下载邮件内容、不修改邮箱、不自动轮询。登录验证码 SMTP 配置与此邮箱完全分开。</p>
+      {% if owner_mailbox_monitor_result %}<p role="status">{{ owner_mailbox_monitor_result }}</p>{% endif %}
+      {% if owner_mailbox_monitor %}
+        <p>状态：{{ owner_mailbox_monitor_label }}；当前邮件数 {{ owner_mailbox_monitor.message_count }}；最近成功检查新增数 {{ owner_mailbox_monitor.new_message_count }}；修订 {{ owner_mailbox_monitor.revision }}。</p>
+        {% if owner_mailbox_monitor.last_checked_at %}<p>最近检查：{{ owner_mailbox_monitor.last_checked_at|date:"Y-m-d H:i:s" }}</p>{% endif %}
+        {% if owner_mailbox_monitor.baseline_at %}<p>基线建立：{{ owner_mailbox_monitor.baseline_at|date:"Y-m-d H:i:s" }}；既有邮件不会算作新邮件。</p>{% endif %}
+        {% if owner_mailbox_monitor.configured %}<form method="post" action="{% url 'enterprise-owner-mailbox-monitor-check' owner_mailbox_monitor.id %}">{% csrf_token %}<button type="submit">立即只读检查</button></form>{% endif %}
+      {% else %}
+        <p>首次成功验证会静默建立既有邮件基线。</p>
+      {% endif %}
+      <form method="post" action="{% url 'enterprise-owner-mailbox-monitor-bind' %}" autocomplete="off">{% csrf_token %}
+        <label>POP3S 主机 <input name="host" maxlength="253" required autocomplete="off"></label>
+        <label>TLS 端口 <input name="port" type="number" min="1" max="65535" value="995" required></label>
+        <label>邮箱账号 <input name="username" maxlength="320" required autocomplete="username"></label>
+        <label>邮箱专用密码 <input name="password" type="password" maxlength="4096" required autocomplete="new-password"></label>
+        {% if owner_mailbox_monitor.configured %}<label class="consent"><input type="checkbox" name="confirm_rebind" value="yes" required>我确认更换邮箱连接并为新邮箱重新建立静默基线</label>{% endif %}
+        <button type="submit">验证并保存邮箱连接</button>
+      </form>
+    </section>
+    {% endif %}
   </section>
   {% endif %}
 </main>

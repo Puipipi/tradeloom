@@ -141,6 +141,9 @@ def console(request, component=None):
     sitemap_monitor_events = []
     sitemap_monitor_result = ""
     sitemap_monitor_label = ""
+    mailbox_monitor = None
+    mailbox_monitor_result = ""
+    mailbox_monitor_label = ""
     can_manage_dns_monitor = False
     if owner and component in (None, "assistant"):
         from .email_login import is_verified_enterprise_session
@@ -225,6 +228,39 @@ def console(request, component=None):
             "ready": "正常",
             "unavailable": "暂不可用，可重试",
         }.get(sitemap_monitor.status if sitemap_monitor else "", "")
+        from .owner_mailbox_monitor import projection as mailbox_projection
+        mailbox_monitor = mailbox_projection(request.user)
+        mailbox_code = request.GET.get("mailbox_result", "")[:64]
+        mailbox_monitor_result = {
+            "baseline_created": "邮箱连接已核验并保存；本次只建立既有邮件基线。",
+            "checked": "邮箱检查已完成；新邮件数量为本次显式检查以来的变化。",
+            "mailbox_configuration_invalid": "邮箱配置无效；请核对主机、端口和登录字段。",
+            "mailbox_dns_unavailable": "邮箱主机暂时无法解析；未保存新配置。",
+            "mailbox_dns_timeout": "邮箱主机解析超时；未保存新配置。",
+            "mailbox_dns_invalid": "邮箱主机解析结果无效；未保存新配置。",
+            "mailbox_host_not_public": "邮箱主机解析到非公网地址；已拒绝连接。",
+            "mailbox_timeout": "邮箱检查超过本地时间上限；未保存检查结果。",
+            "mailbox_connection_failed": "安全邮箱连接失败；检查 TLS、端口或登录信息后重试。",
+            "mailbox_message_limit": "邮箱邮件数量超过本地比较上限；未保存检查结果。",
+            "mailbox_response_limit": "邮箱 UIDL 索引超过本地响应上限；未保存检查结果。",
+            "mailbox_response_invalid": "邮箱返回的数据无效；未保存检查结果。",
+            "mailbox_snapshot_incomplete": "邮箱 UIDL 快照不完整；未保存检查结果。",
+            "mailbox_snapshot_unavailable": "邮箱只读快照暂不可用；可稍后重试。",
+            "mailbox_credentials_unavailable": "受保护的邮箱配置暂不可用；未更改现有绑定。",
+            "mailbox_not_configured": "请先配置并验证只读邮箱连接。",
+            "rebind_confirmation_required": "更换邮箱必须明确确认；现有绑定和基线保持不变。",
+            "monitor_not_found": "未找到此账号的邮箱监控记录。",
+            "stale_observation": "邮箱绑定或检查期间发生变化；本次旧结果未写入，请重新检查。",
+            "vault_unavailable": "受保护的服务器凭据库暂不可用；未更改现有绑定。",
+            "stored_snapshot_invalid": "本地邮箱快照格式无效；未覆盖旧结果。",
+            "mailbox_save_outcome_unknown": "邮箱保存状态尚待复核；请先刷新状态，避免重复重绑。",
+        }.get(mailbox_code, "")
+        mailbox_monitor_label = {
+            "unconfigured": "尚未配置",
+            "ready": "正常",
+            "new_messages": "发现新邮件",
+            "unavailable": "暂不可用，可重试",
+        }.get(mailbox_monitor.status if mailbox_monitor else "", "")
     return render(request, "enterprise_portal/console.html", {
         "component": component,
         "personal_client_origin": request.build_absolute_uri("/").rstrip("/") if component is None else None,
@@ -256,6 +292,9 @@ def console(request, component=None):
         "owner_sitemap_monitor_events": sitemap_monitor_events,
         "owner_sitemap_monitor_result": sitemap_monitor_result,
         "owner_sitemap_monitor_label": sitemap_monitor_label,
+        "owner_mailbox_monitor": mailbox_monitor,
+        "owner_mailbox_monitor_result": mailbox_monitor_result,
+        "owner_mailbox_monitor_label": mailbox_monitor_label,
         "selected_account": selected,
         "permission_rows": selected_permission_rows,
         "permission_sections": permission_table_sections(selected_permission_rows),
