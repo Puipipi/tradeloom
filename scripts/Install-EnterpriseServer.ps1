@@ -227,9 +227,6 @@ Push-Location $appRoot
 try {
   $python = Join-Path $pythonRoot 'python.exe'
   Invoke-Checked $python @('-B', 'manage.py', 'check') 'Django configuration check failed.'
-  Invoke-Checked $python @('-B', 'manage.py', 'migrate', '--noinput') 'Database migrations failed.'
-  Invoke-Checked $python @('-B', 'manage.py', 'configure_enterprise_groups') 'Default business groups setup failed.'
-
 } finally {
   Pop-Location
   Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue
@@ -248,6 +245,7 @@ $config = @{
 $config | Set-Content -LiteralPath $configFile -Encoding UTF8
 Protect-UserData $dataPath
 
+# Start owns the migration, static collection, and group setup for first and later starts.
 & (Join-Path $PSScriptRoot 'Start-EnterpriseServer.ps1') -DataRoot $dataPath
 if (-not $DeferAdministratorSetup) {
   $env:TRADELOOM_ENTERPRISE_DATA_ROOT = $dataPath
