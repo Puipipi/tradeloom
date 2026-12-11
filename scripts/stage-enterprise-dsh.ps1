@@ -30,11 +30,11 @@ if ($OriginalDshArchive -or $OriginalStage617Archive) {
 }
 if ($OriginalDshArchive) {
   Copy-Item -LiteralPath (Join-Path $adapter 'scene-handoff-prompt') -Destination $destination -Recurse
-  & python (Join-Path $PSScriptRoot 'stage-enterprise-dsh-original.py') $OriginalDshArchive (Join-Path $destination 'original-runtime')
+  & python -B (Join-Path $PSScriptRoot 'stage-enterprise-dsh-original.py') $OriginalDshArchive (Join-Path $destination 'original-runtime')
   if ($LASTEXITCODE -ne 0) { throw 'Original DSH runtime staging failed.' }
 }
 if ($OriginalStage617Archive) {
-  & python (Join-Path $PSScriptRoot 'stage-enterprise-dsh-original.py') $OriginalStage617Archive (Join-Path $destination 'original-runtime-stage617') --release stage6.17
+  & python -B (Join-Path $PSScriptRoot 'stage-enterprise-dsh-original.py') $OriginalStage617Archive (Join-Path $destination 'original-runtime-stage617') --release stage6.17
   if ($LASTEXITCODE -ne 0) { throw 'Stage 6.17 DSH runtime staging failed.' }
 }
 Copy-Item -LiteralPath $catalog -Destination $destination

@@ -50,7 +50,7 @@ if ((Get-Content -LiteralPath (Join-Path $electron 'version') -Raw).Trim() -ne '
 foreach ($required in @('python\python.exe','python-packages\django\__init__.py','python-packages\psycopg\__init__.py','python-packages\waitress\__init__.py','python-packages\whitenoise\__init__.py','postgresql\bin\pg_ctl.exe','postgresql\bin\pg_dump.exe','postgresql\bin\pg_restore.exe')) {
   if (-not (Test-Path -LiteralPath (Join-Path $runtime $required) -PathType Leaf)) { throw "服务器运行库不完整：$required" }
 }
-& (Join-Path $runtime 'python\python.exe') (Join-Path $PSScriptRoot 'sync-enterprise-workflow-visuals.py') --check
+& (Join-Path $runtime 'python\python.exe') -B (Join-Path $PSScriptRoot 'sync-enterprise-workflow-visuals.py') --check
 if ($LASTEXITCODE -ne 0) { throw '工作流画布静态资源与原始设计不一致。' }
 & (Join-Path $runtime 'python\python.exe') -I -B -c "import sys; from pathlib import Path; bundle = Path(sys.argv[1]); sys.path.insert(0, str(bundle)); import markdown_it, mdurl; assert all(Path(module.__file__).resolve().is_relative_to(bundle.resolve()) for module in (markdown_it, mdurl)); assert markdown_it.__version__ == '4.3.0'" (Join-Path $runtime 'python-packages')
 if ($LASTEXITCODE -ne 0) {
