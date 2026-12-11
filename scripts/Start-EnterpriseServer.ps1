@@ -7,11 +7,19 @@ param(
   [switch]$RecoveryInvocation,
   [switch]$RecoverDatabaseOnly,
   [switch]$ManagedGuiRetryDiagnostic,
+  [switch]$EmitStartupStages,
+  [switch]$StartupProgressPrepared,
   [string]$ExpectedCompanyId,
   [ref]$ExternalVerificationDiagnostic,
   [ref]$PostCommitRecoveryDiagnostic
 )
 $ErrorActionPreference = 'Stop'
+if ($StartupProgressPrepared -and -not $EmitStartupStages) { throw 'Prepared startup progress requires progress reporting.' }
+function Write-StartStartupStage([string]$Stage) {
+  if ($EmitStartupStages -and $Stage -in @('postgresql', 'application', 'web-service')) {
+    [Console]::Out.WriteLine("TL_SERVER_STAGE:$Stage")
+  }
+}
 $script:ManagedGuiRetryDiagnosticExitCode = 79
 if ($null -ne $ExternalVerificationDiagnostic) { $ExternalVerificationDiagnostic.Value = $null }
 if ($null -ne $PostCommitRecoveryDiagnostic) { $PostCommitRecoveryDiagnostic.Value = $null }
@@ -19,6 +27,9 @@ if ($null -ne $PostCommitRecoveryDiagnostic) { $PostCommitRecoveryDiagnostic.Val
 . (Join-Path $PSScriptRoot 'EnterpriseWebProcess.ps1')
 
 if ($RecoverDatabaseOnly -and ($EnableHttps -or $DisableHttps -or $VerifyExternalHttps)) { throw 'Database-only recovery cannot change HTTPS mode.' }
+if ($EmitStartupStages -and ($EnableHttps -or $DisableHttps -or $VerifyExternalHttps -or $RecoveryInvocation)) {
+  throw 'Startup progress is only available for a local start action.'
+}
 if ($ManagedGuiRetryDiagnostic -and ($EnableHttps -or $DisableHttps -or $VerifyExternalHttps -or $RecoveryInvocation -or $RecoverDatabaseOnly)) {
   throw 'Managed GUI retry diagnostics are only valid for ordinary server startup.'
 }
@@ -336,6 +347,7 @@ if ($RecoverDatabaseOnly) {
   $existing = Get-CimInstance Win32_Process -Filter "ProcessId=$savedPid" -ErrorAction Stop
   if (-not $existing) { throw 'The web service is no longer running.' }
   Assert-RecoveryWeb $existing
+  if (-not $StartupProgressPrepared) { Write-StartStartupStage 'postgresql' }
   Ensure-EnterprisePostgres
   Assert-RecoveryWeb $existing
   if (-not (Test-EnterpriseServerHealthMode -Port $httpPort -HttpsEnabled $httpsEnabled -PublicAuthority $httpsConfiguration.Authority)) {
@@ -378,8 +390,10 @@ if (Test-Path -LiteralPath $pidFile) {
   Remove-Item -LiteralPath $pidFile -Force
 }
 
+if (-not $StartupProgressPrepared) { Write-StartStartupStage 'postgresql' }
 Ensure-EnterprisePostgres
 
+if (-not $StartupProgressPrepared) { Write-StartStartupStage 'application' }
 Push-Location $appRoot
 try {
   & $python -B -c 'import waitress, whitenoise'
@@ -438,6 +452,7 @@ try {
   try {
     $env:TRADELOOM_HTTPS_ACTIVATION_KEY = $activationKey
     $env:TRADELOOM_HTTPS_ACTIVATION_DEADLINE = if ($activationKey) { [string][DateTimeOffset]::UtcNow.AddMinutes(2).ToUnixTimeSeconds() }
+    Write-StartStartupStage 'web-service'
     $server = Start-Process -FilePath $python -ArgumentList $arguments -WorkingDirectory $appRoot -WindowStyle Hidden -PassThru `
       -RedirectStandardOutput (Join-Path $logRoot 'django-server.log') `
       -RedirectStandardError (Join-Path $logRoot 'django-server-error.log')

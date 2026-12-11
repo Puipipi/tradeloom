@@ -3,16 +3,21 @@
   [string]$DataRoot = (Join-Path $env:LOCALAPPDATA 'TradeLoomEnterpriseServer'),
   [string]$RuntimeSource = '',
   [int]$Port = 27417,
-  [int]$PostgresPort = 56427
+  [int]$PostgresPort = 56427,
+  [switch]$EmitStartupStages
 )
 $operation = $Action
 $ErrorActionPreference = 'Stop'
+if ($EmitStartupStages -and $Action -cne 'start') { throw 'Startup progress is only available for the start action.' }
 $management = $operation.StartsWith('manage-')
 $backup = $operation -in @('backup-status','backup-start','backup-verify')
 if ($management) { $operation = $operation.Substring(7) }
 $ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
 [Console]::InputEncoding = New-Object Text.UTF8Encoding($false)
+function Write-ServerStartupStage([string]$Stage) {
+  if ($EmitStartupStages -and $Stage -ceq 'runtime-files') { [Console]::Out.WriteLine("TL_SERVER_STAGE:$Stage") }
+}
 . (Join-Path $PSScriptRoot 'EnterpriseServerHttps.ps1')
 . (Join-Path $PSScriptRoot 'EnterpriseWebProcess.ps1')
 $root = [IO.Path]::GetFullPath($DataRoot)
@@ -223,6 +228,7 @@ function Invoke-StandardServerStart($Config, [string]$DataRoot, [switch]$Recover
   $arguments = @('-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','RemoteSigned','-File',$startScript,'-DataRoot',$DataRoot)
   if ($RecoverDatabaseOnly) { $arguments += '-RecoverDatabaseOnly' }
   else { $arguments += '-ManagedGuiRetryDiagnostic' }
+  if ($EmitStartupStages) { $arguments += '-EmitStartupStages' }
   $quotedArguments = @($arguments | ForEach-Object { ConvertTo-WindowsProcessArgument ([string]$_) })
   $info = New-Object Diagnostics.ProcessStartInfo
   $info.FileName = $powershell
@@ -239,14 +245,40 @@ function Invoke-StandardServerStart($Config, [string]$DataRoot, [switch]$Recover
     if (-not $process.Start()) { throw 'process start returned false' }
     # Drain asynchronously without collecting logs or waiting on descendant-held
     # pipe handles after the PowerShell child itself exits.
-    $stdoutDrain = $process.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null)
     $stderrDrain = $process.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
-    if (-not $process.WaitForExit(540000)) {
-      $startTimedOut = $true
-      try { $process.Kill() } catch { }
-      throw '等待本机服务启动超时。请刷新服务状态并检查本机日志后重试。'
+    if ($EmitStartupStages) {
+      $startupTimer = [Diagnostics.Stopwatch]::StartNew()
+      $lineTask = $process.StandardOutput.ReadLineAsync()
+      while (-not $process.HasExited) {
+        $remaining = 540000 - [int][Math]::Floor($startupTimer.Elapsed.TotalMilliseconds)
+        if ($remaining -le 0) { break }
+        if ($lineTask.Wait([Math]::Min(100, $remaining))) {
+          $line = $lineTask.GetAwaiter().GetResult()
+          if ($null -eq $line) { break }
+          if ($line -match '^TL_SERVER_STAGE:(runtime-files|postgresql|application|web-service)$') {
+            [Console]::Out.WriteLine($line)
+          }
+          $lineTask = $process.StandardOutput.ReadLineAsync()
+        }
+      }
+      if (-not $process.HasExited) {
+        $remaining = 540000 - [int][Math]::Floor($startupTimer.Elapsed.TotalMilliseconds)
+        if ($remaining -le 0 -or -not $process.WaitForExit($remaining)) {
+          $startTimedOut = $true
+          try { $process.Kill() } catch { }
+          throw '等待本机服务启动超时。请刷新服务状态并检查本机日志后重试。'
+        }
+      }
+      $childExitCode = $process.ExitCode
+    } else {
+      $stdoutDrain = $process.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null)
+      if (-not $process.WaitForExit(540000)) {
+        $startTimedOut = $true
+        try { $process.Kill() } catch { }
+        throw '等待本机服务启动超时。请刷新服务状态并检查本机日志后重试。'
+      }
+      $childExitCode = $process.ExitCode
     }
-    $childExitCode = $process.ExitCode
   } catch {
     if ($startTimedOut) { throw }
     throw '本机服务启动进程无法完成。请检查安装文件和本机日志后重试。'
@@ -349,7 +381,10 @@ try {
     if ($operation -ne 'start') { @{ ok=$true; installed=$false; running=$false; message='尚未安装。点击“启动服务”准备本机服务，再自行创建首个管理员。' } | ConvertTo-Json -Compress; exit 0 }
     if (-not $RuntimeSource) { $RuntimeSource = Join-Path $PSScriptRoot '..\enterprise-runtime-bundle' }
     if (-not (Test-Path -LiteralPath $RuntimeSource -PathType Container)) { throw '缺少服务运行库。请使用完整服务器包，或通过 -RuntimeSource 指定受信运行库目录。' }
-    & (Join-Path $PSScriptRoot 'Install-EnterpriseServer.ps1') -DataRoot $root -RuntimeSource $RuntimeSource -Port $Port -PostgresPort $PostgresPort -DeferAdministratorSetup *> $null
+    if ($EmitStartupStages) { Write-ServerStartupStage 'runtime-files' }
+    $installArgs = @{ DataRoot = $root; RuntimeSource = $RuntimeSource; Port = $Port; PostgresPort = $PostgresPort; DeferAdministratorSetup = $true }
+    if ($EmitStartupStages) { $installArgs.EmitStartupStages = $true }
+    & (Join-Path $PSScriptRoot 'Install-EnterpriseServer.ps1') @installArgs *> $null
     $freshInstallCompleted = $true
   }
   if ($operation -eq 'native-account-scope') {

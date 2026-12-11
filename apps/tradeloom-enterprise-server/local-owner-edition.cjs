@@ -68,6 +68,14 @@ function localOwnerBackend(backend, dataRoot) {
   for (const method of ['statusWithConsoleTarget', 'consoleTarget', 'localConsoleTarget', 'databaseBackup', 'readNativeAccountScope']) {
     if (typeof backend[method] === 'function') guarded[method] = backend[method].bind(backend)
   }
+  if (typeof backend.startWithProgress === 'function') {
+    guarded.startWithProgress = onProgress => {
+      if (publicHttpsConfigured(dataRoot)) {
+        return Promise.resolve({ ok: false, stage: 'local-owner-policy', message: '本机老板版不会启动或发布启用公网 HTTPS 的 Server 数据目录。' })
+      }
+      return backend.startWithProgress(onProgress)
+    }
+  }
   return guarded
 }
 

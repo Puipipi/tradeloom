@@ -2,6 +2,12 @@
 
 const $ = (id) => document.getElementById(id)
 const panels = ['overview', 'mail', 'admin', 'binding']
+const startupProgressMessages = Object.freeze({
+  'runtime-files': '正在准备本机运行文件…',
+  postgresql: '正在准备本机数据库…',
+  application: '正在准备业务数据并检查服务配置…',
+  'web-service': '正在启动网页服务并检查就绪状态…',
+})
 let state = {}
 let editing = false
 let viewingMail = false
@@ -117,15 +123,26 @@ function bindingUsernameMatchesPending() {
 async function run(action, payload, success, autoPrepare = false) {
   if (pendingAction) return
   const request = requestDetails(action, payload)
+  let stopStartupProgress = () => {}
+  const watchStartupProgress = () => {
+    if (typeof window.tradeLoomServer.onStartupProgress !== 'function') return
+    stopStartupProgress = window.tradeLoomServer.onStartupProgress(stageName => {
+      if (pendingAction === 'start' && Object.hasOwn(startupProgressMessages, stageName)) {
+        notice(startupProgressMessages[stageName])
+      }
+    })
+  }
   pendingAction = request.key
   paint()
   notice(request.message)
+  if (action === 'start') watchStartupProgress()
   try {
     let result = await window.tradeLoomServer.invoke(action, payload)
     if (autoPrepare && result.ok && result.installed === false && result.running === false) {
       pendingAction = 'start'
       paint()
       notice('正在准备本机数据库和服务…')
+      watchStartupProgress()
       result = await window.tradeLoomServer.invoke('start')
     }
     if (identityChanged(request.identity)) {
@@ -153,7 +170,7 @@ async function run(action, payload, success, autoPrepare = false) {
       notice(opened.message)
     }
   } catch { notice('无法确认操作结果，请刷新状态。') }
-  finally { pendingAction = ''; paint() }
+  finally { stopStartupProgress(); pendingAction = ''; paint() }
 }
 
 $('refresh').addEventListener('click', () => run('status'))

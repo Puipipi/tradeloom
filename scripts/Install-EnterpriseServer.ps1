@@ -4,9 +4,15 @@
   [int]$Port = 27417,
   [string]$ExternalHttpsUrl = '',
   [int]$PostgresPort = 56427,
-  [switch]$DeferAdministratorSetup
+  [switch]$DeferAdministratorSetup,
+  [switch]$EmitStartupStages
 )
 $ErrorActionPreference = 'Stop'
+function Write-InstallStartupStage([string]$Stage) {
+  if ($EmitStartupStages -and $Stage -in @('postgresql', 'application')) {
+    [Console]::Out.WriteLine("TL_SERVER_STAGE:$Stage")
+  }
+}
 . (Join-Path $PSScriptRoot 'EnterpriseServerHttps.ps1')
 
 function New-RandomHex([int]$Length) {
@@ -276,6 +282,7 @@ $config = @{
 $config | Set-Content -LiteralPath $configFile -Encoding UTF8
 
 $pgBin = Join-Path $postgresRoot 'bin'
+Write-InstallStartupStage 'postgresql'
 $initdbArguments = @(
   '-D', $pgData, '-U', 'postgres', "--pwfile=$pgAdminPasswordFile",
   '--auth-local=scram-sha-256', '--auth-host=scram-sha-256', '--encoding=UTF8', '--no-locale'
@@ -331,6 +338,7 @@ try {
   ) 'Could not create the enterprise database.'
 } finally { Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue }
 
+Write-InstallStartupStage 'application'
 $env:PYTHONDONTWRITEBYTECODE = '1'
 $env:PYTHONPATH = $packagesRoot
 $env:DJANGO_SETTINGS_MODULE = 'config.enterprise_settings'
@@ -370,7 +378,9 @@ $config | Set-Content -LiteralPath $configFile -Encoding UTF8
 Protect-UserData $dataPath
 
 # Start owns the migration, static collection, and group setup for first and later starts.
-& (Join-Path $PSScriptRoot 'Start-EnterpriseServer.ps1') -DataRoot $dataPath
+$startArgs = @{ DataRoot = $dataPath }
+if ($EmitStartupStages) { $startArgs.EmitStartupStages = $true; $startArgs.StartupProgressPrepared = $true }
+& (Join-Path $PSScriptRoot 'Start-EnterpriseServer.ps1') @startArgs
 if (-not $DeferAdministratorSetup) {
   $env:TRADELOOM_ENTERPRISE_DATA_ROOT = $dataPath
   $env:TRADELOOM_OPERATIONS_VAULT_DIR = Join-Path $dataPath 'operations-vault'

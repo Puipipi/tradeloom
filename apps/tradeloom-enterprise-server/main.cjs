@@ -9,7 +9,7 @@ const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 const { randomUUID } = require('node:crypto')
 const { localAccountAuthority } = require('./local-account.cjs')
-const { backendConfig, isReady, makeBackend, payloadFor, publicResult, configuredConsoleOrigin, permitsConsoleRequest } = require('./backend.cjs')
+const { backendConfig, isReady, isStartupProgressStage, makeBackend, payloadFor, publicResult, configuredConsoleOrigin, permitsConsoleRequest } = require('./backend.cjs')
 const { startupPresentation } = require('./startup-presentation.cjs')
 const { packagedEdition, localOwnerOptions, localOwnerConsoleOrigin, localOwnerBackend } = require('./local-owner-edition.cjs')
 
@@ -135,7 +135,16 @@ function openServerWindow(backend, { show = true, openWorkbench, openClientEndpo
         setImmediate(() => { if (!win.isDestroyed()) win.close() })
         return { ok: true, message: '已打开登录。' }
       }
-      return publicResult(await backend(action, input))
+      const onStartupProgress = stage => {
+        if (action !== 'start' || !isStartupProgressStage(stage) || !busy
+            || win.isDestroyed() || wc.isDestroyed() || event.sender !== wc
+            || event.senderFrame !== wc.mainFrame || event.senderFrame.url !== pageUrl) return
+        wc.send('tl-server:startup-progress', { stage })
+      }
+      const result = action === 'start' && typeof backend.startWithProgress === 'function'
+        ? await backend.startWithProgress(onStartupProgress)
+        : await backend(action, input)
+      return publicResult(result)
     } catch { return { ok: false, message: '服务器操作未确认完成。请刷新状态后再试。' } }
     finally {
       busy = false

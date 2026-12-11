@@ -5,6 +5,7 @@ const path = require('node:path')
 const { httpsOrigin, companyInfo, validCompanyName } = require('./connection-protocol.cjs')
 
 const simple = new Set(['status', 'status-console-target', 'start', 'open', 'manage-status', 'manage-start', 'manage-stop', 'manage-restart', 'company-read'])
+const startupProgressOrder = Object.freeze(['runtime-files', 'postgresql', 'application', 'web-service'])
 const emailStates = new Set(['missing', 'inactive', 'unbound', 'pending', 'ready'])
 const boolFields = ['installed', 'running', 'database_running', 'healthy', 'has_admin', 'smtp_configured', 'admin_binding_pending', 'admin_email_verified', 'binding_confirmation_required']
 const primitive = (value, size) => typeof value === 'string' && value.length > 0 && value.length <= size && !/[\0\r\n]/.test(value)
@@ -77,6 +78,50 @@ function publicResult(raw) {
   return result
 }
 
+function createStartupOutputParser(onProgress) {
+  let pending = ''
+  let finished = false
+  let lastStageIndex = -1
+  return {
+    push(chunk) {
+      if (finished) return { done: true, line: null }
+      pending += chunk
+      for (;;) {
+        const newline = pending.indexOf('\n')
+        if (newline < 0) break
+        let line = pending.slice(0, newline)
+        pending = pending.slice(newline + 1)
+        if (line.endsWith('\r')) line = line.slice(0, -1)
+        if (line.length > 16384) {
+          finished = true
+          return { done: true, line: null }
+        }
+        const match = /^TL_SERVER_STAGE:([a-z-]+)$/.exec(line)
+        const stageIndex = match ? startupProgressOrder.indexOf(match[1]) : -1
+        if (stageIndex >= 0) {
+          if (stageIndex === lastStageIndex + 1 || (lastStageIndex === -1 && stageIndex === 1)) {
+            lastStageIndex = stageIndex
+            try { onProgress(match[1]) } catch { /* Status observers cannot disrupt the startup result pipe. */ }
+          }
+          continue
+        }
+        finished = true
+        return { done: true, line }
+      }
+      if (pending.length > 16384) {
+        finished = true
+        return { done: true, line: null }
+      }
+      return { done: false, line: null }
+    },
+    close() {
+      if (finished) return { done: true, line: null }
+      finished = true
+      return { done: true, line: pending.length <= 16384 ? pending : null }
+    },
+  }
+}
+
 function backendConfig(args, root) {
   const names = new Map([['-dataroot', 'DataRoot'], ['-runtimesource', 'RuntimeSource'], ['-profileroot', 'ProfileRoot'], ['-port', 'Port'], ['-postgresport', 'PostgresPort']])
   const options = { RuntimeSource: path.join(root, 'enterprise-runtime-bundle') }
@@ -100,7 +145,7 @@ function makeBackend(root, { ProfileRoot: _profileRoot, ...options }) {
   const system = process.env.SystemRoot
   if (!system || !path.isAbsolute(system)) throw new Error('找不到本机 PowerShell。')
   const executable = path.join(system, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-  function invoke(scriptName, args, payload, read, signal) {
+  function invoke(scriptName, args, payload, read, signal, onProgress) {
     const script = path.join(root, 'scripts', scriptName)
     return new Promise((resolve, reject) => {
       const argv = ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File', script, ...args]
@@ -108,6 +153,7 @@ function makeBackend(root, { ProfileRoot: _profileRoot, ...options }) {
       let output = ''
       let done = false
       const timer = setTimeout(() => finish(null), 10 * 60 * 1000)
+      const progressParser = typeof onProgress === 'function' ? createStartupOutputParser(onProgress) : null
       function finish(line) {
         if (done) return
         done = true
@@ -120,6 +166,11 @@ function makeBackend(root, { ProfileRoot: _profileRoot, ...options }) {
       }
       child.stdout.setEncoding('utf8')
       child.stdout.on('data', (chunk) => {
+        if (progressParser) {
+          const parsed = progressParser.push(chunk)
+          if (parsed.done) finish(parsed.line)
+          return
+        }
         output += chunk
         const nextLine = output.indexOf('\n')
         // PostgreSQL may retain the inherited pipe after the backend exits.
@@ -127,16 +178,21 @@ function makeBackend(root, { ProfileRoot: _profileRoot, ...options }) {
         else if (output.length > 16384) finish(null)
       })
       child.on('error', () => finish(null))
-      child.on('close', () => finish(output))
+      child.on('close', () => finish(progressParser ? progressParser.close().line : output))
       child.stdin.on('error', () => {})
       child.stdin.end(payload ? JSON.stringify(payload) + '\n' : undefined)
     })
   }
-  const backend = (action, input) => {
+  const backend = (action, input, onProgress) => {
+    if (onProgress !== undefined && (action !== 'start' || typeof onProgress !== 'function')) {
+      throw new Error('启动进度仅适用于本机服务启动。')
+    }
     const args = ['-Action', action]
     for (const [key, value] of Object.entries(options)) args.push('-' + key, value)
-    return invoke('ServerGuiBackend.ps1', args, payloadFor(action, input), (line) => publicResult(JSON.parse(line)))
+    if (onProgress) args.push('-EmitStartupStages')
+    return invoke('ServerGuiBackend.ps1', args, payloadFor(action, input), (line) => publicResult(JSON.parse(line)), undefined, onProgress)
   }
+  backend.startWithProgress = onProgress => backend('start', undefined, onProgress)
   backend.statusWithConsoleTarget = () => backend('status-console-target')
   backend.databaseBackup = (action, sessionKey) => {
     if (!['status', 'start', 'verify'].includes(action) || typeof sessionKey !== 'string' || !/^[a-z0-9]{32}$/u.test(sessionKey)) {
@@ -198,6 +254,10 @@ function localConsoleOrigin(value) {
   } catch { return null }
 }
 
+function isStartupProgressStage(stage) {
+  return typeof stage === 'string' && startupProgressOrder.includes(stage)
+}
+
 function configuredConsoleOrigin(value) {
   const loopback = localConsoleOrigin(value)
   if (loopback) return loopback
@@ -222,4 +282,4 @@ function permitsConsoleRequest(origin, value) {
 const isReady = (status) => status.ok === true && status.running === true && status.has_admin === true
   && status.smtp_configured === true && email(status.smtp_from_email) && status.admin_email_state === 'ready'
 
-module.exports = { publicBackupResult, backendConfig, isReady, makeBackend, payloadFor, publicResult, localConsoleOrigin, configuredConsoleOrigin, permitsConsoleRequest }
+module.exports = { publicBackupResult, backendConfig, createStartupOutputParser, isStartupProgressStage, isReady, makeBackend, payloadFor, publicResult, localConsoleOrigin, configuredConsoleOrigin, permitsConsoleRequest }

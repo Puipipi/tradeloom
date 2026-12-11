@@ -1,7 +1,7 @@
 'use strict'
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { backendConfig, configuredConsoleOrigin, isReady, localConsoleOrigin, payloadFor, permitsConsoleRequest, publicBackupResult, publicResult } = require('../backend.cjs')
+const { backendConfig, configuredConsoleOrigin, createStartupOutputParser, isReady, isStartupProgressStage, localConsoleOrigin, payloadFor, permitsConsoleRequest, publicBackupResult, publicResult } = require('../backend.cjs')
 const { checkEndpoint, createClientEndpoint, verifiedCompanyLink } = require('../client-endpoint.cjs')
 const { localAccountAuthority } = require('../local-account.cjs')
 const { localOwnerBackend, localOwnerConsoleOrigin, localOwnerOptions, localOwnerPaths, packagedEdition } = require('../local-owner-edition.cjs')
@@ -54,6 +54,141 @@ test('Local Owner blocks start and publication when its isolated root has public
   assert.deepEqual(await guarded('status'), { ok: true })
   assert.deepEqual(await guarded('manage-stop'), { ok: true })
   assert.deepEqual(called, ['start', 'status', 'manage-stop'])
+})
+
+test('Local Owner progress is forwarded only through the same guarded start operation', async t => {
+  const fs = require('node:fs/promises')
+  const { join } = require('node:path')
+  const root = await fs.mkdtemp(join(require('node:os').tmpdir(), 'tl-local-owner-progress-'))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const calls = []
+  const backend = Object.assign(async action => { calls.push(['invoke', action]); return { ok: true } }, {
+    startWithProgress: async onProgress => { calls.push(['progress']); onProgress('postgresql'); return { ok: true } },
+  })
+  const guarded = localOwnerBackend(backend, root)
+  const progress = []
+  assert.deepEqual(await guarded.startWithProgress(stage => progress.push(stage)), { ok: true })
+  assert.deepEqual(progress, ['postgresql'])
+  assert.deepEqual(calls, [['progress']])
+
+  await fs.writeFile(join(root, 'server-config.json'), JSON.stringify({ https_enabled: true }))
+  assert.equal((await guarded.startWithProgress(stage => progress.push(stage))).stage, 'local-owner-policy')
+  assert.deepEqual(calls, [['progress']], 'the LocalOwner public-HTTPS guard must run before forwarding progress')
+})
+
+test('opt-in startup output parser handles chunk boundaries, bounded result lines, and monotone known stages', () => {
+  const stages = []
+  const parser = createStartupOutputParser(stage => stages.push(stage))
+  assert.deepEqual(parser.push('TL_SERVER_STAGE:runtime-'), { done: false, line: null })
+  const parsed = parser.push([
+    'files\r\nTL_SERVER_STAGE:postgresql\r\nTL_SERVER_STAGE:postgresql\n',
+    'TL_SERVER_STAGE:web-service\nTL_SERVER_STAGE:application\nTL_SERVER_STAGE:application\n',
+    'TL_SERVER_STAGE:web-service\n{"ok":true}\nignored\n',
+  ].join(''))
+  assert.deepEqual(stages, ['runtime-files', 'postgresql', 'application', 'web-service'])
+  assert.deepEqual(parsed, { done: true, line: '{"ok":true}' })
+  assert.equal(isStartupProgressStage('web-service'), true)
+  assert.equal(isStartupProgressStage('private-error-path'), false)
+
+  const oversizedWithNewline = createStartupOutputParser(() => {}).push('x'.repeat(16385) + '\n{"ok":true}\n')
+  assert.deepEqual(oversizedWithNewline, { done: true, line: null })
+  const oversizedAtEof = createStartupOutputParser(() => {})
+  oversizedAtEof.push('x'.repeat(16385))
+  assert.deepEqual(oversizedAtEof.close(), { done: true, line: null })
+  const boundedAtEof = createStartupOutputParser(() => {})
+  boundedAtEof.push('x'.repeat(16384))
+  assert.equal(boundedAtEof.close().line.length, 16384)
+  const unknown = createStartupOutputParser(() => stages.push('unexpected')).push('TL_SERVER_STAGE:unknown\n{"ok":true}\n')
+  assert.deepEqual(unknown, { done: true, line: 'TL_SERVER_STAGE:unknown' })
+  assert.deepEqual(stages, ['runtime-files', 'postgresql', 'application', 'web-service'])
+})
+
+test('startup progress IPC is limited to the same trusted window and active start call', async () => {
+  const { EventEmitter } = require('node:events')
+  const { readFileSync } = require('node:fs')
+  const { createRequire } = require('node:module')
+  const { dirname, join } = require('node:path')
+  const { pathToFileURL } = require('node:url')
+  const { compileFunction } = require('node:vm')
+  const entry = require.resolve('../main.cjs')
+  const load = createRequire(entry)
+  const backendModule = load('./backend.cjs')
+  const mainFrameUrl = pathToFileURL(join(dirname(entry), 'index.html')).href
+  const sent = []
+  let ipcHandler
+  class FixtureWindow extends EventEmitter {
+    constructor() {
+      super()
+      this.webContents = Object.assign(new EventEmitter(), {
+        mainFrame: { url: mainFrameUrl },
+        session: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} },
+        setWindowOpenHandler() {}, send: (channel, value) => sent.push([channel, value]), isDestroyed: () => false,
+      })
+    }
+    isDestroyed() { return false }
+    loadFile() { return Promise.resolve() }
+  }
+  const electron = {
+    app: {}, BrowserWindow: FixtureWindow, Menu: {}, WebContentsView: class {}, clipboard: {}, dialog: {},
+    ipcMain: { handle: (_channel, handler) => { ipcHandler = handler }, removeHandler() {} }, session: {},
+  }
+  let startProgressCalls = 0
+  let ordinaryCalls = 0
+  const backend = Object.assign(async () => { ordinaryCalls++; return { ok: true } }, {
+    startWithProgress: async onProgress => {
+      startProgressCalls++
+      onProgress('runtime-files')
+      onProgress('unexpected-path')
+      onProgress('postgresql')
+      return { ok: true, message: 'prepared' }
+    },
+  })
+  const instance = { exports: {} }
+  compileFunction(readFileSync(entry, 'utf8'), ['require', 'module', '__dirname'])(
+    name => name === 'electron' ? electron : name === './backend.cjs' ? backendModule : load(name),
+    instance, dirname(entry))
+  const openedWindow = instance.exports.openServerWindow(backend, { show: false })
+  const wc = openedWindow.webContents
+  const result = await ipcHandler({ sender: wc, senderFrame: wc.mainFrame }, 'start')
+  assert.deepEqual(result, { ok: true, message: 'prepared' })
+  assert.deepEqual(sent, [
+    ['tl-server:startup-progress', { stage: 'runtime-files' }],
+    ['tl-server:startup-progress', { stage: 'postgresql' }],
+  ])
+  assert.equal(startProgressCalls, 1)
+
+  const refused = await ipcHandler({ sender: wc, senderFrame: { url: mainFrameUrl } }, 'start')
+  assert.equal(refused.ok, false)
+  assert.equal(startProgressCalls, 1, 'a second frame cannot call the backend or emit progress')
+  const status = await ipcHandler({ sender: wc, senderFrame: wc.mainFrame }, 'status')
+  assert.deepEqual(status, { ok: true })
+  assert.equal(ordinaryCalls, 1, 'other actions retain the ordinary backend route')
+  assert.equal(sent.length, 2, 'other actions cannot emit startup progress')
+})
+
+test('PowerShell startup stages are opt-in and align with install, database, application, and web boundaries', () => {
+  const fs = require('node:fs')
+  const path = require('node:path')
+  const repo = path.resolve(__dirname, '../../..')
+  const serverBackend = fs.readFileSync(path.join(repo, 'scripts/ServerGuiBackend.ps1'), 'utf8')
+  const install = fs.readFileSync(path.join(repo, 'scripts/Install-EnterpriseServer.ps1'), 'utf8')
+  const start = fs.readFileSync(path.join(repo, 'scripts/Start-EnterpriseServer.ps1'), 'utf8')
+
+  assert.match(serverBackend, /if \(\$EmitStartupStages -and \$Action -cne 'start'\)/)
+  const runtimeFilesStage = serverBackend.indexOf("Write-ServerStartupStage 'runtime-files'")
+  const installerFlag = serverBackend.indexOf('$installArgs.EmitStartupStages = $true', runtimeFilesStage)
+  const installerInvoke = serverBackend.indexOf("'Install-EnterpriseServer.ps1') @installArgs", installerFlag)
+  assert.ok(runtimeFilesStage >= 0 && installerFlag > runtimeFilesStage && installerInvoke > installerFlag)
+  assert.match(serverBackend, /ReadLineAsync\(\)/)
+  assert.match(serverBackend, /TL_SERVER_STAGE:\(runtime-files\|postgresql\|application\|web-service\)/)
+  assert.match(serverBackend, /540000 - \[int\]\[Math\]::Floor\(\$startupTimer\.Elapsed\.TotalMilliseconds\)/)
+  assert.match(install, /Write-InstallStartupStage 'postgresql'[\s\S]*?Invoke-Checked \(Join-Path \$pgBin 'initdb\.exe'\)/)
+  assert.match(install, /Write-InstallStartupStage 'application'[\s\S]*?manage\.py', 'check'/)
+  assert.match(install, /\$startArgs\.StartupProgressPrepared = \$true/)
+  assert.match(start, /StartupProgressPrepared[\s\S]*?Write-StartStartupStage 'postgresql'[\s\S]*?Ensure-EnterprisePostgres/)
+  assert.match(start, /Write-StartStartupStage 'application'[\s\S]*?Push-Location \$appRoot/)
+  assert.match(start, /Write-StartStartupStage 'web-service'[\s\S]*?Start-Process -FilePath \$python/)
+  assert.match(start, /if \(\$EmitStartupStages -and \(\$EnableHttps -or \$DisableHttps -or \$VerifyExternalHttps -or \$RecoveryInvocation\)\)/)
 })
 
 test('Local Owner reads PowerShell UTF-8 BOM config while keeping malformed config fail-closed', async t => {

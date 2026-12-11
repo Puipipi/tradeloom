@@ -100,9 +100,14 @@ function createRenderer(initialState = {}, autoStartFresh = false, initialSetupS
   const state = { ok: true, running: true, has_admin: false, smtp_configured: true, smtp_from_email: 'sender@example.test', admin_email_state: 'missing', ...initialState }
   const calls = []
   const deferred = []
+  const progressListeners = new Set()
   const window = {
     tradeLoomServer: {
       onStartupHint(callback) { callback({ autoStartFresh, initialSetupState, localOwner }) },
+      onStartupProgress(callback) {
+        progressListeners.add(callback)
+        return () => progressListeners.delete(callback)
+      },
       invoke(action, payload) {
         calls.push({ action, payload })
         if (action === 'status') return Promise.resolve(state)
@@ -119,6 +124,8 @@ function createRenderer(initialState = {}, autoStartFresh = false, initialSetupS
   vm.runInNewContext(fs.readFileSync(rendererPath, 'utf8'), { document, window, FormData: FormDataFixture })
   return {
     elements, controls, calls, state, document,
+    emitStartupProgress(stage) { for (const callback of progressListeners) callback(stage) },
+    startupProgressListenerCount: () => progressListeners.size,
     resolve(action, result) {
       const index = deferred.findIndex(item => item.action === action)
       assert.notEqual(index, -1, `no deferred ${action} call`)
@@ -137,6 +144,19 @@ test('fresh uninstalled startup uses its owned probe result without repeating st
   assert.deepEqual(renderer.calls.map(call => call.action), ['start'])
   assert.equal(renderer.elements.get('install-note').hidden, false)
   assert.match(renderer.elements.get('notice').textContent, /正在准备本机数据库和服务/)
+  renderer.emitStartupProgress('runtime-files')
+  assert.equal(renderer.elements.get('notice').textContent, '正在准备本机运行文件…')
+  renderer.emitStartupProgress('untrusted-error-path')
+  assert.equal(renderer.elements.get('notice').textContent, '正在准备本机运行文件…')
+  renderer.resolve('start', {
+    ok: true, installed: true, running: true, database_running: true, healthy: true,
+    has_admin: false, smtp_configured: false, message: '启动准备完成。',
+  })
+  await drainMicrotasks()
+  assert.equal(renderer.elements.get('notice').textContent, '启动准备完成。')
+  assert.equal(renderer.startupProgressListenerCount(), 0)
+  renderer.emitStartupProgress('web-service')
+  assert.equal(renderer.elements.get('notice').textContent, '启动准备完成。', 'late progress must not overwrite the settled result')
 })
 
 test('incomplete installed startup reuses the validated hint once and manual refresh still reads status', async () => {
