@@ -394,10 +394,30 @@ try {
       if ($migrationExitCode -ne 0) { throw 'Enterprise database migration failed after resuming the interrupted local bootstrap.' }
     } else { throw 'Enterprise database migration failed.' }
   }
-  & $python -B manage.py collectstatic --noinput
-  if ($LASTEXITCODE -ne 0) { throw 'Enterprise static asset collection failed.' }
-  & $python -B manage.py configure_enterprise_groups
-  if ($LASTEXITCODE -ne 0) { throw 'Enterprise group setup failed.' }
+  $combinedStartupCommand = Join-Path $appRoot 'enterprise_portal\management\commands\prepare_enterprise_assets_and_groups.py'
+  if (Test-Path -LiteralPath $combinedStartupCommand -PathType Leaf) {
+    $previousErrorActionPreference = $ErrorActionPreference
+    try {
+      # Capture PS5.1 native stderr locally so `$LASTEXITCODE` remains reliable
+      # and raw command errors do not escape into GUI status output.
+      $ErrorActionPreference = 'Continue'
+      $startupOutput = @(& $python -B manage.py prepare_enterprise_assets_and_groups 2>&1)
+      $startupExitCode = $LASTEXITCODE
+      foreach ($item in $startupOutput) {
+        if ($item -isnot [Management.Automation.ErrorRecord]) { Write-Output $item }
+      }
+    } finally { $ErrorActionPreference = $previousErrorActionPreference }
+    if ($startupExitCode -eq 31) { throw 'Enterprise static asset collection failed.' }
+    if ($startupExitCode -eq 32) { throw 'Enterprise group setup failed.' }
+    if ($startupExitCode -ne 0) { throw 'Enterprise static asset collection or group setup failed.' }
+  } else {
+    # A launcher-only package update may reuse an older app_root. Keep its
+    # original commands until the application files are upgraded together.
+    & $python -B manage.py collectstatic --noinput
+    if ($LASTEXITCODE -ne 0) { throw 'Enterprise static asset collection failed.' }
+    & $python -B manage.py configure_enterprise_groups
+    if ($LASTEXITCODE -ne 0) { throw 'Enterprise group setup failed.' }
+  }
 } finally { Pop-Location }
 
 $manageScript = '"' + (Join-Path $appRoot 'manage.py') + '"'
