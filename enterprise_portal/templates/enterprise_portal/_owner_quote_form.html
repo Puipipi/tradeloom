@@ -1,5 +1,6 @@
 <form method="post" action="{% url 'enterprise-owner-quote-drafts' %}" class="owner-quote-form">
   {% csrf_token %}<input type="hidden" name="action" value="{{ form_action }}"><input type="hidden" name="request_key" value="{{ form_request_key }}">
+  {% if source_token %}<input type="hidden" name="source_token" value="{{ source_token }}">{% endif %}
   {% if form_action == 'revise' %}<input type="hidden" name="draft_id" value="{{ draft.pk }}"><input type="hidden" name="expected_revision" value="{{ draft.latest_revision }}">{% endif %}
   <fieldset><legend>报价对象</legend>
     <label>客户称呼（仅草稿文字，未关联客户）<input name="customer_label" required maxlength="160" value="{{ initial.customer_label }}"></label>

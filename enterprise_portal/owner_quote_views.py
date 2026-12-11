@@ -3,7 +3,9 @@ from __future__ import annotations
 import secrets
 
 from django.contrib.auth.decorators import login_required
-from django.http import HttpResponseForbidden
+from django.core import signing
+from django.core.paginator import Paginator
+from django.http import Http404, HttpResponseForbidden
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
@@ -12,7 +14,7 @@ from django.views.decorators.csrf import csrf_protect
 from django.views.decorators.http import require_http_methods
 
 from .email_login import is_verified_enterprise_session
-from .models import BusinessQuoteDraft
+from .models import BusinessQuoteDraft, OwnerMarketTrial
 from .owner_quotes import OwnerQuoteError, create_quote, revise_quote
 from .owner_quote_erp import (
     OwnerQuoteErpError,
@@ -20,6 +22,7 @@ from .owner_quote_erp import (
     reconcile_owner_quote_link,
 )
 from workbench.models import OwnerQuoteErpDraftLink
+from workbench.models import ProspectCompany, ProspectSearch
 from .policy import capability_policy, is_enterprise_owner
 
 _FIELDS = {
@@ -27,6 +30,145 @@ _FIELDS = {
     "basis_evidence", "basis_date", "basis_valid_until", "basis_currency", "price_precision",
     *(f"{field}_{i}" for i in range(1, 6) for field in ("quantity", "cost", "margin")),
 }
+_MARKET_SOURCE_SALT = "tradeloom.owner-quote.market-prospect.v1"
+_MARKET_SOURCE_MAX_AGE = 60 * 60
+_PROSPECTS_PER_PAGE = 50
+
+
+def _market_source_snapshot(owner, trial, search, candidate):
+    sku = trial.sku
+    return {
+        "type": "owner_market_trial_selected_prospect.v1",
+        "owner_id": str(owner.pk),
+        "trial_id": trial.pk,
+        "sku_id": sku.pk,
+        "sku_code": sku.sku,
+        "sku_label": sku.name or sku.sku,
+        "country": trial.country,
+        "window_start": trial.window_start.isoformat(),
+        "window_end": trial.window_end.isoformat(),
+        "search_id": search.pk,
+        "search_criteria": search.criteria,
+        "search_mode": search.mode,
+        "search_product": search.product,
+        "search_market": search.market,
+        "candidate_id": candidate.pk,
+        "candidate_label": candidate.name,
+        "candidate_evidence_present": True,
+    }
+
+
+def _verified_market_source(owner, token):
+    try:
+        source = signing.loads(token, salt=_MARKET_SOURCE_SALT, max_age=_MARKET_SOURCE_MAX_AGE)
+    except signing.BadSignature as exc:
+        raise OwnerQuoteError("市场来源已失效，请重新选择来源。") from exc
+    if not isinstance(source, dict) or source.get("owner_id") != str(owner.pk):
+        raise OwnerQuoteError("市场来源不属于当前账号，请重新选择来源。")
+    trial = OwnerMarketTrial.objects.filter(owner=owner, pk=source.get("trial_id"), sku__owner=owner).select_related("sku").first()
+    search = ProspectSearch.objects.filter(pk=source.get("search_id"), owner_key=str(owner.pk)).first()
+    if trial is None or search is None or search.criteria != source.get("search_criteria"):
+        raise OwnerQuoteError("市场或搜索来源已变化，请重新选择来源。")
+    candidate = ProspectCompany.objects.filter(pk=source.get("candidate_id"), search=search).first()
+    if candidate is None or not isinstance(candidate.evidence, list) or not candidate.evidence:
+        raise OwnerQuoteError("所选潜在客户已没有可用来源依据，请重新选择。")
+    current = _market_source_snapshot(owner, trial, search, candidate)
+    if current != source:
+        raise OwnerQuoteError("所选来源资料已变化，请刷新后重新选择。")
+    return current
+
+
+def _market_source_for_create(owner, token, request_key):
+    prior = BusinessQuoteDraft.objects.filter(owner=owner, create_request_key=request_key).first()
+    if prior:
+        revision = prior.revisions.filter(revision=1, owner=owner).first()
+        try:
+            submitted = signing.loads(token, salt=_MARKET_SOURCE_SALT)
+        except signing.BadSignature:
+            submitted = None
+        if revision and isinstance(submitted, dict) and submitted == revision.snapshot.get("origin"):
+            # An exact retry resolves to its immutable original even if its live prospect later changes.
+            return submitted
+    return _verified_market_source(owner, token)
+
+
+def _market_quote_context(request, trial, *, candidate=None, page_number=1, error="", status=200):
+    prospects = ProspectCompany.objects.filter(
+        search__owner_key=str(request.user.pk),
+        evidence__0__isnull=False,
+    ).exclude(evidence=[]).select_related("search").only(
+        "pk", "name", "search_id", "search__mode", "search__product",
+        "search__market", "search__updated",
+    ).order_by(
+        "-search__updated", "search__criteria", "name", "pk",
+    )
+    page = Paginator(prospects, _PROSPECTS_PER_PAGE).get_page(page_number)
+    choices = [{
+        "id": item.pk,
+        "name": item.name,
+        "mode": item.search.mode,
+        "product": item.search.product,
+        "market": item.search.market,
+        "updated": item.search.updated,
+    } for item in page.object_list]
+    source = None
+    source_token = ""
+    initial = None
+    if candidate is not None:
+        source = _market_source_snapshot(request.user, trial, candidate.search, candidate)
+        source_token = signing.dumps(source, salt=_MARKET_SOURCE_SALT, compress=True)
+        initial = {
+            "customer_label": source["candidate_label"][:160],
+            "item_label": source["sku_label"][:200],
+            "quote_unit": "",
+            "quote_currency": "CNY",
+            "quote_date": timezone.localdate().isoformat(),
+            "valid_until": "",
+            "basis_evidence": "",
+            "basis_date": "",
+            "basis_valid_until": "",
+            "basis_currency": "CNY",
+            "price_precision": "2",
+        }
+    return render(request, "enterprise_portal/owner_quote_market_start.html", {
+        "trial": trial, "choices": choices, "candidate_page": page, "selected_candidate": candidate,
+        "source": source, "source_token": source_token, "initial": initial,
+        "tier_rows": [{"number": i, "quantity": "", "cost": "", "margin": ""} for i in range(1, 6)],
+        "request_key": secrets.token_hex(16), "today": timezone.localdate().isoformat(),
+        "error": error,
+    }, status=status)
+
+
+@login_required
+@require_http_methods(["GET"])
+@never_cache
+def owner_quote_market_start(request, trial_id):
+    if not is_verified_enterprise_session(request):
+        from django.contrib.auth.views import redirect_to_login
+        return redirect_to_login(request.get_full_path())
+    caps = capability_policy(request.user)
+    if not is_enterprise_owner(request.user) or not caps["quotation_data"]:
+        return HttpResponseForbidden("只有已验证的企业老板可以使用个人报价草稿。")
+    if set(request.GET) - {"candidate", "page"} or any(len(request.GET.getlist(key)) != 1 for key in request.GET):
+        from django.http import HttpResponseBadRequest
+        return HttpResponseBadRequest("查询参数无效，请重新打开市场试验。")
+    trial = OwnerMarketTrial.objects.filter(owner=request.user, pk=trial_id, sku__owner=request.user).select_related("sku").first()
+    if trial is None:
+        raise Http404
+    page_number = request.GET.get("page", "1")
+    if not page_number.isascii() or not page_number.isdecimal() or len(page_number) > 7 or int(page_number) < 1:
+        raise Http404
+    candidate = None
+    candidate_id = request.GET.get("candidate", "")
+    if candidate_id:
+        if not candidate_id.isascii() or not candidate_id.isdecimal() or len(candidate_id) > 18 or int(candidate_id) < 1:
+            raise Http404
+        candidate = ProspectCompany.objects.filter(
+            pk=candidate_id, search__owner_key=str(request.user.pk), evidence__0__isnull=False,
+        ).exclude(evidence=[]).select_related("search").first()
+        if candidate is None or not isinstance(candidate.evidence, list) or not candidate.evidence:
+            raise Http404
+    return _market_quote_context(request, trial, candidate=candidate, page_number=page_number)
 
 
 def _initial(snapshot=None):
@@ -47,13 +189,14 @@ def _initial(snapshot=None):
     return result
 
 
-def _context(request, *, draft=None, selected_revision=None, initial=None, error="", status=200):
+def _context(request, *, draft=None, selected_revision=None, initial=None, new_initial=None,
+             source_token="", market_origin=None, source_error=False, new_request_key=None, error="", status=200):
     drafts = list(BusinessQuoteDraft.objects.filter(owner=request.user).order_by("-updated_at", "id")[:50])
     history = []
     if draft:
         history = list(draft.revisions.filter(owner=request.user).order_by("-revision"))
     form_values = initial if initial is not None else _initial(selected_revision.snapshot if selected_revision else None)
-    new_values = _initial()
+    new_values = new_initial if new_initial is not None else _initial()
     erp_links = list(OwnerQuoteErpDraftLink.objects.filter(
         owner=request.user, revision=selected_revision,
     ).select_related("operation").order_by("created_at", "id")) if selected_revision else []
@@ -62,15 +205,20 @@ def _context(request, *, draft=None, selected_revision=None, initial=None, error
         "selected_revision": selected_revision,
         "initial": form_values,
         "new_initial": new_values,
-        "new_tier_rows": [{"number": i, "quantity": "", "cost": "", "margin": ""} for i in range(1, 6)],
+        "source_token": source_token,
+        "market_origin": market_origin,
+        "new_tier_rows": [{"number": i, "quantity": new_values.get(f"quantity_{i}", ""),
+                            "cost": new_values.get(f"cost_{i}", ""), "margin": new_values.get(f"margin_{i}", "")}
+                           for i in range(1, 6)],
         "tier_rows": [{"number": i, "quantity": form_values.get(f"quantity_{i}", ""),
                        "cost": form_values.get(f"cost_{i}", ""), "margin": form_values.get(f"margin_{i}", "")}
                       for i in range(1, 6)],
-        "new_request_key": secrets.token_hex(16), "revision_request_key": secrets.token_hex(16),
+        "new_request_key": new_request_key or secrets.token_hex(16), "revision_request_key": secrets.token_hex(16),
         "expected_revision": draft.latest_revision if draft else "",
         "erp_links": erp_links,
         "today": timezone.localdate().isoformat(),
         "error": error,
+        "source_error": source_error,
     }, status=status)
 
 
@@ -134,7 +282,7 @@ def owner_quote_drafts(request):
             return redirect(f"{reverse('enterprise-owner-quote-drafts')}?draft={revision.revision.draft_id}&revision={revision.revision.revision}")
         return _context(request, error="ERP 草稿操作已记录，请重新打开报价版本查看状态。", status=202)
 
-    allowed = {"csrfmiddlewaretoken", "action", "request_key", "customer_label", "item_label", "quote_unit",
+    allowed = {"csrfmiddlewaretoken", "action", "request_key", "source_token", "customer_label", "item_label", "quote_unit",
                 "quote_currency", "quote_date", "valid_until", "basis_evidence", "basis_date", "basis_valid_until",
                 "basis_currency", "price_precision", *(f"{field}_{i}" for i in range(1, 6)
                    for field in ("quantity", "cost", "margin")), "draft_id", "expected_revision"}
@@ -145,12 +293,18 @@ def owner_quote_drafts(request):
     action = request.POST.get("action", "")
     required_common = {"csrfmiddlewaretoken", "action", "request_key", *_FIELDS}
     exact = required_common if action == "create" else required_common | {"draft_id", "expected_revision"} if action == "revise" else set()
-    if not exact or set(request.POST) != exact:
+    accepted = (exact, exact | {"source_token"}) if action == "create" else (exact,)
+    if not exact or set(request.POST) not in accepted:
         return _context(request, error="表单字段不完整或包含未识别内容，请刷新页面后重试。", status=400)
     payload = {key: request.POST.get(key, "") for key in _FIELDS}
+    token = request.POST.get("source_token", "")
+    origin = None
     try:
         if action == "create":
-            draft, revision, _ = create_quote(request.user, payload, request.POST["request_key"])
+            if len(token) > 4096:
+                raise OwnerQuoteError("市场来源表单无效，请重新选择来源。")
+            origin = _market_source_for_create(request.user, token, request.POST["request_key"]) if "source_token" in request.POST else None
+            draft, revision, _ = create_quote(request.user, payload, request.POST["request_key"], origin=origin)
         else:
             draft, revision, _ = revise_quote(request.user, request.POST["draft_id"], payload,
                                                request.POST["expected_revision"], request.POST["request_key"])
@@ -158,5 +312,9 @@ def owner_quote_drafts(request):
         draft = None
         if action == "revise":
             draft = BusinessQuoteDraft.objects.filter(id=request.POST.get("draft_id"), owner=request.user).first()
-        return _context(request, draft=draft, initial=payload, error=str(exc), status=exc.status)
+        return _context(request, draft=draft, initial=payload, new_initial=payload if action == "create" else None,
+                        source_token=token if origin is not None else "", market_origin=origin,
+                        source_error=(action == "create" and "source_token" in request.POST and origin is None),
+                        new_request_key=request.POST.get("request_key") if action == "create" and origin is not None else None,
+                        error=str(exc), status=exc.status)
     return redirect(f"{reverse('enterprise-owner-quote-drafts')}?draft={draft.pk}&revision={revision.revision}")

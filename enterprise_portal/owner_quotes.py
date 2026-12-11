@@ -132,9 +132,11 @@ def _valid_key(value):
     return key
 
 
-def create_quote(owner, raw, request_key):
+def create_quote(owner, raw, request_key, *, origin=None):
     key = _valid_key(request_key)
     snapshot = normalize_quote(raw)
+    if origin is not None:
+        snapshot["origin"] = origin
     digest = _digest(snapshot)
     prior = BusinessQuoteDraft.objects.filter(owner=owner, create_request_key=key).first()
     if prior:
@@ -164,11 +166,14 @@ def revise_quote(owner, draft_id, raw, expected_revision, request_key):
     except (TypeError, ValueError):
         raise OwnerQuoteError("报价草稿编号无效。", status=404) from None
     snapshot = normalize_quote(raw)
-    digest = _digest(snapshot)
     with transaction.atomic():
         draft = BusinessQuoteDraft.objects.select_for_update().filter(id=quote_id, owner=owner).first()
         if draft is None:
             raise OwnerQuoteError("找不到此用户的报价草稿。", status=404)
+        current = draft.revisions.filter(revision=draft.latest_revision, owner=owner).first()
+        if current and current.snapshot.get("origin") is not None:
+            snapshot["origin"] = current.snapshot["origin"]
+        digest = _digest(snapshot)
         prior = draft.revisions.filter(request_key=key).first()
         if prior:
             if prior.payload_digest != digest:

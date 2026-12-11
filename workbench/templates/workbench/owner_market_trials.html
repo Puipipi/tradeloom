@@ -29,6 +29,7 @@
     <article class="panel" data-testid="market-trial-{{ trial.pk }}">
       <h3>{{ trial.sku.sku }} · {{ trial.country }}{% if trial.cohort %} · {{ trial.cohort }}{% endif %}</h3>
       <p class="timezone-note">时间窗：{{ trial.window_start|date:"Y-m-d" }} 至 {{ trial.window_end|date:"Y-m-d" }} · 保存于 {{ trial.created_at|date:"Y-m-d H:i" }}</p>
+      <p><a class="button secondary" href="{% url 'enterprise-owner-quote-market-start' trial.pk %}">选择已保存潜在客户并预填报价</a></p>
       <h4>老板填写的试验进展</h4>
       {% if trial.market_outcomes %}
       <ol>
