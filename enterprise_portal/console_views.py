@@ -139,6 +139,8 @@ def console(request, component=None):
     dns_monitor_label = ""
     sitemap_monitor = None
     sitemap_monitor_events = []
+    sitemap_review_tasks = {"pending": [], "completed": [], "pending_count": 0,
+                            "completed_count": 0, "pending_more": 0, "completed_more": 0}
     sitemap_monitor_result = ""
     sitemap_monitor_label = ""
     mailbox_monitor = None
@@ -183,13 +185,24 @@ def console(request, component=None):
             "zone_changed": "Zone 配置已变化，需要明确重绑",
             "unavailable": "暂不可用，可重试",
         }.get(dns_monitor.status if dns_monitor else "", "")
-        from .owner_sitemap_monitor import projection as sitemap_projection
+        from .owner_sitemap_monitor import projection as sitemap_projection, review_task_projection
         sitemap_monitor, sitemap_monitor_events = sitemap_projection(request.user)
+        if can_manage_dns_monitor:
+            sitemap_review_tasks = review_task_projection(request.user)
         sitemap_code = request.GET.get("sitemap_result", "")[:64]
         sitemap_monitor_result = {
             "registered": "已登记站点；点击“立即检查”建立站点地图基线。",
             "checked": "检查已完成；请查看站点状态和变更摘要。",
             "review_recorded": "站点地图变更复核状态已记录。",
+            "task_accepted": "已接受变更建议，并加入你的手动复核队列。",
+            "task_acceptance_replayed": "该变更已在你的手动复核队列中。",
+            "task_completed": "手动复核结果已保存。",
+            "task_completion_replayed": "该任务已完成；首次保存的记录保持不变。",
+            "sitemap_review_already_recorded": "此变更此前已复核或忽略；未创建任务。",
+            "sitemap_event_not_actionable": "此变更没有可复核的页面变化计数。",
+            "sitemap_task_note_invalid": "复核记录不符合长度限制。",
+            "sitemap_task_not_found": "未找到此账号的站点地图复核任务。",
+            "sitemap_owner_forbidden": "站点地图复核任务仅供企业老板使用。",
             "rebound": "新站点已绑定；请明确检查并建立新基线。",
             "automatic_checks_enabled": "已启用每小时站点地图检查。",
             "automatic_checks_disabled": "已关闭自动检查；仍可手动检查。",
@@ -303,6 +316,7 @@ def console(request, component=None):
         "can_manage_dns_monitor": can_manage_dns_monitor,
         "owner_sitemap_monitor": sitemap_monitor,
         "owner_sitemap_monitor_events": sitemap_monitor_events,
+        "owner_sitemap_review_tasks": sitemap_review_tasks,
         "owner_sitemap_monitor_result": sitemap_monitor_result,
         "owner_sitemap_monitor_label": sitemap_monitor_label,
         "owner_mailbox_monitor": mailbox_monitor,

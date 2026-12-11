@@ -730,6 +730,40 @@ class EnterpriseOwnerSitemapReview(AppendOnlyModel):
     recorded_at = models.DateTimeField(auto_now_add=True)
 
 
+class OwnerSitemapReviewTask(models.Model):
+    """Owner-private manual review task created only by accepting one saved change event."""
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "待手动复核"
+        COMPLETED = "completed", "已完成"
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    event = models.OneToOneField(EnterpriseOwnerSitemapChangeEvent, on_delete=models.CASCADE,
+                                 related_name="review_task")
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING)
+    completion_note = models.CharField(max_length=500, blank=True, default="")
+    accepted_at = models.DateTimeField(auto_now_add=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-accepted_at", "id"]
+        indexes = [models.Index(fields=["status", "accepted_at"], name="owner_sitemap_task_idx")]
+        constraints = [models.CheckConstraint(
+            condition=(models.Q(status="pending", completed_at__isnull=True, completion_note="")
+                       | models.Q(status="completed", completed_at__isnull=False)),
+            name="owner_sitemap_task_completion_consistent",
+        )]
+
+    def save(self, *args, **kwargs):
+        event = self.event
+        if event.owner_id != event.monitor.owner_id:
+            raise ValidationError("站点地图复核任务必须绑定负责人拥有的变更事件。")
+        if ((self.status == self.Status.PENDING and (self.completed_at is not None or self.completion_note))
+                or (self.status == self.Status.COMPLETED and self.completed_at is None)):
+            raise ValidationError("站点地图复核任务状态与完成记录不一致。")
+        return super().save(*args, **kwargs)
+
+
 class EnterpriseOwnerMailboxMonitor(models.Model):
     """Manual, owner-private POP3S count checks; UID values are never stored."""
 

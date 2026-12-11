@@ -180,6 +180,36 @@
         <form method="post" action="{% url 'enterprise-owner-sitemap-monitor-check' owner_sitemap_monitor.id %}">{% csrf_token %}<button type="submit">立即检查站点地图</button></form>
         <form method="post" action="{% url 'enterprise-owner-sitemap-monitor-automatic-checks' owner_sitemap_monitor.id %}">{% csrf_token %}<input type="hidden" name="revision" value="{{ owner_sitemap_monitor.revision }}"><label>每小时自动检查站点地图 <select name="enabled"><option value="no"{% if not owner_sitemap_monitor.automatic_checks_enabled %} selected{% endif %}>关闭</option><option value="yes"{% if owner_sitemap_monitor.automatic_checks_enabled %} selected{% endif %}>开启</option></select></label><button type="submit">保存自动检查设置</button></form>
         <form method="post" action="{% url 'enterprise-owner-sitemap-monitor-rebind' owner_sitemap_monitor.id %}">{% csrf_token %}<label>重新绑定站点 HTTPS 源 <input type="url" name="site_origin" value="{{ owner_sitemap_monitor.site_origin }}" maxlength="512" required autocomplete="url" placeholder="https://www.example.com"></label><label class="consent"><input type="checkbox" name="confirm" value="yes" required>我确认清除当前基线、关闭每小时自动检查并重新绑定；历史摘要会保留</label><button type="submit">明确重新绑定站点</button></form>
+        <h4>负责人手动复核队列</h4>
+        <p>下一步：在站点后台或商品资料中手动核对相关页面，并记录结论。此队列只保存来源修订和变更数量，没有保存或核实变更链接清单；不会自动修改商品或公开页面。</p>
+        {% if owner_sitemap_review_tasks.pending %}
+          <p>待复核 {{ owner_sitemap_review_tasks.pending_count }} 项；按接受时间从早到晚显示。</p>
+          <ul>
+            {% for task in owner_sitemap_review_tasks.pending %}
+              <li>
+                站点地图修订 {{ task.event.revision }}，{{ task.accepted_at|date:"Y-m-d H:i:s" }} 接受；变更计数：新增 {{ task.event.summary.added }}、移除 {{ task.event.summary.removed }}、更新时间变化 {{ task.event.summary.modified }}。
+                <form method="post" action="{% url 'enterprise-owner-sitemap-task-complete' task.id %}">
+                  {% csrf_token %}
+                  <label>复核结果（可选，最多 500 字）<input name="completion_note" maxlength="500"></label>
+                  <button type="submit">保存并完成手动复核</button>
+                </form>
+              </li>
+            {% endfor %}
+          </ul>
+          {% if owner_sitemap_review_tasks.pending_more %}<p>还有 {{ owner_sitemap_review_tasks.pending_more }} 项待复核任务未显示。</p>{% endif %}
+        {% else %}
+          <p>当前没有待复核任务。</p>
+        {% endif %}
+        {% if owner_sitemap_review_tasks.completed %}
+          <details><summary>最近已完成任务（共 {{ owner_sitemap_review_tasks.completed_count }} 项）</summary>
+            <ul>
+              {% for task in owner_sitemap_review_tasks.completed %}
+                <li>站点地图修订 {{ task.event.revision }}：新增 {{ task.event.summary.added }}、移除 {{ task.event.summary.removed }}、更新时间变化 {{ task.event.summary.modified }}；完成于 {{ task.completed_at|date:"Y-m-d H:i:s" }}{% if task.completion_note %}；记录：{{ task.completion_note }}{% endif %}。</li>
+              {% endfor %}
+            </ul>
+            {% if owner_sitemap_review_tasks.completed_more %}<p>还有 {{ owner_sitemap_review_tasks.completed_more }} 项更早的已完成任务未显示。</p>{% endif %}
+          </details>
+        {% endif %}
         <h4>最近站点地图变更摘要</h4>
         {% if owner_sitemap_monitor_events %}
           <ul>
@@ -190,10 +220,16 @@
                 当前条目 {{ event.summary.total }}，读取地图 {{ event.summary.sitemaps }}。
                 {% if event.summary.added or event.summary.modified or event.summary.removed %}
                   <p>建议：{{ event.review_text }}。</p>
+                  <p>此建议仅基于变更计数和修订摘要；系统没有变更链接清单，接受后也不会自动修改业务数据。</p>
                 {% endif %}
-                {% if event.review_disposition %}
+                {% if event.review_task_state %}
+                  <p>此变更的建议已接受。手动复核{% if event.review_task_state == 'completed' %}已完成{% else %}待完成{% endif %}。</p>
+                {% elif event.review_disposition %}
                   <p>此变更已记录{% if event.review_disposition == 'reviewed' %}复核{% else %}忽略{% endif %}。</p>
                 {% elif event.summary.added or event.summary.modified or event.summary.removed %}
+                  <form method="post" action="{% url 'enterprise-owner-sitemap-event-accept' event.id %}">
+                    {% csrf_token %}<button type="submit">接受建议并加入手动复核队列</button>
+                  </form>
                   <form method="post" action="{% url 'enterprise-owner-sitemap-event-review' event.id %}">
                     {% csrf_token %}
                     <button name="disposition" value="reviewed" type="submit">记录已复核</button>

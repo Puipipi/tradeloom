@@ -15,12 +15,13 @@ from collections import Counter
 from urllib.parse import urlsplit, urlunsplit
 
 from django.conf import settings
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.utils import timezone
 from django.utils.crypto import salted_hmac
 from django.views.decorators.debug import sensitive_variables
 
-from .models import EnterpriseOwnerSitemapChangeEvent, EnterpriseOwnerSitemapMonitor
+from .models import (EnterpriseOwnerSitemapChangeEvent, EnterpriseOwnerSitemapMonitor,
+                     EnterpriseOwnerSitemapReview, OwnerSitemapReviewTask)
 
 SITEMAP_NS = "http://www.sitemaps.org/schemas/sitemap/0.9"
 MAX_DNS_SECONDS = 4
@@ -388,15 +389,96 @@ def projection(owner):
     if not monitor:
         return None, []
     events = list(EnterpriseOwnerSitemapChangeEvent.objects.filter(owner=owner, monitor=monitor)
-                  .select_related("owner_review")
+                  .select_related("owner_review", "review_task")
                   .order_by("-revision")[:20])
     for event in events:
         review = event.owner_review if hasattr(event, "owner_review") else None
         event.review_disposition = review.disposition if review else ""
+        task = event.review_task if hasattr(event, "review_task") else None
+        event.review_task_state = task.status if task else ""
+        event.review_task_id = task.pk if task else ""
         summary = event.summary if isinstance(event.summary, dict) else {}
         event.review_text = ("按实际页面核对相关商品资料" if summary.get("added", 0) or summary.get("modified", 0)
                              else "检查被移除页面的商品链接")
     return monitor, events
+
+
+def review_task_projection(owner, *, limit=20):
+    """Return a bounded oldest-first queue plus recent completed readback for this owner."""
+    owned = OwnerSitemapReviewTask.objects.filter(event__owner=owner, event__monitor__owner=owner)
+    pending_count = owned.filter(status=OwnerSitemapReviewTask.Status.PENDING).count()
+    completed_count = owned.filter(status=OwnerSitemapReviewTask.Status.COMPLETED).count()
+    pending = list(owned.filter(status=OwnerSitemapReviewTask.Status.PENDING).select_related("event")
+                   .order_by("accepted_at", "id")[:limit])
+    completed = list(owned.filter(status=OwnerSitemapReviewTask.Status.COMPLETED).select_related("event")
+                     .order_by("-completed_at", "-id")[:limit])
+    return {"pending": pending, "completed": completed,
+            "pending_count": pending_count, "completed_count": completed_count,
+            "pending_more": max(0, pending_count - len(pending)),
+            "completed_more": max(0, completed_count - len(completed))}
+
+
+def _require_sitemap_owner(owner):
+    from .policy import is_enterprise_owner
+
+    if not is_enterprise_owner(owner):
+        raise SitemapFailure("sitemap_owner_forbidden")
+
+
+def _event_has_review_work(event):
+    summary = event.summary if isinstance(event.summary, dict) else {}
+    return any(type(summary.get(key)) is int and summary[key] > 0 for key in ("added", "removed", "modified"))
+
+
+@transaction.atomic
+def accept_review_task(owner, event_id):
+    """Owner approval queues one same-owner manual task for the exact immutable event."""
+    _require_sitemap_owner(owner)
+    event = EnterpriseOwnerSitemapChangeEvent.objects.select_for_update().filter(
+        owner=owner, monitor__owner=owner, pk=event_id,
+    ).first()
+    if event is None:
+        raise SitemapFailure("sitemap_event_not_found")
+    existing = OwnerSitemapReviewTask.objects.filter(event=event).first()
+    if existing is not None:
+        return existing, False
+    if not _event_has_review_work(event):
+        raise SitemapFailure("sitemap_event_not_actionable")
+    if EnterpriseOwnerSitemapReview.objects.filter(event=event).exists():
+        raise SitemapFailure("sitemap_review_already_recorded")
+    try:
+        with transaction.atomic():
+            task = OwnerSitemapReviewTask.objects.create(event=event)
+            EnterpriseOwnerSitemapReview.objects.create(event=event, disposition="reviewed")
+    except IntegrityError:
+        # A competing acceptance wins both the queue row and review disposition atomically.
+        task = OwnerSitemapReviewTask.objects.filter(event=event).first()
+        if task is not None:
+            return task, False
+        if EnterpriseOwnerSitemapReview.objects.filter(event=event).exists():
+            raise SitemapFailure("sitemap_review_already_recorded") from None
+        raise
+    return task, True
+
+
+@transaction.atomic
+def complete_review_task(owner, task_id, note=""):
+    """Complete an accepted manual task once; stale replays preserve its first note."""
+    _require_sitemap_owner(owner)
+    if not isinstance(note, str) or len(note) > 500 or note.strip() != note:
+        raise SitemapFailure("sitemap_task_note_invalid")
+    task = OwnerSitemapReviewTask.objects.select_for_update().filter(
+        event__owner=owner, event__monitor__owner=owner, pk=task_id,
+    ).first()
+    if task is None:
+        raise SitemapFailure("sitemap_task_not_found")
+    if task.status == OwnerSitemapReviewTask.Status.COMPLETED:
+        return task, False
+    task.status = OwnerSitemapReviewTask.Status.COMPLETED
+    task.completion_note = note
+    task.completed_at = timezone.now()
+    task.save(update_fields=["status", "completion_note", "completed_at"])
+    return task, True
 
 
 def public_status(monitor):

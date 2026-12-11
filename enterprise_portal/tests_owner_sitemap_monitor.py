@@ -11,7 +11,7 @@ from django.core.management import call_command
 
 from . import owner_sitemap_monitor as sitemap
 from .models import (EnterpriseOwnerSitemapChangeEvent, EnterpriseOwnerSitemapMonitor,
-                     EnterpriseOwnerSitemapReview)
+                     EnterpriseOwnerSitemapReview, OwnerSitemapReviewTask)
 from .owner_sitemap_scheduler import run_due_checks
 from .testing import EmailVerifiedClient, EmailVerifiedTestCase
 
@@ -246,6 +246,104 @@ class OwnerSitemapMonitorTests(EmailVerifiedTestCase):
         self.assertEqual(self.client.post(url, {"disposition": "reviewed"}).status_code, 404)
         self.client.force_login(self.registrar)
         self.assertEqual(self.client.post(url, {"disposition": "reviewed"}).status_code, 403)
+
+    def _changed_event(self):
+        product = ORIGIN + "/private-fixture-page"
+        self.checked(self.direct_responses([(product, "2026-01-01")]))
+        result = self.checked(self.direct_responses([(product, "2026-02-01"),
+                                                     (ORIGIN + "/new-fixture-page", "2026-02-01")]))
+        return EnterpriseOwnerSitemapChangeEvent.objects.get(
+            owner=self.owner, monitor=self.monitor, revision=result["revision"])
+
+    def test_owner_acceptance_queues_manual_task_with_exact_event_and_owner_isolation(self):
+        event = self._changed_event()
+        accept_url = f"/enterprise/workbench/assistant/sitemap-events/{event.pk}/accept/"
+        csrf_client = EmailVerifiedClient(enforce_csrf_checks=True)
+        csrf_client.force_login(self.owner)
+        self.assertEqual(csrf_client.post(accept_url).status_code, 403)
+        csrf_client.get("/enterprise/console/panes/assistant/")
+        csrf = csrf_client.cookies["csrftoken"].value
+        self.assertEqual(csrf_client.post(accept_url, {"csrfmiddlewaretoken": csrf,
+                                                        "agent_id": "forged-native-actor"}).status_code, 400)
+        accepted = csrf_client.post(accept_url, {"csrfmiddlewaretoken": csrf})
+        self.assertEqual(accepted.status_code, 302)
+        task = OwnerSitemapReviewTask.objects.get(event=event)
+        self.assertEqual(task.event_id, event.pk)
+        self.assertEqual(task.event.revision, event.revision)
+        self.assertEqual(task.status, OwnerSitemapReviewTask.Status.PENDING)
+        self.assertEqual(EnterpriseOwnerSitemapReview.objects.get(event=event).disposition, "reviewed")
+
+        replay = self.client.post(accept_url)
+        self.assertEqual(replay.status_code, 302)
+        self.assertEqual(OwnerSitemapReviewTask.objects.filter(event=event).count(), 1)
+        page = self.client.get("/enterprise/console/panes/assistant/")
+        self.assertContains(page, "负责人手动复核队列")
+        self.assertContains(page, f"站点地图修订 {event.revision}")
+        self.assertContains(page, "系统没有变更链接清单")
+        self.assertContains(page, "此变更的建议已接受。手动复核待完成。")
+
+        # The task uses only the frozen event revision and counts, not the monitor's mutable origin.
+        sitemap.rebind(self.owner, self.monitor.pk, "https://new.example.com")
+        rebound_page = self.client.get("/enterprise/console/panes/assistant/")
+        self.assertContains(rebound_page, "https://new.example.com")
+        page_html = rebound_page.content.decode("utf-8")
+        task_queue = page_html.split("负责人手动复核队列", 1)[1].split("最近站点地图变更摘要", 1)[0]
+        self.assertNotIn(ORIGIN, task_queue)
+        self.assertContains(rebound_page, f"站点地图修订 {event.revision}")
+
+        self.client.force_login(self.other)
+        self.assertEqual(self.client.post(accept_url).status_code, 404)
+        self.assertEqual(self.client.get("/enterprise/workbench/assistant/sitemap-monitors/").json(), {"monitors": []})
+        other_page = self.client.get("/enterprise/console/panes/assistant/")
+        self.assertNotContains(other_page, task.pk)
+        self.assertFalse(OwnerSitemapReviewTask.objects.filter(event__owner=self.other).exists())
+        self.client.force_login(self.registrar)
+        self.assertEqual(self.client.post(accept_url).status_code, 403)
+
+    def test_prior_legacy_review_or_dismissal_blocks_new_task_and_completion_replay_keeps_first_note(self):
+        event = self._changed_event()
+        review_url = f"/enterprise/workbench/assistant/sitemap-events/{event.pk}/review/"
+        accept_url = f"/enterprise/workbench/assistant/sitemap-events/{event.pk}/accept/"
+        self.assertEqual(self.client.post(review_url, {"disposition": "reviewed"}).status_code, 302)
+        self.assertEqual(self.client.post(accept_url).status_code, 302)
+        self.assertEqual(OwnerSitemapReviewTask.objects.filter(event=event).count(), 0)
+
+        result = self.checked(self.direct_responses([(ORIGIN + "/removed-fixture-page", "2026-03-01")]))
+        other_event = EnterpriseOwnerSitemapChangeEvent.objects.get(
+            owner=self.owner, monitor=self.monitor, revision=result["revision"])
+        self.assertEqual(self.client.post(
+            f"/enterprise/workbench/assistant/sitemap-events/{other_event.pk}/review/",
+            {"disposition": "dismissed"}).status_code, 302)
+        self.assertEqual(self.client.post(
+            f"/enterprise/workbench/assistant/sitemap-events/{other_event.pk}/accept/").status_code, 302)
+        self.assertEqual(OwnerSitemapReviewTask.objects.filter(event=other_event).count(), 0)
+
+        pending = self._changed_event()
+        self.assertEqual(self.client.post(
+            f"/enterprise/workbench/assistant/sitemap-events/{pending.pk}/accept/").status_code, 302)
+        task = OwnerSitemapReviewTask.objects.get(event=pending)
+        complete_url = f"/enterprise/workbench/assistant/sitemap-review-tasks/{task.pk}/complete/"
+        csrf_client = EmailVerifiedClient(enforce_csrf_checks=True)
+        csrf_client.force_login(self.owner)
+        self.assertEqual(csrf_client.post(complete_url).status_code, 403)
+        self.assertEqual(self.client.post(complete_url, {"completion_note": "x" * 501}).status_code, 400)
+        task.refresh_from_db()
+        self.assertEqual(task.status, OwnerSitemapReviewTask.Status.PENDING)
+        self.assertEqual(self.client.post(complete_url, {"completion_note": "已核对，无需修改。"}).status_code, 302)
+        task.refresh_from_db()
+        first_completed_at = task.completed_at
+        self.assertEqual(task.status, OwnerSitemapReviewTask.Status.COMPLETED)
+        self.assertEqual(task.completion_note, "已核对，无需修改。")
+        self.assertEqual(self.client.post(complete_url, {"completion_note": "stale replacement"}).status_code, 302)
+        task.refresh_from_db()
+        self.assertEqual(task.completion_note, "已核对，无需修改。")
+        self.assertEqual(task.completed_at, first_completed_at)
+        completed_page = self.client.get("/enterprise/console/panes/assistant/")
+        self.assertContains(completed_page, "最近已完成任务")
+        self.assertContains(completed_page, "已核对，无需修改。")
+
+        self.client.force_login(self.other)
+        self.assertEqual(self.client.post(complete_url).status_code, 404)
 
     def test_hourly_opt_in_is_owner_only_revision_bound_and_rebind_disables_it(self):
         route = f"/enterprise/workbench/assistant/sitemap-monitors/{self.monitor.pk}/automatic-checks/"
