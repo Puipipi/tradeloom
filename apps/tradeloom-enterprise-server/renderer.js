@@ -225,11 +225,18 @@ $('code-form').addEventListener('submit', (event) => {
     $('binding-form').reset()
   })
 })
-window.tradeLoomServer.onStartupHint(autoStartFresh => {
+window.tradeLoomServer.onStartupHint(hint => {
+  const autoStartFresh = hint?.autoStartFresh === true
   if (autoStartFresh) {
     state = { ok: true, installed: false, running: false }
     paint()
     void run('start')
+  } else if (hint?.initialSetupState?.ok === true && hint.initialSetupState.installed === true
+    && hint.initialSetupState.running === true
+    && (hint.initialSetupState.has_admin === false || hint.initialSetupState.smtp_configured === false
+      || ['missing', 'inactive', 'unbound', 'pending'].includes(hint.initialSetupState.admin_email_state))) {
+    state = hint.initialSetupState
+    paint()
   } else {
     void run('status', undefined, undefined, true)
   }

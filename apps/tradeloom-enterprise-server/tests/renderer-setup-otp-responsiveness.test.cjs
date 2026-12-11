@@ -43,7 +43,7 @@ class Element {
   removeAttribute(name) { this.attributes.delete(name) }
 }
 
-function createRenderer(initialState = {}, autoStartFresh = false) {
+function createRenderer(initialState = {}, autoStartFresh = false, initialSetupState = null) {
   const ids = [
     'notice', 'overview', 'mail', 'admin', 'binding', 'server-state', 'database-state', 'health-state',
     'start', 'install-note', 'open-console', 'admin-status', 'mail-tab', 'smtp-saved', 'smtp-unreadable',
@@ -101,7 +101,7 @@ function createRenderer(initialState = {}, autoStartFresh = false) {
   const deferred = []
   const window = {
     tradeLoomServer: {
-      onStartupHint(callback) { callback(autoStartFresh) },
+      onStartupHint(callback) { callback({ autoStartFresh, initialSetupState }) },
       invoke(action, payload) {
         calls.push({ action, payload })
         if (action === 'status') return Promise.resolve(state)
@@ -134,6 +134,34 @@ test('fresh uninstalled startup uses its owned probe result without repeating st
   assert.deepEqual(renderer.calls.map(call => call.action), ['start'])
   assert.equal(renderer.elements.get('install-note').hidden, false)
   assert.match(renderer.elements.get('notice').textContent, /正在准备本机数据库和服务/)
+})
+
+test('incomplete installed startup reuses the validated hint once and manual refresh still reads status', async () => {
+  const initialSetupState = {
+    ok: true, installed: true, running: true, database_running: true, healthy: true,
+    has_admin: false, smtp_configured: true, admin_email_state: 'missing',
+  }
+  const renderer = createRenderer({}, false, initialSetupState)
+  await drainMicrotasks()
+  assert.deepEqual(renderer.calls.map(call => call.action), [])
+  assert.equal(renderer.elements.get('server-state').textContent, '运行中')
+  assert.equal(renderer.elements.get('admin-status').hidden, true)
+
+  renderer.elements.get('refresh').click()
+  await drainMicrotasks()
+  assert.deepEqual(renderer.calls.map(call => call.action), ['status'])
+})
+
+test('missing startup hint retains a real status fallback', async () => {
+  const renderer = createRenderer({}, false, null)
+  await drainMicrotasks()
+  assert.deepEqual(renderer.calls.map(call => call.action), ['status'])
+})
+
+test('malformed startup hint retains a real status fallback', async () => {
+  const renderer = createRenderer({}, false, { ok: true, installed: true })
+  await drainMicrotasks()
+  assert.deepEqual(renderer.calls.map(call => call.action), ['status'])
 })
 
 test('first-admin code delivery keeps identity editable while its IPC request is pending', async () => {

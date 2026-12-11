@@ -34,7 +34,37 @@ function showWindow(win) {
 const mainPage = path.join(__dirname, 'index.html')
 const pageUrl = pathToFileURL(mainPage).href
 
-function openServerWindow(backend, { show = true, openWorkbench, openClientEndpoint, openConsole, startupSignal, autoStartFresh = false } = {}) {
+function validIncompleteSetupState(value) {
+  if (!value || typeof value !== 'object' || value.ok !== true || value.installed !== true || value.running !== true) return null
+  const bools = ['database_running', 'healthy', 'has_admin', 'smtp_configured', 'admin_binding_pending', 'admin_email_verified']
+  const projected = { ok: true, installed: true, running: true }
+  for (const field of bools) {
+    if (value[field] !== undefined) {
+      if (typeof value[field] !== 'boolean') return null
+      projected[field] = value[field]
+    }
+  }
+  if (typeof value.smtp_from_email === 'string' && value.smtp_from_email.length <= 254
+    && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.smtp_from_email)) {
+    projected.smtp_from_email = value.smtp_from_email
+  }
+  const emailStates = new Set(['missing', 'inactive', 'unbound', 'pending', 'ready'])
+  if (value.admin_email_state !== undefined) {
+    if (!emailStates.has(value.admin_email_state)) return null
+    projected.admin_email_state = value.admin_email_state
+  }
+  const knownIncomplete = projected.has_admin === false || projected.smtp_configured === false
+    || (projected.admin_email_state !== undefined && projected.admin_email_state !== 'ready')
+  return knownIncomplete ? projected : null
+}
+
+function incompleteSetupState(status) {
+  const safe = validIncompleteSetupState(status)
+  if (!safe || isReady(status)) return null
+  return safe
+}
+
+function openServerWindow(backend, { show = true, openWorkbench, openClientEndpoint, openConsole, startupSignal, autoStartFresh = false, initialSetupState = null } = {}) {
   const openSignIn = openConsole ?? ((origin, visible) => openLocalConsole(origin, visible, openWorkbench, openClientEndpoint))
   const win = new BrowserWindow({
     width: 940, height: 710, minWidth: 450, minHeight: 500,
@@ -47,12 +77,18 @@ function openServerWindow(backend, { show = true, openWorkbench, openClientEndpo
   })
   let busy = false
   let autoStartFreshHintPending = autoStartFresh === true
+  let initialSetupStateHintPending = validIncompleteSetupState(initialSetupState)
   const wc = win.webContents
   wc.on('did-finish-load', () => {
     if (win.isDestroyed()) return
     const shouldStartFresh = autoStartFreshHintPending
+    const setupState = initialSetupStateHintPending
     autoStartFreshHintPending = false
-    wc.send('tl-server:startup-hint', { autoStartFresh: shouldStartFresh })
+    initialSetupStateHintPending = null
+    wc.send('tl-server:startup-hint', {
+      autoStartFresh: shouldStartFresh,
+      initialSetupState: shouldStartFresh ? null : setupState,
+    })
   })
   wc.setWindowOpenHandler(() => ({ action: 'deny' }))
   wc.on('will-navigate', (event) => event.preventDefault())
@@ -293,12 +329,14 @@ async function privateBindingMatches(dataRoot, origin, tunnelId) {
 }
 
 async function openInstalledSignIn(backend, open = openLocalConsole, dataRoot, probeFetch = (url, options) =>
-  session.fromPartition('tradeloom-client-endpoint-probe').fetch(url, options), { localOwner = false, onFreshUninstalled } = {}) {
+  session.fromPartition('tradeloom-client-endpoint-probe').fetch(url, options), { localOwner = false, onFreshUninstalled, onIncompleteSetup } = {}) {
   try {
     let status = await (backend.statusWithConsoleTarget ? backend.statusWithConsoleTarget() : backend('status'))
     const stopped = status.ok && status.installed === true && status.running === false
     if (!stopped && !isReady(status)) {
       if (status.ok === true && status.installed === false && status.running === false) onFreshUninstalled?.()
+      const initialSetupState = incompleteSetupState(status)
+      if (initialSetupState) onIncompleteSetup?.(initialSetupState)
       return false
     }
     // A stopped installation can require startup before consoleTarget is available.
@@ -339,7 +377,11 @@ async function openInstalledSignIn(backend, open = openLocalConsole, dataRoot, p
         throw error
       }
     }
-    if (!isReady(status)) return false
+    if (!isReady(status)) {
+      const initialSetupState = incompleteSetupState(status)
+      if (initialSetupState) onIncompleteSetup?.(initialSetupState)
+      return false
+    }
     await open(origin, true)
     return true
   } catch (error) {
@@ -465,6 +507,7 @@ async function start() {
       const feedback = startupFeedback()
       let setupWindow = null
       let autoStartFresh = false
+      let initialSetupState = null
       // Let an in-flight service operation settle. Closing feedback cancels all subsequent steps.
       const checked = (...args) => { feedback.signal.throwIfAborted(); return backend(...args) }
       checked.consoleTarget = () => { feedback.signal.throwIfAborted(); return backend.consoleTarget() }
@@ -482,9 +525,13 @@ async function start() {
             const opened = await openInstalledSignIn(checked, openLogin, dataRoot, (url, options) => {
               feedback.signal.throwIfAborted()
               return session.fromPartition('tradeloom-client-endpoint-probe').fetch(url, options)
-            }, { localOwner, onFreshUninstalled: () => { autoStartFresh = true } })
+            }, {
+              localOwner,
+              onFreshUninstalled: () => { autoStartFresh = true },
+              onIncompleteSetup: value => { initialSetupState = value },
+            })
             if (!opened && !feedback.signal.aborted) {
-              setupWindow = openServerWindow(backend, { openConsole: open, startupSignal: feedback.signal, autoStartFresh })
+              setupWindow = openServerWindow(backend, { openConsole: open, startupSignal: feedback.signal, autoStartFresh, initialSetupState })
               const finishSetup = () => {
                 feedback.signal.removeEventListener('abort', cancelSetup)
                 feedback.finish()

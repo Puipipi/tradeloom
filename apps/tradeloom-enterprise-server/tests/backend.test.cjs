@@ -357,7 +357,7 @@ test('automatic fresh-install hint is limited to the exact uninstalled status re
   assert.equal(hints, 1)
 })
 
-test('preload startup hint returns no Electron event and exposes only the boolean decision', () => {
+test('preload startup hint returns no Electron event and exposes only startup decisions', () => {
   const { readFileSync } = require('node:fs')
   const { compileFunction } = require('node:vm')
   let api
@@ -370,8 +370,45 @@ test('preload startup hint returns no Electron event and exposes only the boolea
     } : require(name))
   let received
   assert.equal(api.onStartupHint(value => { received = value }), undefined)
-  listener({ sender: 'private-event' }, { autoStartFresh: true })
-  assert.equal(received, true)
+  const initialSetupState = { ok: true, installed: true, running: true, has_admin: false }
+  listener({ sender: 'private-event' }, { autoStartFresh: false, initialSetupState })
+  assert.deepEqual(received, { autoStartFresh: false, initialSetupState })
+})
+
+test('incomplete installed startup status is checked once and projected without console or message fields', async () => {
+  const { readFileSync } = require('node:fs')
+  const { createRequire } = require('node:module')
+  const { dirname } = require('node:path')
+  const { compileFunction } = require('node:vm')
+  const entry = require.resolve('../main.cjs')
+  const load = createRequire(entry)
+  const instance = { exports: {} }
+  const electron = { app: {}, BrowserWindow: class {}, Menu: {}, WebContentsView: class {}, clipboard: {},
+    dialog: {}, ipcMain: {}, protocol: {}, session: {} }
+  compileFunction(readFileSync(entry, 'utf8'), ['require', 'module', '__dirname'])(
+    name => name === 'electron' ? electron : load(name), instance, dirname(entry))
+  let reads = 0
+  let hint
+  const backend = Object.assign(async action => { assert.fail(`unexpected backend action ${action}`) }, {
+    statusWithConsoleTarget: async () => {
+      reads++
+      return {
+        ok: true, installed: true, running: true, database_running: true, healthy: true,
+        has_admin: false, smtp_configured: true, smtp_from_email: 'sender@example.test', admin_email_state: 'missing',
+        console_target: 'https://private.example.test/console', message: 'private backend detail',
+      }
+    },
+  })
+  assert.equal(await instance.exports.openInstalledSignIn(backend, async () => {}, undefined, undefined, {
+    onIncompleteSetup: value => { hint = value },
+  }), false)
+  assert.equal(reads, 1)
+  assert.deepEqual(hint, {
+    ok: true, installed: true, running: true, database_running: true, healthy: true,
+    has_admin: false, smtp_configured: true, smtp_from_email: 'sender@example.test', admin_email_state: 'missing',
+  })
+  assert.equal(Object.hasOwn(hint, 'console_target'), false)
+  assert.equal(Object.hasOwn(hint, 'message'), false)
 })
 
 test('managed HTTPS relaunch distinguishes recovery-task enable from ordinary connector failure', async t => {
@@ -521,8 +558,8 @@ test('packaged startup reports invalid arguments separately from other startup f
   ])
   assert.deepEqual(await start(valid), [
     'ready', ['backend', 'D:/isolated', '27824', '56824'], 'setup',
-    ['tl-server:startup-hint', { autoStartFresh: true }], 'show',
-    ['tl-server:startup-hint', { autoStartFresh: false }],
+    ['tl-server:startup-hint', { autoStartFresh: true, initialSetupState: null }], 'show',
+    ['tl-server:startup-hint', { autoStartFresh: false, initialSetupState: null }],
   ])
   assert.deepEqual(await start(valid, true), [
     'ready', ['无法打开织贸企业服务器', '请确认启动参数和服务器包完整，或使用 WinForms 恢复入口。'], ['exit', 1],
