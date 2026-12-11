@@ -24,6 +24,7 @@ from enterprise_portal.customer_followups import (
     evaluate_owner_silence_followup, owner_followup_backtest, reconcile_owner_followup_outcomes,
     transition_owner_followup_action,
 )
+from enterprise_portal.owner_customer_followup_scheduler import run_due_followups
 from enterprise_portal.testing import EmailVerifiedClient, EmailVerifiedTestCase
 from workbench.intake.schemas import FIELD_SCHEMAS
 from workbench.models import Customer, CustomerAlias, CustomerEvent
@@ -85,7 +86,7 @@ class PrivateCustomerEvidenceReviewTests(EmailVerifiedTestCase):
             fields = {**fields, "csrfmiddlewaretoken": token.value}
         return client.post(url, fields)
 
-    def _owned_inquiry(self, unit="roll", order_ref="SYNTHETIC-ORDER-REF", buyer="Synthetic buyer"):
+    def _owned_inquiry(self, unit="roll", order_ref="SYNTHETIC-ORDER-REF", buyer="Synthetic buyer", customer=None):
         existing_candidate_ids = set(WorkbookCustomerCandidate.objects.values_list("candidate_id", flat=True))
         listing = reverse("enterprise-workbench-sources")
         self.assertEqual(self.client.get(listing).status_code, 200)
@@ -122,7 +123,7 @@ class PrivateCustomerEvidenceReviewTests(EmailVerifiedTestCase):
         event_data = {"event_type": "inquiry", "occurred_on": timezone.localdate().isoformat()}
         self.assertEqual(self._post(self.client, record_url, event_data).status_code, 302)
         alias = CustomerAlias.objects.get(source_candidate=candidate)
-        customer = Customer.objects.create(display_name="Synthetic owned customer")
+        customer = customer or Customer.objects.create(display_name="Synthetic owned customer")
         decide_url = reverse("enterprise-workbench-customer-decide-alias", args=[candidate.pk])
         self.assertEqual(self._post(self.client, decide_url, {
             "alias_id": alias.pk, "decision": "confirm", "customer_id": customer.pk,
@@ -669,3 +670,66 @@ class PrivateCustomerEvidenceReviewTests(EmailVerifiedTestCase):
         self.assertIsNone(outcome.event_id)
         self.assertContains(self.client.get(reverse("enterprise-workbench-customer-detail", args=[customer.pk])),
                             "观察窗内未发现已核实订单记录")
+
+    def test_scheduled_followup_is_owner_scoped_idempotent_permission_checked_and_censored(self):
+        permission = Permission.objects.get(content_type__app_label="workbench", codename="change_customeraction")
+        self.owner.user_permissions.add(permission)
+        self.peer.user_permissions.add(permission)
+        self.peer.user_permissions.add(*Permission.objects.filter(
+            content_type__app_label="workbench",
+            codename__in=("add_customerevent", "add_customeralias", "change_customeralias", "add_customer"),
+        ))
+        today = timezone.localdate()
+        customer, _, _ = self._owned_inquiry(order_ref="OWNER-A-BASE", buyer="Owner A scheduler buyer")
+        owner_a_refs = {f"OWNER-A-ORDER-{n}" for n in range(3)}
+        for days, reference in zip((100, 80, 60), sorted(owner_a_refs)):
+            self._owned_order(customer, today - timedelta(days=days), reference)
+
+        peer_client = EmailVerifiedClient()
+        peer_client.force_login(self.peer)
+        original_client = self.client
+        try:
+            self.client = peer_client
+            _peer_customer, _candidate, _peer_inquiry = self._owned_inquiry(
+                order_ref="OWNER-B-BASE", buyer="Owner B scheduler buyer", customer=customer,
+            )
+            owner_b_refs = {f"OWNER-B-ORDER-{n}" for n in range(3)}
+            for days, reference in zip((95, 75, 55), sorted(owner_b_refs)):
+                self._owned_order(customer, today - timedelta(days=days), reference)
+
+            inquiry_only_customer, _, _ = self._owned_inquiry(
+                order_ref="INQUIRY-ONLY", buyer="Owner B inquiry only scheduler buyer",
+            )
+        finally:
+            self.client = original_client
+
+        first = run_due_followups(now=today)
+        self.assertEqual(first["evaluated"], 2)
+        self.assertEqual(first["candidate_count"], 2)
+        predictions = list(OwnerCustomerFollowupPrediction.objects.filter(customer=customer).order_by("owner_id"))
+        self.assertEqual({row.owner_id for row in predictions}, {self.owner.pk, self.peer.pk})
+        self.assertEqual({row.result for row in predictions}, {"recommended"})
+        owner_refs = {
+            row.owner_id: {entry["order_reference"] for entry in row.input_snapshot["orders"]}
+            for row in predictions
+        }
+        self.assertEqual(owner_refs[self.owner.pk], owner_a_refs)
+        self.assertEqual(owner_refs[self.peer.pk], owner_b_refs)
+        self.assertEqual(OwnerCustomerFollowupAction.objects.filter(customer=customer).count(), 2)
+        self.assertFalse(OwnerCustomerFollowupOutcome.objects.filter(prediction__customer=customer).exists())
+        self.assertFalse(OwnerCustomerFollowupPrediction.objects.filter(customer=inquiry_only_customer).exists())
+
+        second = run_due_followups(now=today)
+        self.assertEqual(second["evaluated"], 2)
+        self.assertEqual(OwnerCustomerFollowupPrediction.objects.filter(customer=customer).count(), 2)
+        self.assertEqual(OwnerCustomerFollowupAction.objects.filter(customer=customer).count(), 2)
+
+        self.peer.user_permissions.remove(permission)
+        with patch(
+            "enterprise_portal.owner_customer_followup_scheduler.evaluate_owner_silence_followup",
+            wraps=evaluate_owner_silence_followup,
+        ) as evaluated:
+            denied_peer = run_due_followups(now=today)
+        self.assertEqual(denied_peer["permission_revoked"], 1)
+        called_owners = {call.args[0].pk for call in evaluated.call_args_list}
+        self.assertEqual(called_owners, {self.owner.pk})

@@ -7,9 +7,36 @@ import http.client
 
 from enterprise_portal.management.commands import serve_enterprise as command
 from enterprise_portal.owner_sitemap_scheduler import OwnerSitemapScheduler
+from enterprise_portal import owner_customer_followup_scheduler as followup_scheduler
 
 
 class ServeEnterpriseSchedulerTests(unittest.TestCase):
+    def test_owner_followup_scheduler_drains_keyset_batches_before_hourly_wait(self):
+        finished = threading.Event()
+        calls = []
+
+        def cycle(*, now, after, is_stopping, batch_size):
+            calls.append((now, after, is_stopping(), batch_size))
+            if len(calls) == 1:
+                return {"candidate_count": 50, "next_cursor": (7, "customer-z")}
+            finished.set()
+            return {"candidate_count": 1, "next_cursor": None}
+
+        scheduler = followup_scheduler.OwnerCustomerFollowupScheduler(cycle=cycle)
+        with patch.object(followup_scheduler, "_INITIAL_DELAY_SECONDS", 0), \
+                patch.object(followup_scheduler, "_BATCH_YIELD_SECONDS", 0):
+            worker = threading.Thread(target=scheduler.run, daemon=True)
+            worker.start()
+            self.assertTrue(finished.wait(2), "follow-up scheduler did not drain the next keyset batch")
+            scheduler.stop()
+            worker.join(timeout=2)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0][0], calls[1][0])
+        self.assertIsNone(calls[0][1])
+        self.assertEqual(calls[1][1], (7, "customer-z"))
+        self.assertTrue(all(call[3] == 50 and not call[2] for call in calls))
+
     def test_scheduler_stop_event_wakes_hourly_wait_without_another_cycle(self):
         started = threading.Event()
         cycles = []
@@ -59,7 +86,8 @@ class ServeEnterpriseSchedulerTests(unittest.TestCase):
 
         server = Server()
         with patch.object(command, "create_server", side_effect=lambda app, **kwargs: (events.append(("bind", kwargs)) or server)), \
-                patch.object(command, "OwnerSitemapScheduler", Scheduler):
+                patch.object(command, "OwnerSitemapScheduler", Scheduler), \
+                patch.object(command, "OwnerCustomerFollowupScheduler", Scheduler):
             command.serve_enterprise(object(), "127.0.0.1:41234", https=True)
 
         self.assertTrue(server.assert_started)
@@ -75,10 +103,12 @@ class ServeEnterpriseSchedulerTests(unittest.TestCase):
 
     def test_bind_failure_does_not_start_scheduler(self):
         with patch.object(command, "create_server", side_effect=OSError("synthetic bind refusal")), \
-                patch.object(command, "OwnerSitemapScheduler") as scheduler:
+                patch.object(command, "OwnerSitemapScheduler") as scheduler, \
+                patch.object(command, "OwnerCustomerFollowupScheduler") as followup_scheduler:
             with self.assertRaises(OSError):
                 command.serve_enterprise(object(), "127.0.0.1:41235", https=False)
         scheduler.assert_not_called()
+        followup_scheduler.assert_not_called()
 
     def test_waitress_run_failure_stops_scheduler_and_closes_bound_server(self):
         events = []
@@ -109,10 +139,11 @@ class ServeEnterpriseSchedulerTests(unittest.TestCase):
                 events.append("server-close")
 
         with patch.object(command, "create_server", return_value=Server()), \
-                patch.object(command, "OwnerSitemapScheduler", Scheduler):
+                patch.object(command, "OwnerSitemapScheduler", Scheduler), \
+                patch.object(command, "OwnerCustomerFollowupScheduler", Scheduler):
             with self.assertRaisesRegex(RuntimeError, "synthetic Waitress run failure"):
                 command.serve_enterprise(object(), "127.0.0.1:41236", https=False)
-        self.assertEqual(events, ["scheduler-stop", "server-close"])
+        self.assertEqual(events, ["scheduler-stop", "scheduler-stop", "server-close"])
 
     def test_worker_start_failure_stops_scheduler_and_closes_bound_server(self):
         events = []
@@ -145,10 +176,11 @@ class ServeEnterpriseSchedulerTests(unittest.TestCase):
 
         with patch.object(command, "create_server", return_value=Server()), \
                 patch.object(command, "OwnerSitemapScheduler", Scheduler), \
+                patch.object(command, "OwnerCustomerFollowupScheduler", Scheduler), \
                 patch.object(command.threading, "Thread", Thread):
             with self.assertRaisesRegex(RuntimeError, "synthetic worker start failure"):
                 command.serve_enterprise(object(), "127.0.0.1:41237", https=False)
-        self.assertEqual(events, ["scheduler-stop", "server-close"])
+        self.assertEqual(events, ["scheduler-stop", "scheduler-stop", "server-close"])
 
     def test_real_waitress_loopback_serves_and_stops_without_external_requests(self):
         from enterprise_portal.models import EnterpriseOwnerSitemapMonitor
@@ -180,7 +212,8 @@ class ServeEnterpriseSchedulerTests(unittest.TestCase):
             return [body]
 
         with patch.object(command, "create_server", side_effect=capture_server), \
-                patch.object(command, "OwnerSitemapScheduler", Scheduler):
+                patch.object(command, "OwnerSitemapScheduler", Scheduler), \
+                patch.object(command, "OwnerCustomerFollowupScheduler", Scheduler):
             worker = threading.Thread(
                 target=command.serve_enterprise,
                 args=(application, "127.0.0.1:0"), kwargs={"https": False}, daemon=True,

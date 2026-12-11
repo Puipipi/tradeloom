@@ -174,10 +174,12 @@ def _compute(owner, customer_id, as_of):
     return customer, result, payload, _canonical_hash(identity_inputs), orders
 
 
-def evaluate_owner_silence_followup(user, customer_id, as_of=None):
+def evaluate_owner_silence_followup(user, customer_id, as_of=None, *, require_minimum_verified_orders=False):
     _require_owner(user)
     as_of = as_of or timezone.localdate()
     customer, result, snapshot, inputs_hash, orders = _compute(user, customer_id, as_of)
+    if require_minimum_verified_orders and len(orders) < FOLLOWUP_MIN_ORDER_COUNT:
+        return None, None
     try:
         with transaction.atomic():
             prediction, _ = OwnerCustomerFollowupPrediction.objects.get_or_create(

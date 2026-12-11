@@ -2,6 +2,7 @@
 import logging
 import os
 import threading
+import time
 
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
@@ -10,10 +11,11 @@ from waitress import create_server
 
 from ...owner_sitemap_monitor import MAX_CHECK_SECONDS
 from ...owner_sitemap_scheduler import OwnerSitemapScheduler
+from ...owner_customer_followup_scheduler import OwnerCustomerFollowupScheduler, MAX_FOLLOWUP_STOP_SECONDS
 
 
 def serve_enterprise(application, listen, *, https):
-    """Bind Waitress before starting the in-process, opt-in Sitemap scheduler."""
+    """Bind Waitress before starting bounded, in-process owner schedulers."""
     logging.basicConfig()
     options = {"listen": listen}
     if https:
@@ -28,17 +30,30 @@ def serve_enterprise(application, listen, *, https):
     server = create_server(application, **options)
     server.print_listen("Serving on http://{}:{}")
 
-    scheduler = OwnerSitemapScheduler()
-    worker = threading.Thread(target=scheduler.run, name="owner-sitemap-scheduler", daemon=True)
+    schedulers = []
+    workers = []
     try:
-        worker.start()
+        schedulers = [OwnerSitemapScheduler(), OwnerCustomerFollowupScheduler()]
+        workers = [
+            threading.Thread(target=scheduler.run, name=name, daemon=True)
+            for scheduler, name in zip(
+                schedulers,
+                ("owner-sitemap-scheduler", "owner-customer-followup-scheduler"),
+            )
+        ]
+        for worker in workers:
+            worker.start()
         server.run()
     finally:
-        scheduler.stop()
-        if worker.ident is not None:
-            worker.join(timeout=MAX_CHECK_SECONDS + 1)
+        for scheduler in schedulers:
+            scheduler.stop()
+        deadline = time.monotonic() + min(MAX_CHECK_SECONDS, MAX_FOLLOWUP_STOP_SECONDS)
+        for worker in workers:
+            if worker.ident is None:
+                continue
+            worker.join(timeout=max(0, deadline - time.monotonic()))
             if worker.is_alive():
-                logging.error("The owner Sitemap scheduler did not stop within its bounded check window.")
+                logging.error("A managed owner scheduler did not stop within its bounded check window.")
         try:
             server.close()
         except OSError:
