@@ -698,7 +698,9 @@ async function openEnterpriseWorkbench({
     panel.syncNodeEditorVisibility?.(accountVisible || (!panel.bounds && !detachedCanvas))
     if (panel.assistantWindow || (workflowWindow && panels.get(workflowPanel) === panel)) return
     if (panel.bounds) panel.view.setBounds(panel.bounds)
-    panel.view.setVisible(!accountVisible && Boolean(panel.bounds) && panel.ready)
+    const visible = !accountVisible && Boolean(panel.bounds) && panel.ready
+    panel.view.setVisible(visible)
+    panel.onSitemapDeliveryVisibility?.(visible)
   }
 
   function notifyAssistantPlacement(id, panel) {
@@ -1238,7 +1240,53 @@ async function openEnterpriseWorkbench({
     if (canDeliverSitemap) {
       let generation = 0
       let deliveryPending = false
+      let documentNonce
+      let signalledNonce
       const requests = new Set()
+      const readyIpc = guest.ipc
+      const deliveryDocumentCurrent = nonce => {
+        let url
+        try { url = new URL(guest.getURL()) } catch { return false }
+        return typeof nonce === 'string' && /^[a-z0-9-]{12,80}$/.test(nonce)
+          && nonce === documentNonce && signalledNonce !== nonce
+          && !guest.isDestroyed() && panels.get(id) === panel && panel.view === view
+          && panel.view.webContents === guest && panel.ready && Boolean(panel.bounds)
+          && !accountVisible && activeScene === productScene && projection.owner
+          && projection.routes.get(id) === originalPaneRoutes.products
+          && url.origin === base && url.pathname === originalPaneRoutes.products && !url.username && !url.password
+          && guest.mainFrame?.url === guest.getURL() && win.isVisible?.() !== false && !win.isMinimized()
+      }
+      const signalDeliveryDocumentReady = () => {
+        if (!documentNonce || !deliveryDocumentCurrent(documentNonce)) return
+        signalledNonce = documentNonce
+        guest.send('enterprise-dsh:sitemap-delivery-host-ready', documentNonce)
+      }
+      panel.onSitemapDeliveryVisibility = visible => { if (visible) signalDeliveryDocumentReady() }
+      const onDeliveryDocumentReady = (event, nonce) => {
+        const frame = event?.senderFrame
+        let url
+        try { url = new URL(frame?.url) } catch { return }
+        if (event.sender !== guest || frame !== guest.mainFrame || url.origin !== base
+            || url.pathname !== originalPaneRoutes.products || url.username || url.password
+            || typeof nonce !== 'string' || !/^[a-z0-9-]{12,80}$/.test(nonce)) return
+        documentNonce = nonce
+        signalledNonce = undefined
+        signalDeliveryDocumentReady()
+      }
+      readyIpc.on('enterprise-dsh:sitemap-delivery-preload-ready', onDeliveryDocumentReady)
+      guest.on('did-start-navigation', (...args) => {
+        if (mainNavigation(...args)) {
+          documentNonce = undefined
+          signalledNonce = undefined
+        }
+      })
+      const onWindowShow = () => signalDeliveryDocumentReady()
+      win.on('show', onWindowShow)
+      guest.once('destroyed', () => {
+        win.removeListener('show', onWindowShow)
+        readyIpc.removeListener('enterprise-dsh:sitemap-delivery-preload-ready', onDeliveryDocumentReady)
+        panel.onSitemapDeliveryVisibility = undefined
+      })
       const invalidate = () => {
         generation++
         for (const request of requests) request.abort()

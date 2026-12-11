@@ -2,6 +2,7 @@ const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const { readFileSync } = require('node:fs')
 const path = require('node:path')
+const vm = require('node:vm')
 const { safeInbox, safeClaim, deliveryPrompt, fetchInbox, postDelivery, inboxPath } =
   require('../enterprise-dsh/sitemap-delivery.cjs')
 
@@ -84,4 +85,52 @@ test('production stage script includes the restricted Product preload and valida
   const source = readFileSync(path.join(root, 'scripts/stage-enterprise-dsh.ps1'), 'utf8')
   assert.match(source, /'sitemap-delivery\.cjs'/)
   assert.match(source, /'sitemap-delivery-preload\.cjs'/)
+})
+
+test('Product preload waits for the matching host readiness signal before its single inbox fetch', async () => {
+  const source = readFileSync(path.resolve(__dirname, '../enterprise-dsh/sitemap-delivery-preload.cjs'), 'utf8')
+  const listeners = new Map()
+  const windowListeners = new Map()
+  const requests = []
+  const list = { replaceChildren() {} }
+  const count = { textContent: '' }
+  const status = { hidden: true, textContent: '' }
+  const root = { hidden: true, parentElement: { querySelector: () => status },
+    querySelector: selector => selector === '[data-sitemap-delivery-list]' ? list : count }
+  const document = { visibilityState: 'hidden',
+    querySelector: selector => selector === '[data-owner-sitemap-deliveries]' ? root : null }
+  const ipcRenderer = {
+    on(name, listener) { listeners.set(name, listener) },
+    send(name, nonce) { requests.push({ type: 'ready', name, nonce }) },
+    async invoke(name) {
+      requests.push({ type: 'fetch', name })
+      return { status: 'ok', items: [] }
+    },
+  }
+  const context = { require: name => {
+    assert.equal(name, 'electron')
+    return { ipcRenderer }
+  }, process: { isMainFrame: true, argv: ['--tradeloom-sitemap-delivery'] },
+  location: { protocol: 'https:', pathname: '/enterprise/workbench/panes/products/' },
+  document, window: { addEventListener: (name, listener) => windowListeners.set(name, listener) },
+  Date, Math, setTimeout }
+  vm.runInNewContext(source, context)
+  assert.equal(typeof listeners.get('enterprise-dsh:sitemap-delivery-host-ready'), 'function',
+    'host-ready listener is installed before DOMContentLoaded')
+  windowListeners.get('DOMContentLoaded')()
+  const ready = requests.filter(request => request.type === 'ready')
+  assert.equal(ready.length, 1)
+  assert.equal(requests.filter(request => request.type === 'fetch').length, 0,
+    'hidden and not-yet-ready Product view makes no inbox request')
+  const nonce = ready[0].nonce
+  listeners.get('enterprise-dsh:sitemap-delivery-host-ready')({}, 'stale-document')
+  assert.equal(requests.filter(request => request.type === 'fetch').length, 0)
+  document.visibilityState = 'visible'
+  listeners.get('enterprise-dsh:sitemap-delivery-host-ready')({}, nonce)
+  await new Promise(resolve => setImmediate(resolve))
+  listeners.get('enterprise-dsh:sitemap-delivery-host-ready')({}, nonce)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(requests.filter(request => request.type === 'fetch').length, 1,
+    'matching host readiness triggers exactly one authenticated inbox IPC request')
+  assert.equal(root.hidden, true, 'empty inbox remains visually hidden')
 })

@@ -1660,6 +1660,7 @@ test('owner Product handoff mounts its restricted preload and records an exact a
     constructor() {
       super()
       this.mainFrame = { url: '', frames: [] }
+      this.sent = []
       this.ipc = Object.assign(new EventEmitter(), {
         handlers: new Map(),
         handle: (name, handler) => this.ipc.handlers.set(name, handler),
@@ -1668,7 +1669,7 @@ test('owner Product handoff mounts its restricted preload and records an exact a
     setWindowOpenHandler() {}
     getURL() { return this.mainFrame.url }
     isDestroyed() { return this.closed === true }
-    send() {}
+    send(name, ...args) { this.sent.push({ name, args }) }
     close() { this.closed = true; this.emit('destroyed') }
     async executeJavaScript() { return true }
     async loadURL(url) {
@@ -1679,6 +1680,11 @@ test('owner Product handoff mounts its restricted preload and records an exact a
         await this.ipc.handlers.get('dsh-desktop:native-surface-mounted')(event, descriptor)
       }
       this.emit('dom-ready')
+      if (new URL(url).pathname === '/enterprise/workbench/panes/products/') {
+        const nonce = `document-nonce-${this.sent.length + 1}`
+        this.ipc.emit('enterprise-dsh:sitemap-delivery-preload-ready',
+          { sender: this, senderFrame: this.mainFrame }, nonce)
+      }
     }
   }
   class Window extends EventEmitter {
@@ -1759,6 +1765,22 @@ test('owner Product handoff mounts its restricted preload and records an exact a
   assert.equal(productView.options.webPreferences.preload,
     path.join(path.dirname(require.resolve('../enterprise-dsh/host.cjs')), 'sitemap-delivery-preload.cjs'))
   assert.ok(productView.options.webPreferences.additionalArguments.includes('--tradeloom-sitemap-delivery'))
+  const hostReady = () => productGuest.sent.filter(message =>
+    message.name === 'enterprise-dsh:sitemap-delivery-host-ready')
+  assert.equal(hostReady().length, 1, 'initial Product document is signalled after ready view allocation')
+
+  const firstNonce = hostReady()[0].args[0]
+  const reloadedProductUrl = origin + '/enterprise/workbench/panes/products/?q=sku#owner-market-trials'
+  productGuest.emit('did-start-navigation', { isMainFrame: true })
+  productGuest.mainFrame.url = reloadedProductUrl
+  productGuest.emit('dom-ready')
+  productGuest.ipc.emit('enterprise-dsh:sitemap-delivery-preload-ready',
+    { sender: productGuest, senderFrame: productGuest.mainFrame }, 'reload-document')
+  assert.equal(hostReady().length, 2, 'ordinary Product reload receives one fresh readiness signal')
+  assert.notEqual(hostReady()[1].args[0], firstNonce)
+  productGuest.mainFrame.url = reloadedProductUrl + '&view=grid'
+  productGuest.emit('did-navigate-in-page', {}, productGuest.mainFrame.url, true, true)
+  assert.equal(hostReady().length, 2, 'hash/filter navigation does not repeat the inbox readiness handshake')
 
   const event = { sender: productGuest, senderFrame: productGuest.mainFrame }
   const list = productGuest.ipc.handlers.get('enterprise-dsh:sitemap-deliveries-list')

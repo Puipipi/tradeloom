@@ -5,6 +5,11 @@ const statuses = {
   unconfirmed: '发送结果未确认', not_sent: '确认未发送，可重新尝试',
 }
 let loadedItems = false
+let readyNonce
+let hostReady = false
+let rootElement
+let statusElement
+let initialRequested = false
 
 function render(root, status, items) {
   const list = root.querySelector('[data-sitemap-delivery-list]')
@@ -47,24 +52,34 @@ function render(root, status, items) {
   root.hidden = items.length === 0
 }
 
-async function refresh(root, status, retry = 0) {
+async function refresh(root, status) {
   try {
     const result = await ipcRenderer.invoke('enterprise-dsh:sitemap-deliveries-list')
     if (result?.status === 'ok') render(root, status, result.items)
-    else if (result?.status === 'denied' && retry < 3 && document.visibilityState !== 'hidden') {
-      await new Promise(resolve => setTimeout(resolve, [100, 300, 800][retry]))
-      if (location.pathname === '/enterprise/workbench/panes/products/') return refresh(root, status, retry + 1)
-    } else if (!loadedItems) root.hidden = true
+    else if (!loadedItems) root.hidden = true
   } catch { if (!loadedItems) root.hidden = true }
+}
+
+function requestInitial() {
+  if (!hostReady || !rootElement || !statusElement || initialRequested) return
+  initialRequested = true
+  void refresh(rootElement, statusElement)
 }
 
 if (process.isMainFrame && process.argv.includes('--tradeloom-sitemap-delivery')
     && ['http:', 'https:'].includes(location.protocol)
     && location.pathname === '/enterprise/workbench/panes/products/') {
+  readyNonce = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
+  ipcRenderer.on('enterprise-dsh:sitemap-delivery-host-ready', (_event, nonce) => {
+    if (nonce !== readyNonce || hostReady) return
+    hostReady = true
+    requestInitial()
+  })
   window.addEventListener('DOMContentLoaded', () => {
-    const root = document.querySelector('[data-owner-sitemap-deliveries]')
-    const status = root?.parentElement?.querySelector('[data-sitemap-delivery-status]')
-    if (!root || !status) return
-    void refresh(root, status)
+    rootElement = document.querySelector('[data-owner-sitemap-deliveries]')
+    statusElement = rootElement?.parentElement?.querySelector('[data-sitemap-delivery-status]')
+    if (!rootElement || !statusElement) return
+    ipcRenderer.send('enterprise-dsh:sitemap-delivery-preload-ready', readyNonce)
+    requestInitial()
   }, { once: true })
 }
