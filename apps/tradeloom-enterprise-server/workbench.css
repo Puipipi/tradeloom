@@ -65,6 +65,21 @@ fieldset input:disabled { opacity:.65; }
 @media (max-width:480px) {
   .smtp-fields { grid-template-columns:minmax(0,1fr); }
 }
+@media (max-height:560px) {
+  body { padding-block:8px; }
+  main { padding-block:12px; }
+  header { margin-bottom:12px; }
+  p { margin-top:4px; }
+  section > p, #smtp-unreadable { margin-bottom:8px; }
+  #notice:not(:empty) { margin-bottom:8px; padding:8px 10px; }
+  .fields { gap:10px; }
+  input, select { min-height:38px; margin-top:4px; padding-block:6px; }
+  .actions { margin-top:12px; }
+  .secondary-actions { gap:8px; margin-top:8px; }
+  footer, #code-form { margin-top:12px; padding-top:10px; }
+  .smtp-actions { position:static; gap:8px; padding:8px 0 0; }
+  :focus-visible, #smtp-form :is(input, select) { scroll-margin-block:12px; }
+}
 @media (forced-colors:active) {
   button.primary { border:2px solid Highlight; }
 }
