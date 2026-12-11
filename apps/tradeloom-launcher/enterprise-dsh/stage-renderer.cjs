@@ -61,6 +61,14 @@ body.enterprise-account-visible #btn-toolbar-overflow {
 .enterprise-backup .tb-btn { width:max-content; padding:0 10px; }
 .enterprise-backup-content { flex:1; min-height:0; }
 #enterprise-return-workbench, #enterprise-publication-entry { -webkit-app-region:no-drag; width:auto; padding:0 10px; white-space:nowrap; }
+@media (min-width:1150px) {
+  body.enterprise-server #scenario-tabs .tab.tab-collapsed {
+    width:var(--tab-w,auto); padding-left:10px; padding-right:10px; gap:7px; justify-content:flex-start;
+  }
+  body.enterprise-server #scenario-tabs .tab.tab-collapsed .tab-label {
+    max-width:var(--label-w,none); opacity:1; transform:none;
+  }
+}
 `)
 
   const interactionsFile = path.join(destination, 'replica-ui/panel-interactions.js')
@@ -538,6 +546,7 @@ async function showSettings() {
     "body.replaceChildren(el('div', 'modal-note', '已导入旧版布局（关闭面板 ' + merged.closedScenes + ' 个场景，网格大小 ' + merged.gridScenes\n      + ' 个场景，分栏 ' + merged.splitScenes + ' 个场景，预设 ' + merged.presetScenes + ' 个场景，组件页签 ' + merged.tabScenes\n      + ' 个场景）。关闭并重新打开工作台后应用；当前布局和草稿未刷新。'))")
   source = replace(source, "  if (typeof window.app?.sourceConfig === 'function') {", `  if (window.enterpriseWorkbench) {
     const config = await window.enterpriseWorkbench.scenes()
+    if (config.mode === 'server') document.body.classList.add('enterprise-server')
     enterpriseNativeAccount = config.nativeAccount === true
     enterpriseAccountThemeManaged = config.accountTheme === true
     enterpriseAccountThemeOwner = config.accountThemeOwner === true
