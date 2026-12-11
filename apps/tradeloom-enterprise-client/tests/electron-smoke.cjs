@@ -52,8 +52,38 @@ app.setPath('sessionData', profilePath)
 require(productionMain)
 
 let stage = 'startup'
+let failureCode = ''
 let settings
 let remote
+const knownVerifyFailures = new Map([
+  ['验证码已失效，请重新输入账号密码获取验证码。', 'email_code_expired'],
+  ['验证码不正确，请重试；连续错误 5 次后需要重新登录。', 'email_code_rejected'],
+  ['账号状态已变化，请重新登录。', 'account_state_changed'],
+  ['登录未完成，请检查账号、绑定邮箱、验证码或发送频率。', 'server_login_rejected'],
+  ['登录安全校验失败，请重试。', 'login_security_rejected'],
+  ['登录入口不可用。', 'login_endpoint_unavailable'],
+  ['服务器未提供织贸企业服务登录入口。', 'wrong_service_endpoint'],
+  ['服务器未提供有效的 Django 登录入口。', 'django_login_token_missing'],
+  ['服务器返回了非预期登录结果，请使用支持邮箱验证的服务器。', 'login_response_contract_mismatch'],
+  ['服务器返回了非预期登录结果。', 'login_response_contract_mismatch'],
+  ['服务器返回了非预期登录结果，已拒绝跳转。', 'verified_redirect_rejected'],
+  ['登录会话未通过服务器验证。', 'session_policy_rejected'],
+  ['无法安全连接服务器，请检查地址、网络和 HTTPS 证书。', 'authentication_transport_failed'],
+  ['请先验证账号密码。', 'email_challenge_missing'],
+  ['正在登录，请稍候。', 'login_ipc_busy'],
+  ['登录会话已失效，请重新登录。', 'verified_session_invalidated'],
+  ['登录窗口已关闭。', 'settings_window_closed'],
+  ['无法打开已验证的企业会话，请重新登录。', 'verified_workbench_load_failed'],
+])
+
+function classifyVerifyFailure(error) {
+  const message = typeof error?.message === 'string' ? error.message : ''
+  for (const [known, category] of knownVerifyFailures) {
+    if (message === known || message.endsWith(`: ${known}`) || message.endsWith(`Error: ${known}`)) return category
+  }
+  return 'unclassified_verify_ipc_error'
+}
+
 function writeEvidence(value) {
   const target = path.resolve(evidenceFile)
   fs.mkdirSync(path.dirname(target), { recursive: true })
@@ -162,13 +192,36 @@ app.whenReady().then(async () => {
     if (started?.step !== 'email_code') throw new Error('password stage did not require email verification')
     credential.password = ''
 
-    stage = 'email-verification'
+    stage = 'email-code-input'
     process.stdout.write('TRADELOOM_SMOKE_EMAIL_CODE_READY\n')
-    const code = await readCodeLine()
-    if (!/^\d{6}$/.test(code)) throw new Error('stdin did not contain a six-digit synthetic code')
-    const connected = await settings.webContents.executeJavaScript(`${api}.verifyCode(${JSON.stringify(code)})`)
+    let code
+    try { code = await readCodeLine() }
+    catch {
+      failureCode = 'stdin_read_failed'
+      throw new Error('synthetic code input failed')
+    }
+    if (!code) {
+      failureCode = 'stdin_closed_without_code'
+      throw new Error('synthetic code input was empty')
+    }
+    if (!/^\d{6}$/.test(code)) {
+      failureCode = 'stdin_code_not_six_digits'
+      throw new Error('synthetic code input was invalid')
+    }
+
+    stage = 'email-verification-ipc'
+    let connected
+    try {
+      connected = await settings.webContents.executeJavaScript(`${api}.verifyCode(${JSON.stringify(code)})`)
+    } catch (error) {
+      failureCode = classifyVerifyFailure(error)
+      throw new Error('synthetic verification IPC failed')
+    }
+
+    stage = 'verified-target-contract'
     if (connected?.serverOrigin !== origin || connected?.targetUrl !== `${origin}/enterprise/`) {
-      throw new Error('verified login did not connect to the expected enterprise page')
+      failureCode = 'verified_target_contract_mismatch'
+      throw new Error('verified target contract mismatch')
     }
 
     stage = 'authenticated-workbench-readback'
@@ -246,15 +299,15 @@ app.whenReady().then(async () => {
     })
     console.log(JSON.stringify({ status: 'login-passed-reopen-pending', accountLabel: label, origin }))
     await stopNormally()
-  } catch (error) {
-    writeEvidence({ status: 'failed', stage, errorType: error?.name || 'Error' })
-    console.error(JSON.stringify({ status: 'failed', stage }))
+  } catch {
+    writeEvidence({ status: 'failed', stage, diagnostic: failureCode || 'stage_failed' })
+    console.error(JSON.stringify({ status: 'failed', stage, diagnostic: failureCode || 'stage_failed' }))
     await stopNormally()
     app.exit(1)
   }
-}).catch(async error => {
-  writeEvidence({ status: 'failed', stage: 'startup', errorType: error?.name || 'Error' })
-  console.error(JSON.stringify({ status: 'failed', stage: 'startup' }))
+}).catch(async () => {
+  writeEvidence({ status: 'failed', stage: 'startup', diagnostic: 'stage_failed' })
+  console.error(JSON.stringify({ status: 'failed', stage: 'startup', diagnostic: 'stage_failed' }))
   await stopNormally()
   app.exit(1)
 })
