@@ -353,3 +353,57 @@ class OwnerCustomerEvidenceReview(AppendOnlyModel):
         ]
         indexes = [models.Index(fields=["owner", "customer", "-created_at"],
                                 name="owner_cust_evidence_recent")]
+
+
+class OwnerMarketTrial(AppendOnlyModel):
+    """A private, owner-recorded market trial attached to an owned SKU."""
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+                              related_name="market_trials")
+    sku = models.ForeignKey("workbench.OwnerSku", on_delete=models.PROTECT,
+                            related_name="market_trials")
+    country = models.CharField(max_length=2)
+    cohort = models.CharField(max_length=120, blank=True, default="")
+    window_start = models.DateField()
+    window_end = models.DateField()
+    request_key = models.CharField(max_length=64)
+    payload_digest = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "id"]
+        constraints = [
+            models.UniqueConstraint(fields=["owner", "request_key"], name="owner_market_trial_request_uniq"),
+        ]
+        indexes = [models.Index(fields=["owner", "-created_at"], name="owner_market_trial_recent")]
+
+
+class OwnerMarketTrialOutcome(AppendOnlyModel):
+    """An immutable, explicitly owner-entered lifecycle note for a private trial."""
+
+    class Stage(models.TextChoices):
+        INQUIRY = "inquiry", "询盘"
+        QUOTED = "quoted", "已报价"
+        SAMPLED = "sampled", "已寄样"
+        ORDERED = "ordered", "已下单"
+        ABANDONED = "abandoned", "已放弃"
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+                              related_name="market_trial_outcomes")
+    trial = models.ForeignKey(OwnerMarketTrial, on_delete=models.PROTECT, related_name="outcomes")
+    stage = models.CharField(max_length=16, choices=Stage.choices)
+    occurred_on = models.DateField()
+    source_note = models.CharField(max_length=500)
+    request_key = models.CharField(max_length=64)
+    payload_digest = models.CharField(max_length=64)
+    provenance = models.CharField(max_length=24, default="owner_entered", editable=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["occurred_on", "created_at", "id"]
+        constraints = [
+            models.UniqueConstraint(fields=["owner", "request_key"], name="owner_market_outcome_request_uniq"),
+        ]
+        indexes = [models.Index(fields=["owner", "trial", "occurred_on"], name="owner_market_outcome_recent")]

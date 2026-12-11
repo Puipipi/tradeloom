@@ -38,6 +38,14 @@ from .owner_sku_catalog import (
     owner_sku_rows,
     save_owner_sku,
 )
+from .market_trials import (
+    MarketTrialError,
+    create_trial,
+    new_request_key as new_market_trial_request_key,
+    record_outcome,
+    trial_rows,
+)
+from .models import OwnerMarketTrialOutcome
 
 audit = logging.getLogger("tradeloom.operations.audit")
 BATCH_PENDING = "awaiting_confirmation"
@@ -490,6 +498,25 @@ def products_pane(request):
             return _read_business(request, "products", embedded=True, sku_success=status)
         except OwnerSkuCatalogError as exc:
             return _read_business(request, "products", embedded=True, sku_error=str(exc), status=400)
+    if action in {"market_trial_create", "market_trial_outcome"}:
+        try:
+            common = {"csrfmiddlewaretoken", "owner_sku_action", "request_key"}
+            if (request.content_type != "application/x-www-form-urlencoded" or request.GET or request.FILES
+                    or any(len(request.POST.getlist(key)) != 1 for key in request.POST)):
+                raise MarketTrialError("市场试验表单无效，请刷新产品资料页后重试。")
+            if action == "market_trial_create":
+                allowed = common | {"sku_id", "country", "cohort", "window_start", "window_end"}
+                if set(request.POST) != allowed:
+                    raise MarketTrialError("市场试验表单内容无效，请刷新产品资料页后重试。")
+                create_trial(request.user, request.POST)
+                return _read_business(request, "products", embedded=True, market_trial_success="市场试验已保存。")
+            allowed = common | {"trial_id", "stage", "occurred_on", "source_note"}
+            if set(request.POST) != allowed:
+                raise MarketTrialError("进展表单内容无效，请刷新产品资料页后重试。")
+            record_outcome(request.user, request.POST)
+            return _read_business(request, "products", embedded=True, market_trial_success="已追加老板填写的试验进展。")
+        except MarketTrialError as exc:
+            return _read_business(request, "products", embedded=True, market_trial_error=str(exc), status=400)
     service = WorkbenchService()
     try:
         if request.GET or request.content_type != "multipart/form-data":
@@ -500,7 +527,8 @@ def products_pane(request):
     return redirect("enterprise-batch-detail", batch_id=task["id"])
 
 
-def _read_business(request, kind, *, embedded, import_error="", sku_error="", sku_success="", status=200):
+def _read_business(request, kind, *, embedded, import_error="", sku_error="", sku_success="",
+                   market_trial_error="", market_trial_success="", status=200):
     if (embedded or kind == "products") and not is_verified_enterprise_session(request):
         return redirect_to_login(request.get_full_path(), reverse("login"))
     caps = capability_policy(request.user)
@@ -552,6 +580,14 @@ def _read_business(request, kind, *, embedded, import_error="", sku_error="", sk
                 "owner_sku_import_key": new_owner_sku_request_key(),
                 "owner_sku_error": sku_error,
                 "owner_sku_success": sku_success,
+                "owner_market_trial_rows": trial_rows(request.user) if caps["batch_detail"] else [],
+                "owner_market_trial_request_key": new_market_trial_request_key(),
+                "owner_market_trial_error": market_trial_error,
+                "owner_market_trial_success": market_trial_success,
+                "owner_market_trial_stages": [
+                    {"value": key, "label": label} for key, label in OwnerMarketTrialOutcome.Stage.choices
+                ],
+                "owner_sku_trial_choices": owner_sku_rows(request.user) if caps["batch_detail"] else [],
                 "products": rows,
                 "product_page": page,
                 "result_count": page.paginator.count,

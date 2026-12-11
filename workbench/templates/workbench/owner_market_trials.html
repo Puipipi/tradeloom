@@ -1,0 +1,56 @@
+<section class="panel" id="owner-market-trials" data-testid="owner-market-trials">
+  <div class="panel-heading">
+    <div>
+      <h2>我的市场试验</h2>
+      <p>仅当前老板账号可见。试验按本人 SKU、国家/地区和时间窗保存；进展是老板填写的记录，不代表已核验的客户事件或统计漏斗。</p>
+    </div>
+  </div>
+  {% if owner_market_trial_error %}<p class="form-error" role="alert">{{ owner_market_trial_error }}</p>{% endif %}
+  {% if owner_market_trial_success %}<p class="form-success" role="status">{{ owner_market_trial_success }}</p>{% endif %}
+  <form method="post" action="{{ product_pane_url }}" class="filter-form" data-testid="market-trial-create">
+    {% csrf_token %}
+    <input type="hidden" name="owner_sku_action" value="market_trial_create">
+    <input type="hidden" name="request_key" value="{{ owner_market_trial_request_key }}">
+    <label>我的 SKU
+      <select name="sku_id" required>
+        <option value="">请选择</option>
+        {% for row in owner_sku_trial_choices %}<option value="{{ row.sku.pk }}">{{ row.sku.sku }} · {{ row.sku.name }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>国家/地区代码 <input name="country" required maxlength="2" pattern="[A-Za-z]{2}" placeholder="US"></label>
+    <label>本地分组备注 <input name="cohort" maxlength="120" placeholder="可留空"></label>
+    <label>试验开始 <input type="date" name="window_start" required></label>
+    <label>试验结束 <input type="date" name="window_end" required></label>
+    <button class="button primary" type="submit"{% if not owner_sku_trial_choices %} disabled{% endif %}>保存市场试验</button>
+  </form>
+  {% if owner_market_trial_rows %}
+  <div class="page-stack">
+    {% for trial in owner_market_trial_rows %}
+    <article class="panel" data-testid="market-trial-{{ trial.pk }}">
+      <h3>{{ trial.sku.sku }} · {{ trial.country }}{% if trial.cohort %} · {{ trial.cohort }}{% endif %}</h3>
+      <p class="timezone-note">时间窗：{{ trial.window_start|date:"Y-m-d" }} 至 {{ trial.window_end|date:"Y-m-d" }} · 保存于 {{ trial.created_at|date:"Y-m-d H:i" }}</p>
+      <h4>老板填写的试验进展</h4>
+      {% if trial.market_outcomes %}
+      <ol>
+        {% for outcome in trial.market_outcomes %}
+        <li>{{ outcome.get_stage_display }} · {{ outcome.occurred_on|date:"Y-m-d" }} · {{ outcome.source_note }} <span class="muted-text">（老板填写；未关联核验客户事件）</span></li>
+        {% endfor %}
+      </ol>
+      {% else %}<p>尚无进展记录。</p>{% endif %}
+      <form method="post" action="{{ product_pane_url }}" class="filter-form" data-testid="market-trial-outcome">
+        {% csrf_token %}
+        <input type="hidden" name="owner_sku_action" value="market_trial_outcome">
+        <input type="hidden" name="request_key" value="{{ trial.outcome_request_key }}">
+        <input type="hidden" name="trial_id" value="{{ trial.pk }}">
+        <label>进展
+          <select name="stage" required>{% for stage in owner_market_trial_stages %}<option value="{{ stage.value }}">{{ stage.label }}</option>{% endfor %}</select>
+        </label>
+        <label>发生日期 <input type="date" name="occurred_on" min="{{ trial.window_start|date:'Y-m-d' }}" max="{{ trial.window_end|date:'Y-m-d' }}" required></label>
+        <label>来源备注（老板填写） <input name="source_note" maxlength="500" required></label>
+        <button class="button secondary" type="submit">追加进展</button>
+      </form>
+    </article>
+    {% endfor %}
+  </div>
+  {% else %}<p>还没有市场试验记录。</p>{% endif %}
+</section>
