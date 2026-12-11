@@ -133,6 +133,14 @@
         <td>{{ review.note|default:"—" }}</td>
       </tr>{% endfor %}</tbody></table></div>
     {% endif %}
+    {% if owner_quote_ready_inquiry_reviews %}
+    <h3>准备本次报价草稿</h3>
+    <p>仅当前最新且来源仍有效的“可准备本次报价”复核可打开报价表单。复核字段中的客户称呼、商品描述和单位可作为初始内容，报价与价格依据由你确认填写。</p>
+    <ul>{% for review in owner_quote_ready_inquiry_reviews %}<li>
+      <span>{{ review.event.occurred_on|date:"Y-m-d" }} · 复核版本 {{ review.revision }} · 来源快照 {{ review.source_snapshot_id }}</span>
+      <a class="button" href="{% url 'enterprise-owner-quote-drafts' %}?customer={{ customer.id }}&amp;inquiry={{ review.event_id }}&amp;review={{ review.id }}">打开报价草稿表单</a>
+    </li>{% endfor %}</ul>
+    {% endif %}
     {% if owner_inquiry_followup_reviews %}
     <h3>确认内部询盘跟进</h3>
     <p>仅为当前最新的“需要补充信息”复核建立个人提醒；提醒不会发送给客户。</p>

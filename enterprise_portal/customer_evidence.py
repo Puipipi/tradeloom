@@ -1,6 +1,7 @@
 """Owner-only review records tied to an explicitly handed-off workbook source."""
 import re
 from datetime import date
+from decimal import Decimal, InvalidOperation
 from uuid import UUID
 
 from django.core.exceptions import PermissionDenied
@@ -156,6 +157,17 @@ def owner_customer_evidence_context(user, customer_id):
     ).select_related("review", "review__event").order_by("-created_at", "id")[:50])
     event_ids = {review.event_id for review in reviews} | {row.review.event_id for row in owner_followups}
     latest_by_event = _latest_owner_reviews_by_event(user, event_ids)
+    quote_ready_reviews = []
+    if capability_policy(user)["quotation_data"]:
+        for review in reviews:
+            if (latest_by_event.get(review.event_id) != review.revision
+                    or review.assessment != OwnerCustomerEvidenceReview.Assessment.QUOTE_READY):
+                continue
+            try:
+                _review_source_is_current(user, review, source_memo)
+            except CustomerEvidenceError:
+                continue
+            quote_ready_reviews.append(review)
     reminder_review_ids = set(OwnerCustomerInquiryFollowup.objects.filter(
         review_id__in=[review.pk for review in reviews],
     ).values_list("review_id", flat=True))
@@ -172,6 +184,7 @@ def owner_customer_evidence_context(user, customer_id):
     return {
         "owner_inquiries": inquiries,
         "owner_evidence_reviews": reviews,
+        "owner_quote_ready_inquiry_reviews": quote_ready_reviews,
         "owner_inquiry_followup_reviews": eligible_followup_reviews,
         "owner_inquiry_followups": owner_customer_inquiry_followups(
             user, customer_id, source_memo=source_memo, latest_by_event=latest_by_event,
@@ -247,6 +260,115 @@ def _latest_owner_review(user, event_id):
     return OwnerCustomerEvidenceReview.objects.filter(owner=user, event_id=event_id).order_by(
         "-revision", "-created_at", "-id",
     ).first()
+
+
+def owner_inquiry_quote_seed(user, customer_id, event_id, review_id):
+    """Return a current, latest quote-ready review and only its explicitly reviewed safe labels."""
+    _require_owner(user)
+    if not capability_policy(user)["quotation_data"]:
+        raise PermissionDenied
+    customer = Customer.objects.filter(pk=customer_id, merged_into__isnull=True).first()
+    if customer is None:
+        raise CustomerEvidenceError("customer_inquiry_not_found", 404)
+    review = OwnerCustomerEvidenceReview.objects.select_related("event", "source_candidate__mapping_revision__snapshot__source").filter(
+        pk=review_id, owner=user, customer=customer, event_id=event_id,
+    ).first()
+    if review is None:
+        raise CustomerEvidenceError("customer_inquiry_not_found", 404)
+    latest = _latest_owner_review(user, review.event_id)
+    if (latest is None or latest.pk != review.pk
+            or review.assessment != OwnerCustomerEvidenceReview.Assessment.QUOTE_READY):
+        raise CustomerEvidenceError("customer_quote_review_stale", 409)
+    event = _review_source_is_current(user, review)
+    candidate = review.source_candidate
+    provenance = candidate.provenance if isinstance(candidate.provenance, dict) else {}
+    payload = candidate.typed_payload if isinstance(candidate.typed_payload, dict) else {}
+    fields = payload.get("fields") if isinstance(payload.get("fields"), dict) else {}
+    supported = set(review.reviewed_fields) - set(review.unsupported_fields)
+    prefill = {}
+    source_fields = {}
+    field_targets = {"party_text": "customer_label", "item_description": "item_label", "unit": "quote_unit"}
+
+    def source_refs(field):
+        refs = provenance.get(field)
+        if not isinstance(refs, list) or not refs:
+            return None
+        concrete = []
+        for ref in refs:
+            if (not isinstance(ref, dict) or ref.get("source_id") != review.source_snapshot.source_id
+                    or ref.get("snapshot_id") != review.source_snapshot_id
+                    or ref.get("source_sha256") != review.source_sha256
+                    or type(ref.get("sheet_index")) is not int or ref["sheet_index"] < 1
+                    or not isinstance(ref.get("coordinate"), str)
+                    or not COORDINATE.fullmatch(ref["coordinate"])):
+                raise CustomerEvidenceError("customer_source_unavailable", 409)
+            concrete.append({
+                "source_id": str(ref["source_id"]), "snapshot_id": str(ref["snapshot_id"]),
+                "source_sha256": ref["source_sha256"], "sheet_index": ref["sheet_index"],
+                "coordinate": ref["coordinate"],
+            })
+        return concrete
+
+    for source_field, target in field_targets.items():
+        if source_field not in supported:
+            continue
+        values = fields.get(source_field)
+        if not isinstance(values, list) or len(values) != 1 or not isinstance(values[0], dict):
+            continue
+        value = values[0].get("value")
+        if values[0].get("state") != "present" or values[0].get("type") != "text" or not isinstance(value, str):
+            continue
+        value = value.strip()
+        if not value or any(ord(ch) < 32 for ch in value):
+            continue
+        if source_field == "party_text" and ("@" in value or re.search(r"(?:\+?\d[\d ()-]{7,}\d)", value)):
+            continue
+        if len(value) > {"customer_label": 160, "item_label": 200, "quote_unit": 80}[target]:
+            continue
+        refs = source_refs(source_field)
+        if not refs:
+            continue
+        prefill[target] = value
+        source_fields[source_field] = refs
+    if "quantity" in supported and "unit" in supported and "quote_unit" in prefill:
+        values = fields.get("quantity")
+        if isinstance(values, list) and len(values) == 1 and isinstance(values[0], dict):
+            value = values[0].get("value")
+            if (values[0].get("state") == "present" and values[0].get("type") == "decimal"
+                    and isinstance(value, str) and re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", value)):
+                try:
+                    quantity = Decimal(value)
+                except InvalidOperation:
+                    quantity = Decimal(0)
+                if (quantity.is_finite() and 0 < quantity <= Decimal("1000000000000")
+                        and quantity.as_tuple().exponent >= -8):
+                    refs = source_refs("quantity")
+                    if refs:
+                        prefill["quantity_1"] = value
+                        source_fields["quantity"] = refs
+    origin = {
+        "type": "owner_customer_inquiry_review.v1",
+        "owner_id": str(user.pk), "customer_id": str(customer.pk), "event_id": str(event.pk),
+        "review_id": str(review.pk), "review_revision": review.revision,
+        "source_candidate_id": str(candidate.pk), "workbook_id": str(review.workbook_id),
+        "mapping_id": str(review.source_mapping_id), "mapping_revision": review.source_mapping.revision,
+        "snapshot_id": str(review.source_snapshot_id), "source_sha256": review.source_sha256,
+        "field_sources": source_fields,
+    }
+    return origin, prefill, review
+
+
+def verify_owner_inquiry_quote_source(user, source):
+    """Recheck a signed inquiry source against the latest owner review and exact workbook handoff."""
+    if (not isinstance(source, dict) or source.get("type") != "owner_customer_inquiry_review.v1"
+            or source.get("owner_id") != str(user.pk)):
+        raise CustomerEvidenceError("customer_quote_source_invalid", 409)
+    origin, _prefill, _review = owner_inquiry_quote_seed(
+        user, source.get("customer_id"), source.get("event_id"), source.get("review_id"),
+    )
+    if origin != source:
+        raise CustomerEvidenceError("customer_quote_source_changed", 409)
+    return origin
 
 
 def owner_customer_inquiry_followups(user, customer_id, *, source_memo=None, latest_by_event=None, rows=None):

@@ -1,7 +1,9 @@
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from datetime import timedelta
 from uuid import uuid4
+from urllib.parse import urlencode
 
 from django.contrib.auth.models import Group, Permission, User
 from django.test import override_settings
@@ -10,7 +12,8 @@ from django.utils import timezone
 from openpyxl import Workbook
 
 from enterprise_portal.models import (
-    OwnerCustomerEvidenceReview, OwnerCustomerInquiryFollowup, WorkbookCustomerCandidate,
+    BusinessQuoteDraft, BusinessQuoteRevision, OwnerCustomerEvidenceReview,
+    OwnerCustomerInquiryFollowup, WorkbookCustomerCandidate,
 )
 from enterprise_portal.testing import EmailVerifiedClient, EmailVerifiedTestCase
 from workbench.intake.schemas import FIELD_SCHEMAS
@@ -60,7 +63,8 @@ class PrivateCustomerEvidenceReviewTests(EmailVerifiedTestCase):
         book = Workbook()
         sheet = book.active
         sheet.title = "private-sheet-title"
-        sheet.append(["Synthetic buyer", "SYNTHETIC-ORDER-REF", 13.50, "CNY", "SYNTHETIC-PRIVATE-CELL"])
+        sheet.append(["Synthetic buyer", "SYNTHETIC-ORDER-REF", 13.50, "CNY", "SYNTHETIC-PRIVATE-CELL",
+                      "Synthetic ribbon", "roll", 10])
         output = BytesIO()
         book.save(output)
         return output.getvalue()
@@ -83,7 +87,8 @@ class PrivateCustomerEvidenceReviewTests(EmailVerifiedTestCase):
         self.assertEqual(self.client.get(mapping_url).status_code, 200)
         coordinates = {
             "party_text": "1:A1", "document_reference": "1:B1", "unit_price": "1:C1",
-            "currency": "1:D1", "notes": "1:E1",
+            "currency": "1:D1", "notes": "1:E1", "item_description": "1:F1", "unit": "1:G1",
+            "quantity": "1:H1",
         }
         mapping_fields = {
             f"field_{field}": coordinates.get(field, "")
@@ -164,6 +169,125 @@ class PrivateCustomerEvidenceReviewTests(EmailVerifiedTestCase):
             "assessment": "unknown", "note": "registrar attempt",
         }).status_code, 403)
         self.assertEqual(OwnerCustomerEvidenceReview.objects.count(), 1)
+
+    def test_latest_quote_ready_inquiry_opens_signed_owner_scoped_quote_and_replays_exactly(self):
+        customer, _candidate, event = self._owned_inquiry()
+        detail_url = reverse("enterprise-workbench-customer-detail", args=[customer.pk])
+        review_response = self._post(self.client, detail_url, {
+            "operation": "save_customer_review", "event_id": event.pk,
+            "reviewed_fields": ["party_text", "item_description", "unit", "quantity"],
+            "unsupported_fields": [],
+            "assessment": "quote_ready", "note": "Private synthetic review note.",
+        })
+        self.assertEqual(review_response.status_code, 302)
+        review = OwnerCustomerEvidenceReview.objects.get()
+        detail = self.client.get(detail_url)
+        self.assertContains(detail, "打开报价草稿表单")
+        quote_url = reverse("enterprise-owner-quote-drafts")
+        start = self.client.get(quote_url, {
+            "customer": customer.pk, "inquiry": event.pk, "review": review.pk,
+        })
+        self.assertEqual(start.status_code, 200)
+        self.assertEqual(self.client.get(quote_url, {
+            "customer": customer.pk, "inquiry": event.pk, "review": "z" * 36,
+        }).status_code, 400)
+        self.assertEqual(start.context["new_initial"]["customer_label"], "Synthetic buyer")
+        self.assertEqual(start.context["new_initial"]["item_label"], "Synthetic ribbon")
+        self.assertEqual(start.context["new_initial"]["quote_unit"], "roll")
+        self.assertEqual(start.context["new_initial"]["quantity_1"], "10")
+        self.assertNotIn("unit_price", start.context["new_initial"])
+        source_token = start.context["source_token"]
+        self.assertTrue(source_token)
+        peer = EmailVerifiedClient()
+        peer.force_login(self.peer)
+        self.assertEqual(peer.get(quote_url, {
+            "customer": customer.pk, "inquiry": event.pk, "review": review.pk,
+        }).status_code, 404)
+
+        today = timezone.localdate()
+        end = today + timedelta(days=7)
+        payload = {
+            "customer_label": start.context["new_initial"]["customer_label"],
+            "item_label": start.context["new_initial"]["item_label"], "quote_unit": "卷",
+            "quote_currency": "CNY", "quote_date": today.isoformat(), "valid_until": end.isoformat(),
+            "basis_evidence": "Owner-entered synthetic basis", "basis_date": today.isoformat(),
+            "basis_valid_until": end.isoformat(), "basis_currency": "CNY", "price_precision": "2",
+            "quantity_1": "10", "cost_1": "2.50", "margin_1": "20",
+            **{f"{key}_{i}": "" for i in range(2, 6) for key in ("quantity", "cost", "margin")},
+        }
+        csrf = self.client.cookies["csrftoken"].value
+        key = start.context["new_request_key"]
+        invalid = {"csrfmiddlewaretoken": csrf, "action": "create", "request_key": key,
+                   "source_token": source_token, **{**payload, "cost_1": "not-a-price"}}
+        invalid_response = self.client.post(quote_url, urlencode(invalid),
+                                            content_type="application/x-www-form-urlencoded")
+        self.assertEqual(invalid_response.status_code, 400)
+        self.assertEqual(invalid_response.context["source_token"], source_token)
+        self.assertEqual(invalid_response.context["new_request_key"], key)
+        self.assertEqual(invalid_response.context["new_initial"]["cost_1"], "not-a-price")
+        self.assertEqual(invalid_response.context["inquiry_origin"]["review_id"], str(review.pk))
+        fields = {"csrfmiddlewaretoken": csrf, "action": "create", "request_key": key,
+                  "source_token": source_token, **payload}
+        created = self.client.post(quote_url, urlencode(fields),
+                                   content_type="application/x-www-form-urlencoded")
+        self.assertEqual(created.status_code, 302, created.content[:500])
+        draft = BusinessQuoteDraft.objects.get(owner=self.owner)
+        first = BusinessQuoteRevision.objects.get(draft=draft, revision=1)
+        origin = first.snapshot["origin"]
+        self.assertEqual(origin["type"], "owner_customer_inquiry_review.v1")
+        self.assertEqual(origin["review_id"], str(review.pk))
+        self.assertEqual(set(origin["field_sources"]), {"party_text", "item_description", "unit", "quantity"})
+        self.assertEqual(origin["field_sources"]["party_text"][0]["coordinate"], "A1")
+        self.assertEqual(origin["field_sources"]["item_description"][0]["coordinate"], "F1")
+        self.assertEqual(origin["field_sources"]["quantity"][0]["coordinate"], "H1")
+        self.assertEqual(origin["field_sources"]["unit"][0]["coordinate"], "G1")
+        for forbidden in ("note", "SYNTHETIC-ORDER-REF", "SYNTHETIC-PRIVATE-CELL"):
+            self.assertNotIn(forbidden, str(origin))
+        readback = self.client.get(created.url)
+        self.assertContains(readback, "客户询盘复核")
+        self.assertContains(readback, review.pk)
+        self.assertContains(readback, "单元格 A1")
+        self.assertContains(readback, "单元格 F1")
+
+        revision_fields = {"csrfmiddlewaretoken": csrf, "action": "revise", "request_key": uuid4().hex,
+                           "draft_id": str(draft.pk), "expected_revision": "1",
+                           **{**payload, "item_label": "Synthetic ribbon updated"}}
+        revision = self.client.post(quote_url, urlencode(revision_fields),
+                                    content_type="application/x-www-form-urlencoded")
+        self.assertEqual(revision.status_code, 302, revision.content[:500])
+        self.assertEqual(BusinessQuoteRevision.objects.get(draft=draft, revision=2).snapshot["origin"], origin)
+
+        newer = self._post(self.client, detail_url, {
+            "operation": "save_customer_review", "event_id": event.pk,
+            "reviewed_fields": ["party_text"], "unsupported_fields": [],
+            "assessment": "stop_quote", "note": "Newer synthetic stop decision.",
+        })
+        self.assertEqual(newer.status_code, 302)
+        self.assertNotContains(self.client.get(detail_url), "打开报价草稿表单")
+        self.assertEqual(self.client.get(quote_url, {
+            "customer": customer.pk, "inquiry": event.pk, "review": review.pk,
+        }).status_code, 409)
+        for assessment in ("needs_information", "unknown"):
+            self._post(self.client, detail_url, {
+                "operation": "save_customer_review", "event_id": event.pk,
+                "reviewed_fields": ["party_text"], "unsupported_fields": [],
+                "assessment": assessment, "note": "Synthetic non-ready review.",
+            })
+            latest = OwnerCustomerEvidenceReview.objects.filter(owner=self.owner, event=event).order_by("-revision").first()
+            self.assertNotContains(self.client.get(detail_url), "打开报价草稿表单")
+            self.assertEqual(self.client.get(quote_url, {
+                "customer": customer.pk, "inquiry": event.pk, "review": latest.pk,
+            }).status_code, 409)
+        replay = self.client.post(quote_url, urlencode(fields),
+                                  content_type="application/x-www-form-urlencoded")
+        self.assertEqual(replay.status_code, 302)
+        self.assertEqual(BusinessQuoteDraft.objects.filter(owner=self.owner).count(), 1)
+        self.assertEqual(BusinessQuoteRevision.objects.filter(draft=draft).count(), 2)
+        stale_new_request = {**fields, "request_key": uuid4().hex}
+        stale = self.client.post(quote_url, urlencode(stale_new_request),
+                                 content_type="application/x-www-form-urlencoded")
+        self.assertEqual(stale.status_code, 409)
+        self.assertEqual(BusinessQuoteDraft.objects.filter(owner=self.owner).count(), 1)
 
     def test_review_rejects_unreviewed_unsupported_fields_and_non_inquiries(self):
         customer, candidate, event = self._owned_inquiry()

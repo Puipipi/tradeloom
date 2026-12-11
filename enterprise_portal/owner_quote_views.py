@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import secrets
+import re
 
 from django.contrib.auth.decorators import login_required
 from django.core import signing
+from django.core.exceptions import PermissionDenied
+from django.db import transaction
 from django.core.paginator import Paginator
 from django.http import Http404, HttpResponseForbidden
 from django.shortcuts import get_object_or_404, redirect, render
@@ -14,7 +17,10 @@ from django.views.decorators.csrf import csrf_protect
 from django.views.decorators.http import require_http_methods
 
 from .email_login import is_verified_enterprise_session
-from .models import BusinessQuoteDraft, OwnerMarketTrial
+from .models import BusinessQuoteDraft, OwnerCustomerEvidenceReview, OwnerMarketTrial
+from .customer_evidence import (
+    CustomerEvidenceError, owner_inquiry_quote_seed, verify_owner_inquiry_quote_source,
+)
 from .owner_quotes import OwnerQuoteError, create_quote, revise_quote
 from .owner_quote_erp import (
     OwnerQuoteErpError,
@@ -32,6 +38,8 @@ _FIELDS = {
 }
 _MARKET_SOURCE_SALT = "tradeloom.owner-quote.market-prospect.v1"
 _MARKET_SOURCE_MAX_AGE = 60 * 60
+_INQUIRY_SOURCE_SALT = "tradeloom.owner-quote.customer-inquiry.v1"
+_INQUIRY_SOURCE_MAX_AGE = 60 * 60
 _PROSPECTS_PER_PAGE = 50
 
 
@@ -90,6 +98,25 @@ def _market_source_for_create(owner, token, request_key):
             # An exact retry resolves to its immutable original even if its live prospect later changes.
             return submitted
     return _verified_market_source(owner, token)
+
+
+def _inquiry_source_for_create(owner, token, request_key):
+    prior = BusinessQuoteDraft.objects.filter(owner=owner, create_request_key=request_key).first()
+    try:
+        source = signing.loads(token, salt=_INQUIRY_SOURCE_SALT,
+                              max_age=None if prior else _INQUIRY_SOURCE_MAX_AGE)
+    except signing.BadSignature as exc:
+        raise OwnerQuoteError("询盘来源已失效，请从客户资料页重新打开。") from exc
+    if not isinstance(source, dict) or source.get("type") != "owner_customer_inquiry_review.v1":
+        raise OwnerQuoteError("询盘来源无效，请从客户资料页重新打开。")
+    if prior:
+        revision = prior.revisions.filter(revision=1, owner=owner).first()
+        if revision and source == revision.snapshot.get("origin"):
+            return source
+    try:
+        return verify_owner_inquiry_quote_source(owner, source)
+    except (CustomerEvidenceError, PermissionDenied) as exc:
+        raise OwnerQuoteError("询盘复核或工作簿来源已变化，请返回客户资料页重新确认。", status=409) from exc
 
 
 def _market_quote_context(request, trial, *, candidate=None, page_number=1, error="", status=200):
@@ -190,7 +217,8 @@ def _initial(snapshot=None):
 
 
 def _context(request, *, draft=None, selected_revision=None, initial=None, new_initial=None,
-             source_token="", market_origin=None, source_error=False, new_request_key=None, error="", status=200):
+             source_token="", market_origin=None, inquiry_origin=None, source_error=False,
+             new_request_key=None, error="", status=200):
     drafts = list(BusinessQuoteDraft.objects.filter(owner=request.user).order_by("-updated_at", "id")[:50])
     history = []
     if draft:
@@ -207,6 +235,7 @@ def _context(request, *, draft=None, selected_revision=None, initial=None, new_i
         "new_initial": new_values,
         "source_token": source_token,
         "market_origin": market_origin,
+        "inquiry_origin": inquiry_origin,
         "new_tier_rows": [{"number": i, "quantity": new_values.get(f"quantity_{i}", ""),
                             "cost": new_values.get(f"cost_{i}", ""), "margin": new_values.get(f"margin_{i}", "")}
                            for i in range(1, 6)],
@@ -235,6 +264,27 @@ def owner_quote_drafts(request):
         return HttpResponseForbidden("只有已验证的企业老板可以使用个人报价草稿。")
 
     if request.method == "GET":
+        if "inquiry" in request.GET or "review" in request.GET:
+            if (set(request.GET) != {"customer", "inquiry", "review"}
+                    or any(len(request.GET.getlist(key)) != 1 for key in request.GET)
+                    or len(request.GET["customer"]) != 32 or not re.fullmatch(r"[a-f0-9]{32}", request.GET["customer"])
+                    or len(request.GET["inquiry"]) != 32 or not re.fullmatch(r"[a-f0-9]{32}", request.GET["inquiry"])
+                    or not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+                                        request.GET["review"])):
+                from django.http import HttpResponseBadRequest
+                return HttpResponseBadRequest("询盘来源参数无效，请返回客户资料页重新打开。")
+            try:
+                origin, prefill, _review = owner_inquiry_quote_seed(
+                    request.user, request.GET["customer"], request.GET["inquiry"], request.GET["review"],
+                )
+            except CustomerEvidenceError as exc:
+                return _context(request, error="询盘复核或工作簿来源已变化，请返回客户资料页重新确认。",
+                                status=exc.status)
+            initial = _initial()
+            initial.update(prefill)
+            token = signing.dumps(origin, salt=_INQUIRY_SOURCE_SALT, compress=True)
+            return _context(request, new_initial=initial, source_token=token, inquiry_origin=origin,
+                            new_request_key=secrets.token_hex(16))
         draft = selected = None
         draft_id = request.GET.get("draft", "")
         if draft_id:
@@ -303,8 +353,26 @@ def owner_quote_drafts(request):
         if action == "create":
             if len(token) > 4096:
                 raise OwnerQuoteError("市场来源表单无效，请重新选择来源。")
-            origin = _market_source_for_create(request.user, token, request.POST["request_key"]) if "source_token" in request.POST else None
-            draft, revision, _ = create_quote(request.user, payload, request.POST["request_key"], origin=origin)
+            if "source_token" not in request.POST:
+                draft, revision, _ = create_quote(request.user, payload, request.POST["request_key"])
+            else:
+                try:
+                    signed_source = signing.loads(token, salt=_INQUIRY_SOURCE_SALT)
+                except signing.BadSignature:
+                    signed_source = None
+                if isinstance(signed_source, dict) and signed_source.get("type") == "owner_customer_inquiry_review.v1":
+                    from workbench.models import Customer
+                    with transaction.atomic():
+                        Customer.objects.select_for_update().filter(pk=signed_source.get("customer_id")).first()
+                        origin = _inquiry_source_for_create(request.user, token, request.POST["request_key"])
+                        draft, revision, _ = create_quote(
+                            request.user, payload, request.POST["request_key"], origin=origin,
+                        )
+                else:
+                    origin = _market_source_for_create(request.user, token, request.POST["request_key"])
+                    draft, revision, _ = create_quote(
+                        request.user, payload, request.POST["request_key"], origin=origin,
+                    )
         else:
             draft, revision, _ = revise_quote(request.user, request.POST["draft_id"], payload,
                                                request.POST["expected_revision"], request.POST["request_key"])
@@ -312,8 +380,11 @@ def owner_quote_drafts(request):
         draft = None
         if action == "revise":
             draft = BusinessQuoteDraft.objects.filter(id=request.POST.get("draft_id"), owner=request.user).first()
+        inquiry_origin = origin if isinstance(origin, dict) and origin.get("type") == "owner_customer_inquiry_review.v1" else None
+        market_origin = origin if isinstance(origin, dict) and origin.get("type") == "owner_market_trial_selected_prospect.v1" else None
         return _context(request, draft=draft, initial=payload, new_initial=payload if action == "create" else None,
-                        source_token=token if origin is not None else "", market_origin=origin,
+                        source_token=token if origin is not None else "", market_origin=market_origin,
+                        inquiry_origin=inquiry_origin,
                         source_error=(action == "create" and "source_token" in request.POST and origin is None),
                         new_request_key=request.POST.get("request_key") if action == "create" and origin is not None else None,
                         error=str(exc), status=exc.status)
