@@ -197,6 +197,7 @@
             <input type="hidden" name="owner_sku_page" value="{{ owner_sku_page.number }}">
             <input type="hidden" name="period_market" value="{{ owner_sku_period.market }}">
             <input type="hidden" name="period_month" value="{{ owner_sku_period.month }}">
+            {% with latest=row.cost_history.0 %}<input type="hidden" name="cost_entry_id" value="{{ latest.pk }}">{% endwith %}
             <label>关税率（15、0.15 或 15%） <input name="duty_rate" inputmode="decimal" required
               value="{% if owner_sku_cost_sku_id == row.sku.pk %}{{ owner_sku_cost_duty }}{% endif %}"></label>
             {% with latest=row.cost_history.0 %}
@@ -206,6 +207,14 @@
               <button class="button secondary" type="submit" name="owner_sku_fx_action" value="fetch_reference"
                 formaction="{% url 'enterprise-workbench-products-fx-reference' %}" formnovalidate>查询参考汇率</button>{% endif %}
             {% endwith %}
+            {% if row.cost_history.0.hs_code %}
+              {% if owner_sku_period.market == "EU" %}
+                <label>欧盟参考查询原产地两位代码 <input name="origin" value="{% if owner_sku_duty_reference_sku_id == row.sku.pk %}{{ owner_sku_duty_reference_origin }}{% endif %}" maxlength="2" autocomplete="off"></label>
+                <p>仅查询时使用；当前适配仅支持 CN。其他原产地会显示为未支持，不会改查 CN。</p>
+              {% endif %}
+              <p>税则编码：{{ row.cost_history.0.hs_code }} · 当前市场：{{ owner_sku_period.market|default:"未选择" }} · 查询按当前日期执行，不代表历史估算期间税率。</p>
+              <button class="button secondary" type="submit" name="owner_sku_duty_action" value="lookup" formnovalidate>查询官方税则参考（只读）</button>
+            {% endif %}
             <button class="button secondary" type="submit">测算当前成本快照</button>
           </form>
           {% if owner_sku_cost_sku_id == row.sku.pk %}
@@ -229,6 +238,23 @@
             {% endif %}
           {% endif %}
         </details>
+        {% if owner_sku_duty_reference_sku_id == row.sku.pk %}
+          <details class="duty-reference" open>
+          <summary>官方税则参考（只读，不会修改手工关税率）</summary>
+          {% if owner_sku_duty_reference_sku_id == row.sku.pk %}
+            {% if owner_sku_duty_reference_error %}<p class="form-error" role="alert">{{ owner_sku_duty_reference_error }}</p>{% endif %}
+            {% if owner_sku_duty_reference %}
+              <p role="status">{{ owner_sku_duty_reference.source }} · {{ owner_sku_duty_reference.as_of }} 当前查询 · 成本快照 {{ owner_sku_duty_reference.snapshot_created_at|date:"Y-m-d H:i" }} · {{ owner_sku_duty_reference.period_month }} 估算期间。此查询不是该历史月份的历史税率。</p>
+              {% if owner_sku_duty_reference.source_url %}<p><a href="{{ owner_sku_duty_reference.source_url }}" target="_blank" rel="noopener noreferrer">打开官方税则来源</a></p>{% endif %}
+              {% for item in owner_sku_duty_reference.candidates %}
+                <p><strong>{{ item.label }}</strong> · 原文：{{ item.raw|default:"未提供" }} · 参考值：{% if item.rate is None %}不可折算为单一从价税率{% else %}{{ item.rate }}%{% endif %}{% if item.kind == "extra" %} · 附加措施候选，需另行核实{% endif %}</p>
+              {% empty %}<p>没有可显示的税率候选。</p>{% endfor %}
+              {% for warning in owner_sku_duty_reference.warnings %}<p class="form-error">{{ warning }}</p>{% endfor %}
+              {% if owner_sku_duty_reference.manual_base_suggestion is not None %}<p>唯一基础候选：{{ owner_sku_duty_reference.manual_base_suggestion }}%。这是只读参考值；请自行核对并手工输入，系统不会应用或保存它。</p>{% endif %}
+            {% endif %}
+          {% endif %}
+        </details>
+        {% endif %}
         {% if owner_sku_fx_reference_sku_id == row.sku.pk %}
           {% if owner_sku_fx_reference_error %}<p class="form-error" role="alert">{{ owner_sku_fx_reference_error }}</p>{% endif %}
           {% if owner_sku_fx_reference %}

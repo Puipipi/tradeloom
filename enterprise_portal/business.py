@@ -31,6 +31,9 @@ from workbench.models import (Customer, CustomerEvent, IntakeMappingRevision, Ow
 from workbench.sku.catalog import CatalogError, parse_decimal
 from workbench.sku.unit_cost import calculate_unit_cost
 from workbench.sku.fx_reference import FxReferenceError, fetch_reference_rate
+from workbench.sku.duty_reference import (DutyReferenceError, lookup as lookup_duty_reference,
+                                          source_info as duty_reference_source_info,
+                                          unique_plain_base)
 from workbench.products.query import PRODUCT_LIBRARY_STATUSES
 from workbench.services import FIELD_LABELS, UploadValidationError, WorkbenchService, confirm_task_record
 from workbench.views import SOURCE_LABELS, STATUS_LABELS
@@ -472,7 +475,8 @@ def products_pane(request):
         return read(request, "products", embedded=True)
     if not is_verified_enterprise_session(request) or not capability_policy(request.user)["batch_detail"]:
         raise PermissionDenied
-    action = request.POST.get("owner_sku_action", "")
+    duty_reference_submit = request.POST.get("owner_sku_duty_action", "")
+    action = "duty_reference_lookup" if duty_reference_submit == "lookup" else request.POST.get("owner_sku_action", "")
     if action in {"period_expenses_save", "period_estimate_save"}:
         period_keys = {"period_market", "period_month"}
         owner_keys = {"owner_sku_q", "owner_sku_active", "owner_sku_page"}
@@ -507,9 +511,14 @@ def products_pane(request):
             allowed.add("fx_rate")
         else:
             allowed.update({"fx_reference_token", "fx_rate"})
+        allowed_with_optional_controls = allowed | {"cost_entry_id", "origin"}
         allowed_with_period = allowed | period_keys
+        allowed_with_period_and_optional = allowed_with_period | {"cost_entry_id", "origin"}
+        fields_without_optional_controls = set(request.POST) - {"cost_entry_id", "origin"}
         if (request.content_type != "application/x-www-form-urlencoded" or request.GET or request.FILES
-                or set(request.POST) not in (allowed, allowed_with_period)
+                or set(request.POST) not in (allowed, allowed_with_period,
+                                             allowed_with_optional_controls, allowed_with_period_and_optional)
+                or fields_without_optional_controls not in (allowed, allowed_with_period)
                 or any(len(request.POST.getlist(key)) != 1 for key in request.POST)):
             raise PermissionDenied
         sku = get_object_or_404(OwnerSku.objects.filter(owner=request.user), pk=request.POST["sku_id"])
@@ -582,6 +591,55 @@ def products_pane(request):
                               owner_sku_cost_fx=fx_text[:64], owner_sku_cost_error=error,
                               owner_sku_params=request.POST,
                               owner_sku_period_values=(request.POST if period_keys <= set(request.POST) else None),
+                              status=400 if error else 200)
+    if action == "duty_reference_lookup":
+        owner_keys = {"owner_sku_q", "owner_sku_active", "owner_sku_page"}
+        required = {"csrfmiddlewaretoken", "owner_sku_action", "owner_sku_duty_action", "sku_id",
+                    "cost_entry_id", "period_market", "period_month", "duty_rate", "fx_rate"}
+        allowed = required | owner_keys | {"origin"}
+        if (request.content_type != "application/x-www-form-urlencoded" or request.GET or request.FILES
+                or not required <= set(request.POST) or not set(request.POST) <= allowed
+                or request.POST.get("owner_sku_action") != "unit_cost_preview"
+                or request.POST.get("owner_sku_duty_action") != "lookup"
+                or any(len(request.POST.getlist(key)) != 1 for key in request.POST)):
+            raise PermissionDenied
+        sku = get_object_or_404(OwnerSku.objects.filter(owner=request.user), pk=request.POST["sku_id"])
+        latest_snapshot = OwnerSkuCostEntry.objects.filter(sku=sku).order_by("-created_at", "-id").first()
+        reference = None
+        error = ""
+        try:
+            if latest_snapshot is None or str(latest_snapshot.pk) != request.POST["cost_entry_id"]:
+                raise DutyReferenceError("成本快照已更新，请刷新产品页后重新查询。")
+            market, month = normalize_period(request.POST["period_market"], request.POST["period_month"])
+            snapshot = latest_snapshot
+            if snapshot is None:
+                raise DutyReferenceError("最新成本快照缺少 HS 编码。")
+            source, source_url = duty_reference_source_info(market, snapshot.hs_code)
+            reference = {"supported": False, "market": market, "as_of": timezone.localdate().isoformat(),
+                         "source": source, "source_url": source_url, "candidates": [], "warnings": [],
+                         "snapshot_created_at": snapshot.created_at, "period_month": month}
+            if not snapshot.hs_code:
+                raise DutyReferenceError("最新成本快照缺少 HS 编码。")
+            if market == "EU" and not request.POST.get("origin", "").strip():
+                raise DutyReferenceError("欧盟查询前请明确填写两位字母原产地代码。")
+            reference = lookup_duty_reference(code=snapshot.hs_code, market=market,
+                                              origin=request.POST.get("origin", ""))
+            reference["snapshot_created_at"] = snapshot.created_at
+            reference["period_month"] = month
+            if market == "EU":
+                reference["origin"] = request.POST.get("origin", "").strip().upper()
+            plain_base = unique_plain_base(reference)
+            if plain_base is not None:
+                reference["manual_base_suggestion"] = plain_base
+        except (OwnerSkuCatalogError, DutyReferenceError) as exc:
+            error = str(exc)
+        return _read_business(request, "products", embedded=True, owner_sku_params=request.POST,
+                              owner_sku_period_values=request.POST, owner_sku_cost_sku_id=sku.pk,
+                              owner_sku_cost_duty=request.POST.get("duty_rate", "")[:64],
+                              owner_sku_cost_fx=request.POST.get("fx_rate", "")[:64],
+                              owner_sku_duty_reference=reference, owner_sku_duty_reference_sku_id=sku.pk,
+                              owner_sku_duty_reference_error=error,
+                              owner_sku_duty_reference_origin=request.POST.get("origin", "")[:2],
                               status=400 if error else 200)
     if action in {"save", "import"}:
         if request.GET:
@@ -662,7 +720,7 @@ def owner_sku_fx_reference(request):
     filter_keys = {"owner_sku_q", "owner_sku_active", "owner_sku_page"}
     period_keys = {"period_market", "period_month"}
     required = {"csrfmiddlewaretoken", "sku_id", "owner_sku_action", "owner_sku_fx_action"}
-    allowed = required | filter_keys | period_keys | {"duty_rate", "fx_rate"}
+    allowed = required | filter_keys | period_keys | {"duty_rate", "fx_rate", "cost_entry_id", "origin"}
     if (request.content_type != "application/x-www-form-urlencoded" or request.GET or request.FILES
             or not required <= set(request.POST) or not set(request.POST) <= allowed
             or (bool(period_keys & set(request.POST)) and not period_keys <= set(request.POST))
@@ -703,14 +761,14 @@ def owner_sku_fx_reference(request):
                           owner_sku_cost_sku_id=sku.pk, owner_sku_cost_duty=duty_text[:64],
                           owner_sku_cost_fx=fx_text[:64],
                           status=400 if error else 200)
-
-
 def _read_business(request, kind, *, embedded, import_error="", sku_error="", sku_success="",
                    market_trial_error="", market_trial_success="", status=200, owner_sku_params=None,
                    owner_sku_cost_result=None, owner_sku_cost_sku_id="", owner_sku_cost_duty="",
                    owner_sku_cost_fx="", owner_sku_cost_error="", owner_sku_period_values=None,
                    owner_sku_period_error="", owner_sku_period_success="", owner_sku_fx_reference=None,
-                   owner_sku_fx_reference_sku_id="", owner_sku_fx_reference_error=""):
+                   owner_sku_fx_reference_sku_id="", owner_sku_fx_reference_error="",
+                   owner_sku_duty_reference=None, owner_sku_duty_reference_sku_id="",
+                   owner_sku_duty_reference_error="", owner_sku_duty_reference_origin=""):
     if (embedded or kind == "products") and not is_verified_enterprise_session(request):
         return redirect_to_login(request.get_full_path(), reverse("login"))
     caps = capability_policy(request.user)
@@ -866,6 +924,10 @@ def _read_business(request, kind, *, embedded, import_error="", sku_error="", sk
                 "owner_sku_fx_reference": owner_sku_fx_reference,
                 "owner_sku_fx_reference_sku_id": owner_sku_fx_reference_sku_id,
                 "owner_sku_fx_reference_error": owner_sku_fx_reference_error,
+                "owner_sku_duty_reference": owner_sku_duty_reference,
+                "owner_sku_duty_reference_sku_id": owner_sku_duty_reference_sku_id,
+                "owner_sku_duty_reference_error": owner_sku_duty_reference_error,
+                "owner_sku_duty_reference_origin": owner_sku_duty_reference_origin,
                 "owner_market_trial_rows": trial_rows(request.user) if caps["batch_detail"] else [],
                 "owner_market_trial_request_key": new_market_trial_request_key(),
                 "owner_market_trial_error": market_trial_error,
