@@ -12,6 +12,13 @@
     {% if product_pane_url %}<a class="customer-context-link" href="#owner-trade-demand">市场需求</a>{% endif %}
     {% if product_pane_url %}<a class="customer-context-link" href="#owner-market-trials">市场试验</a>{% endif %}
   </nav>
+  {% if product_pane_url %}
+  <details class="technical-details" hidden data-owner-sitemap-deliveries>
+    <summary>站点变更复核（<span data-sitemap-delivery-count>0</span>）</summary>
+    <ul data-sitemap-delivery-list></ul>
+  </details>
+  <p class="inline-alert" role="status" hidden data-sitemap-delivery-status></p>
+  {% endif %}
   {% include "workbench/owner_sku_catalog.html" %}
   {% if product_pane_url %}{% include "workbench/owner_market_trials.html" %}{% endif %}
   {% endif %}

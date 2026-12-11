@@ -1,7 +1,7 @@
 const { randomUUID } = require('node:crypto')
 const { readFile } = require('node:fs/promises')
 const path = require('node:path')
-const { queueWorkflowTicket } = require('./workflow-start.cjs')
+const { queueWorkflowTicket, queueSitemapDelivery } = require('./workflow-start.cjs')
 const { createAccountThemeSession } = require('./panel-theme.cjs')
 
 const guestURL = 'dsh-app://app/'
@@ -137,6 +137,16 @@ async function attachAssistantGuest({
         || !await resolved.verifyWorkflowBinding(isCurrent)) return false
     return queueWorkflowTicket({ text, sessionId: resolved.sessionId, transport: resolved.transport,
       frameEvent, isCurrent, signal })
+  }
+  async function startSitemapDelivery(text, attemptId, sourceCurrent, signal) {
+    const frameEvent = { sender: guest, senderFrame: guest.mainFrame }
+    const isCurrent = () => !signal.aborted && sourceCurrent() && authorizeFrame(frameEvent)
+    if (!isCurrent() || typeof resolved.verifyWorkflowBinding !== 'function') return 'not_sent'
+    try {
+      if (!await resolved.verifyWorkflowBinding(isCurrent) || !isCurrent()) return 'not_sent'
+      return await queueSitemapDelivery({ text, attemptId, sessionId: resolved.sessionId,
+        transport: resolved.transport, frameEvent, isCurrent, signal })
+    } catch { return 'not_sent' }
   }
   signal.addEventListener('abort', close, { once: true })
   try {
@@ -319,7 +329,8 @@ async function attachAssistantGuest({
       }
       clearTimeout(mountDeadline)
       mounted(accountSettings ? requestSettings : undefined, account ? undefined : startWorkflow,
-        accountPluginNavigation ? requestPluginNavigation : undefined)
+        accountPluginNavigation ? requestPluginNavigation : undefined,
+        account ? undefined : startSitemapDelivery)
     })
     view.setVisible(false)
     addView(view, () => {

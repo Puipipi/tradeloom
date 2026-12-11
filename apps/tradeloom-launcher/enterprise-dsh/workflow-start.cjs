@@ -8,6 +8,18 @@ const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u
 const credentials = /(?:\b(?:token|password|secret|api[_ -]?key)\b|密码|授权码|密钥)\s*[:=：]|\b(?:sk-(?:proj-)?|ghp_|github_pat_|AKIA)[a-z\d_-]{12,}/iu
 const locations = /(?:[a-z][a-z\d+.-]*:\/\/[^\s<>"）】]+|[a-z]:[\\/][^\r\n<>"）】]+|\\\\[^\r\n<>"）】]+|(?<![\p{L}\d_.~-])\/(?:[\p{L}\d_.~-]+\/)*[\p{L}\d_.~-]+)/giu
 
+function queueRequestBody(rpcId, sessionId, text) {
+  return Buffer.from(JSON.stringify({
+    type: 'client-request', rpcId, method: 'session/prompt',
+    payload: { args: { request: { requestId: rpcId, sessionId, mode: 'queue', content: [{ type: 'text', text }] } } },
+  }))
+}
+
+function queueAcknowledged(envelope, rpcId) {
+  return envelope?.type === 'server-response' && envelope.rpcId === rpcId
+    && envelope.result?.ok === true && envelope.result.value?.accepted === true
+}
+
 function workflowTicketURL(source, base, route, selection) {
   const pane = new URL(base + route)
   if (source === pane.href && selection === null) {
@@ -54,10 +66,7 @@ async function queueWorkflowTicket({ text, sessionId, transport, frameEvent, isC
   if (!isCurrent() || typeof transport.issueSceneMemoryOriginGrant !== 'function') return false
   const endpoint = 'session/prompt'
   const rpcId = 'canvas-' + randomUUID()
-  const bodyBytes = Buffer.from(JSON.stringify({
-    type: 'client-request', rpcId, method: endpoint,
-    payload: { args: { request: { requestId: rpcId, sessionId, mode: 'queue', content: [{ type: 'text', text }] } } },
-  }))
+  const bodyBytes = queueRequestBody(rpcId, sessionId, text)
   const grant = await transport.issueSceneMemoryOriginGrant(frameEvent, { endpoint, httpMethod: 'POST', bodyBytes })
   if (!isCurrent() || !grant?.token) return false
   const response = await transport.forward(new Request('dsh-app://app/api/' + endpoint, {
@@ -66,8 +75,37 @@ async function queueWorkflowTicket({ text, sessionId, transport, frameEvent, isC
   }))
   if (response.status !== 200) return false
   const envelope = await response.json()
-  return envelope?.type === 'server-response' && envelope.rpcId === rpcId
-    && envelope.result?.ok === true && envelope.result.value?.accepted === true
+  return queueAcknowledged(envelope, rpcId)
+}
+
+async function queueSitemapDelivery({ text, sessionId, attemptId, transport, frameEvent, isCurrent, signal }) {
+  if (typeof attemptId !== 'string' || !/^[a-f0-9]{32}$/u.test(attemptId) || !isCurrent()
+      || typeof transport.issueSceneMemoryOriginGrant !== 'function') return 'not_sent'
+  const endpoint = 'session/prompt'
+  const rpcId = 'sitemap-' + attemptId
+  const bodyBytes = queueRequestBody(rpcId, sessionId, text)
+  let grant
+  try {
+    grant = await transport.issueSceneMemoryOriginGrant(frameEvent, { endpoint, httpMethod: 'POST', bodyBytes })
+  } catch { return 'not_sent' }
+  if (!isCurrent() || !grant?.token) return 'not_sent'
+  let request
+  try {
+    request = new Request('dsh-app://app/api/' + endpoint, {
+      method: 'POST', body: bodyBytes, signal: AbortSignal.any([signal, AbortSignal.timeout(20000)]),
+      headers: { 'content-type': 'application/json', [originGrantHeader]: grant.token },
+    })
+  } catch { return 'not_sent' }
+  if (!isCurrent()) return 'not_sent'
+  let response
+  try {
+    response = await transport.forward(request)
+  } catch { return 'unconfirmed' }
+  try {
+    if (!isCurrent() || response.status !== 200) return 'unconfirmed'
+    const envelope = await response.json()
+    return queueAcknowledged(envelope, rpcId) ? 'queued' : 'unconfirmed'
+  } catch { return 'unconfirmed' }
 }
 
 function previewWorkflowTicket({ BrowserWindow, owner, text, signal }) {
@@ -107,4 +145,4 @@ function previewWorkflowTicket({ BrowserWindow, owner, text, signal }) {
   })
 }
 
-module.exports = { workflowTicketURL, workflowTicket, queueWorkflowTicket, previewWorkflowTicket }
+module.exports = { workflowTicketURL, workflowTicket, queueWorkflowTicket, queueSitemapDelivery, previewWorkflowTicket }

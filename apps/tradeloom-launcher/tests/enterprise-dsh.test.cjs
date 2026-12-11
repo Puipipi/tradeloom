@@ -1075,6 +1075,17 @@ test('the isolated host themes fixed panes and opens authenticated previews in t
     assert.equal(openConnection({ senderFrame: mainFrame }), true)
     assert.equal(connectionOpens, 1)
     assert.equal(guest.getURL(), 'https://example.test/enterprise/workbench/panes/products/')
+    assert.equal(view.options.webPreferences.preload,
+      path.resolve(__dirname, '../enterprise-dsh/sitemap-delivery-preload.cjs'))
+    assert.ok(view.options.webPreferences.additionalArguments.includes('--tradeloom-sitemap-delivery'))
+    assert.equal(typeof guest.ipc.handlers.get('enterprise-dsh:sitemap-deliveries-list'), 'function')
+    assert.equal(typeof guest.ipc.handlers.get('enterprise-dsh:sitemap-delivery-send'), 'function')
+    assert.deepEqual(await guest.ipc.handlers.get('enterprise-dsh:sitemap-deliveries-list')({
+      sender: guest, senderFrame: guest.mainFrame,
+    }), { status: 'unavailable', items: [] }, 'the actual mounted Product view exposes only sanitized server inbox items')
+    assert.deepEqual(await guest.ipc.handlers.get('enterprise-dsh:sitemap-delivery-send')({
+      sender: guest, senderFrame: guest.mainFrame,
+    }, 'a'.repeat(32)), { status: 'denied' }, 'a host-supplied task id cannot bypass the server-derived inbox item')
     const menu = ipc.handlers.get('enterprise-dsh:application-menu')
     const local = { senderFrame: mainFrame }
     assert.equal(await menu({ senderFrame: guest.mainFrame }, 'edit', 12, 24, false), false)
@@ -1137,7 +1148,8 @@ test('the isolated host themes fixed panes and opens authenticated previews in t
     assert.equal(aboutRequests[0].window, win)
     assert.equal(quits, 1)
     assert.equal(view.options.webPreferences.session, session)
-    assert.equal(view.options.webPreferences.preload, undefined)
+    assert.equal(view.options.webPreferences.preload,
+      path.resolve(__dirname, '../enterprise-dsh/sitemap-delivery-preload.cjs'))
     for (const path of ['/enterprise/console/', '/enterprise/%63onsole/panes/accounts/', '/enterprise/local-console/', '/admin/', '/enterprise/business/customers/']) {
       let prevented = false
       const event = {
@@ -1581,6 +1593,216 @@ test('the isolated host themes fixed panes and opens authenticated previews in t
   }
 })
 
+
+test('owner Product handoff mounts its restricted preload and records an exact assistant queue receipt', async t => {
+  const Module = require('node:module')
+  const originalLoad = Module._load
+  let dialogResponse = 0
+  let cancelOnDialog = false
+  let activeProductGuest
+  const dialogs = []
+  Module._load = function(request, parent, isMain) {
+    if (request === 'electron') return {
+      screen: {}, Menu: { buildFromTemplate: items => ({ popup() { return items } }) },
+      dialog: { async showMessageBox(window, options) {
+        dialogs.push({ window, options, signalAbortedAtShow: options.signal.aborted })
+        if (cancelOnDialog) {
+          const url = 'https://enterprise.fixture.test/enterprise/workbench/panes/products/?q=sku#owner-market-trials'
+          activeProductGuest.mainFrame.url = url
+          activeProductGuest.emit('did-navigate-in-page', {}, url, true, true)
+        }
+        return { response: dialogResponse }
+      } },
+      app: { getPath: () => tmpdir(), getVersion: () => 'test' },
+    }
+    return originalLoad.call(this, request, parent, isMain)
+  }
+  t.after(() => { Module._load = originalLoad })
+  const { openEnterpriseWorkbench } = require('../enterprise-dsh/host.cjs')
+
+  const origin = 'https://enterprise.fixture.test'
+  const taskId = 'a'.repeat(32)
+  const attemptId = 'b'.repeat(32)
+  const counts = { added: 2, removed: 1, modified: 3, total: 12, sitemaps: 2 }
+  const calls = [], forwards = []
+  let status = 'ready'
+  const item = () => ({ task_id: taskId, event_revision: 8, counts, delivery_status: status,
+    accepted_at: '2026-12-12T00:00:00Z' })
+  const session = { async fetch(url, options = {}) {
+    calls.push({ url, options })
+    if (url === origin + '/enterprise/capabilities/?ui=1') return Response.json(verified)
+    if (url === origin + '/enterprise/workbench/assistant/sitemap-deliveries/') {
+      return Response.json({ csrf_token: 'fixture-csrf-token', items: [item()] })
+    }
+    if (url.endsWith('/claim/')) {
+      status = 'sending'
+      return Response.json({ task_id: taskId, attempt_id: attemptId, event_revision: 8,
+        counts, delivery_status: 'sending' })
+    }
+    if (url.endsWith('/receipt/')) {
+      const body = JSON.parse(options.body)
+      status = body.status
+      return Response.json({ task_id: taskId, delivery_status: status })
+    }
+    throw new Error('unexpected Product handoff request')
+  } }
+  const partitions = []
+  const makePartition = () => {
+    const partition = new EventEmitter()
+    partition.protocol = { handle() {}, unhandle() {} }
+    partition.webRequest = { onBeforeRequest() {}, onBeforeSendHeaders() {} }
+    partition.setPermissionRequestHandler = () => {}
+    partition.setPermissionCheckHandler = () => {}
+    partitions.push(partition)
+    return partition
+  }
+  class Contents extends EventEmitter {
+    constructor() {
+      super()
+      this.mainFrame = { url: '', frames: [] }
+      this.ipc = Object.assign(new EventEmitter(), {
+        handlers: new Map(),
+        handle: (name, handler) => this.ipc.handlers.set(name, handler),
+      })
+    }
+    setWindowOpenHandler() {}
+    getURL() { return this.mainFrame.url }
+    isDestroyed() { return this.closed === true }
+    send() {}
+    close() { this.closed = true; this.emit('destroyed') }
+    async executeJavaScript() { return true }
+    async loadURL(url) {
+      this.mainFrame.url = url
+      if (url === 'dsh-app://app/') {
+        const event = { sender: this, senderFrame: this.mainFrame }
+        const descriptor = await this.ipc.handlers.get('dsh-desktop:native-surface-descriptor')(event)
+        await this.ipc.handlers.get('dsh-desktop:native-surface-mounted')(event, descriptor)
+      }
+      this.emit('dom-ready')
+    }
+  }
+  class Window extends EventEmitter {
+    constructor() {
+      super()
+      this.webContents = new Contents()
+      this.views = []
+      this.contentView = {
+        addChildView: view => this.views.push(view),
+        removeChildView: view => { const index = this.views.indexOf(view); if (index >= 0) this.views.splice(index, 1) },
+      }
+    }
+    async loadFile(file, options = {}) {
+      const url = pathToFileURL(file)
+      if (options.query) url.search = new URLSearchParams(options.query)
+      this.webContents.mainFrame.url = url.href
+    }
+    isDestroyed() { return this.closed === true }
+    isMinimized() { return false }
+    isVisible() { return true }
+    getContentBounds() { return { width: 1200, height: 800 } }
+    show() {}
+    destroy() { this.closed = true; this.emit('closed') }
+  }
+  class View {
+    constructor(options) { this.options = options; this.webContents = new Contents() }
+    setBounds() {}
+    setVisible() {}
+  }
+  let assistantOpens = 0
+  const win = await openEnterpriseWorkbench({
+    BrowserWindow: Window, WebContentsView: View, origin, mode: 'personal', session,
+    nativeAssistant: { async open({ signal }) {
+      assistantOpens++
+      const transport = {
+        signal,
+        async issueSceneMemoryOriginGrant(event, request) {
+          assert.equal(event.sender.getURL(), 'dsh-app://app/')
+          assert.equal(request.endpoint, 'session/prompt')
+          return { token: 'fixture-origin-grant' }
+        },
+        async forward(request) {
+          const body = JSON.parse(Buffer.from(await request.arrayBuffer()).toString('utf8'))
+          forwards.push(body)
+          return Response.json({ type: 'server-response', rpcId: body.rpcId,
+            result: { ok: true, value: { accepted: true } } })
+        },
+        webSocketHeaders: () => ({ requestHeaders: {} }),
+        boot: () => ({ streamBaseUrl: 'http://127.0.0.1:12345', injections: [] }),
+      }
+      return { sessionId: 'owner-product-session', bindingRevision: '4', transport,
+        isCurrent: () => !signal.aborted,
+        verifyWorkflowBinding: async current => current(),
+        frontendRoot: __dirname, preloadPath: path.join(__dirname, 'fixture-preload.cjs') }
+    } },
+    sessionFromPartition: makePartition,
+  })
+  t.after(() => { if (!win.isDestroyed()) win.destroy() })
+  const local = { senderFrame: win.webContents.mainFrame }
+  const sceneState = win.webContents.ipc.handlers.get('enterprise-dsh:scenes')({ senderFrame: local.senderFrame })
+  assert.ok(sceneState.assistantSeats.some(seat => seat.id === 'products/native-chat'
+    && seat.fixed === true && seat.roleId === 'product'))
+  win.webContents.ipc.emit('enterprise-dsh:active-local-scene', local, 'products')
+  win.webContents.ipc.emit('enterprise-dsh:place', local, ['products/business-main', [0, 0, 600, 700]])
+  win.webContents.ipc.emit('enterprise-dsh:place', local, ['products/native-chat', [610, 0, 1200, 700]])
+  for (let i = 0; i < 20 && assistantOpens === 0; i++) await new Promise(resolve => setImmediate(resolve))
+  for (let i = 0; i < 20 && win.views.length < 2; i++) await new Promise(resolve => setImmediate(resolve))
+  const productView = win.views.find(view => view.webContents.getURL().startsWith(origin + '/enterprise/workbench/panes/products/'))
+  const productGuest = productView?.webContents
+  activeProductGuest = productGuest
+  const assistantGuest = win.views.find(view => view.webContents.getURL() === 'dsh-app://app/')?.webContents
+  assert.ok(productGuest)
+  assert.ok(assistantGuest, 'mounted views: ' + win.views.map(view => view.webContents.getURL()).join(', '))
+  assert.equal(assistantOpens, 1)
+  assert.equal(productView.options.webPreferences.sandbox, true)
+  assert.equal(productView.options.webPreferences.contextIsolation, true)
+  assert.equal(productView.options.webPreferences.nodeIntegration, false)
+  assert.equal(productView.options.webPreferences.preload,
+    path.join(path.dirname(require.resolve('../enterprise-dsh/host.cjs')), 'sitemap-delivery-preload.cjs'))
+  assert.ok(productView.options.webPreferences.additionalArguments.includes('--tradeloom-sitemap-delivery'))
+
+  const event = { sender: productGuest, senderFrame: productGuest.mainFrame }
+  const list = productGuest.ipc.handlers.get('enterprise-dsh:sitemap-deliveries-list')
+  const send = productGuest.ipc.handlers.get('enterprise-dsh:sitemap-delivery-send')
+  assert.deepEqual(await list(event), { status: 'ok', items: [item()] })
+  assert.deepEqual(await send(event, taskId), { status: 'cancelled' })
+  assert.equal(calls.some(call => call.url.endsWith('/claim/')), false)
+  assert.equal(forwards.length, 0)
+
+  dialogResponse = 1
+  cancelOnDialog = true
+  assert.deepEqual(await send(event, taskId), { status: 'cancelled' }, 'navigation during native preview cancels before claim')
+  assert.equal(calls.some(call => call.url.endsWith('/claim/')), false)
+  cancelOnDialog = false
+  const filteredProductURL = 'https://enterprise.fixture.test/enterprise/workbench/panes/products/?q=sku#owner-market-trials'
+  productGuest.mainFrame.url = filteredProductURL
+  productGuest.emit('did-navigate-in-page', {}, filteredProductURL, true, true)
+
+  dialogResponse = 1
+  assert.deepEqual(await send(event, taskId), { status: 'queued', receiptSaved: true })
+  assert.equal(dialogs.length, 3)
+  assert.equal(dialogs[2].signalAbortedAtShow, false)
+  assert.match(dialogs[2].options.detail, /新增 2，移除 1，修改 3，合计 12，站点地图 2/)
+  assert.deepEqual(calls.filter(call => call.url.endsWith('/claim/')).map(call => call.options.body), ['{}'])
+  const claim = calls.find(call => call.url.endsWith('/claim/'))
+  const receipt = calls.find(call => call.url.endsWith('/receipt/'))
+  for (const call of [claim, receipt]) {
+    assert.equal(call.options.headers.Origin, origin)
+    assert.equal(call.options.headers.Referer, filteredProductURL)
+    assert.equal(call.options.headers['x-csrftoken'], 'fixture-csrf-token')
+    assert.equal(call.options.credentials, 'include')
+    assert.equal(call.options.redirect, 'error')
+    assert.equal(call.options.cache, 'no-store')
+  }
+  assert.equal(forwards.length, 1)
+  assert.equal(forwards[0].rpcId, 'sitemap-' + attemptId)
+  assert.equal(forwards[0].payload.args.request.sessionId, 'owner-product-session')
+  const prompt = forwards[0].payload.args.request.content[0].text
+  assert.match(prompt, /草拟审核建议/)
+  assert.match(prompt, /不要写入业务数据/)
+  assert.doesNotMatch(prompt, /[a-f0-9]{32}|https?:\/\//)
+  assert.deepEqual(await send(event, taskId), { status: 'denied' }, 'queued delivery cannot be sent twice')
+  assert.equal(forwards.length, 1)
+})
 
 test('enterprise surfaces yield to shell overlays and resume with current bounds', () => {
   function element(classes, left = 0, right = 300) {

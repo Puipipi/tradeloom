@@ -12,7 +12,7 @@ $destination = Join-Path $ApplicationRoot 'enterprise-dsh'
 $renderer = Join-Path $destination 'renderer'
 
 New-Item -ItemType Directory -Path $destination,$renderer | Out-Null
-foreach ($file in @('host.cjs', 'legacy-layout-import.cjs', 'legacy-layout-reader.cjs', 'local-files.cjs', 'panel-theme.cjs', 'preload.cjs', 'projection.cjs', 'provider-windows.cjs', 'workflow-start.cjs', 'workflow-start-preload.cjs', 'workflow-start-preview.html', 'workbench-memory.cjs', 'workbench-memory-window.cjs', 'workbench-memory-preload.cjs', 'workbench-memory.html', 'workbench-memory-ui.js', 'workbench-memory.css')) {
+foreach ($file in @('host.cjs', 'legacy-layout-import.cjs', 'legacy-layout-reader.cjs', 'local-files.cjs', 'panel-theme.cjs', 'preload.cjs', 'projection.cjs', 'provider-windows.cjs', 'sitemap-delivery.cjs', 'sitemap-delivery-preload.cjs', 'workflow-start.cjs', 'workflow-start-preload.cjs', 'workflow-start-preview.html', 'workbench-memory.cjs', 'workbench-memory-window.cjs', 'workbench-memory-preload.cjs', 'workbench-memory.html', 'workbench-memory-ui.js', 'workbench-memory.css')) {
   Copy-Item -LiteralPath (Join-Path $adapter $file) -Destination $destination
 }
 foreach ($file in @('native-host.cjs', 'native-host-runtime.cjs', 'original-runtime-manifest.cjs', 'personal-plugin-manager.cjs')) {

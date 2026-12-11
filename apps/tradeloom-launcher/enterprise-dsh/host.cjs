@@ -10,6 +10,7 @@ const { createLocalFiles } = require('./local-files.cjs')
 const { createProviderWindows } = require('./provider-windows.cjs')
 const { panelThemeVariables, isThemePreference, createAccountThemeStore } = require('./panel-theme.cjs')
 const { workflowTicketURL, workflowTicket, previewWorkflowTicket } = require('./workflow-start.cjs')
+const { taskIdPattern, inboxPath, safeClaim, deliveryPrompt, fetchInbox, postDelivery } = require('./sitemap-delivery.cjs')
 const { legacyLayoutAvailable, readLegacyLayout, resolveLegacyLayoutLocalAppData } = require('./legacy-layout-import.cjs')
 
 const themedPanePaths = new Set(Object.values(originalPaneRoutes).filter(route => route !== originalPaneRoutes.credentials))
@@ -34,6 +35,9 @@ const sourceDownloadPath = /^\/enterprise\/workbooks\/[a-f0-9]{8}(?:-[a-f0-9]{4}
 const workflowScene = 'agent-center'
 const workflowPanel = workflowScene + '/business-main'
 const workflowAssistant = workflowScene + '/native-chat'
+const productScene = 'products'
+const productPanel = productScene + '/business-main'
+const productAssistant = productScene + '/native-chat'
 const canvasQuery = /^\?canvas=[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
 const nodeEditorQuery = /^(\?canvas=[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})&node=(?:[0-9]|[1-3][0-9])&revision=[0-9]{1,16}$/
 const erpNextStatusPath = '/enterprise/workbench/panes/erpnext-status/'
@@ -1162,13 +1166,19 @@ async function openEnterpriseWorkbench({
     const canBindFolder = mode === 'personal' && projection.owner && id === workflowPanel
       && route === originalPaneRoutes.workflowCanvas && localFiles?.sceneIds.includes(workflowScene)
       && typeof workflowFolderPath === 'function'
+    const canDeliverSitemap = mode === 'personal' && projection.owner && id === productPanel
+      && route === originalPaneRoutes.products && projection.assistantSeats.get(productAssistant)?.fixed === true
+      && projection.assistantSeats.get(productAssistant)?.sceneId === productScene
+      && projection.assistantSeats.get(productAssistant)?.panelId === 'native-chat'
+      && projection.assistantSeats.get(productAssistant)?.roleId === 'product'
     const view = new WebContentsView({ webPreferences: {
       session, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true,
-      ...(canStartWorkflow || canBindFolder ? {
-        preload: path.join(__dirname, 'workflow-start-preload.cjs'),
+      ...(canStartWorkflow || canBindFolder || canDeliverSitemap ? {
+        preload: path.join(__dirname, canDeliverSitemap ? 'sitemap-delivery-preload.cjs' : 'workflow-start-preload.cjs'),
         additionalArguments: [
           ...(canBindFolder ? ['--tradeloom-workflow-project-folder'] : []),
-          ...(!canStartWorkflow ? ['--tradeloom-workflow-folder-only'] : []),
+          ...(canDeliverSitemap ? ['--tradeloom-sitemap-delivery'] : []),
+          ...(!canStartWorkflow && canBindFolder ? ['--tradeloom-workflow-folder-only'] : []),
         ],
       } : {}),
     } })
@@ -1223,6 +1233,127 @@ async function openEnterpriseWorkbench({
           }
           return result
         } catch { return { status: 'denied' } }
+      })
+    }
+    if (canDeliverSitemap) {
+      let generation = 0
+      let deliveryPending = false
+      const requests = new Set()
+      const invalidate = () => {
+        generation++
+        for (const request of requests) request.abort()
+      }
+      guest.on('did-start-navigation', (_event, details) => {
+        if (details?.isMainFrame === true) invalidate()
+      })
+      guest.on('did-navigate-in-page', (_event, _url, _isInPlace, isMainFrame) => {
+        if (isMainFrame === true) invalidate()
+      })
+      guest.once('destroyed', invalidate)
+      const snapshot = event => {
+        const frame = event?.senderFrame
+        const source = frame?.url
+        const capturedGeneration = generation
+        let url
+        try { url = new URL(source) } catch { return null }
+        if (event.sender !== guest || frame !== guest.mainFrame || url.origin !== base
+            || url.pathname !== originalPaneRoutes.products || url.username || url.password) return null
+        const request = new AbortController()
+        requests.add(request)
+        const current = () => !request.signal.aborted && !lifecycle.signal.aborted && stillCurrent()
+          && !guest.isDestroyed() && event.sender === guest && guest.mainFrame === frame
+          && frame.url === source && guest.getURL() === source && generation === capturedGeneration
+          && projection.owner && mode === 'personal' && projection.routes.get(id) === route
+          && id === productPanel && activeScene === productScene && !accountVisible
+          && panels.get(id) === panel && panel.view?.webContents === guest && panel.ready
+          && Boolean(panel.bounds) && win.isVisible?.() !== false && !win.isMinimized()
+        return { frame, source, current, signal: AbortSignal.any([request.signal, lifecycle.signal]),
+          release() { requests.delete(request); request.abort() } }
+      }
+      guest.ipc.handle('enterprise-dsh:sitemap-deliveries-list', async event => {
+        const state = snapshot(event)
+        if (!state?.current()) { state?.release(); return { status: 'denied', items: [] } }
+        try {
+          const inbox = await fetchInbox({ session, base, source: state.source, signal: state.signal })
+          if (!inbox || !state.current()) return { status: 'unavailable', items: [] }
+          return { status: 'ok', items: inbox.items }
+        } catch { return { status: 'unavailable', items: [] } }
+        finally { state.release() }
+      })
+      guest.ipc.handle('enterprise-dsh:sitemap-delivery-send', async (event, taskId) => {
+        if (typeof taskId !== 'string' || !taskIdPattern.test(taskId) || deliveryPending) return { status: 'denied' }
+        deliveryPending = true
+        const state = snapshot(event)
+        if (!state) { deliveryPending = false; return { status: 'denied' } }
+        let attempt
+        let claimStarted = false
+        let deliveryStatus = 'not_sent'
+        let receiptSaved = true
+        try {
+          if (!state.current() || !await authorize() || !state.current()) return { status: 'denied' }
+          const firstInbox = await fetchInbox({ session, base, source: state.source, signal: state.signal })
+          const selected = firstInbox?.items.find(item => item.task_id === taskId)
+          if (!selected || !['ready', 'not_sent'].includes(selected.delivery_status)
+              || !state.current()) return { status: 'denied' }
+          const counts = selected.counts
+          const { response = -1 } = await require('electron').dialog.showMessageBox(win, {
+            type: 'question', title: '交付站点地图复核任务',
+            message: '将以下已核准的变更数量交给商品资料助手，为现有任务草拟人工复核建议：',
+            detail: `新增 ${counts.added}，移除 ${counts.removed}，修改 ${counts.modified}，合计 ${counts.total}，站点地图 ${counts.sitemaps}。\n\n加入队列不代表复核完成。`,
+            buttons: ['取消', '确认交给商品助手'], defaultId: 0, cancelId: 0, noLink: true, signal: state.signal,
+          })
+          if (response !== 1 || !state.current() || !await authorize() || !state.current()) {
+            return { status: 'cancelled' }
+          }
+          const refreshed = await fetchInbox({ session, base, source: state.source, signal: state.signal })
+          const currentItem = refreshed?.items.find(item => item.task_id === taskId)
+          if (!currentItem || !['ready', 'not_sent'].includes(currentItem.delivery_status)
+              || currentItem.event_revision !== selected.event_revision
+              || Object.keys(counts).some(key => counts[key] !== currentItem.counts[key])
+              || !state.current()) return { status: 'denied' }
+          const assistant = panels.get(productAssistant)
+          const seat = assistants.get(productAssistant)
+          const assistantCurrent = () => state.current() && panels.get(productAssistant) === assistant
+            && assistant?.ready === true && assistant.view && !assistant.view.webContents.isDestroyed()
+            && assistant.assistantSeat === seat && seat?.fixed === true
+            && seat.sceneId === productScene && seat.panelId === 'native-chat'
+            && seat.roleId === 'product' && activeScene === productScene
+          if (!assistantCurrent() || typeof assistant.startSitemapDelivery !== 'function') {
+            return { status: 'assistant_unavailable' }
+          }
+          const claimUrl = base + inboxPath + taskId + '/claim/'
+          claimStarted = true
+          const claimPayload = await postDelivery({ session, base, source: state.source, url: claimUrl,
+            csrfToken: refreshed.csrfToken, body: {}, signal: state.signal })
+          attempt = safeClaim(claimPayload, taskId, currentItem)
+          if (!attempt) return { status: 'unconfirmed', receiptSaved: false }
+          const text = deliveryPrompt(attempt)
+          if (!state.current() || !assistantCurrent()) deliveryStatus = 'not_sent'
+          else {
+            try {
+              const result = await assistant.startSitemapDelivery?.(text, attempt.attempt_id,
+                () => state.current() && assistantCurrent(), state.signal)
+              deliveryStatus = ['queued', 'unconfirmed', 'not_sent'].includes(result) ? result : 'unconfirmed'
+            } catch { deliveryStatus = 'unconfirmed' }
+          }
+          const receiptUrl = base + inboxPath + taskId + '/receipt/'
+          try {
+            if (!stillCurrent() || lifecycle.signal.aborted) throw new Error('session unavailable')
+            const receiptSignal = AbortSignal.any([lifecycle.signal, AbortSignal.timeout(5000)])
+            const stored = await postDelivery({ session, base, source: state.source, url: receiptUrl,
+              csrfToken: refreshed.csrfToken, body: { attempt_id: attempt.attempt_id, status: deliveryStatus },
+              signal: receiptSignal })
+            receiptSaved = stored?.task_id === taskId && stored?.delivery_status === deliveryStatus
+              && Object.keys(stored).sort().join(',') === 'delivery_status,task_id'
+          } catch { receiptSaved = false }
+          return { status: deliveryStatus, receiptSaved }
+        } catch {
+          return claimStarted ? { status: 'unconfirmed', receiptSaved: false } : { status: 'not_sent' }
+        }
+        finally {
+          state.release()
+          deliveryPending = false
+        }
       })
     }
     if (canStartWorkflow) {
@@ -1491,6 +1622,7 @@ async function openEnterpriseWorkbench({
 
   function mountAssistant(id, panel) {
     const seat = assistants.get(id)
+    panel.assistantSeat = seat
     for (const [otherId, other] of panels) {
       if (other === panel || assistants.get(otherId)?.roleId !== seat.roleId) continue
       if (other.assistantWindow) {
@@ -1550,8 +1682,9 @@ async function openEnterpriseWorkbench({
             return () => panelThemeState.listeners.delete(listener)
           },
         },
-        mounted(_settings, startWorkflow) {
+        mounted(_settings, startWorkflow, _openPluginNavigation, startSitemapDelivery) {
           if (id === workflowAssistant) panel.startWorkflow = startWorkflow
+          if (id === productAssistant) panel.startSitemapDelivery = startSitemapDelivery
           panel.ready = true
           panel.loading = false
           placeView(panel)
