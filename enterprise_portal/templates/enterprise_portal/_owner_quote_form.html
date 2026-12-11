@@ -2,6 +2,7 @@
   {% csrf_token %}<input type="hidden" name="action" value="{{ form_action }}"><input type="hidden" name="request_key" value="{{ form_request_key }}">
   {% if source_token %}<input type="hidden" name="source_token" value="{{ source_token }}">{% endif %}
   {% if form_action == 'revise' %}<input type="hidden" name="draft_id" value="{{ draft.pk }}"><input type="hidden" name="expected_revision" value="{{ draft.latest_revision }}">{% endif %}
+  {% if form_action == 'revise' and selected_revision.snapshot.supplier_basis %}<label><input type="checkbox" name="manual_basis_confirmed" value="yes" required>我明确将本次新版本切换为手工成本依据；旧版供应商回复仍保留在历史版本中，本次不会沿用其来源。</label>{% endif %}
   <fieldset><legend>报价对象</legend>
     <label>客户称呼（仅草稿文字，未关联客户）<input name="customer_label" required maxlength="160" value="{{ initial.customer_label }}"></label>
     <label>商品或服务<input name="item_label" required maxlength="200" value="{{ initial.item_label }}"></label>

@@ -39,14 +39,14 @@ def _day(value, label):
         raise OwnerQuoteError(f"请核对{label}日期。") from None
 
 
-def _amount(value, label, *, positive=False):
+def _amount(value, label, *, positive=False, max_scale=8):
     if not isinstance(value, str) or not value.strip() or len(value) > 40:
         raise OwnerQuoteError(f"请核对{label}。")
     try:
         amount = Decimal(value.strip())
     except InvalidOperation:
         raise OwnerQuoteError(f"请核对{label}。") from None
-    if not amount.is_finite() or amount < 0 or (positive and amount == 0) or amount > Decimal("1000000000000") or amount.as_tuple().exponent < -8:
+    if not amount.is_finite() or amount < 0 or (positive and amount == 0) or amount > Decimal("1000000000000") or amount.as_tuple().exponent < -max_scale:
         raise OwnerQuoteError(f"请核对{label}。")
     return amount
 
@@ -55,7 +55,7 @@ def _digest(value):
     return sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
-def normalize_quote(raw):
+def normalize_quote(raw, *, server_computed_costs=False):
     customer = _text(raw.get("customer_label"), "客户称呼", 160)
     item = _text(raw.get("item_label"), "报价商品或服务", 200)
     unit = _text(raw.get("quote_unit"), "报价单位", 80)
@@ -87,7 +87,8 @@ def normalize_quote(raw):
         if not any(str(item).strip() for item in (qty_raw, cost_raw, margin_raw)):
             continue
         quantity = _amount(str(qty_raw), f"第 {index} 档数量", positive=True)
-        cost = _amount(str(cost_raw), f"第 {index} 档单位成本", positive=True)
+        cost = _amount(str(cost_raw), f"第 {index} 档单位成本", positive=True,
+                       max_scale=28 if server_computed_costs else 8)
         margin = _amount(str(margin_raw), f"第 {index} 档目标毛利百分比")
         if margin >= 100:
             raise OwnerQuoteError("目标毛利百分比须小于 100。")
@@ -132,11 +133,13 @@ def _valid_key(value):
     return key
 
 
-def create_quote(owner, raw, request_key, *, origin=None):
+def create_quote(owner, raw, request_key, *, origin=None, supplier_basis=None):
     key = _valid_key(request_key)
-    snapshot = normalize_quote(raw)
+    snapshot = normalize_quote(raw, server_computed_costs=supplier_basis is not None)
     if origin is not None:
         snapshot["origin"] = origin
+    if supplier_basis is not None:
+        snapshot["supplier_basis"] = supplier_basis
     digest = _digest(snapshot)
     prior = BusinessQuoteDraft.objects.filter(owner=owner, create_request_key=key).first()
     if prior:
@@ -159,7 +162,7 @@ def create_quote(owner, raw, request_key, *, origin=None):
         return prior, prior.revisions.get(revision=1), False
 
 
-def revise_quote(owner, draft_id, raw, expected_revision, request_key):
+def revise_quote(owner, draft_id, raw, expected_revision, request_key, *, manual_basis_confirmed=False):
     key = _valid_key(request_key)
     try:
         quote_id = UUID(str(draft_id))
@@ -171,10 +174,21 @@ def revise_quote(owner, draft_id, raw, expected_revision, request_key):
         if draft is None:
             raise OwnerQuoteError("找不到此用户的报价草稿。", status=404)
         current = draft.revisions.filter(revision=draft.latest_revision, owner=owner).first()
-        if current and current.snapshot.get("origin") is not None:
-            snapshot["origin"] = current.snapshot["origin"]
-        digest = _digest(snapshot)
         prior = draft.revisions.filter(request_key=key).first()
+        reference = prior or current
+        if reference and reference.snapshot.get("origin") is not None:
+            snapshot["origin"] = reference.snapshot["origin"]
+        if reference and reference.snapshot.get("pricing_basis"):
+            snapshot["pricing_basis"] = reference.snapshot["pricing_basis"]
+        if current and current.snapshot.get("supplier_basis"):
+            if manual_basis_confirmed is not True:
+                raise OwnerQuoteError("此版本使用供应商回复核价。修订成本或条件前，请明确切换到手工价格依据。", status=409)
+            snapshot["pricing_basis"] = {
+                "type": "manual_after_supplier.v1",
+                "prior_supplier_basis_sha256": _digest(current.snapshot["supplier_basis"]),
+                "reason": "owner_explicitly_switched_to_manual_basis",
+            }
+        digest = _digest(snapshot)
         if prior:
             if prior.payload_digest != digest:
                 raise OwnerQuoteError("同一表单编号不能提交不同报价，请刷新后重试。", status=409)

@@ -312,6 +312,46 @@ class BusinessQuoteRevision(AppendOnlyModel):
         ]
 
 
+class OwnerQuoteSourcing(AppendOnlyModel):
+    """Owner-private, immutable request for supplier terms before making a customer quote."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+                              related_name="quote_sourcing_requests")
+    request_key = models.CharField(max_length=32)
+    payload_digest = models.CharField(max_length=64)
+    requirements = models.JSONField()
+    origin = models.JSONField(default=dict, blank=True)
+    rfq_text = models.TextField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "id"]
+        constraints = [models.UniqueConstraint(fields=["owner", "request_key"],
+                                                name="owner_quote_source_request_uniq")]
+        indexes = [models.Index(fields=["owner", "-created_at"], name="owner_quote_source_recent")]
+
+
+class OwnerSupplierReply(AppendOnlyModel):
+    """One immutable, owner-reviewed supplier response tied to an exact sourcing request."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+                              related_name="supplier_quote_replies")
+    sourcing = models.ForeignKey(OwnerQuoteSourcing, on_delete=models.PROTECT, related_name="replies")
+    request_key = models.CharField(max_length=32)
+    payload_digest = models.CharField(max_length=64)
+    terms = models.JSONField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["created_at", "id"]
+        constraints = [models.UniqueConstraint(fields=["owner", "request_key"],
+                                                name="owner_supplier_reply_request_uniq")]
+        indexes = [models.Index(fields=["owner", "sourcing", "created_at"],
+                                name="owner_supplier_reply_recent")]
+
+
 class OwnerCustomerEvidenceReview(AppendOnlyModel):
     """An owner's immutable review of an inquiry tied to that owner's workbook rows."""
 

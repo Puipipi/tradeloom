@@ -139,6 +139,7 @@
     <ul>{% for review in owner_quote_ready_inquiry_reviews %}<li>
       <span>{{ review.event.occurred_on|date:"Y-m-d" }} · 复核版本 {{ review.revision }} · 来源快照 {{ review.source_snapshot_id }}</span>
       <a class="button" href="{% url 'enterprise-owner-quote-drafts' %}?customer={{ customer.id }}&amp;inquiry={{ review.event_id }}&amp;review={{ review.id }}">打开报价草稿表单</a>
+      <a class="button secondary" href="{% url 'enterprise-owner-quote-sourcing' %}?customer={{ customer.id }}&amp;inquiry={{ review.event_id }}&amp;review={{ review.id }}">准备供应商询价草稿</a>
     </li>{% endfor %}</ul>
     {% endif %}
     {% if owner_inquiry_followup_reviews %}

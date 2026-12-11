@@ -13,7 +13,7 @@ from openpyxl import Workbook
 
 from enterprise_portal.models import (
     BusinessQuoteDraft, BusinessQuoteRevision, OwnerCustomerEvidenceReview,
-    OwnerCustomerInquiryFollowup, WorkbookCustomerCandidate,
+    OwnerCustomerInquiryFollowup, OwnerQuoteSourcing, WorkbookCustomerCandidate,
 )
 from enterprise_portal.testing import EmailVerifiedClient, EmailVerifiedTestCase
 from workbench.intake.schemas import FIELD_SCHEMAS
@@ -59,12 +59,12 @@ class PrivateCustomerEvidenceReviewTests(EmailVerifiedTestCase):
         self.client.force_login(self.owner)
 
     @staticmethod
-    def _workbook():
+    def _workbook(unit="roll"):
         book = Workbook()
         sheet = book.active
         sheet.title = "private-sheet-title"
         sheet.append(["Synthetic buyer", "SYNTHETIC-ORDER-REF", 13.50, "CNY", "SYNTHETIC-PRIVATE-CELL",
-                      "Synthetic ribbon", "roll", 10])
+                      "Synthetic ribbon", unit, 10])
         output = BytesIO()
         book.save(output)
         return output.getvalue()
@@ -76,11 +76,11 @@ class PrivateCustomerEvidenceReviewTests(EmailVerifiedTestCase):
             fields = {**fields, "csrfmiddlewaretoken": token.value}
         return client.post(url, fields)
 
-    def _owned_inquiry(self):
+    def _owned_inquiry(self, unit="roll"):
         listing = reverse("enterprise-workbench-sources")
         self.assertEqual(self.client.get(listing).status_code, 200)
         response = self._post(self.client, listing, {
-            "workbook": uploaded("synthetic-inquiry.xlsx", self._workbook()),
+            "workbook": uploaded("synthetic-inquiry.xlsx", self._workbook(unit)),
         })
         self.assertEqual(response.status_code, 302)
         mapping_url = response.url + "?tab=fields&type=commercial_source"
@@ -288,6 +288,54 @@ class PrivateCustomerEvidenceReviewTests(EmailVerifiedTestCase):
                                  content_type="application/x-www-form-urlencoded")
         self.assertEqual(stale.status_code, 409)
         self.assertEqual(BusinessQuoteDraft.objects.filter(owner=self.owner).count(), 1)
+
+    def test_latest_quote_ready_inquiry_opens_supplier_sourcing_and_stop_blocks_new_linked_quote(self):
+        customer, _candidate, event = self._owned_inquiry(unit="yd")
+        detail_url = reverse("enterprise-workbench-customer-detail", args=[customer.pk])
+        self.assertEqual(self._post(self.client, detail_url, {
+            "operation": "save_customer_review", "event_id": event.pk,
+            "reviewed_fields": ["party_text", "item_description", "unit", "quantity"],
+            "unsupported_fields": [], "assessment": "quote_ready", "note": "Supplier-source synthetic review.",
+        }).status_code, 302)
+        review = OwnerCustomerEvidenceReview.objects.get()
+        detail = self.client.get(detail_url)
+        self.assertContains(detail, "准备供应商询价草稿")
+        route = reverse("enterprise-owner-quote-sourcing")
+        start = self.client.get(route, {"customer": customer.pk, "inquiry": event.pk, "review": review.pk})
+        self.assertEqual(start.status_code, 200)
+        origin = start.context["source_origin"]
+        self.assertEqual(origin["type"], "owner_customer_inquiry_review.v1")
+        self.assertEqual(origin["owner_id"], str(self.owner.pk))
+        self.assertEqual(origin["review_id"], str(review.pk))
+        self.assertEqual(start.context["initial"]["quote_unit"], "yd")
+        source_token = start.context["source_token"]
+        key = uuid4().hex
+        fields = {"csrfmiddlewaretoken": self.client.cookies["csrftoken"].value,
+            "action": "create_sourcing", "request_key": key, "source_token": source_token,
+            "customer_label": "Synthetic buyer", "item_label": "Synthetic ribbon", "quote_unit": "yd",
+            "specification": "38mm synthetic", "mode": "stock", "quantity_1": "10",
+            **{f"quantity_{i}": "" for i in range(2, 6)}}
+        saved = self.client.post(route, urlencode(fields), content_type="application/x-www-form-urlencoded")
+        self.assertEqual(saved.status_code, 302, saved.content[:500])
+        sourcing = OwnerQuoteSourcing.objects.get(owner=self.owner, request_key=key)
+        self.assertEqual(sourcing.origin, origin)
+        self.assertContains(self.client.get(saved.url), "Synthetic ribbon")
+
+        self.assertEqual(self._post(self.client, detail_url, {
+            "operation": "save_customer_review", "event_id": event.pk,
+            "reviewed_fields": ["party_text"], "unsupported_fields": [],
+            "assessment": "stop_quote", "note": "Newer synthetic stop decision.",
+        }).status_code, 302)
+        stale = {**fields, "request_key": uuid4().hex}
+        blocked = self.client.post(route, urlencode(stale), content_type="application/x-www-form-urlencoded")
+        self.assertEqual(blocked.status_code, 409)
+        self.assertEqual(OwnerQuoteSourcing.objects.filter(owner=self.owner).count(), 1)
+        self.assertEqual(self.client.get(saved.url).status_code, 200)
+        from enterprise_portal.owner_quotes import OwnerQuoteError
+        from enterprise_portal.owner_supplier_quotes import create_customer_quote
+        with self.assertRaises(OwnerQuoteError) as stale_quote:
+            create_customer_quote(self.owner, sourcing.pk, {"request_key": uuid4().hex}, selected_replies={})
+        self.assertEqual(stale_quote.exception.status, 409)
 
     def test_review_rejects_unreviewed_unsupported_fields_and_non_inquiries(self):
         customer, candidate, event = self._owned_inquiry()

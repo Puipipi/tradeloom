@@ -30,6 +30,10 @@ from .owner_quote_erp import (
 from workbench.models import OwnerQuoteErpDraftLink
 from workbench.models import ProspectCompany, ProspectSearch
 from .policy import capability_policy, is_enterprise_owner
+from .owner_supplier_quotes import (
+    add_supplier_reply, create_customer_quote, create_sourcing,
+)
+from .models import OwnerQuoteSourcing
 
 _FIELDS = {
     "customer_label", "item_label", "quote_unit", "quote_currency", "quote_date", "valid_until",
@@ -332,7 +336,7 @@ def owner_quote_drafts(request):
             return redirect(f"{reverse('enterprise-owner-quote-drafts')}?draft={revision.revision.draft_id}&revision={revision.revision.revision}")
         return _context(request, error="ERP 草稿操作已记录，请重新打开报价版本查看状态。", status=202)
 
-    allowed = {"csrfmiddlewaretoken", "action", "request_key", "source_token", "customer_label", "item_label", "quote_unit",
+    allowed = {"csrfmiddlewaretoken", "action", "request_key", "source_token", "manual_basis_confirmed", "customer_label", "item_label", "quote_unit",
                 "quote_currency", "quote_date", "valid_until", "basis_evidence", "basis_date", "basis_valid_until",
                 "basis_currency", "price_precision", *(f"{field}_{i}" for i in range(1, 6)
                    for field in ("quantity", "cost", "margin")), "draft_id", "expected_revision"}
@@ -343,7 +347,8 @@ def owner_quote_drafts(request):
     action = request.POST.get("action", "")
     required_common = {"csrfmiddlewaretoken", "action", "request_key", *_FIELDS}
     exact = required_common if action == "create" else required_common | {"draft_id", "expected_revision"} if action == "revise" else set()
-    accepted = (exact, exact | {"source_token"}) if action == "create" else (exact,)
+    accepted = ((exact, exact | {"source_token"}) if action == "create" else
+                (exact, exact | {"manual_basis_confirmed"}) if action == "revise" else ())
     if not exact or set(request.POST) not in accepted:
         return _context(request, error="表单字段不完整或包含未识别内容，请刷新页面后重试。", status=400)
     payload = {key: request.POST.get(key, "") for key in _FIELDS}
@@ -375,7 +380,8 @@ def owner_quote_drafts(request):
                     )
         else:
             draft, revision, _ = revise_quote(request.user, request.POST["draft_id"], payload,
-                                               request.POST["expected_revision"], request.POST["request_key"])
+                                               request.POST["expected_revision"], request.POST["request_key"],
+                                               manual_basis_confirmed=request.POST.get("manual_basis_confirmed") == "yes")
     except OwnerQuoteError as exc:
         draft = None
         if action == "revise":
@@ -389,3 +395,125 @@ def owner_quote_drafts(request):
                         new_request_key=request.POST.get("request_key") if action == "create" and origin is not None else None,
                         error=str(exc), status=exc.status)
     return redirect(f"{reverse('enterprise-owner-quote-drafts')}?draft={draft.pk}&revision={revision.revision}")
+
+
+@login_required
+@require_http_methods(["GET", "POST"])
+@csrf_protect
+@never_cache
+def owner_supplier_sourcing(request, sourcing_id=None):
+    if not is_verified_enterprise_session(request):
+        from django.contrib.auth.views import redirect_to_login
+        return redirect_to_login(request.get_full_path())
+    caps = capability_policy(request.user)
+    if not is_enterprise_owner(request.user) or not caps["quotation_data"]:
+        return HttpResponseForbidden("只有已验证的企业老板可以登记供应商询价与回复。")
+
+    source_token = ""
+    source_origin = None
+    prefill = {}
+    selected = None
+    if sourcing_id:
+        selected = get_object_or_404(OwnerQuoteSourcing, pk=sourcing_id, owner=request.user)
+    if request.method == "GET":
+        if request.GET:
+            if (set(request.GET) != {"customer", "inquiry", "review"}
+                    or any(len(request.GET.getlist(key)) != 1 for key in request.GET)
+                    or not re.fullmatch(r"[a-f0-9]{32}", request.GET.get("customer", ""))
+                    or not re.fullmatch(r"[a-f0-9]{32}", request.GET.get("inquiry", ""))
+                    or not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+                                        request.GET.get("review", ""))):
+                from django.http import HttpResponseBadRequest
+                return HttpResponseBadRequest("询盘来源参数无效，请返回客户资料页重新打开。")
+            try:
+                source_origin, prefill, _review = owner_inquiry_quote_seed(
+                    request.user, request.GET["customer"], request.GET["inquiry"], request.GET["review"],
+                )
+            except CustomerEvidenceError as exc:
+                return render(request, "enterprise_portal/owner_supplier_sourcing.html", {
+                    "error": "询盘复核或工作簿来源已变化，请返回客户资料页重新确认。",
+                    "status": exc.status, "source_error": True,
+                }, status=exc.status)
+            source_token = signing.dumps(source_origin, salt=_INQUIRY_SOURCE_SALT, compress=True)
+        return _owner_supplier_sourcing_context(request, selected=selected, source_token=source_token,
+                                                source_origin=source_origin, prefill=prefill)
+
+    action = request.POST.get("action", "")
+    if request.GET or request.FILES or request.content_type != "application/x-www-form-urlencoded":
+        return _owner_supplier_sourcing_context(request, selected=selected,
+            error="表单内容无效，请刷新页面后重试。", status=400)
+    if any(len(request.POST.getlist(key)) != 1 for key in request.POST if key != "applies_to"):
+        return _owner_supplier_sourcing_context(request, selected=selected,
+            error="表单字段重复，请刷新页面后重试。", status=400)
+    try:
+        if action == "create_sourcing":
+            allowed = {"csrfmiddlewaretoken", "action", "request_key", "source_token", "customer_label",
+                       "item_label", "quote_unit", "specification", "mode",
+                       *(f"quantity_{i}" for i in range(1, 6))}
+            if set(request.POST) - {"csrfmiddlewaretoken", "source_token"} != allowed - {"csrfmiddlewaretoken", "source_token"}:
+                raise OwnerQuoteError("询价表单字段无效，请刷新后重试。")
+            token = request.POST.get("source_token", "")
+            source = None
+            if token:
+                if len(token) > 4096:
+                    raise OwnerQuoteError("询盘来源表单无效，请从客户资料页重新打开。")
+                try:
+                    source = signing.loads(token, salt=_INQUIRY_SOURCE_SALT)
+                except signing.BadSignature:
+                    raise OwnerQuoteError("询盘来源已失效，请从客户资料页重新打开。", status=409) from None
+            sourcing, _created = create_sourcing(request.user,
+                {key: request.POST.get(key, "") for key in request.POST if key != "csrfmiddlewaretoken"},
+                source=source)
+            return redirect("enterprise-owner-quote-sourcing-detail", sourcing_id=sourcing.pk)
+
+        if action == "add_reply" and selected:
+            allowed = {"csrfmiddlewaretoken", "action", "request_key", "supplier", "reference", "source",
+                       "source_date", "valid_until", "unit", "currency", "unit_price", "min_quantity",
+                       "moq_per_color", "tax_basis", "tax_rate", "freight", "sample_fee",
+                       "sample_fee_included_in_quote", "sample_terms", "lead_time", "mode", "specification", "applies_to"}
+            if set(request.POST) - {"csrfmiddlewaretoken", "applies_to"} != allowed - {"csrfmiddlewaretoken", "applies_to"}:
+                raise OwnerQuoteError("供应商回复表单字段无效，请刷新后重试。")
+            reply, _created = add_supplier_reply(request.user, selected.pk,
+                {key: request.POST.get(key, "") for key in request.POST if key not in ("csrfmiddlewaretoken", "applies_to")},
+                request.POST.getlist("applies_to"))
+            return redirect("enterprise-owner-quote-sourcing-detail", sourcing_id=selected.pk)
+
+        if action == "create_customer_quote" and selected:
+            allowed = {"csrfmiddlewaretoken", "action", "request_key", "quote_currency", "valid_until",
+                       "price_precision", *(f"quantity_{i}" for i in range(1, 6)),
+                       *(f"margin_{i}" for i in range(1, 6)), *(f"reply_{i}" for i in range(1, 6))}
+            if set(request.POST) != allowed:
+                raise OwnerQuoteError("报价表单字段无效，请刷新后重试。")
+            selections = {}
+            for i in range(1, 6):
+                qty = request.POST.get(f"quantity_{i}", "").strip()
+                reply = request.POST.get(f"reply_{i}", "").strip()
+                if qty:
+                    selections[qty] = reply
+            draft, revision, _created = create_customer_quote(request.user, selected.pk,
+                {key: value for key, value in request.POST.items() if key != "csrfmiddlewaretoken"},
+                selected_replies=selections)
+            return redirect(f"{reverse('enterprise-owner-quote-drafts')}?draft={draft.pk}&revision={revision.revision}")
+        raise OwnerQuoteError("操作无效，请从询价记录重新打开页面。")
+    except OwnerQuoteError as exc:
+        return _owner_supplier_sourcing_context(request, selected=selected, source_token=request.POST.get("source_token", ""),
+            error=str(exc), status=exc.status)
+
+
+def _owner_supplier_sourcing_context(request, *, selected=None, source_token="", source_origin=None,
+                                    prefill=None, error="", status=200):
+    records = list(OwnerQuoteSourcing.objects.filter(owner=request.user).order_by("-created_at", "id")[:50])
+    replies = list(selected.replies.filter(owner=request.user)) if selected else []
+    requirements = selected.requirements if selected else {}
+    requirements = requirements or {}
+    quantities = requirements.get("quantities", [])
+    initial = {"customer_label": (prefill or {}).get("customer_label", ""),
+               "item_label": (prefill or {}).get("item_label", ""),
+               "quote_unit": (prefill or {}).get("quote_unit", "")}
+    return render(request, "enterprise_portal/owner_supplier_sourcing.html", {
+        "records": records, "selected": selected, "replies": replies, "requirements": requirements,
+        "quantities": quantities, "initial": initial, "source_token": source_token,
+        "source_origin": source_origin, "request_key": secrets.token_hex(16),
+        "reply_request_key": secrets.token_hex(16), "quote_request_key": secrets.token_hex(16),
+        "today": timezone.localdate().isoformat(), "error": error,
+    }, status=status)
