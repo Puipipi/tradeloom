@@ -65,4 +65,39 @@ Assert-True ($updateLocalOwner -match 'https_enabled' -and $updateLocalOwner -ma
 Assert-True ($updateLocalOwner -match 'scripts\\Update-EnterpriseServer\.ps1' -and $updateLocalOwner -match ' -DataRoot \$dataRoot') 'LocalOwner update must delegate to the shared cold updater.'
 Assert-True ($localOwnerReadme -match 'Stop-LocalOwnerServer\.ps1' -and $localOwnerReadme -match 'Update-LocalOwnerServer\.ps1' -and $localOwnerReadme -match 'Start-LocalOwner\.vbs') 'LocalOwner upgrade instructions must cover stop, update, and restart.'
 
+Assert-True ($package -match "'workbench\\tests','enterprise_portal\\tests','scripts\\tests','docs\\verification'") 'Package test exclusions must be exact repository-root-relative paths.'
+Assert-True ($package -match "\$parentPath -in @\('workbench','enterprise_portal'\)") 'Test module exclusions must be limited to direct app children.'
+Assert-True ($package -match '\$entry\.Name -ceq ''tests\.py''') 'Exact tests.py exclusion must be case-sensitive.'
+Assert-True ($package -notmatch "\$entry\.Name -ieq '__pycache__'.*test") 'Package filtering must not use a global basename test.'
+
+$packageAst = [Management.Automation.Language.Parser]::ParseInput($package, [ref]$tokens, [ref]$parseErrors)
+$copyFunction = $packageAst.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Copy-ServerProjectEntry' }, $true)
+Assert-True ($null -ne $copyFunction) 'Package copy helper must remain directly testable.'
+Invoke-Expression $copyFunction.Extent.Text
+$fixtureRoot = Join-Path ([IO.Path]::GetTempPath()) ('tradeloom-package-boundary-' + [guid]::NewGuid().ToString('N'))
+$fixtureSource = Join-Path $fixtureRoot 'source'
+$fixtureOutput = Join-Path $fixtureRoot 'output'
+New-Item -ItemType Directory -Path $fixtureSource,$fixtureOutput | Out-Null
+try {
+  foreach ($relative in @('workbench\tests\test_hidden.py','enterprise_portal\tests\test_hidden.py','scripts\tests\test_hidden.py','docs\verification\receipt.md',
+      'workbench\test_hidden.py','workbench\tests_hidden.py','enterprise_portal\tests.py','enterprise_portal\testing.py','workbench\testing.py',
+      'docs\product-guide.md','workbench\fixtures\demo.json')) {
+    $sourcePath = Join-Path $fixtureSource $relative
+    New-Item -ItemType Directory -Path (Split-Path -Parent $sourcePath) -Force | Out-Null
+    [IO.File]::WriteAllText($sourcePath, 'fixture')
+  }
+  foreach ($entry in Get-ChildItem -LiteralPath $fixtureSource -Force) {
+    Copy-ServerProjectEntry $entry $fixtureOutput $entry.Name
+  }
+  foreach ($relative in @('workbench\tests\test_hidden.py','enterprise_portal\tests\test_hidden.py','scripts\tests\test_hidden.py','docs\verification\receipt.md',
+      'workbench\test_hidden.py','workbench\tests_hidden.py','enterprise_portal\tests.py')) {
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $fixtureOutput $relative))) "Excluded package path was copied: $relative"
+  }
+  foreach ($relative in @('enterprise_portal\testing.py','workbench\testing.py','docs\product-guide.md','workbench\fixtures\demo.json')) {
+    Assert-True (Test-Path -LiteralPath (Join-Path $fixtureOutput $relative) -PathType Leaf) "Required package path was omitted: $relative"
+  }
+} finally {
+  Remove-Item -LiteralPath $fixtureRoot -Recurse -Force
+}
+
 Write-Output 'PASS: Install lifecycle ordering and LocalOwner-only guarded update entry.'

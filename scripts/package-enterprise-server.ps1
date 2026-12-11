@@ -10,14 +10,19 @@
 )
 $ErrorActionPreference = 'Stop'
 
-function Copy-ServerProjectEntry($entry, [string]$destination) {
+function Copy-ServerProjectEntry($entry, [string]$destination, [string]$relativePath) {
+  $relativePath = $relativePath.Replace('/', '\').TrimStart('\')
+  if ($relativePath -in @('workbench\tests','enterprise_portal\tests','scripts\tests','docs\verification')) { return }
+  $parentPath = (Split-Path -Parent $relativePath).TrimEnd('\')
+  if ($parentPath -in @('workbench','enterprise_portal') -and
+      ($entry.Name -match '^(test_|tests_).*\.py$' -or $entry.Name -ceq 'tests.py')) { return }
   if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) { return }
   if ($entry.PSIsContainer) {
     if ($entry.Name -ieq '__pycache__') { return }
     $target = Join-Path $destination $entry.Name
     New-Item -ItemType Directory -Path $target | Out-Null
     foreach ($child in Get-ChildItem -LiteralPath $entry.FullName -Force) {
-      Copy-ServerProjectEntry $child $target
+      Copy-ServerProjectEntry $child $target (Join-Path $relativePath $child.Name)
     }
   } elseif ($entry.Extension -notin @('.pyc', '.pyo')) {
     Copy-Item -LiteralPath $entry.FullName -Destination $destination
@@ -78,7 +83,7 @@ if ($Edition -eq 'Server') {
 }
 if ($Edition -eq 'LocalOwner') {
   foreach ($entry in @('config','enterprise_portal','workbench','scripts','docs','manage.py','README-Windows-LocalOwner.txt','Stop-LocalOwnerServer.ps1','Update-LocalOwnerServer.ps1')) {
-    Copy-ServerProjectEntry (Get-Item -LiteralPath (Join-Path $repo $entry)) $output
+    Copy-ServerProjectEntry (Get-Item -LiteralPath (Join-Path $repo $entry)) $output $entry
   }
   Copy-Item -LiteralPath (Join-Path $repo 'Start-ServerGui.vbs') -Destination (Join-Path $output 'Start-LocalOwner.vbs')
   [IO.File]::WriteAllText((Join-Path $output 'local-owner-edition.json'), '{"format":1,"edition":"local-owner"}', [Text.UTF8Encoding]::new($false))
@@ -86,7 +91,7 @@ if ($Edition -eq 'LocalOwner') {
   foreach ($entry in @('config','enterprise_portal','workbench','scripts','docs','manage.py','README-Windows-Enterprise-Server.txt',
       'Start-ServerGui.vbs','Install-EnterpriseServer.ps1','Start-EnterpriseServer.ps1','Stop-EnterpriseServer.ps1',
       'Update-EnterpriseServer.ps1','Start-Server.ps1','Manage-SshAccess.ps1')) {
-    Copy-ServerProjectEntry (Get-Item -LiteralPath (Join-Path $repo $entry)) $output
+    Copy-ServerProjectEntry (Get-Item -LiteralPath (Join-Path $repo $entry)) $output $entry
   }
 }
 Copy-Item -LiteralPath $runtime -Destination (Join-Path $output 'enterprise-runtime-bundle') -Recurse
