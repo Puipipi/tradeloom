@@ -395,6 +395,58 @@ class OwnerCustomerEvidenceReview(AppendOnlyModel):
                                 name="owner_cust_evidence_recent")]
 
 
+class OwnerCustomerProfileEvidence(AppendOnlyModel):
+    """Owner-private, versioned buyer-profile signal tied to an exact workbook event."""
+
+    class Basis(models.TextChoices):
+        CUSTOMER_STATED = "customer_stated", "客户明确表达"
+        OBSERVED_CHOICE = "observed_choice", "实际选择"
+        OWNER_CONFIRMED = "owner_confirmed", "负责人确认"
+        ASSISTANT_INFERRED = "assistant_inferred", "助手推断"
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "待复核"
+        CONFIRMED = "confirmed", "已确认"
+        REJECTED = "rejected", "已否决"
+        WITHDRAWN = "withdrawn", "已撤回"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="customer_profile_evidence")
+    customer = models.ForeignKey("workbench.Customer", on_delete=models.PROTECT, related_name="owner_profile_evidence")
+    event = models.ForeignKey("workbench.CustomerEvent", on_delete=models.PROTECT, related_name="owner_profile_evidence")
+    source_candidate = models.ForeignKey(IntakeCandidate, on_delete=models.PROTECT, related_name="owner_profile_evidence")
+    workbook = models.ForeignKey("WorkbookImport", on_delete=models.PROTECT, related_name="customer_profile_evidence")
+    source_mapping = models.ForeignKey("WorkbookFieldMapping", on_delete=models.PROTECT, related_name="customer_profile_evidence")
+    source_snapshot = models.ForeignKey(WorkbookSnapshot, on_delete=models.PROTECT, related_name="owner_profile_evidence")
+    source_sha256 = models.CharField(max_length=64)
+    source_row_refs = models.JSONField()
+    selected_fields = models.JSONField(default=list)
+    occurred_on = models.DateField()
+    order_reference = models.CharField(max_length=160, blank=True, default="")
+    stance = models.CharField(max_length=12, choices=(("supports", "支持"), ("contradicts", "相反"), ("unclear", "不确定")))
+    dimension = models.CharField(max_length=32, choices=(("price", "价格与议价"), ("information", "资料与决策分工"),
+                                                        ("tradeoff", "条件与选择"), ("decision_evidence", "决策依据与归属"),
+                                                        ("experience", "订单体验")))
+    signal = models.CharField(max_length=48)
+    basis = models.CharField(max_length=24, choices=Basis.choices)
+    note = models.CharField(max_length=500, blank=True, default="")
+    status = models.CharField(max_length=16, choices=Status.choices)
+    request_key = models.CharField(max_length=64)
+    payload_digest = models.CharField(max_length=64)
+    revision = models.PositiveIntegerField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["created_at", "id"]
+        constraints = [
+            models.UniqueConstraint(fields=["owner", "request_key"], name="owner_profile_reqkey_uniq"),
+            models.UniqueConstraint(fields=["owner", "event", "dimension", "signal", "revision"],
+                                    name="owner_profile_revision_uniq"),
+        ]
+        indexes = [models.Index(fields=["owner", "customer", "event", "dimension"],
+                                name="owner_profile_timeline_idx")]
+
+
 class OwnerCustomerInquiryFollowup(models.Model):
     """An owner-confirmed internal reminder bound to one immutable inquiry review."""
 

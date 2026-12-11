@@ -40,7 +40,7 @@ from .customer_insights import (
 )
 from .customer_evidence import (
     CustomerEvidenceError, create_owner_customer_inquiry_followup, save_owner_customer_review,
-    transition_owner_customer_inquiry_followup,
+    save_owner_customer_profile_evidence, transition_owner_customer_inquiry_followup,
 )
 from .email_login import is_verified_enterprise_session
 from .policy import capability_policy
@@ -493,6 +493,33 @@ def customer_detail(request, customer_id):
         return detail(request, customer_id)
 
     operation = request.POST.get("operation")
+    if operation == "save_owner_customer_profile_evidence":
+        _post_caps(request, "owner_tools")
+        if not CUSTOMER_ID.fullmatch(customer_id):
+            raise Http404
+        detail_url = reverse("enterprise-workbench-customer-detail", args=[customer_id])
+        params = request.POST
+        fields = {"operation", "event_id", "dimension", "signal", "basis", "note", "status", "stance",
+                  "source_fields", "request_key", "expected_revision"}
+        if (request.FILES or set(params) - fields - {"csrfmiddlewaretoken"}
+                or any(len(params.getlist(name)) != 1 for name in fields - {"source_fields"})
+                or len(params.getlist("source_fields")) > 8):
+            return _error(request, CustomerEvidenceError("invalid_customer_profile_evidence"), detail_url)
+        try:
+            expected_revision = int(params["expected_revision"])
+            row = save_owner_customer_profile_evidence(
+                request.user, customer_id, params["event_id"], dimension=params["dimension"],
+                signal=params["signal"], basis=params["basis"], note=params["note"], status=params["status"],
+                stance=params["stance"], source_fields=params.getlist("source_fields"),
+                request_key=params["request_key"], expected_revision=expected_revision,
+            )
+        except (ValueError, CustomerEvidenceError) as exc:
+            error = exc if isinstance(exc, CustomerEvidenceError) else CustomerEvidenceError("invalid_customer_profile_evidence")
+            return _error(request, error, detail_url)
+        audit.info("owner_customer_profile_evidence actor_id=%s evidence_id=%s status=%s",
+                   request.user.pk, row.pk, row.status)
+        messages.success(request, "客户画像证据版本已保存；只有负责人确认的记录进入当前画像。")
+        return redirect(detail_url)
     if operation in ("create_owner_inquiry_followup", "complete_owner_inquiry_followup",
                      "dismiss_owner_inquiry_followup"):
         _post_caps(request, "owner_tools")

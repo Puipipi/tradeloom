@@ -1,18 +1,21 @@
 """Owner-only review records tied to an explicitly handed-off workbook source."""
 import re
+import hashlib
+import json
 from datetime import date
 from decimal import Decimal, InvalidOperation
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from django.core.exceptions import PermissionDenied
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Max
 from django.utils import timezone
 
 from workbench.models import Customer, CustomerAlias, CustomerEvent, IntakeCandidate
 
 from .models import (
-    OwnerCustomerEvidenceReview, OwnerCustomerInquiryFollowup, WorkbookCustomerCandidate, WorkbookImport,
+    OwnerCustomerEvidenceReview, OwnerCustomerInquiryFollowup, OwnerCustomerProfileEvidence,
+    WorkbookCustomerCandidate, WorkbookImport,
 )
 from .policy import capability_policy
 from .workbook_customer_sources import PRIVATE, customer_eligibility
@@ -77,13 +80,14 @@ def _source_row_refs(candidate, snapshot):
     return [refs[key] for key in sorted(refs)]
 
 
-def _owned_inquiry_source(owner_id, customer_id, event_id):
-    if not CUSTOMER_ID.fullmatch(str(customer_id)) or not CUSTOMER_ID.fullmatch(str(event_id)):
+def _owned_customer_event_source(owner_id, customer_id, event_id, event_kind):
+    if (event_kind not in (CustomerEvent.Kind.INQUIRY, CustomerEvent.Kind.ORDER)
+            or not CUSTOMER_ID.fullmatch(str(customer_id)) or not CUSTOMER_ID.fullmatch(str(event_id))):
         raise CustomerEvidenceError("customer_inquiry_not_found", 404)
     event = CustomerEvent.objects.select_related("alias", "source_candidate__mapping_revision__snapshot__source").filter(
         pk=event_id,
         customer_id=customer_id,
-        event_type=CustomerEvent.Kind.INQUIRY,
+        event_type=event_kind,
         alias__decision=CustomerAlias.Decision.CONFIRMED,
         alias__customer_id=customer_id,
         source_candidate__candidate_type=PRIVATE,
@@ -120,6 +124,310 @@ def _owned_inquiry_source(owner_id, customer_id, event_id):
     if not SHA256.fullmatch(candidate.source_sha256):
         raise CustomerEvidenceError("customer_source_unavailable", 409)
     return event, candidate, handoff.source.mapping.workbook, mapping, snapshot, _source_row_refs(candidate, snapshot)
+
+
+def _owned_inquiry_source(owner_id, customer_id, event_id):
+    return _owned_customer_event_source(owner_id, customer_id, event_id, CustomerEvent.Kind.INQUIRY)
+
+
+def _owned_profile_source(owner_id, customer_id, event_id):
+    event = CustomerEvent.objects.filter(
+        pk=event_id, customer_id=customer_id, occurred_on__lte=timezone.localdate(),
+    ).values_list("event_type", flat=True).first()
+    if event not in (CustomerEvent.Kind.INQUIRY, CustomerEvent.Kind.ORDER):
+        raise CustomerEvidenceError("customer_inquiry_not_found", 404)
+    return _owned_customer_event_source(owner_id, customer_id, event_id, event)
+
+
+PROFILE_DIMENSIONS = {
+    "price": frozenset({"single_quote", "compare_prices", "value_premium"}),
+    "information": frozenset({"shortlist", "comparison", "raw_data", "self_decides", "delegate_decision"}),
+    "tradeoff": frozenset({"compared_options", "concession", "choice"}),
+    "decision_evidence": frozenset({"personal_acceptance", "proof"}),
+    "experience": frozenset({"product_acceptance", "notice", "position", "relationship", "terms", "overall_rating"}),
+}
+PROFILE_DIMENSION_LABELS = {
+    "price": "价格与议价", "information": "资料与决策分工", "tradeoff": "条件与选择",
+    "decision_evidence": "决策依据与归属", "experience": "订单体验",
+}
+PROFILE_SIGNAL_LABELS = {
+    "single_quote": "一次报底价", "compare_prices": "对比报价", "value_premium": "为特定价值加价",
+    "shortlist": "委托初筛", "comparison": "索取方案比较", "raw_data": "索取检测数据",
+    "self_decides": "保留最终决定权", "delegate_decision": "委托最终决定",
+    "compared_options": "方案属性比较", "concession": "条件取舍", "choice": "确认选项",
+    "personal_acceptance": "联系人个人认可", "proof": "审批所需材料",
+    "product_acceptance": "产品验收反馈", "notice": "交期变更通知", "position": "买方内部处境",
+    "relationship": "合作关系反馈", "terms": "交易条款反馈", "overall_rating": "明确总体评价",
+}
+PROFILE_BASES = frozenset(OwnerCustomerProfileEvidence.Basis.values)
+PROFILE_STATUSES = frozenset(OwnerCustomerProfileEvidence.Status.values)
+PROFILE_SOURCE_LIMIT = 200
+
+
+def owner_customer_profile_context(user, customer_id):
+    _require_owner(user)
+    events = CustomerEvent.objects.filter(
+        customer_id=customer_id, event_type__in=(CustomerEvent.Kind.INQUIRY, CustomerEvent.Kind.ORDER),
+        alias__decision=CustomerAlias.Decision.CONFIRMED, alias__customer_id=customer_id,
+        occurred_on__lte=timezone.localdate(),
+        source_candidate__candidate_type=PRIVATE,
+        source_candidate__in=IntakeCandidate.objects.filter(customer_eligibility(user.pk)).values("pk"),
+    ).order_by("-occurred_on", "-created_at", "id")[:PROFILE_SOURCE_LIMIT]
+    eligible = []
+    source_memo = {}
+    def binding_for(event_id):
+        if event_id not in source_memo:
+            try:
+                source_memo[event_id] = _owned_profile_source(user.pk, customer_id, event_id)
+            except CustomerEvidenceError:
+                source_memo[event_id] = None
+        return source_memo[event_id]
+
+    for row in events:
+        binding = binding_for(row.pk)
+        if binding is None:
+            continue
+        event, candidate, workbook, mapping, snapshot, refs = binding
+        doc_ref = _validated_field_value(candidate, snapshot, "document_reference")
+        eligible.append({
+            "id": event.pk, "kind": event.event_type, "occurred_on": event.occurred_on,
+            "order_reference": doc_ref if event.event_type == CustomerEvent.Kind.ORDER else "",
+            "reference_status": "已登记订单" if event.event_type == CustomerEvent.Kind.ORDER and doc_ref else "订单编号未知",
+            "snapshot_id": snapshot.pk, "source_sha256": candidate.source_sha256,
+            "row_refs": refs, "fields": _eligible_profile_fields(candidate, snapshot, refs),
+            "request_key": uuid4().hex,
+        })
+    current = list(OwnerCustomerProfileEvidence.objects.filter(owner=user, customer_id=customer_id)
+                   .select_related("event", "source_snapshot", "source_candidate", "source_mapping", "workbook")
+                   .order_by("event_id", "dimension", "signal", "-revision")
+                   .distinct("event_id", "dimension", "signal"))
+    current_by_event = {}
+    active = []
+    for row in current:
+        current_by_event.setdefault(row.event_id, []).append(row)
+        binding = binding_for(row.event_id)
+        if binding is None:
+            row.profile_stale = True
+            continue
+        event, candidate, workbook, mapping, snapshot, refs = binding
+        selected_refs = _profile_refs_for_fields(candidate, snapshot, row.selected_fields)
+        row.profile_stale = bool(
+            event.occurred_on != row.occurred_on or candidate.pk != row.source_candidate_id
+            or workbook.pk != row.workbook_id or mapping.pk != row.source_mapping_id
+            or snapshot.pk != row.source_snapshot_id or candidate.source_sha256 != row.source_sha256
+            or selected_refs != row.source_row_refs
+            or (event.event_type == CustomerEvent.Kind.ORDER
+                and _validated_field_value(candidate, snapshot, "document_reference") != row.order_reference)
+        )
+        if not row.profile_stale and row.status == OwnerCustomerProfileEvidence.Status.CONFIRMED:
+            active.append(row)
+    history = list(OwnerCustomerProfileEvidence.objects.filter(owner=user, customer_id=customer_id)
+                   .select_related("event", "source_snapshot").order_by("-created_at", "id")[:200])
+    for historical in history:
+        historical.profile_dimension_label = PROFILE_DIMENSION_LABELS.get(historical.dimension, "未知维度")
+        historical.profile_signal_label = PROFILE_SIGNAL_LABELS.get(historical.signal, "未知信号")
+        try:
+            binding = binding_for(historical.event_id)
+            if binding is None:
+                raise CustomerEvidenceError("customer_source_unavailable", 409)
+            event, candidate, workbook, mapping, snapshot, refs = binding
+            selected_refs = _profile_refs_for_fields(candidate, snapshot, historical.selected_fields)
+            historical.profile_stale = bool(
+                event.occurred_on != historical.occurred_on or candidate.pk != historical.source_candidate_id
+                or workbook.pk != historical.workbook_id or mapping.pk != historical.source_mapping_id
+                or snapshot.pk != historical.source_snapshot_id or candidate.source_sha256 != historical.source_sha256
+                or selected_refs != historical.source_row_refs
+                or (event.event_type == CustomerEvent.Kind.ORDER
+                    and _validated_field_value(candidate, snapshot, "document_reference") != historical.order_reference)
+            )
+        except (CustomerEvidenceError, KeyError):
+            historical.profile_stale = True
+    for source in eligible:
+        source["latest_profile_entries"] = current_by_event.get(source["id"], [])
+        for row in source["latest_profile_entries"]:
+            row.request_key = uuid4().hex
+            row.profile_dimension_label = PROFILE_DIMENSION_LABELS.get(row.dimension, "未知维度")
+            row.profile_signal_label = PROFILE_SIGNAL_LABELS.get(row.signal, "未知信号")
+    for row in active:
+        row.profile_dimension_label = PROFILE_DIMENSION_LABELS.get(row.dimension, "未知维度")
+        row.profile_signal_label = PROFILE_SIGNAL_LABELS.get(row.signal, "未知信号")
+    active.sort(key=lambda row: (row.occurred_on, row.created_at, str(row.pk)))
+    comparable = {}
+    for row in active:
+        if row.event.event_type != CustomerEvent.Kind.ORDER:
+            continue
+        key = (row.dimension, row.signal)
+        if row.order_reference:
+            comparable.setdefault(key, []).append(row)
+    for comparison_rows in comparable.values():
+        comparison_rows.sort(key=lambda row: (row.occurred_on, row.created_at, str(row.pk)))
+        for row in comparison_rows:
+            row.profile_dimension_label = PROFILE_DIMENSION_LABELS.get(row.dimension, "未知维度")
+            row.profile_signal_label = PROFILE_SIGNAL_LABELS.get(row.signal, "未知信号")
+    return {
+        "owner_profile_events": eligible,
+        "owner_profile_history": history,
+        "owner_profile_active": active,
+        "owner_profile_comparisons": [{
+            "rows": rows,
+            "varies": len({r.stance for r in rows}) > 1,
+        } for rows in comparable.values() if len({r.order_reference for r in rows}) >= 2],
+        "owner_profile_dimensions": [{"key": k, "label": v} for k, v in (
+            ("price", "价格与议价"), ("information", "资料与决策分工"), ("tradeoff", "条件与选择"),
+            ("decision_evidence", "决策依据与归属"), ("experience", "订单体验"),
+        )],
+        "owner_profile_signal_choices": [
+            {"dimension": dim, "signal": signal,
+             "label": PROFILE_DIMENSION_LABELS[dim] + " · " + label}
+            for dim, pairs in {
+                "price": (("single_quote", "一次报底价"), ("compare_prices", "对比报价"), ("value_premium", "为特定价值加价")),
+                "information": (("shortlist", "委托初筛"), ("comparison", "索取方案比较"), ("raw_data", "索取检测数据"), ("self_decides", "保留最终决定权"), ("delegate_decision", "委托最终决定")),
+                "tradeoff": (("compared_options", "方案属性比较"), ("concession", "条件取舍"), ("choice", "确认选项")),
+                "decision_evidence": (("personal_acceptance", "联系人个人认可"), ("proof", "审批所需材料")),
+                "experience": (("product_acceptance", "产品验收反馈"), ("notice", "交期变更通知"), ("position", "买方内部处境"), ("relationship", "合作关系反馈"), ("terms", "交易条款反馈"), ("overall_rating", "明确总体评价")),
+            }.items() for signal, label in pairs
+        ],
+    }
+
+
+def _field_scalar(payload, field):
+    fields = payload.get("fields") if isinstance(payload, dict) else None
+    values = fields.get(field) if isinstance(fields, dict) else None
+    if isinstance(values, list) and len(values) == 1 and isinstance(values[0], dict):
+        value = values[0].get("value")
+        if values[0].get("state") == "present" and isinstance(value, str):
+            value = value.strip()
+            return value if value and len(value) <= 160 else ""
+    return ""
+
+
+def _validated_field_value(candidate, snapshot, field):
+    value = _field_scalar(candidate.typed_payload, field)
+    provenance = candidate.provenance if isinstance(candidate.provenance, dict) else {}
+    refs = provenance.get(field)
+    if not value or not isinstance(refs, list):
+        return ""
+    valid = _source_row_refs(candidate, snapshot)
+    if not any(isinstance(ref, dict) and any(
+            ref.get("sheet_index") == item["sheet_index"] and ref.get("coordinate") == item["coordinate"]
+            for item in valid) for ref in refs):
+        return ""
+    return value
+
+
+def _eligible_profile_fields(candidate, snapshot, refs):
+    provenance = candidate.provenance if isinstance(candidate.provenance, dict) else {}
+    fields = candidate.typed_payload.get("fields", {}) if isinstance(candidate.typed_payload, dict) else {}
+    allowed = []
+    for name, values in fields.items() if isinstance(fields, dict) else ():
+        refs_for_field = provenance.get(name)
+        if not isinstance(values, list) or not isinstance(refs_for_field, list) or not refs_for_field:
+            continue
+        exact = []
+        for ref in refs_for_field:
+            if (not isinstance(ref, dict) or ref.get("snapshot_id") != snapshot.pk
+                    or ref.get("source_id") != snapshot.source_id
+                    or ref.get("source_sha256") != snapshot.source.sha256
+                    or type(ref.get("sheet_index")) is not int or not isinstance(ref.get("coordinate"), str)):
+                continue
+            exact.append({"sheet_index": ref["sheet_index"], "coordinate": ref["coordinate"]})
+        value = values[0] if len(values) == 1 and isinstance(values[0], dict) else None
+        if not value or value.get("state") != "present" or "value" not in value:
+            continue
+        if exact:
+            allowed.append({"name": name, "label": FIELD_LABELS.get(name, name), "refs": exact})
+    return allowed
+
+
+def _profile_refs_for_fields(candidate, snapshot, fields):
+    provenance = candidate.provenance if isinstance(candidate.provenance, dict) else {}
+    allowed = []
+    for name in fields:
+        refs = provenance.get(name)
+        if not isinstance(refs, list):
+            continue
+        for ref in refs:
+            if (not isinstance(ref, dict) or ref.get("snapshot_id") != snapshot.pk
+                    or ref.get("source_id") != snapshot.source_id
+                    or ref.get("source_sha256") != snapshot.source.sha256
+                    or type(ref.get("sheet_index")) is not int or ref["sheet_index"] < 1
+                    or not isinstance(ref.get("coordinate"), str) or not COORDINATE.fullmatch(ref["coordinate"])):
+                continue
+            item = {"source_id": snapshot.source_id, "snapshot_id": snapshot.pk,
+                    "source_sha256": snapshot.source.sha256, "sheet_index": ref["sheet_index"],
+                    "coordinate": ref["coordinate"]}
+            if item not in allowed:
+                allowed.append(item)
+    return sorted(allowed, key=lambda r: (r["sheet_index"], r["coordinate"]))
+
+
+def save_owner_customer_profile_evidence(user, customer_id, event_id, *, dimension, signal, basis,
+                                         note, status, stance, source_fields, request_key, expected_revision):
+    _require_owner(user)
+    if (dimension not in PROFILE_DIMENSIONS or signal not in PROFILE_DIMENSIONS.get(dimension, ())
+            or basis not in PROFILE_BASES or status not in PROFILE_STATUSES
+            or stance not in {"supports", "contradicts", "unclear"}):
+        raise CustomerEvidenceError("invalid_customer_profile_evidence")
+    if status == OwnerCustomerProfileEvidence.Status.CONFIRMED and basis == OwnerCustomerProfileEvidence.Basis.ASSISTANT_INFERRED:
+        raise CustomerEvidenceError("inference_requires_owner_correction")
+    if (not isinstance(note, str) or len(note) > 500 or any(ord(c) < 32 and c not in "\n\t\r" for c in note)
+            or "@" in note or re.search(r"(?:\+?\d[\d ()-]{7,}\d)", note)
+            or not isinstance(source_fields, list) or not source_fields or len(source_fields) > 8
+            or any(name not in REVIEWABLE_FIELDS for name in source_fields)
+            or not re.fullmatch(r"[a-f0-9]{32,64}", str(request_key))
+            or type(expected_revision) is not int or expected_revision < 0):
+        raise CustomerEvidenceError("invalid_customer_profile_evidence")
+    customer = Customer.objects.filter(pk=customer_id, merged_into__isnull=True).first()
+    if customer is None:
+        raise CustomerEvidenceError("customer_inquiry_not_found", 404)
+    with transaction.atomic():
+        Customer.objects.select_for_update().get(pk=customer.pk)
+        event, candidate, workbook, mapping, snapshot, _ = _owned_profile_source(user.pk, customer_id, event_id)
+        provenance = candidate.provenance if isinstance(candidate.provenance, dict) else {}
+        payload_fields = candidate.typed_payload.get("fields", {}) if isinstance(candidate.typed_payload, dict) else {}
+        for field in sorted(set(source_fields)):
+            refs = provenance.get(field)
+            values = payload_fields.get(field) if isinstance(payload_fields, dict) else None
+            if (not isinstance(refs, list) or not isinstance(values, list) or len(values) != 1
+                    or not isinstance(values[0], dict) or values[0].get("state") != "present"
+                    or "value" not in values[0]):
+                raise CustomerEvidenceError("customer_source_unavailable", 409)
+        selected = _profile_refs_for_fields(candidate, snapshot, sorted(set(source_fields)))
+        if not selected:
+            raise CustomerEvidenceError("customer_source_unavailable", 409)
+        digest = hashlib.sha256(json.dumps({
+            "event": event_id, "dimension": dimension, "signal": signal, "basis": basis,
+            "note": note.strip(), "status": status, "stance": stance, "refs": selected,
+            "fields": sorted(set(source_fields)), "expected": expected_revision,
+        }, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        prior = OwnerCustomerProfileEvidence.objects.filter(owner=user, request_key=request_key).first()
+        if prior:
+            if prior.payload_digest != digest:
+                raise CustomerEvidenceError("customer_profile_request_reused", 409)
+            return prior
+        latest = OwnerCustomerProfileEvidence.objects.filter(
+            owner=user, event=event, dimension=dimension, signal=signal,
+        ).order_by("-revision").first()
+        current_revision = latest.revision if latest else 0
+        if current_revision != expected_revision:
+            raise CustomerEvidenceError("customer_profile_changed", 409)
+        try:
+            with transaction.atomic():
+                return OwnerCustomerProfileEvidence.objects.create(
+                    owner=user, customer=customer, event=event, source_candidate=candidate, workbook=workbook,
+                    source_mapping=mapping, source_snapshot=snapshot, source_sha256=candidate.source_sha256,
+                    source_row_refs=selected, selected_fields=sorted(set(source_fields)), occurred_on=event.occurred_on,
+                    order_reference=_validated_field_value(candidate, snapshot, "document_reference")
+                        if event.event_type == CustomerEvent.Kind.ORDER else "",
+                    stance=stance, dimension=dimension, signal=signal, basis=basis,
+                    note=note.strip(), status=status, request_key=request_key, payload_digest=digest,
+                    revision=current_revision + 1,
+                )
+        except IntegrityError as exc:
+            prior = OwnerCustomerProfileEvidence.objects.filter(owner=user, request_key=request_key).first()
+            if prior and prior.payload_digest == digest:
+                return prior
+            raise CustomerEvidenceError("customer_profile_request_reused", 409) from exc
 
 
 def owner_customer_evidence_context(user, customer_id):

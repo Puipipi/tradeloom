@@ -90,6 +90,50 @@
     {% endif %}
   </section>
   {% if caps.owner_tools %}
+  <section class="panel" aria-labelledby="owner-customer-profile-heading">
+    <div class="panel-heading"><div><h2 id="owner-customer-profile-heading">个人客户画像证据</h2>
+      <p>只按当前账号本人工作簿中仍有效的客户事件录入。此处不展示单元格原文或联系方式；每条记录固定保留快照与行引用。推断须负责人确认，未知和未分配订单保持可见。</p></div></div>
+    {% for source in owner_profile_events %}
+    <article class="alias-resolve-card" data-testid="owner-customer-profile-source">
+      <h3>{{ source.kind }} · {{ source.occurred_on|date:"Y-m-d" }} · {{ source.reference_status }}{% if source.order_reference %} · {{ source.order_reference }}{% endif %}</h3>
+      <p>快照 <code>{{ source.snapshot_id }}</code> · SHA-256 <code>{{ source.source_sha256 }}</code> · {% for ref in source.row_refs %}{{ ref.sheet_index }}:{{ ref.coordinate }}{% if not forloop.last %}, {% endif %}{% endfor %}</p>
+      {% if source.fields %}<form class="identity-operation-form" method="post" action="{% url 'enterprise-workbench-customer-detail' customer.id %}">
+        {% csrf_token %}<input type="hidden" name="operation" value="save_owner_customer_profile_evidence">
+        <input type="hidden" name="event_id" value="{{ source.id }}"><input type="hidden" name="request_key" value="{{ source.request_key }}">
+        <div class="field"><label>维度</label><select name="dimension" required>{% for dim in owner_profile_dimensions %}<option value="{{ dim.key }}">{{ dim.label }}</option>{% endfor %}</select></div>
+        <div class="field"><label>信号</label><select name="signal" required>{% for signal in owner_profile_signal_choices %}<option value="{{ signal.signal }}">{{ signal.label }}</option>{% endfor %}</select><small>请选择与所选维度相符的信号；服务器会拒绝不匹配组合。</small></div>
+        <div class="field"><label>依据类型</label><select name="basis" required><option value="customer_stated">客户明确表达</option><option value="observed_choice">实际选择</option><option value="owner_confirmed">负责人确认</option><option value="assistant_inferred">助手推断</option></select></div>
+        <div class="field"><label>证据立场</label><select name="stance" required><option value="supports">支持此信号</option><option value="contradicts">与此信号相反</option><option value="unclear">不确定</option></select></div>
+        <div class="field"><span>引用字段（仅限有值且带精确来源的字段）</span><div class="checkbox-grid">{% for field in source.fields %}<label><input type="checkbox" name="source_fields" value="{{ field.name }}"> {{ field.label }}：{% for ref in field.refs %}{{ ref.sheet_index }}:{{ ref.coordinate }}{% if not forloop.last %}, {% endif %}{% endfor %}</label>{% endfor %}</div></div>
+        <div class="field"><label>负责人复核说明（不填原始对话或联系方式）</label><input name="note" maxlength="500"></div>
+        <input type="hidden" name="expected_revision" value="0">
+        <div class="field"><label>保存状态</label><select name="status" required><option value="pending">待复核</option><option value="confirmed">确认并纳入当前画像</option><option value="rejected">否决</option><option value="withdrawn">撤回</option></select></div>
+        <button class="button primary" type="submit">保存画像证据版本</button>
+      </form>{% else %}<p>本事件没有可引用的有值字段，画像证据保持未知。</p>{% endif %}
+      {% for prior in source.latest_profile_entries %}
+      {% if prior.profile_stale %}<p>画像 {{ prior.profile_dimension_label }}/{{ prior.profile_signal_label }} v{{ prior.revision }}：来源已变化，只保留历史。</p>
+      {% else %}<form class="identity-operation-form" method="post" action="{% url 'enterprise-workbench-customer-detail' customer.id %}">
+        {% csrf_token %}<input type="hidden" name="operation" value="save_owner_customer_profile_evidence">
+        <input type="hidden" name="event_id" value="{{ source.id }}"><input type="hidden" name="request_key" value="{{ prior.request_key }}">
+        <input type="hidden" name="dimension" value="{{ prior.dimension }}"><input type="hidden" name="signal" value="{{ prior.signal }}">
+        <input type="hidden" name="expected_revision" value="{{ prior.revision }}">
+        {% for field in prior.selected_fields %}<input type="hidden" name="source_fields" value="{{ field }}">{% endfor %}
+        <strong>复核 / 更正 {{ prior.profile_dimension_label }}/{{ prior.profile_signal_label }} v{{ prior.revision }}</strong>
+        <div class="field"><label>依据类型</label><select name="basis" required><option value="customer_stated" {% if prior.basis == "customer_stated" %}selected{% endif %}>客户明确表达</option><option value="observed_choice" {% if prior.basis == "observed_choice" %}selected{% endif %}>实际选择</option><option value="owner_confirmed" {% if prior.basis == "owner_confirmed" %}selected{% endif %}>负责人确认</option><option value="assistant_inferred" {% if prior.basis == "assistant_inferred" %}selected{% endif %}>助手推断</option></select></div>
+        <div class="field"><label>证据立场</label><select name="stance" required><option value="supports" {% if prior.stance == "supports" %}selected{% endif %}>支持</option><option value="contradicts" {% if prior.stance == "contradicts" %}selected{% endif %}>相反</option><option value="unclear" {% if prior.stance == "unclear" %}selected{% endif %}>不确定</option></select></div>
+        <div class="field"><label>负责人复核说明</label><input name="note" maxlength="500" value="{{ prior.note }}"></div>
+        <div class="field"><label>新版本状态</label><select name="status" required><option value="pending">待复核</option><option value="confirmed">确认</option><option value="rejected">否决</option><option value="withdrawn">撤回</option></select></div>
+        <button class="button secondary" type="submit">保存更正版本</button>
+      </form>{% endif %}{% endfor %}
+    </article>
+    {% empty %}<p>没有当前账号可用的已确认、精确绑定工作簿事件。</p>{% endfor %}
+    <h3>当前确认的画像信号</h3>
+    <ul>{% for item in owner_profile_active %}<li>{{ item.occurred_on|date:"Y-m-d" }} · {{ item.profile_dimension_label }} / {{ item.profile_signal_label }} · {{ item.get_basis_display }} · {{ item.get_stance_display }} · {% if item.order_reference %}订单 {{ item.order_reference }}{% else %}订单未分配{% endif %} · 快照 {{ item.source_snapshot_id }} · {% for ref in item.source_row_refs %}{{ ref.sheet_index }}:{{ ref.coordinate }}{% if not forloop.last %}, {% endif %}{% endfor %} · {{ item.note|default:"—" }}</li>{% empty %}<li>暂无已确认信号；未复核材料保持未知。</li>{% endfor %}</ul>
+    <h3>跨订单对照</h3>
+    {% for comparison in owner_profile_comparisons %}<article><h4>{{ comparison.rows.0.profile_dimension_label }} / {{ comparison.rows.0.profile_signal_label }} · {% if comparison.varies %}不同订单的负责人判断有差异{% else %}当前引用订单立场一致{% endif %}</h4><ul>{% for row in comparison.rows %}<li>订单 {{ row.order_reference }} · {{ row.occurred_on|date:"Y-m-d" }} · {{ row.get_stance_display }} · 快照 {{ row.source_snapshot_id }} · {% for ref in row.source_row_refs %}{{ ref.sheet_index }}:{{ ref.coordinate }}{% if not forloop.last %}, {% endif %}{% endfor %} · {{ row.note|default:"—" }}</li>{% endfor %}</ul></article>{% empty %}<p>暂无至少两笔不同已确认订单的同信号比较。</p>{% endfor %}
+    <h3>画像版本历史（包括待复核、否决、撤回）</h3>
+    <ul>{% for row in owner_profile_history %}<li>{{ row.occurred_on|date:"Y-m-d" }} · {{ row.profile_dimension_label }}/{{ row.profile_signal_label }} · {{ row.get_basis_display }} · {{ row.get_status_display }} · v{{ row.revision }} · {% if row.order_reference %}订单 {{ row.order_reference }}{% else %}订单未知{% endif %} · 快照 {{ row.source_snapshot_id }} · {{ row.created_at|date:"Y-m-d H:i" }}{% if row.profile_stale %} · 来源已变化，已保留历史但不纳入当前画像{% endif %}</li>{% empty %}<li>暂无历史版本。</li>{% endfor %}</ul>
+  </section>
   <section class="panel" aria-labelledby="owner-customer-evidence-heading">
     <div class="panel-heading"><div><h2 id="owner-customer-evidence-heading">我的客户资料复核</h2>
       <p>仅显示由本人工作簿明确转入、已确认客户别名并登记为询盘的来源。保存的是人工判断和来源定位，不会写入 ERP 或发送报价。</p></div></div>

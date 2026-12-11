@@ -1,9 +1,12 @@
 from io import BytesIO
+from datetime import date
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from datetime import timedelta
 from uuid import uuid4
 from urllib.parse import urlencode
+from unittest.mock import patch
 
 from django.contrib.auth.models import Group, Permission, User
 from django.test import override_settings
@@ -13,7 +16,7 @@ from openpyxl import Workbook
 
 from enterprise_portal.models import (
     BusinessQuoteDraft, BusinessQuoteRevision, OwnerCustomerEvidenceReview,
-    OwnerCustomerInquiryFollowup, OwnerQuoteSourcing, WorkbookCustomerCandidate,
+    OwnerCustomerInquiryFollowup, OwnerCustomerProfileEvidence, OwnerQuoteSourcing, WorkbookCustomerCandidate,
 )
 from enterprise_portal.testing import EmailVerifiedClient, EmailVerifiedTestCase
 from workbench.intake.schemas import FIELD_SCHEMAS
@@ -59,11 +62,11 @@ class PrivateCustomerEvidenceReviewTests(EmailVerifiedTestCase):
         self.client.force_login(self.owner)
 
     @staticmethod
-    def _workbook(unit="roll"):
+    def _workbook(unit="roll", order_ref="SYNTHETIC-ORDER-REF", buyer="Synthetic buyer"):
         book = Workbook()
         sheet = book.active
         sheet.title = "private-sheet-title"
-        sheet.append(["Synthetic buyer", "SYNTHETIC-ORDER-REF", 13.50, "CNY", "SYNTHETIC-PRIVATE-CELL",
+        sheet.append([buyer, order_ref, 13.50, "CNY", "SYNTHETIC-PRIVATE-CELL",
                       "Synthetic ribbon", unit, 10])
         output = BytesIO()
         book.save(output)
@@ -76,11 +79,12 @@ class PrivateCustomerEvidenceReviewTests(EmailVerifiedTestCase):
             fields = {**fields, "csrfmiddlewaretoken": token.value}
         return client.post(url, fields)
 
-    def _owned_inquiry(self, unit="roll"):
+    def _owned_inquiry(self, unit="roll", order_ref="SYNTHETIC-ORDER-REF", buyer="Synthetic buyer"):
+        existing_candidate_ids = set(WorkbookCustomerCandidate.objects.values_list("candidate_id", flat=True))
         listing = reverse("enterprise-workbench-sources")
         self.assertEqual(self.client.get(listing).status_code, 200)
         response = self._post(self.client, listing, {
-            "workbook": uploaded("synthetic-inquiry.xlsx", self._workbook(unit)),
+            "workbook": uploaded("synthetic-inquiry.xlsx", self._workbook(unit, order_ref, buyer)),
         })
         self.assertEqual(response.status_code, 302)
         mapping_url = response.url + "?tab=fields&type=commercial_source"
@@ -105,7 +109,9 @@ class PrivateCustomerEvidenceReviewTests(EmailVerifiedTestCase):
             "action": "send_customer", "revision": "1", "confirm_customer": "yes",
         })
         self.assertEqual(sent.status_code, 302)
-        candidate = WorkbookCustomerCandidate.objects.get().candidate
+        candidate = WorkbookCustomerCandidate.objects.exclude(candidate_id__in=existing_candidate_ids).order_by(
+            "-created_at", "-candidate_id",
+        ).first().candidate
         record_url = reverse("enterprise-workbench-customer-record-event", args=[candidate.pk])
         event_data = {"event_type": "inquiry", "occurred_on": timezone.localdate().isoformat()}
         self.assertEqual(self._post(self.client, record_url, event_data).status_code, 302)
@@ -358,6 +364,99 @@ class PrivateCustomerEvidenceReviewTests(EmailVerifiedTestCase):
             "assessment": "quote_ready", "note": "synthetic wrong source",
         }).status_code, 404)
         self.assertFalse(OwnerCustomerEvidenceReview.objects.exists())
+
+    def test_owner_profile_signal_is_versioned_private_and_uses_exact_workbook_refs(self):
+        customer, _candidate, event = self._owned_inquiry()
+        detail_url = reverse("enterprise-workbench-customer-detail", args=[customer.pk])
+        page = self.client.get(detail_url)
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(page, 'data-testid="owner-customer-profile-source"')
+        self.assertContains(page, "1:C1")
+        self.assertNotContains(page, "SYNTHETIC-PRIVATE-CELL")
+        first = {
+            "operation": "save_owner_customer_profile_evidence", "event_id": event.pk,
+            "dimension": "price", "signal": "single_quote", "basis": "customer_stated",
+            "status": "pending", "stance": "supports", "source_fields": ["unit_price"],
+            "request_key": uuid4().hex, "expected_revision": "0", "note": "Synthetic pending review.",
+        }
+        self.assertEqual(self._post(self.client, detail_url, first).status_code, 302)
+        row = OwnerCustomerProfileEvidence.objects.get()
+        self.assertEqual(row.owner_id, self.owner.pk)
+        self.assertEqual(row.customer_id, customer.pk)
+        self.assertEqual(row.event_id, event.pk)
+        self.assertEqual(row.selected_fields, ["unit_price"])
+        self.assertEqual(row.source_row_refs[0]["coordinate"], "C1")
+        self.assertFalse(self.client.get(detail_url).context["owner_profile_active"])
+        self.assertEqual(self._post(self.client, detail_url, first).status_code, 302)
+        self.assertEqual(OwnerCustomerProfileEvidence.objects.count(), 1)
+        corrected = {**first, "request_key": uuid4().hex, "expected_revision": "1",
+                     "basis": "owner_confirmed", "status": "confirmed", "stance": "contradicts",
+                     "note": "Synthetic owner correction."}
+        self.assertEqual(self._post(self.client, detail_url, corrected).status_code, 302)
+        self.assertEqual(OwnerCustomerProfileEvidence.objects.count(), 2)
+        corrected_page = self.client.get(detail_url)
+        self.assertEqual(len(corrected_page.context["owner_profile_active"]), 1)
+        self.assertContains(corrected_page, 'name="expected_revision" value="2"')
+        peer = EmailVerifiedClient()
+        peer.force_login(self.peer)
+        self.assertFalse(peer.get(detail_url).context["owner_profile_events"])
+        self.assertIn(self._post(peer, detail_url, first).status_code, (400, 403, 404))
+
+    def test_profile_evidence_rejects_unreviewed_inference_stale_versions_and_unbound_fields(self):
+        customer, _, event = self._owned_inquiry()
+        detail_url = reverse("enterprise-workbench-customer-detail", args=[customer.pk])
+        base = {
+            "operation": "save_owner_customer_profile_evidence", "event_id": event.pk,
+            "dimension": "price", "signal": "single_quote", "basis": "assistant_inferred",
+            "status": "confirmed", "stance": "supports", "source_fields": ["unit_price"],
+            "request_key": uuid4().hex, "expected_revision": "0", "note": "Synthetic inference.",
+        }
+        self.assertEqual(self._post(self.client, detail_url, base).status_code, 400)
+        invalid = {**base, "basis": "customer_stated", "request_key": uuid4().hex,
+                   "source_fields": ["not_a_field"]}
+        self.assertEqual(self._post(self.client, detail_url, invalid).status_code, 400)
+        pending = {**base, "status": "pending", "request_key": uuid4().hex}
+        self.assertEqual(self._post(self.client, detail_url, pending).status_code, 302)
+        stale = {**pending, "request_key": uuid4().hex}
+        self.assertEqual(self._post(self.client, detail_url, stale).status_code, 409)
+        self.assertEqual(OwnerCustomerProfileEvidence.objects.count(), 1)
+
+    def test_profile_compares_same_signal_only_across_distinct_verified_order_references(self):
+        customer, candidate_a, _ = self._owned_inquiry(order_ref="SYNTHETIC-ORDER-A")
+        _other_customer, candidate_b, _ = self._owned_inquiry(
+            order_ref="SYNTHETIC-ORDER-B", buyer="Synthetic buyer B",
+        )
+        alias_a = CustomerAlias.objects.get(source_candidate=candidate_a)
+        alias_b = CustomerAlias.objects.get(source_candidate=candidate_b)
+        CustomerAlias.objects.filter(pk=alias_b.pk).update(customer=customer)
+        alias_b.refresh_from_db()
+        order_events = []
+        for candidate, alias in ((candidate_a, alias_a), (candidate_b, alias_b)):
+            order_events.append(CustomerEvent.objects.create(
+                customer=customer, alias=alias, source_candidate=candidate, event_type=CustomerEvent.Kind.ORDER,
+                occurred_on=date(2026, 1, 1), source_refs={
+                    "candidate_id": candidate.pk, "snapshot_id": candidate.mapping_revision.snapshot_id,
+                    "source_sha256": candidate.source_sha256, "provenance": candidate.provenance,
+                }, dedupe_key=sha256(uuid4().bytes).hexdigest(),
+            ))
+        detail_url = reverse("enterprise-workbench-customer-detail", args=[customer.pk])
+        for event, key, stance in ((order_events[0], "SYNTHETIC-ORDER-A", "supports"),
+                                   (order_events[1], "SYNTHETIC-ORDER-B", "contradicts")):
+            fields = {
+                "operation": "save_owner_customer_profile_evidence", "event_id": event.pk,
+                "dimension": "price", "signal": "single_quote", "basis": "owner_confirmed",
+                "status": "confirmed", "stance": stance, "source_fields": ["unit_price"],
+                "request_key": uuid4().hex, "expected_revision": "0", "note": f"Synthetic {key} evidence.",
+            }
+            self.assertEqual(self._post(self.client, detail_url, fields).status_code, 302)
+        with patch("enterprise_portal.customer_evidence.PROFILE_SOURCE_LIMIT", 1):
+            context = self.client.get(detail_url).context
+        self.assertEqual(len(context["owner_profile_events"]), 1)
+        self.assertEqual(len(context["owner_profile_active"]), 2)
+        comparison, = context["owner_profile_comparisons"]
+        self.assertTrue(comparison["varies"])
+        self.assertEqual({row.order_reference for row in comparison["rows"]},
+                         {"SYNTHETIC-ORDER-A", "SYNTHETIC-ORDER-B"})
 
     def test_owner_confirmed_reminder_is_review_bound_private_and_idempotent(self):
         customer, _, event = self._owned_inquiry()

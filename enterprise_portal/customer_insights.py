@@ -340,6 +340,7 @@ def render_detail(request, customer_id, *, backtest=None, backtest_fields=None):
             },
         })
     if caps["owner_tools"]:
-        from .customer_evidence import owner_customer_evidence_context
+        from .customer_evidence import owner_customer_evidence_context, owner_customer_profile_context
         context.update(owner_customer_evidence_context(request.user, customer_id))
+        context.update(owner_customer_profile_context(request.user, customer_id))
     return render(request, "workbench/enterprise_customer_detail.html", context)
