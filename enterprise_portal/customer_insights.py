@@ -7,7 +7,7 @@ from django.contrib.auth.views import redirect_to_login
 from django.core.exceptions import PermissionDenied
 from django.core.paginator import Paginator
 from django.db import connection
-from django.db.models import Count, F, Max, Q
+from django.db.models import Count, Max, Q
 from django.db.models.expressions import RawSQL
 from django.db.models.functions import TruncMonth
 from django.http import Http404, JsonResponse
@@ -18,10 +18,10 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET
 
 from workbench.customers.service import (
-    FOLLOWUP_RULE_ID, FOLLOWUP_RULE_VERSION, customer_activity_months,
+    customer_activity_months,
     customer_event_chart_context, customer_monthly_activity,
 )
-from workbench.models import Customer, CustomerAction, CustomerAlias, CustomerEvent, CustomerMerge, CustomerPrediction
+from workbench.models import Customer, CustomerAlias, CustomerEvent, CustomerMerge, CustomerPrediction
 
 from .email_login import is_verified_enterprise_session
 from .policy import capability_policy
@@ -36,12 +36,6 @@ EVENT_LABELS = {
     CustomerEvent.Kind.ISSUE: "问题",
     CustomerEvent.Kind.REPLY: "回复",
 }
-ACTION_LABELS = {
-    CustomerAction.Status.SUGGESTED: "待处理",
-    CustomerAction.Status.ACCEPTED: "已接受",
-    CustomerAction.Status.COMPLETED: "已完成",
-    CustomerAction.Status.DISMISSED: "已忽略",
-}
 PREDICTION_LABELS = {
     CustomerPrediction.Result.RECOMMENDED: "建议跟进",
     CustomerPrediction.Result.NOT_RECOMMENDED: "暂不建议跟进",
@@ -53,10 +47,6 @@ OUTCOME_LABELS = {
     CustomerPrediction.Outcome.NO_ORDER: "观察期内无订单",
     "censored": "观察不足",
 }
-NUMBER = r"[0-9]{1,12}(?:\.[0-9]{1,6})?"
-FOLLOWUP_TEXT = re.compile(
-    rf"建议跟进：已沉默 {NUMBER} 天，历史下单间隔中位数 {NUMBER} 天，覆盖 [0-9]{{1,12}} 笔订单。"
-)
 
 
 def _filters(params, *, timeline=False):
@@ -140,68 +130,14 @@ def _directory_summary(customer_ids):
                 FROM family JOIN workbench_customerevent event ON event.customer_id = family.customer_id
                 WHERE event_type = ANY(%s) AND occurred_on <= %s
                 GROUP BY root_id
-            ),
-            actions AS (
-                SELECT root_id, count(*) AS total
-                FROM family JOIN workbench_customeraction action ON action.customer_id = family.customer_id
-                JOIN workbench_customerprediction prediction
-                  ON prediction.id = action.prediction_id AND prediction.customer_id = action.customer_id
-                WHERE action.action_type = %s AND action.status = ANY(%s)
-                  AND prediction.prediction_type = %s AND prediction.rule_id = %s AND prediction.rule_version = %s
-                  AND prediction.result = %s AND prediction.predicted_on <= %s
-                GROUP BY root_id
             )
-            SELECT family.root_id, coalesce(events.total, 0), events.last_order, coalesce(actions.total, 0)
-            FROM family LEFT JOIN events USING (root_id) LEFT JOIN actions USING (root_id)
+            SELECT family.root_id, coalesce(events.total, 0), events.last_order, 0::bigint
+            FROM family LEFT JOIN events USING (root_id)
             WHERE family.root_id = family.customer_id
         """, (
             customer_ids, CustomerEvent.Kind.ORDER, list(EVENT_LABELS), today,
-            CustomerAction.Kind.FOLLOW_UP, [CustomerAction.Status.SUGGESTED, CustomerAction.Status.ACCEPTED],
-            CustomerPrediction.Kind.SILENCE_FOLLOWUP, FOLLOWUP_RULE_ID, FOLLOWUP_RULE_VERSION,
-            CustomerPrediction.Result.RECOMMENDED, today,
         ))
         return {root: (count, last_order, actions) for root, count, last_order, actions in cursor.fetchall()}
-
-
-def followup_actions(customer_id):
-    return CustomerAction.objects.filter(
-        customer_id__in=_family_ids(customer_id),
-        action_type=CustomerAction.Kind.FOLLOW_UP, status__in=ACTION_LABELS,
-        prediction__customer_id=F("customer_id"),
-        prediction__prediction_type=CustomerPrediction.Kind.SILENCE_FOLLOWUP,
-        prediction__rule_id=FOLLOWUP_RULE_ID, prediction__rule_version=FOLLOWUP_RULE_VERSION,
-        prediction__result=CustomerPrediction.Result.RECOMMENDED,
-        prediction__predicted_on__lte=timezone.localdate(),
-    )
-
-
-def _history_days(value):
-    text = str(value) if type(value) in (str, int, float) else ""
-    return text if re.fullmatch(NUMBER, text) else None
-
-
-def _prediction_history(family, today):
-    rows = CustomerPrediction.objects.filter(
-        customer_id__in=family,
-        prediction_type=CustomerPrediction.Kind.SILENCE_FOLLOWUP,
-        predicted_on__lte=today,
-    ).order_by("-predicted_on", "-created_at", "id").values(
-        "predicted_on", "result", "outcome", "rule_id", "rule_version", "input_snapshot",
-    )[:30]
-    for row in rows:
-        snapshot = row["input_snapshot"]
-        metrics = snapshot.get("metrics") if isinstance(snapshot, dict) else None
-        silence = metrics.get("silence_days") if isinstance(metrics, dict) else None
-        rule = snapshot.get("rule") if isinstance(snapshot, dict) else None
-        yield {
-            "predicted_on": row["predicted_on"],
-            "result_label": PREDICTION_LABELS.get(row["result"], "—"),
-            "outcome_label": OUTCOME_LABELS.get(row["outcome"], "—"),
-            "silence_days": _history_days(silence.get("value")) if isinstance(silence, dict) else None,
-            "threshold_days": _history_days(rule.get("threshold_days")) if isinstance(rule, dict) else None,
-            "rule": f"{FOLLOWUP_RULE_ID} · {row['rule_version']}"
-            if row["rule_id"] == FOLLOWUP_RULE_ID and re.fullmatch(r"v[1-9][0-9]{0,3}", row["rule_version"]) else "—",
-        }
 
 
 @never_cache
@@ -225,12 +161,18 @@ def directory(request):
     page = Paginator(customers.values("id", "display_name", "created_at", "updated_at"), PAGE_SIZE).get_page(pages["page"])
     customers = list(page.object_list)
     summaries = _directory_summary([customer["id"] for customer in customers]) if caps["customer_insights"] else {}
+    owner_open_actions = {}
+    if caps["owner_tools"]:
+        from .customer_followups import owner_open_followup_counts
+        owner_open_actions = owner_open_followup_counts(request.user, [customer["id"] for customer in customers])
     detail_query = _query_string(query, page.number)
     for customer in customers:
         if caps["customer_insights"]:
             customer["event_count"], customer["last_order"], customer["open_actions"] = summaries.get(
                 customer["id"], (0, None, 0),
             )
+            if caps["owner_tools"]:
+                customer["open_actions"] = owner_open_actions.get(customer["id"], 0)
         if caps["customer_alias_data"] and CUSTOMER_ID.fullmatch(customer["id"]):
             url = reverse("enterprise-workbench-customer-detail", args=[customer["id"]])
             customer["detail_url"] = url + ("?" + detail_query if detail_query else "")
@@ -312,17 +254,11 @@ def render_detail(request, customer_id, *, backtest=None, backtest_fields=None):
         ).get_page(pages["events"])
         for event in event_page.object_list:
             event["label"] = EVENT_LABELS[event["event_type"]]
-        actions = list(followup_actions(customer_id).order_by(
-            "-prediction__predicted_on", "-created_at", "id",
-        ).values("id", "suggestion", "status", "due_on")[:30])
+        actions = []
         context["followup_query"] = urlencode({
             key: value for key, value in (("q", query), ("page", pages["page"]), ("events", pages["events"]))
             if value and value != 1
         })
-        for action in actions:
-            action["label"] = ACTION_LABELS[action["status"]]
-            if not FOLLOWUP_TEXT.fullmatch(action["suggestion"]):
-                action["suggestion"] = "建议跟进"
         context.update({
             "event_page": event_page,
             "events": event_page.object_list,
@@ -333,7 +269,7 @@ def render_detail(request, customer_id, *, backtest=None, backtest_fields=None):
             ),
             "actions": actions,
             "evaluation_today": today.isoformat(),
-            "predictions": list(_prediction_history(family, today)),
+            "predictions": [],
             "backtest": backtest,
             "backtest_fields": backtest_fields or {
                 "start": (today - timedelta(days=180)).isoformat(), "end": today.isoformat(), "step_days": 30,
@@ -341,6 +277,8 @@ def render_detail(request, customer_id, *, backtest=None, backtest_fields=None):
         })
     if caps["owner_tools"]:
         from .customer_evidence import owner_customer_evidence_context, owner_customer_profile_context
+        from .customer_followups import owner_customer_followup_context
         context.update(owner_customer_evidence_context(request.user, customer_id))
         context.update(owner_customer_profile_context(request.user, customer_id))
+        context.update(owner_customer_followup_context(request.user, customer_id))
     return render(request, "workbench/enterprise_customer_detail.html", context)

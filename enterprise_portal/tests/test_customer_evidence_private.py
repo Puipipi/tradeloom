@@ -16,7 +16,13 @@ from openpyxl import Workbook
 
 from enterprise_portal.models import (
     BusinessQuoteDraft, BusinessQuoteRevision, OwnerCustomerEvidenceReview,
-    OwnerCustomerInquiryFollowup, OwnerCustomerProfileEvidence, OwnerQuoteSourcing, WorkbookCustomerCandidate,
+    OwnerCustomerInquiryFollowup, OwnerCustomerProfileEvidence, OwnerCustomerFollowupAction,
+    OwnerCustomerFollowupActionDecision, OwnerCustomerFollowupOutcome, OwnerCustomerFollowupPrediction, OwnerQuoteSourcing,
+    WorkbookCustomerCandidate,
+)
+from enterprise_portal.customer_followups import (
+    evaluate_owner_silence_followup, owner_followup_backtest, reconcile_owner_followup_outcomes,
+    transition_owner_followup_action,
 )
 from enterprise_portal.testing import EmailVerifiedClient, EmailVerifiedTestCase
 from workbench.intake.schemas import FIELD_SCHEMAS
@@ -538,3 +544,128 @@ class PrivateCustomerEvidenceReviewTests(EmailVerifiedTestCase):
         self.assertEqual(stale.status_code, 409)
         reminder.refresh_from_db()
         self.assertEqual(reminder.status, OwnerCustomerInquiryFollowup.Status.OPEN)
+
+    def _owned_order(self, customer, occurred_on, order_ref):
+        _local_customer, candidate, _inquiry = self._owned_inquiry(
+            order_ref=order_ref, buyer=f"Synthetic buyer {order_ref or 'without-reference'} {uuid4().hex[:8]}",
+        )
+        alias = CustomerAlias.objects.get(source_candidate=candidate)
+        CustomerAlias.objects.filter(pk=alias.pk).update(customer=customer)
+        alias.refresh_from_db()
+        refs = {
+            "candidate_id": candidate.pk, "snapshot_id": candidate.mapping_revision.snapshot_id,
+            "source_sha256": candidate.source_sha256, "provenance": candidate.provenance,
+        }
+        event = CustomerEvent.objects.create(
+            customer=customer, alias=alias, source_candidate=candidate,
+            event_type=CustomerEvent.Kind.ORDER, occurred_on=occurred_on,
+            source_refs=refs, dedupe_key=sha256(uuid4().bytes).hexdigest(),
+        )
+        return candidate, event
+
+    def test_owner_followup_uses_distinct_private_orders_is_idempotent_and_is_not_shared(self):
+        detail_permission = Permission.objects.get(content_type__app_label="workbench", codename="change_customeraction")
+        self.owner.user_permissions.remove(detail_permission)
+        customer, _, _ = self._owned_inquiry(order_ref="SYNTHETIC-BASE")
+        order_rows = [
+            self._owned_order(customer, date(2026, 1, day), f"SYNTHETIC-ORDER-{day}")
+            for day in (1, 11, 21)
+        ]
+        _future_candidate, future_event = self._owned_order(
+            customer, timezone.localdate() + timedelta(days=1), "SYNTHETIC-FUTURE-ORDER",
+        )
+        detail_url = reverse("enterprise-workbench-customer-detail", args=[customer.pk])
+        detail = self.client.get(detail_url)
+        self.assertEqual(detail.status_code, 200)
+        self.assertNotContains(detail, 'id="owner-followup-refresh"')
+        denied = self._post(self.client, detail_url, {"operation": "owner_auto_followup"})
+        self.assertEqual(denied.status_code, 403)
+        self.owner.user_permissions.add(detail_permission)
+        detail = self.client.get(detail_url)
+        self.assertContains(detail, 'id="owner-followup-refresh"')
+        self.assertContains(detail, "owner-customer-followup.js")
+        old_route = reverse("enterprise-workbench-customer-update-followup", args=[customer.pk, "a" * 32])
+        self.assertEqual(self._post(self.client, old_route, {
+            "expected_status": "suggested", "decision": "accept",
+        }).status_code, 403)
+        token = self.client.cookies.get("csrftoken").value
+        trigger = self.client.post(detail_url, {"operation": "owner_auto_followup", "csrfmiddlewaretoken": token},
+                                   HTTP_ACCEPT="application/json")
+        self.assertEqual(trigger.status_code, 200)
+        self.assertTrue(trigger.json()["ok"])
+        prediction, action = evaluate_owner_silence_followup(self.owner, customer.pk, date(2026, 2, 10))
+        self.assertEqual(prediction.result, "recommended")
+        self.assertEqual(prediction.input_snapshot["order_count"], 3)
+        self.assertEqual(len(prediction.input_snapshot["orders"]), 3)
+        self.assertIsNotNone(action)
+        again, same_action = evaluate_owner_silence_followup(self.owner, customer.pk, date(2026, 2, 10))
+        self.assertEqual(again.pk, prediction.pk)
+        self.assertEqual(same_action.pk, action.pk)
+        self.assertEqual(OwnerCustomerFollowupPrediction.objects.count(), 2)
+        self.assertEqual(OwnerCustomerFollowupAction.objects.count(), 2)
+        self.assertEqual(prediction.input_snapshot["orders"][0]["source_sha256"], order_rows[0][0].source_sha256)
+        self.assertTrue(prediction.input_snapshot["orders"][0]["row_refs"])
+        self.assertNotIn(future_event.pk, [entry["event_id"] for entry in prediction.input_snapshot["orders"]])
+
+        peer = EmailVerifiedClient()
+        peer.force_login(self.peer)
+        peer_page = peer.get(detail_url)
+        self.assertNotContains(peer_page, "复核是否需要跟进")
+        self.assertFalse(peer_page.context["predictions"])
+        self.assertFalse(peer_page.context["actions"])
+
+        # Revoking any frozen alias makes the suggested action ineligible for acceptance.
+        CustomerAlias.objects.filter(pk=order_rows[-1][1].alias_id).update(
+            decision=CustomerAlias.Decision.REJECTED, customer=None,
+        )
+        with self.assertRaises(Exception) as caught:
+            transition_owner_followup_action(
+                self.owner, customer.pk, action.pk, "suggested", "accept", uuid4().hex,
+            )
+        self.assertEqual(getattr(caught.exception, "code", None), "prediction_stale")
+        self.assertFalse(OwnerCustomerFollowupActionDecision.objects.exists())
+
+    def test_owner_backtest_replays_cutoff_orders_and_censors_unobserved_horizon(self):
+        customer, _, _ = self._owned_inquiry(order_ref="SYNTHETIC-BASE")
+        for day in (1, 11, 21):
+            self._owned_order(customer, date(2026, 1, day), f"SYNTHETIC-ORDER-{day}")
+        # Same reference appears later with a conflicting date; it must not erase the earlier cutoff input.
+        self._owned_order(customer, date(2026, 2, 15), "SYNTHETIC-ORDER-1")
+        self._owned_order(customer, date(2026, 3, 1), "SYNTHETIC-ORDER-NEW")
+        replay = owner_followup_backtest(self.owner, customer.pk, date(2026, 2, 10), date(2026, 2, 10), 30)
+        row = replay["rows"][0]
+        self.assertEqual(row["order_count"], 3)
+        self.assertEqual(row["result"], "recommended")
+        self.assertEqual(row["outcome"], "order_placed")
+        self.assertEqual(replay["analysis_boundary"], "descriptive_backtest_not_causal")
+
+        later_cutoff = timezone.localdate() - timedelta(days=15)
+        censored = owner_followup_backtest(self.owner, customer.pk, later_cutoff, later_cutoff, 30)
+        self.assertEqual(censored["rows"][0]["outcome"], "censored")
+        self.assertGreater(date.fromisoformat(censored["rows"][0]["horizon_end"]), timezone.localdate())
+
+    def test_owner_followup_excludes_orders_without_a_verified_document_reference(self):
+        customer, _, _ = self._owned_inquiry(order_ref="SYNTHETIC-BASE")
+        _candidate, missing_reference = self._owned_order(customer, date(2026, 1, 5), "")
+        prediction, action = evaluate_owner_silence_followup(self.owner, customer.pk, date(2026, 2, 10))
+        self.assertEqual(prediction.result, "insufficient_data")
+        self.assertEqual(prediction.input_snapshot["order_count"], 0)
+        self.assertNotIn(missing_reference.pk, [entry["event_id"] for entry in prediction.input_snapshot["orders"]])
+        self.assertIsNone(action)
+
+    def test_owner_reconciliation_uses_frozen_owner_inputs_and_reports_observed_window(self):
+        customer, _, _ = self._owned_inquiry(order_ref="SYNTHETIC-BASE")
+        for day in (1, 11, 21):
+            self._owned_order(customer, date(2026, 1, day), f"SYNTHETIC-RECON-{day}")
+        self._owned_order(customer, date(2026, 3, 20), "SYNTHETIC-RECON-1")
+        prediction, action = evaluate_owner_silence_followup(self.owner, customer.pk, date(2026, 2, 10))
+        self.assertIsNotNone(action)
+        result = reconcile_owner_followup_outcomes(self.owner, customer.pk, timezone.localdate())
+        self.assertEqual(result["resolved_count"], 1)
+        outcome = OwnerCustomerFollowupOutcome.objects.get(prediction=prediction)
+        self.assertEqual(outcome.owner_id, self.owner.pk)
+        self.assertEqual(outcome.customer_id, customer.pk)
+        self.assertEqual(outcome.outcome, OwnerCustomerFollowupOutcome.Outcome.NO_ORDER)
+        self.assertIsNone(outcome.event_id)
+        self.assertContains(self.client.get(reverse("enterprise-workbench-customer-detail", args=[customer.pk])),
+                            "观察窗内未发现已核实订单记录")

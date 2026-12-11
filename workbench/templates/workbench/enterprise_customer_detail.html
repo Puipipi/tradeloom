@@ -1,4 +1,5 @@
 {% extends "workbench/base.html" %}
+{% load static %}
 {% block page_title %}{{ customer.display_name }} · {{ customer_title }}{% endblock %}
 {% block content %}
 <div class="page-stack">
@@ -229,7 +230,13 @@
   {% endif %}
   <section class="panel" aria-labelledby="customer-follow-up-heading">
     <div class="panel-heading"><h2 id="customer-follow-up-heading">跟进建议</h2><p>最近 30 条</p></div>
-    {% if caps.customer_action_decide %}
+    {% if owner_followup_enabled %}
+    <form id="owner-followup-refresh" class="button-row" method="post" action="{% url 'enterprise-workbench-customer-detail' customer.id %}">
+      {% csrf_token %}<input type="hidden" name="operation" value="owner_auto_followup">
+      <button class="button primary" type="submit">刷新负责人订单建议</button>
+      <span id="owner-followup-refresh-status" role="status" aria-live="polite">按负责人当前可核实订单计算；页面打开后会自动刷新一次。</span>
+    </form>
+    {% elif caps.customer_action_decide %}
     <form class="button-row" method="post" action="{% url 'enterprise-workbench-customer-detail' customer.id %}{% if followup_query %}?{{ followup_query }}{% endif %}">
       {% csrf_token %}
       <label for="customer-evaluation-date">评估日期</label>
@@ -239,9 +246,23 @@
     {% endif %}
     <div class="table-wrap">
       <table><thead><tr><th scope="col">建议</th><th scope="col">状态</th><th scope="col">到期日</th>{% if caps.customer_action_decide %}<th scope="col">操作</th>{% endif %}</tr></thead>
-        <tbody>{% for action in actions %}
-          <tr><td>{{ action.suggestion }}</td><td>{{ action.label }}</td><td class="mono">{{ action.due_on|date:"Y-m-d"|default:"—" }}</td>
-          {% if caps.customer_action_decide %}
+        <tbody id="owner-followup-actions">{% for action in actions %}
+          <tr><td>{{ action.suggestion }}{% if action.decision_history %}<ul aria-label="负责人跟进状态历史">{% for revision in action.decision_history %}<li>{{ revision.created_at|date:"Y-m-d H:i" }} · {{ revision.get_status_display }}{% if revision.note %} · {{ revision.note }}{% endif %}</li>{% endfor %}</ul>{% endif %}</td><td>{{ action.label }}</td><td class="mono">{{ action.due_on|date:"Y-m-d"|default:"—" }}</td>
+          {% if owner_followup_enabled %}
+          <td>
+            {% if action.status == "suggested" or action.status == "accepted" %}
+            <form method="post" action="{% url 'enterprise-workbench-customer-detail' customer.id %}">
+              {% csrf_token %}<input type="hidden" name="operation" value="owner_followup_action">
+              <input type="hidden" name="action_id" value="{{ action.id }}">
+              <input type="hidden" name="expected_status" value="{{ action.status }}">
+              <input type="hidden" name="request_key" value="{{ action.id }}-{{ action.status }}-{{ evaluation_today|date:'Ymd' }}">
+              {% if action.status == "suggested" %}<button class="button primary" name="decision" value="accept">采纳</button>
+              {% else %}<button class="button primary" name="decision" value="complete">完成</button>{% endif %}
+              <button class="button secondary" name="decision" value="dismiss">放弃</button>
+            </form>
+            {% endif %}
+          </td>
+          {% elif caps.customer_action_decide %}
           <td>
             {% if action.status == "suggested" or action.status == "accepted" %}
             <form method="post" action="{% url 'enterprise-workbench-customer-update-followup' customer.id action.id %}{% if followup_query %}?{{ followup_query }}{% endif %}">
@@ -258,7 +279,7 @@
           </td>
           {% endif %}
           </tr>
-        {% empty %}<tr><td colspan="{% if caps.customer_action_decide %}4{% else %}3{% endif %}">暂无已存跟进建议。</td></tr>{% endfor %}</tbody>
+        {% empty %}<tr data-empty-owner-followup><td colspan="{% if caps.customer_action_decide %}4{% else %}3{% endif %}">暂无已存跟进建议。</td></tr>{% endfor %}</tbody>
       </table>
     </div>
   </section>
@@ -297,13 +318,13 @@
     {% endif %}
     <div class="table-wrap">
       <table><thead><tr><th scope="col">推测日</th><th scope="col">当时结论</th><th scope="col">沉默 / 阈值</th><th scope="col">观察结果</th><th scope="col">规则</th></tr></thead>
-        <tbody>{% for row in predictions %}
+        <tbody id="owner-followup-predictions">{% for row in predictions %}
           <tr><td class="mono">{{ row.predicted_on|date:"Y-m-d" }}</td><td>{{ row.result_label }}</td><td class="mono">{{ row.silence_days|default_if_none:"—" }} / {{ row.threshold_days|default_if_none:"—" }}</td><td>{{ row.outcome_label }}</td><td class="mono">{{ row.rule }}</td></tr>
-        {% empty %}<tr><td colspan="5">暂无已保存推测。</td></tr>{% endfor %}</tbody>
+        {% empty %}<tr data-empty-owner-prediction><td colspan="5">暂无已保存推测。</td></tr>{% endfor %}</tbody>
       </table>
     </div>
   </section>
   {% endif %}
 </div>
 {% endblock %}
-{% block scripts %}{% include "enterprise_portal/live_permissions.html" %}{% endblock %}
+{% block scripts %}{% include "enterprise_portal/live_permissions.html" %}{% if owner_followup_enabled %}<script src="{% static 'workbench/owner-customer-followup.js' %}" defer></script>{% endif %}{% endblock %}

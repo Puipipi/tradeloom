@@ -12,7 +12,7 @@ from django.core.exceptions import PermissionDenied
 from django.core.paginator import Paginator
 from django.db import connection, transaction
 from django.db.models import F
-from django.http import Http404, HttpResponse
+from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils import timezone
@@ -22,25 +22,25 @@ from django.views.decorators.http import require_GET, require_POST, require_http
 
 from workbench.customers.service import (
     CustomerError,
-    backtest_silence_followup,
-    decide_action,
     decide_alias,
-    evaluate_silence_followup,
     merge_customers,
     reassign_alias,
     record_event_from_candidate,
-    reconcile_prediction_outcomes,
     resolve_party_alias,
 )
 from workbench.models import Customer, CustomerAlias, CustomerMerge, CustomerPrediction, IntakeCandidate, WorkbookSnapshot
 
 from .customer_insights import (
     CUSTOMER_ID, EVENT_LABELS, OUTCOME_LABELS, PREDICTION_LABELS, _family_ids, _filters, _projection_context, _query_string,
-    detail, followup_actions, render_detail,
+    detail, render_detail,
 )
 from .customer_evidence import (
     CustomerEvidenceError, create_owner_customer_inquiry_followup, save_owner_customer_review,
     save_owner_customer_profile_evidence, transition_owner_customer_inquiry_followup,
+)
+from .customer_followups import (
+    evaluate_owner_silence_followup, owner_followup_backtest,
+    reconcile_owner_followup_outcomes, transition_owner_followup_action,
 )
 from .email_login import is_verified_enterprise_session
 from .policy import capability_policy
@@ -168,6 +168,7 @@ def _error(request, exc, back_url):
         "invalid_identity_note": "操作说明不得超过 500 个字符。",
         "customer_changed": "客户已变更，请返回列表重新选择。",
         "action_changed": "跟进状态已变更，请刷新后重试。",
+        "prediction_stale": "订单来源归属或固定输入已变化，请勿据此采纳旧建议。",
         "action_not_found": "该客户下没有这条跟进建议。",
         "invalid_action_transition": "当前跟进状态不支持该操作。",
         "invalid_evaluation_date": "请输入有效的评估日期，日期不能晚于今天。",
@@ -449,7 +450,7 @@ def _history_followup(request, customer_id, operation):
                 raise CustomerError("invalid_backtest_range", 400)
             if not Customer.objects.filter(pk=customer_id, merged_into__isnull=True).exists():
                 raise CustomerError("customer_changed", 409)
-            result = backtest_silence_followup(customer_id, start, end, int(step_days))
+            result = owner_followup_backtest(request.user, customer_id, start, end, int(step_days))
             if result["customer_id"] != customer_id:
                 raise CustomerError("customer_changed", 409)
             summary = result["summary"]
@@ -461,7 +462,10 @@ def _history_followup(request, customer_id, operation):
                     "as_of": row["as_of"], "order_count": row["order_count"],
                     "silence_days": row["silence_days"], "threshold_days": row["threshold_days"],
                     "result": PREDICTION_LABELS.get(row["result"], "—"),
-                    "outcome": OUTCOME_LABELS.get(row["outcome"], "—"),
+                    "outcome": {"order_placed": "观察窗内有已核实订单记录",
+                                "no_order": "观察窗内未发现已核实订单记录"}.get(
+                                    row["outcome"], OUTCOME_LABELS.get(row["outcome"], "—"),
+                                ),
                 } for row in result["rows"]],
             }, backtest_fields={"start": start.isoformat(), "end": end.isoformat(), "step_days": int(step_days)})
 
@@ -474,7 +478,7 @@ def _history_followup(request, customer_id, operation):
             if canonical is None:
                 raise CustomerError("customer_changed", 409)
             _fresh_post_caps(request, "customer_action_decide")
-            result = reconcile_prediction_outcomes(canonical.pk, as_of)
+            result = reconcile_owner_followup_outcomes(request.user, canonical.pk, as_of)
         audit.info("customer_followup_reconciled actor_id=%s target_id=%s resolved_count=%s",
                    request.user.pk, canonical.pk, result["resolved_count"])
         messages.success(request, "回填完成：已回填 %(resolved)d 条，待观察 %(pending)d 条。" % {
@@ -493,6 +497,51 @@ def customer_detail(request, customer_id):
         return detail(request, customer_id)
 
     operation = request.POST.get("operation")
+    if operation in ("owner_auto_followup", "owner_followup_action"):
+        _post_caps(request, "customer_action_decide")
+        _post_caps(request, "owner_tools")
+        if not CUSTOMER_ID.fullmatch(customer_id):
+            raise Http404
+        detail_url = reverse("enterprise-workbench-customer-detail", args=[customer_id])
+        try:
+            _fresh_post_caps(request, "owner_tools")
+            if operation == "owner_auto_followup":
+                _values(request, ("operation",))
+                with transaction.atomic():
+                    canonical = Customer.objects.select_for_update().filter(
+                        pk=customer_id, merged_into__isnull=True,
+                    ).first()
+                    if canonical is None:
+                        raise CustomerError("customer_changed", 409)
+                    prediction, action = evaluate_owner_silence_followup(request.user, canonical.pk)
+                audit.info("owner_customer_followup_evaluated actor_id=%s target_id=%s result=%s",
+                           request.user.pk, prediction.pk, prediction.result)
+                if request.headers.get("Accept", "").startswith("application/json"):
+                    return JsonResponse({"ok": True, "prediction": str(prediction.pk),
+                                         "result": prediction.result, "action": str(action.pk) if action else None,
+                                         "suggestion": action.suggestion if action else "",
+                                         "due_on": action.due_on.isoformat() if action and action.due_on else "",
+                                         "action_status": action.status if action else "",
+                                         "rule_id": prediction.rule_id,
+                                         "rule_version": prediction.rule_version,
+                                         "predicted_on": prediction.predicted_on.isoformat(),
+                                         "silence_days": prediction.input_snapshot.get("silence_days"),
+                                         "threshold_days": prediction.input_snapshot.get("rule", {}).get("threshold_days")})
+                messages.success(request, "已按负责人可核实的订单记录刷新建议。")
+                return redirect(detail_url)
+            fields = _values(request, ("operation", "action_id", "expected_status", "decision", "request_key"), ("note",))
+            action, revision = transition_owner_followup_action(
+                request.user, customer_id, fields["action_id"], fields["expected_status"],
+                fields["decision"], fields["request_key"], fields.get("note", ""),
+            )
+            audit.info("owner_customer_followup_decided actor_id=%s action_id=%s status=%s",
+                       request.user.pk, action.pk, revision.status)
+            messages.success(request, "负责人跟进建议状态已追加记录。")
+            return redirect(detail_url)
+        except CustomerError as exc:
+            if request.headers.get("Accept", "").startswith("application/json"):
+                return JsonResponse({"ok": False, "error": exc.code}, status=exc.status)
+            return _error(request, exc, detail_url)
     if operation == "save_owner_customer_profile_evidence":
         _post_caps(request, "owner_tools")
         if not CUSTOMER_ID.fullmatch(customer_id):
@@ -618,7 +667,7 @@ def customer_detail(request, customer_id):
             canonical = Customer.objects.select_for_update().filter(pk=customer_id, merged_into__isnull=True).first()
             if canonical is None:
                 raise CustomerError("customer_changed", 409)
-            _, prediction, _ = evaluate_silence_followup(canonical.pk, as_of)
+            prediction, _ = evaluate_owner_silence_followup(request.user, canonical.pk, as_of)
     except CustomerError as exc:
         return _error(request, exc, detail_url)
 
@@ -640,30 +689,6 @@ def customer_detail(request, customer_id):
 @csrf_protect
 def update_followup(request, customer_id, action_id):
     _post_caps(request, "customer_action_decide")
-    if not CUSTOMER_ID.fullmatch(customer_id) or not CUSTOMER_ID.fullmatch(action_id):
-        raise Http404
-    detail_url = reverse("enterprise-workbench-customer-detail", args=[customer_id])
-    try:
-        data = _values(request, ("expected_status", "decision"))
-        detail_url = _followup_return_url(request, detail_url)
-        with transaction.atomic():
-            canonical = Customer.objects.select_for_update().filter(pk=customer_id, merged_into__isnull=True).first()
-            if canonical is None:
-                raise CustomerError("customer_changed", 409)
-            action = followup_actions(canonical.pk).filter(pk=action_id).select_for_update(of=("self",)).first()
-            if action is None:
-                raise CustomerError("action_not_found", 404)
-            expected, decision = data["expected_status"], data["decision"]
-            allowed = {"suggested": {"accept", "dismiss"}, "accepted": {"complete", "dismiss"}}
-            if action.status != expected:
-                raise CustomerError("action_changed", 409)
-            if decision not in allowed.get(expected, set()):
-                raise CustomerError("invalid_action_transition", 409)
-            decide_action(action.pk, decision, note=action.note)
-        audit.info("customer_followup actor_id=%s target_id=%s decision=%s", request.user.pk, action.pk, decision)
-        messages.success(request, "跟进状态已更新。")
-    except CustomerError as exc:
-        return _error(request, exc, detail_url)
-    except ValueError:
-        return HttpResponse("客户筛选参数无效。", status=400, content_type="text/plain; charset=utf-8")
-    return redirect(detail_url)
+    # This split-route is deliberately closed: legacy global action IDs cannot be
+    # mutated through a private owner session. Owner actions use customer_detail.
+    raise PermissionDenied

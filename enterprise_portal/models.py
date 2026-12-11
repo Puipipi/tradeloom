@@ -3,6 +3,7 @@ import uuid
 from django.conf import settings
 from django.contrib.auth.models import Group
 from django.db import models
+from django.core.exceptions import ValidationError
 
 from workbench.models import (
     AppendOnlyModel, IntakeCandidate, IntakeSourceVersion, ProductionRequirementDraft, ProductionRequirementRevision,
@@ -445,6 +446,115 @@ class OwnerCustomerProfileEvidence(AppendOnlyModel):
         ]
         indexes = [models.Index(fields=["owner", "customer", "event", "dimension"],
                                 name="owner_profile_timeline_idx")]
+
+
+class OwnerCustomerFollowupPrediction(AppendOnlyModel):
+    """Immutable owner-private forecast from currently verified order evidence."""
+
+    class Result(models.TextChoices):
+        INSUFFICIENT_DATA = "insufficient_data", "数据不足"
+        NOT_RECOMMENDED = "not_recommended", "暂不建议"
+        RECOMMENDED = "recommended", "建议负责人复核"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="customer_followup_predictions")
+    customer = models.ForeignKey("workbench.Customer", on_delete=models.PROTECT, related_name="owner_followup_predictions")
+    predicted_on = models.DateField()
+    horizon_days = models.PositiveSmallIntegerField(default=30)
+    rule_id = models.CharField(max_length=64)
+    rule_version = models.CharField(max_length=64)
+    result = models.CharField(max_length=24, choices=Result.choices)
+    input_snapshot = models.JSONField(default=dict)
+    inputs_hash = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-predicted_on", "-created_at", "id"]
+        constraints = [models.UniqueConstraint(fields=["owner", "customer", "rule_version", "predicted_on", "inputs_hash"],
+                                                name="owner_followup_prediction_uniq")]
+        indexes = [models.Index(fields=["owner", "customer", "-predicted_on"], name="owner_followup_recent_idx")]
+
+
+class OwnerCustomerFollowupOutcome(AppendOnlyModel):
+    """Immutable resolution based on a matching owner-verified source event."""
+
+    class Outcome(models.TextChoices):
+        ORDER_PLACED = "order_placed", "观察窗内有已核实订单记录"
+        NO_ORDER = "no_order", "观察窗内未发现已核实订单记录"
+
+    prediction = models.OneToOneField(OwnerCustomerFollowupPrediction, primary_key=True, on_delete=models.PROTECT,
+                                      related_name="outcome_record")
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="customer_followup_outcomes")
+    customer = models.ForeignKey("workbench.Customer", on_delete=models.PROTECT, related_name="owner_followup_outcomes")
+    outcome = models.CharField(max_length=16, choices=Outcome.choices)
+    resolved_on = models.DateField()
+    event = models.ForeignKey("workbench.CustomerEvent", null=True, blank=True, on_delete=models.PROTECT,
+                              related_name="owner_followup_outcomes")
+    frozen_event_id = models.CharField(max_length=32, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def save(self, *args, **kwargs):
+        prediction = self.prediction
+        if (self.owner_id != prediction.owner_id or self.customer_id != prediction.customer_id
+                or (self.event_id and self.frozen_event_id != self.event_id)
+                or (self.outcome == self.Outcome.ORDER_PLACED and not self.event_id)
+                or (self.outcome == self.Outcome.NO_ORDER and self.event_id)):
+            raise ValidationError("负责人推测结果必须绑定同一负责人和客户的固定来源事件。")
+        return super().save(*args, **kwargs)
+
+
+class OwnerCustomerFollowupAction(AppendOnlyModel):
+    """An owner-approved suggested follow-up, independent of legacy global actions."""
+
+    class Status(models.TextChoices):
+        SUGGESTED = "suggested", "待负责人确认"
+        ACCEPTED = "accepted", "已采纳"
+        COMPLETED = "completed", "已完成"
+        DISMISSED = "dismissed", "已放弃"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="customer_followup_actions")
+    customer = models.ForeignKey("workbench.Customer", on_delete=models.PROTECT, related_name="owner_followup_actions")
+    prediction = models.ForeignKey(OwnerCustomerFollowupPrediction, on_delete=models.PROTECT, related_name="actions")
+    suggestion = models.CharField(max_length=500)
+    due_on = models.DateField(null=True, blank=True)
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.SUGGESTED)
+    request_key = models.CharField(max_length=64)
+    payload_digest = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "id"]
+        constraints = [models.UniqueConstraint(fields=["owner", "request_key"], name="owner_followup_action_req_uniq"),
+                       models.UniqueConstraint(fields=["prediction"], name="owner_followup_action_prediction_uniq")]
+
+    def save(self, *args, **kwargs):
+        prediction = self.prediction
+        if self.owner_id != prediction.owner_id or self.customer_id != prediction.customer_id:
+            raise ValidationError("负责人跟进建议必须绑定同一负责人和客户的推测。")
+        return super().save(*args, **kwargs)
+
+
+class OwnerCustomerFollowupActionDecision(AppendOnlyModel):
+    """Append-only status transition for an owner-private suggestion."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="customer_followup_action_decisions")
+    action = models.ForeignKey(OwnerCustomerFollowupAction, on_delete=models.PROTECT, related_name="decisions")
+    expected_status = models.CharField(max_length=16, choices=OwnerCustomerFollowupAction.Status.choices)
+    status = models.CharField(max_length=16, choices=OwnerCustomerFollowupAction.Status.choices)
+    request_key = models.CharField(max_length=64)
+    note = models.CharField(max_length=500, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["created_at", "id"]
+        constraints = [models.UniqueConstraint(fields=["owner", "request_key"], name="owner_followup_decision_req_uniq")]
+
+    def save(self, *args, **kwargs):
+        if self.owner_id != self.action.owner_id:
+            raise ValidationError("负责人跟进决定必须绑定同一负责人的建议。")
+        return super().save(*args, **kwargs)
 
 
 class OwnerCustomerInquiryFollowup(models.Model):
