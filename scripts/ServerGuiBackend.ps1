@@ -20,6 +20,7 @@ if ($backup -and $root.Length -gt 3) { $root = $root.TrimEnd('\') }
 $configFile = Join-Path $root 'server-config.json'
 $startupMutex = $null
 $startupLock = $false
+$freshInstallCompleted = $false
 
 function Assert-ProcessOwner($Process) {
   $owner = Invoke-CimMethod -InputObject $Process -MethodName GetOwnerSid -ErrorAction Stop
@@ -349,6 +350,7 @@ try {
     if (-not $RuntimeSource) { $RuntimeSource = Join-Path $PSScriptRoot '..\enterprise-runtime-bundle' }
     if (-not (Test-Path -LiteralPath $RuntimeSource -PathType Container)) { throw '缺少服务运行库。请使用完整服务器包，或通过 -RuntimeSource 指定受信运行库目录。' }
     & (Join-Path $PSScriptRoot 'Install-EnterpriseServer.ps1') -DataRoot $root -RuntimeSource $RuntimeSource -Port $Port -PostgresPort $PostgresPort -DeferAdministratorSetup *> $null
+    $freshInstallCompleted = $true
   }
   if ($operation -eq 'native-account-scope') {
     $scope = Read-NativeAccountScope ([Console]::ReadLine() | ConvertFrom-Json)
@@ -432,15 +434,20 @@ try {
     if ($state.running -or $state.database_running) { throw '停止后仍检测到本安装服务；未继续重启，请刷新状态。' }
   }
   if ($operation -in @('start','restart')) {
-    $databaseOnly = $operation -eq 'start' -and $state.running -and -not $state.database_running
-    $startConfig = $state.config
-    if ($null -eq $startConfig) { $startConfig = Read-OwnedConfiguration }
-    $startFailure = Invoke-StandardServerStart $startConfig $root -RecoverDatabaseOnly:$databaseOnly
-    if ($startFailure -ceq 'windows-login-recovery-enable-failed') {
-      @{ok=$false; reason='windows-login-recovery-enable-failed'; message='公网连接已配置，但 Windows 登录时自动恢复任务未能启用。请在此重试。'} | ConvertTo-Json -Compress
-      exit 1
+    # A fresh install already starts the service; skip only after full ownership and health readback.
+    $freshInstallReady = $freshInstallCompleted -and $operation -eq 'start' -and
+      $state.installed -and $state.running -and $state.healthy -and $state.database_running
+    if (-not $freshInstallReady) {
+      $databaseOnly = $operation -eq 'start' -and $state.running -and -not $state.database_running
+      $startConfig = $state.config
+      if ($null -eq $startConfig) { $startConfig = Read-OwnedConfiguration }
+      $startFailure = Invoke-StandardServerStart $startConfig $root -RecoverDatabaseOnly:$databaseOnly
+      if ($startFailure -ceq 'windows-login-recovery-enable-failed') {
+        @{ok=$false; reason='windows-login-recovery-enable-failed'; message='公网连接已配置，但 Windows 登录时自动恢复任务未能启用。请在此重试。'} | ConvertTo-Json -Compress
+        exit 1
+      }
+      $state = Get-OwnedState
     }
-    $state = Get-OwnedState
   }
   if ($operation -in @('company-read','company-save')) {
     if (-not ($state.running -and $state.healthy)) { throw '请先启动本安装的服务。' }
