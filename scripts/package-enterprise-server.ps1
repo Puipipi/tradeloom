@@ -12,7 +12,7 @@ $ErrorActionPreference = 'Stop'
 
 function Copy-ServerProjectEntry($entry, [string]$destination, [string]$relativePath) {
   $relativePath = $relativePath.Replace('/', '\').TrimStart('\')
-  if ($relativePath -in @('workbench\tests','enterprise_portal\tests','scripts\tests','docs\verification')) { return }
+  if ($relativePath -in @('workbench\tests','enterprise_portal\tests','scripts\tests','scripts\dsh\tests','docs\verification')) { return }
   $parentPath = (Split-Path -Parent $relativePath).TrimEnd('\')
   if ($parentPath -in @('workbench','enterprise_portal') -and
       ($entry.Name -match '^(test_|tests_).*\.py$' -or $entry.Name -ceq 'tests.py')) { return }
