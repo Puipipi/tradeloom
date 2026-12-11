@@ -15,6 +15,8 @@ const evidenceFile = arg('--result-file')
 const qaRootValue = option('--enterprise-qa-root')
 const productionMainValue = option('--production-main')
 const label = arg('--account') || 'registrar'
+const codeStdinMode = process.argv.includes('--code-stdin')
+const codeFileMode = process.argv.includes('--code-file')
 const qaRoot = qaRootValue ? path.resolve(qaRootValue) : ''
 const productionMain = productionMainValue ? path.resolve(productionMainValue) : path.resolve(__dirname, '..', 'main.cjs')
 const productionDir = path.dirname(productionMain)
@@ -37,12 +39,49 @@ const expectedSettingsPath = path.join(productionDir, 'index.html')
 if (!credentialsFile || !evidenceFile || !qaRootValue || !path.isAbsolute(qaRootValue)) {
   throw new Error('smoke requires credentials-file, result-file, and an absolute --enterprise-qa-root')
 }
+if (codeStdinMode === codeFileMode) throw new Error('select exactly one synthetic code input mode')
+const codeFileArgumentIndex = process.argv.indexOf('--code-file')
+if (codeFileMode && process.argv[codeFileArgumentIndex + 1] && !process.argv[codeFileArgumentIndex + 1].startsWith('--')) {
+  throw new Error('--code-file is a flag; the input path is fixed under the QA root')
+}
 if (!process.argv.includes('--smoke-enterprise')) throw new Error('the production main must run in synthetic smoke mode')
 const originUrl = new URL(origin)
 if (originUrl.protocol !== 'http:' || !['127.0.0.1', '[::1]'].includes(originUrl.hostname)) {
   throw new Error('synthetic login smoke is restricted to a normalized literal loopback HTTP address')
 }
 if (!/^[a-z0-9_-]{1,32}$/i.test(label)) throw new Error('invalid synthetic account label')
+let qaRootStat
+let realQaRoot
+try {
+  qaRootStat = fs.lstatSync(qaRoot)
+  realQaRoot = fs.realpathSync.native(qaRoot)
+} catch { throw new Error('QA root must be an existing real directory') }
+function normalizedPath(value) {
+  let resolved = path.resolve(value)
+  if (/^\\\\\?\\UNC\\/iu.test(resolved)) resolved = '\\\\' + resolved.slice(8)
+  else if (resolved.startsWith('\\\\?\\')) resolved = resolved.slice(4)
+  return resolved.replace(/[\\/]+$/u, '').toLowerCase()
+}
+const samePath = (left, right) => normalizedPath(left) === normalizedPath(right)
+const withinRoot = (root, target) => {
+  const relative = path.relative(normalizedPath(root), normalizedPath(target))
+  return relative === '' || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep))
+}
+if (!qaRootStat.isDirectory() || qaRootStat.isSymbolicLink() || !samePath(qaRoot, realQaRoot)) {
+  throw new Error('QA root must be an existing real directory')
+}
+const codeFilePath = path.join(realQaRoot, 'login-code.once')
+if (codeFileMode) {
+  let initialCodeSlot
+  try {
+    initialCodeSlot = fs.lstatSync(codeFilePath)
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw new Error('one-shot code slot is inaccessible')
+  }
+  if (initialCodeSlot?.isSymbolicLink()) throw new Error('one-shot code slot cannot be a reparse point')
+  if (initialCodeSlot && !initialCodeSlot.isFile()) throw new Error('one-shot code slot must be a regular file slot')
+  if (initialCodeSlot) throw new Error('one-shot code slot must be absent at startup')
+}
 if (fs.existsSync(configPath)) throw new Error('synthetic smoke requires a fresh profile without saved server configuration')
 
 // Keep this profile identical to the ordinary packaged launch's --user-data-dir.
@@ -143,11 +182,66 @@ function readCodeLine() {
     process.stdin.once('error', onError)
   })
 }
+const codeFileFailureCodes = new Set([
+  'code_file_timeout', 'code_file_invalid', 'code_file_permission_failure',
+  'code_file_reparse_rejected', 'code_file_non_regular', 'code_file_outside_root',
+])
+function codeFileFailure(diagnostic) {
+  const error = new Error('synthetic code file input failed')
+  error.diagnostic = diagnostic
+  return error
+}
+async function waitAndConsumeCodeFile() {
+  const deadline = Date.now() + 85000
+  let pathStat
+  while (Date.now() < deadline) {
+    try { pathStat = fs.lstatSync(codeFilePath); break }
+    catch (error) {
+      if (error.code !== 'ENOENT') throw codeFileFailure('code_file_permission_failure')
+      await new Promise(resolve => setTimeout(resolve, 100))
+    }
+  }
+  if (!pathStat) throw codeFileFailure('code_file_timeout')
+  if (pathStat.isSymbolicLink()) throw codeFileFailure('code_file_reparse_rejected')
+  if (!pathStat.isFile()) throw codeFileFailure('code_file_non_regular')
+  let realPath
+  try { realPath = fs.realpathSync.native(codeFilePath) }
+  catch { throw codeFileFailure('code_file_permission_failure') }
+  if (!withinRoot(realQaRoot, realPath) || !samePath(path.dirname(realPath), realQaRoot)
+      || path.basename(realPath).toLowerCase() !== 'login-code.once') throw codeFileFailure('code_file_outside_root')
+
+  let descriptor
+  const knownRegularFile = true
+  let removed = false
+  try {
+    descriptor = fs.openSync(codeFilePath, 'r')
+    const fileStat = fs.fstatSync(descriptor)
+    if (!fileStat.isFile()) throw codeFileFailure('code_file_non_regular')
+    const buffer = Buffer.alloc(129)
+    const bytesRead = fs.readSync(descriptor, buffer, 0, buffer.length, 0)
+    fs.closeSync(descriptor)
+    descriptor = undefined
+    try { fs.unlinkSync(codeFilePath); removed = true }
+    catch { throw codeFileFailure('code_file_permission_failure') }
+    if (fileStat.size > 128 || bytesRead > 128) throw codeFileFailure('code_file_invalid')
+    const match = /^([0-9]{6})(?:\r?\n)?$/u.exec(buffer.subarray(0, bytesRead).toString('utf8'))
+    if (!match) throw codeFileFailure('code_file_invalid')
+    return match[1]
+  } catch (error) {
+    if (descriptor !== undefined) {
+      try { fs.closeSync(descriptor) } catch {}
+    }
+    if (knownRegularFile && !removed) {
+      try { fs.unlinkSync(codeFilePath) } catch {}
+    }
+    if (codeFileFailureCodes.has(error?.diagnostic)) throw error
+    throw codeFileFailure('code_file_permission_failure')
+  }
+}
 
 app.whenReady().then(async () => {
   try {
     stage = 'synthetic-input-preflight'
-    if (!process.argv.includes('--code-stdin')) throw new Error('code stdin flag is required')
 
     stage = 'fresh-local-settings'
     settings = await waitForSettingsWindow()
@@ -195,17 +289,26 @@ app.whenReady().then(async () => {
     stage = 'email-code-input'
     process.stdout.write('TRADELOOM_SMOKE_EMAIL_CODE_READY\n')
     let code
-    try { code = await readCodeLine() }
-    catch {
-      failureCode = 'stdin_read_failed'
-      throw new Error('synthetic code input failed')
+    if (codeFileMode) {
+      try {
+        code = await waitAndConsumeCodeFile()
+      } catch (error) {
+        failureCode = codeFileFailureCodes.has(error?.diagnostic) ? error.diagnostic : 'code_file_permission_failure'
+        throw new Error('synthetic code file input failed')
+      }
+    } else {
+      try { code = await readCodeLine() }
+      catch {
+        failureCode = 'stdin_read_failed'
+        throw new Error('synthetic code input failed')
+      }
     }
     if (!code) {
-      failureCode = 'stdin_closed_without_code'
+      failureCode = codeFileMode ? 'code_file_invalid' : 'stdin_closed_without_code'
       throw new Error('synthetic code input was empty')
     }
     if (!/^\d{6}$/.test(code)) {
-      failureCode = 'stdin_code_not_six_digits'
+      failureCode = codeFileMode ? 'code_file_invalid' : 'stdin_code_not_six_digits'
       throw new Error('synthetic code input was invalid')
     }
 
@@ -273,6 +376,7 @@ app.whenReady().then(async () => {
       status: 'login-passed-reopen-pending',
       client: 'TradeLoom Enterprise Electron synthetic smoke',
       accountLabel: label,
+      codeInputMode: codeFileMode ? 'one_shot_file' : 'stdin',
       productionMain,
       productionMainSha256: createHash('sha256').update(fs.readFileSync(productionMain)).digest('hex'),
       edition,
@@ -300,8 +404,9 @@ app.whenReady().then(async () => {
     console.log(JSON.stringify({ status: 'login-passed-reopen-pending', accountLabel: label, origin }))
     await stopNormally()
   } catch {
-    writeEvidence({ status: 'failed', stage, diagnostic: failureCode || 'stage_failed' })
-    console.error(JSON.stringify({ status: 'failed', stage, diagnostic: failureCode || 'stage_failed' }))
+    const diagnostic = failureCode || 'stage_failed'
+    writeEvidence({ status: 'failed', stage, codeInputMode: codeFileMode ? 'one_shot_file' : 'stdin', diagnostic })
+    console.error(JSON.stringify({ status: 'failed', stage, codeInputMode: codeFileMode ? 'one_shot_file' : 'stdin', diagnostic }))
     await stopNormally()
     app.exit(1)
   }
