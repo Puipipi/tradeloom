@@ -4794,3 +4794,70 @@ html[data-business-iframe="true"][data-business-browser-mode] .file-preview-empt
   border-radius: calc(9px * var(--wb-ui-scale));
   background: var(--surface);
 }
+
+/* Keep owner SKU entry fields legible inside the narrower DSH product pane. */
+#owner-sku-cost-ledger .owner-sku-entry-form {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  align-items: start;
+}
+
+#owner-sku-cost-ledger .owner-sku-field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  font-size: var(--wb-font-compact);
+  font-weight: 700;
+}
+
+#owner-sku-cost-ledger .owner-sku-field input,
+#owner-sku-cost-ledger .owner-sku-field select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+}
+
+#owner-sku-cost-ledger .owner-sku-pricing-details {
+  grid-column: 1 / -1;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+#owner-sku-cost-ledger .owner-sku-pricing-details > summary {
+  color: var(--teal);
+  cursor: pointer;
+  font-size: var(--wb-font-compact);
+  font-weight: 700;
+}
+
+#owner-sku-cost-ledger .owner-sku-pricing-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: var(--wb-space-3);
+  margin-top: 12px;
+}
+
+#owner-sku-cost-ledger .owner-sku-save-actions {
+  grid-column: 1 / -1;
+  justify-content: flex-start;
+}
+
+#owner-sku-cost-ledger .owner-sku-import-form {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+#owner-sku-cost-ledger .owner-sku-import-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--wb-space-3);
+  min-width: 0;
+}
+
+#owner-sku-cost-ledger .owner-sku-import-actions > .owner-sku-field {
+  flex: 0 1 30rem;
+  min-width: min(100%, 18rem);
+}

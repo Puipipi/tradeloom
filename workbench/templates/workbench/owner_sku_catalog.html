@@ -10,50 +10,54 @@
 
   <section aria-labelledby="owner-sku-add-heading">
     <h3 id="owner-sku-add-heading">登记 SKU</h3>
-    <form method="post" action="{{ product_pane_url }}" class="filter-form">
+    <form method="post" action="{{ product_pane_url }}" class="filter-form owner-sku-entry-form">
       {% csrf_token %}
       <input type="hidden" name="owner_sku_action" value="save">
       <input type="hidden" name="request_key" value="{{ owner_sku_request_key }}">
       <input type="hidden" name="owner_sku_q" value="{{ owner_sku_filters.q }}">
       <input type="hidden" name="owner_sku_active" value="{{ owner_sku_filters.active }}">
       <input type="hidden" name="owner_sku_page" value="{{ owner_sku_page.number }}">
-      <label>SKU <input name="sku" required maxlength="120"></label>
-      <label>商品名称 <input name="name" maxlength="300"></label>
-      <label>系列 <input name="series" maxlength="200"></label>
-      <label>子系列 <input name="sub_category" maxlength="200"></label>
-      <label>规格 <input name="size" maxlength="120"></label>
-      <label>材质 <input name="material" maxlength="300"></label>
-      <label>在售
+      <label class="owner-sku-field">SKU <input name="sku" required maxlength="120"></label>
+      <label class="owner-sku-field">商品名称 <input name="name" maxlength="300"></label>
+      <label class="owner-sku-field">系列 <input name="series" maxlength="200"></label>
+      <label class="owner-sku-field">子系列 <input name="sub_category" maxlength="200"></label>
+      <label class="owner-sku-field">规格 <input name="size" maxlength="120"></label>
+      <label class="owner-sku-field">材质 <input name="material" maxlength="300"></label>
+      <label class="owner-sku-field">在售
         <select name="active" required><option value="yes" selected>是</option><option value="no">否</option></select>
       </label>
-      <details>
+      <details class="owner-sku-pricing-details">
         <summary>同时登记成本 / 售价（留空表示未提供）</summary>
-        <div class="filter-form">
-          <label>售价 <input name="price" inputmode="decimal"></label>
-          <label>币种 <input name="price_currency" maxlength="3" placeholder="USD"></label>
-          <label>采购价 CNY <input name="cost_cny" inputmode="decimal"></label>
-          <label>头程 CNY <input name="freight_cny" inputmode="decimal"></label>
-          <label>预估月销 <input name="units" inputmode="decimal"></label>
-          <label>佣金率（15、0.15 或 15%） <input name="commission" inputmode="decimal"></label>
-          <label>HS 编码 <input name="hs_code" maxlength="40"></label>
+        <div class="owner-sku-pricing-grid">
+          <label class="owner-sku-field">售价 <input name="price" inputmode="decimal"></label>
+          <label class="owner-sku-field">币种 <input name="price_currency" maxlength="3" placeholder="USD"></label>
+          <label class="owner-sku-field">采购价 CNY <input name="cost_cny" inputmode="decimal"></label>
+          <label class="owner-sku-field">头程 CNY <input name="freight_cny" inputmode="decimal"></label>
+          <label class="owner-sku-field">预估月销 <input name="units" inputmode="decimal"></label>
+          <label class="owner-sku-field">佣金率（15、0.15 或 15%） <input name="commission" inputmode="decimal"></label>
+          <label class="owner-sku-field">HS 编码 <input name="hs_code" maxlength="40"></label>
         </div>
       </details>
-      <button class="button" type="submit">保存 SKU</button>
+      <div class="filter-actions owner-sku-save-actions">
+        <button class="button primary" type="submit">保存 SKU</button>
+      </div>
     </form>
   </section>
 
   <section aria-labelledby="owner-sku-import-heading">
     <h3 id="owner-sku-import-heading">导入 CSV</h3>
     <p>支持 SKU、商品名称、系列、子系列、规格、材质、在售，以及售价、币种、采购价 CNY、头程 CNY、预估月销、佣金率和 HS 编码。空格不覆盖已有内容，数字 0 会作为明确数值保存；整份 CSV 校验通过后才写入。</p>
-    <form method="post" action="{{ product_pane_url }}" enctype="multipart/form-data" class="filter-form">
+    <form method="post" action="{{ product_pane_url }}" enctype="multipart/form-data" class="filter-form owner-sku-import-form">
       {% csrf_token %}
       <input type="hidden" name="owner_sku_action" value="import">
       <input type="hidden" name="sku_import_key" value="{{ owner_sku_import_key }}">
       <input type="hidden" name="owner_sku_q" value="{{ owner_sku_filters.q }}">
       <input type="hidden" name="owner_sku_active" value="{{ owner_sku_filters.active }}">
       <input type="hidden" name="owner_sku_page" value="{{ owner_sku_page.number }}">
-      <label>SKU CSV <input type="file" name="sku_csv" accept=".csv,text/csv" required></label>
-      <button class="button secondary" type="submit">校验并导入</button>
+      <div class="owner-sku-import-actions">
+        <label class="owner-sku-field">SKU CSV <input type="file" name="sku_csv" accept=".csv,text/csv" required></label>
+        <button class="button secondary" type="submit">校验并导入</button>
+      </div>
     </form>
   </section>
 
