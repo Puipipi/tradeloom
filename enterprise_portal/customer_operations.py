@@ -38,7 +38,10 @@ from .customer_insights import (
     CUSTOMER_ID, EVENT_LABELS, OUTCOME_LABELS, PREDICTION_LABELS, _family_ids, _filters, _projection_context, _query_string,
     detail, followup_actions, render_detail,
 )
-from .customer_evidence import CustomerEvidenceError, save_owner_customer_review
+from .customer_evidence import (
+    CustomerEvidenceError, create_owner_customer_inquiry_followup, save_owner_customer_review,
+    transition_owner_customer_inquiry_followup,
+)
 from .email_login import is_verified_enterprise_session
 from .policy import capability_policy
 from .models import WorkbookCustomerCandidate, WorkbookImport
@@ -175,6 +178,10 @@ def _error(request, exc, back_url):
         "customer_source_unavailable": "原始工作簿行引用不完整或来源已变更，无法保存复核。",
         "invalid_customer_review": "复核字段、评估状态或说明无效。",
         "customer_review_fields_required": "请至少选择一个已复核字段。",
+        "invalid_customer_followup": "请输入有效的内部跟进事项和到期日。",
+        "customer_followup_stale": "来源复核已更新或已停止本次报价，请刷新后查看当前状态。",
+        "customer_followup_changed": "提醒状态或内容已变更，请刷新后重试。",
+        "invalid_customer_followup_transition": "当前提醒状态不支持该操作。",
     }
     return render(request, "workbench/enterprise_customer_operation_error.html", {
         "message": labels.get(exc.code, "提交的操作无效。"),
@@ -486,6 +493,52 @@ def customer_detail(request, customer_id):
         return detail(request, customer_id)
 
     operation = request.POST.get("operation")
+    if operation in ("create_owner_inquiry_followup", "complete_owner_inquiry_followup",
+                     "dismiss_owner_inquiry_followup"):
+        _post_caps(request, "owner_tools")
+        if not CUSTOMER_ID.fullmatch(customer_id):
+            raise Http404
+        detail_url = reverse("enterprise-workbench-customer-detail", args=[customer_id])
+        params = request.POST
+        if operation == "create_owner_inquiry_followup":
+            fields = {"operation", "review_id", "reminder_text", "due_on"}
+            if (request.FILES or set(params) - fields - {"csrfmiddlewaretoken"}
+                    or any(len(params.getlist(name)) != 1 for name in fields)):
+                return _error(request, CustomerEvidenceError("invalid_customer_followup"), detail_url)
+            due_on = None
+            if params["due_on"]:
+                try:
+                    due_on = date.fromisoformat(params["due_on"])
+                except ValueError:
+                    return _error(request, CustomerEvidenceError("invalid_customer_followup"), detail_url)
+                if due_on.isoformat() != params["due_on"]:
+                    return _error(request, CustomerEvidenceError("invalid_customer_followup"), detail_url)
+            try:
+                reminder = create_owner_customer_inquiry_followup(
+                    request.user, customer_id, params["review_id"], params["reminder_text"], due_on,
+                )
+            except CustomerEvidenceError as exc:
+                return _error(request, exc, detail_url)
+            audit.info("owner_inquiry_reminder_confirmed actor_id=%s reminder_id=%s review_id=%s",
+                       request.user.pk, reminder.pk, reminder.review_id)
+            messages.success(request, "个人内部询盘提醒已建立，不会发送给客户。")
+            return redirect(detail_url)
+
+        fields = {"operation", "followup_id", "expected_status"}
+        if (request.FILES or set(params) - fields - {"csrfmiddlewaretoken"}
+                or any(len(params.getlist(name)) != 1 for name in fields)):
+            return _error(request, CustomerEvidenceError("invalid_customer_followup_transition"), detail_url)
+        decision = "complete" if operation == "complete_owner_inquiry_followup" else "dismiss"
+        try:
+            reminder = transition_owner_customer_inquiry_followup(
+                request.user, customer_id, params["followup_id"], params["expected_status"], decision,
+            )
+        except CustomerEvidenceError as exc:
+            return _error(request, exc, detail_url)
+        audit.info("owner_inquiry_reminder_decided actor_id=%s reminder_id=%s decision=%s",
+                   request.user.pk, reminder.pk, decision)
+        messages.success(request, "个人询盘提醒状态已更新。")
+        return redirect(detail_url)
     if operation == "save_customer_review":
         _post_caps(request, "owner_tools")
         if not CUSTOMER_ID.fullmatch(customer_id):

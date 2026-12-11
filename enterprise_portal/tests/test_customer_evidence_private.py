@@ -9,7 +9,9 @@ from django.urls import reverse
 from django.utils import timezone
 from openpyxl import Workbook
 
-from enterprise_portal.models import OwnerCustomerEvidenceReview, WorkbookCustomerCandidate
+from enterprise_portal.models import (
+    OwnerCustomerEvidenceReview, OwnerCustomerInquiryFollowup, WorkbookCustomerCandidate,
+)
 from enterprise_portal.testing import EmailVerifiedClient, EmailVerifiedTestCase
 from workbench.intake.schemas import FIELD_SCHEMAS
 from workbench.models import Customer, CustomerAlias, CustomerEvent
@@ -184,3 +186,84 @@ class PrivateCustomerEvidenceReviewTests(EmailVerifiedTestCase):
             "assessment": "quote_ready", "note": "synthetic wrong source",
         }).status_code, 404)
         self.assertFalse(OwnerCustomerEvidenceReview.objects.exists())
+
+    def test_owner_confirmed_reminder_is_review_bound_private_and_idempotent(self):
+        customer, _, event = self._owned_inquiry()
+        detail_url = reverse("enterprise-workbench-customer-detail", args=[customer.pk])
+        self._post(self.client, detail_url, {
+            "operation": "save_customer_review", "event_id": event.pk,
+            "reviewed_fields": ["party_text"], "unsupported_fields": [],
+            "assessment": "needs_information", "note": "Synthetic source review.",
+        })
+        review = OwnerCustomerEvidenceReview.objects.get()
+        malformed = self._post(self.client, detail_url, {
+            "operation": "create_owner_inquiry_followup", "review_id": "not-a-uuid",
+            "reminder_text": "Malformed identifier check", "due_on": "",
+        })
+        self.assertEqual(malformed.status_code, 400)
+        self.assertFalse(OwnerCustomerInquiryFollowup.objects.exists())
+        values = {
+            "operation": "create_owner_inquiry_followup", "review_id": review.pk,
+            "reminder_text": "Ask owner to verify synthetic specification", "due_on": "",
+        }
+        self.assertEqual(self._post(self.client, detail_url, values).status_code, 302)
+        self.assertEqual(self._post(self.client, detail_url, values).status_code, 302)
+        reminder = OwnerCustomerInquiryFollowup.objects.get()
+        self.assertEqual(OwnerCustomerInquiryFollowup.objects.count(), 1)
+        self.assertEqual(reminder.review_id, review.pk)
+        self.assertIsNone(reminder.due_on)
+        malformed_transition = self._post(self.client, detail_url, {
+            "operation": "complete_owner_inquiry_followup", "followup_id": "not-a-uuid",
+            "expected_status": "open",
+        })
+        self.assertEqual(malformed_transition.status_code, 409)
+        self.assertContains(self.client.get(detail_url), "Ask owner to verify synthetic specification")
+
+        peer = EmailVerifiedClient()
+        peer.force_login(self.peer)
+        self.assertNotContains(peer.get(detail_url), "Ask owner to verify synthetic specification")
+        self.assertEqual(self._post(peer, detail_url, values).status_code, 404)
+
+        completed = self._post(self.client, detail_url, {
+            "operation": "complete_owner_inquiry_followup", "followup_id": reminder.pk,
+            "expected_status": "open",
+        })
+        self.assertEqual(completed.status_code, 302)
+        reminder.refresh_from_db()
+        self.assertEqual(reminder.status, OwnerCustomerInquiryFollowup.Status.COMPLETED)
+        self._post(self.client, detail_url, {
+            "operation": "save_customer_review", "event_id": event.pk,
+            "reviewed_fields": ["party_text"], "unsupported_fields": [],
+            "assessment": "stop_quote", "note": "Later synthetic stop-quote review.",
+        })
+        history = self.client.get(detail_url)
+        self.assertContains(history, "已完成")
+        self.assertNotContains(history, "提醒已失效")
+
+    def test_newer_stop_quote_makes_internal_reminder_stale_and_immutable(self):
+        customer, _, event = self._owned_inquiry()
+        detail_url = reverse("enterprise-workbench-customer-detail", args=[customer.pk])
+        self._post(self.client, detail_url, {
+            "operation": "save_customer_review", "event_id": event.pk,
+            "reviewed_fields": ["party_text"], "unsupported_fields": [],
+            "assessment": "needs_information", "note": "Initial synthetic review.",
+        })
+        review = OwnerCustomerEvidenceReview.objects.get()
+        self._post(self.client, detail_url, {
+            "operation": "create_owner_inquiry_followup", "review_id": review.pk,
+            "reminder_text": "Synthetic follow-up", "due_on": "",
+        })
+        reminder = OwnerCustomerInquiryFollowup.objects.get()
+        self._post(self.client, detail_url, {
+            "operation": "save_customer_review", "event_id": event.pk,
+            "reviewed_fields": ["party_text"], "unsupported_fields": [],
+            "assessment": "stop_quote", "note": "Later synthetic stop-quote review.",
+        })
+        self.assertContains(self.client.get(detail_url), "来源复核已更新，提醒已失效")
+        stale = self._post(self.client, detail_url, {
+            "operation": "complete_owner_inquiry_followup", "followup_id": reminder.pk,
+            "expected_status": "open",
+        })
+        self.assertEqual(stale.status_code, 409)
+        reminder.refresh_from_db()
+        self.assertEqual(reminder.status, OwnerCustomerInquiryFollowup.Status.OPEN)

@@ -1,13 +1,18 @@
 """Owner-only review records tied to an explicitly handed-off workbook source."""
 import re
+from datetime import date
+from uuid import UUID
 
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.db.models import Max
+from django.utils import timezone
 
 from workbench.models import Customer, CustomerAlias, CustomerEvent, IntakeCandidate
 
-from .models import OwnerCustomerEvidenceReview, WorkbookCustomerCandidate, WorkbookImport
+from .models import (
+    OwnerCustomerEvidenceReview, OwnerCustomerInquiryFollowup, WorkbookCustomerCandidate, WorkbookImport,
+)
 from .policy import capability_policy
 from .workbook_customer_sources import PRIVATE, customer_eligibility
 
@@ -126,11 +131,13 @@ def owner_customer_evidence_context(user, customer_id):
         source_candidate__candidate_type=PRIVATE,
     ).values_list("pk", flat=True)[:100])
     inquiries = []
+    source_memo = {}
     for event_id in eligible_ids:
         try:
             event, candidate, workbook, mapping, snapshot, refs = _owned_inquiry_source(
                 user.pk, customer_id, event_id,
             )
+            source_memo[event_id] = (event, candidate, workbook, mapping, snapshot, refs)
         except CustomerEvidenceError:
             continue
         inquiries.append({
@@ -144,9 +151,32 @@ def owner_customer_evidence_context(user, customer_id):
     reviews = list(OwnerCustomerEvidenceReview.objects.filter(
         owner=user, customer_id=customer_id,
     ).select_related("event", "source_snapshot").order_by("-created_at", "id")[:50])
+    owner_followups = list(OwnerCustomerInquiryFollowup.objects.filter(
+        review__owner=user, review__customer_id=customer_id,
+    ).select_related("review", "review__event").order_by("-created_at", "id")[:50])
+    event_ids = {review.event_id for review in reviews} | {row.review.event_id for row in owner_followups}
+    latest_by_event = _latest_owner_reviews_by_event(user, event_ids)
+    reminder_review_ids = set(OwnerCustomerInquiryFollowup.objects.filter(
+        review_id__in=[review.pk for review in reviews],
+    ).values_list("review_id", flat=True))
+    eligible_followup_reviews = []
+    for review in reviews:
+        latest = latest_by_event.get(review.event_id)
+        if (review.pk not in reminder_review_ids and latest == review.revision
+                and review.assessment == OwnerCustomerEvidenceReview.Assessment.NEEDS_INFORMATION):
+            try:
+                _review_source_is_current(user, review, source_memo)
+            except CustomerEvidenceError:
+                continue
+            eligible_followup_reviews.append(review)
     return {
         "owner_inquiries": inquiries,
         "owner_evidence_reviews": reviews,
+        "owner_inquiry_followup_reviews": eligible_followup_reviews,
+        "owner_inquiry_followups": owner_customer_inquiry_followups(
+            user, customer_id, source_memo=source_memo, latest_by_event=latest_by_event,
+            rows=owner_followups,
+        ),
         "owner_review_fields": [{"name": key, "label": label} for key, label in FIELD_LABELS.items()],
     }
 
@@ -188,3 +218,133 @@ def save_owner_customer_review(user, customer_id, event_id, *, reviewed_fields, 
             reviewed_fields=sorted(reviewed_fields), unsupported_fields=sorted(unsupported_fields),
             assessment=assessment, note=note.strip(), revision=latest + 1,
         )
+
+
+def _review_source_is_current(user, review, source_memo=None):
+    source_memo = source_memo if source_memo is not None else {}
+    binding = source_memo.get(review.event_id)
+    if binding is None:
+        binding = _owned_inquiry_source(user.pk, review.customer_id, review.event_id)
+        source_memo[review.event_id] = binding
+    event, candidate, workbook, mapping, snapshot, row_refs = binding
+    if (event.pk != review.event_id or candidate.pk != review.source_candidate_id
+            or workbook.pk != review.workbook_id or mapping.pk != review.source_mapping_id
+            or snapshot.pk != review.source_snapshot_id
+            or candidate.source_sha256 != review.source_sha256 or row_refs != review.source_row_refs):
+        raise CustomerEvidenceError("customer_source_unavailable", 409)
+    return event
+
+
+def _latest_owner_reviews_by_event(user, event_ids):
+    if not event_ids:
+        return {}
+    return {item["event_id"]: item["revision"] for item in OwnerCustomerEvidenceReview.objects.filter(
+        owner=user, event_id__in=event_ids,
+    ).values("event_id").annotate(revision=Max("revision"))}
+
+
+def _latest_owner_review(user, event_id):
+    return OwnerCustomerEvidenceReview.objects.filter(owner=user, event_id=event_id).order_by(
+        "-revision", "-created_at", "-id",
+    ).first()
+
+
+def owner_customer_inquiry_followups(user, customer_id, *, source_memo=None, latest_by_event=None, rows=None):
+    """Return only this owner's reminders whose linked workbook source still validates."""
+    _require_owner(user)
+    result = []
+    source_memo = source_memo if source_memo is not None else {}
+    if rows is None:
+        rows = OwnerCustomerInquiryFollowup.objects.filter(
+            review__owner=user, review__customer_id=customer_id,
+        ).select_related("review", "review__event").order_by("-created_at", "id")[:50]
+    for row in rows:
+        try:
+            _review_source_is_current(user, row.review, source_memo)
+        except CustomerEvidenceError:
+            continue
+        latest = latest_by_event.get(row.review.event_id) if latest_by_event is not None else _latest_owner_review(
+            user, row.review.event_id,
+        )
+        row.is_stale = (row.status == OwnerCustomerInquiryFollowup.Status.OPEN
+                        and (latest != row.review.revision
+                             or row.review.assessment != OwnerCustomerEvidenceReview.Assessment.NEEDS_INFORMATION))
+        result.append(row)
+    return result
+
+
+def create_owner_customer_inquiry_followup(user, customer_id, review_id, reminder_text, due_on=None):
+    _require_owner(user)
+    try:
+        review_id = UUID(str(review_id))
+    except (TypeError, ValueError, AttributeError):
+        raise CustomerEvidenceError("invalid_customer_followup") from None
+    if (not isinstance(reminder_text, str) or not reminder_text.strip() or len(reminder_text.strip()) > 500
+            or any(ord(char) < 32 for char in reminder_text.strip())):
+        raise CustomerEvidenceError("invalid_customer_followup")
+    if due_on is not None and not isinstance(due_on, date):
+        raise CustomerEvidenceError("invalid_customer_followup")
+    with transaction.atomic():
+        customer = Customer.objects.select_for_update().filter(
+            pk=customer_id, merged_into__isnull=True,
+        ).first()
+        if customer is None:
+            raise CustomerEvidenceError("customer_inquiry_not_found", 404)
+        review = OwnerCustomerEvidenceReview.objects.select_for_update().filter(
+            pk=review_id, owner=user, customer=customer,
+        ).first()
+        if review is None:
+            raise CustomerEvidenceError("customer_inquiry_not_found", 404)
+        _review_source_is_current(user, review)
+        latest = _latest_owner_review(user, review.event_id)
+        if (latest is None or latest.pk != review.pk
+                or review.assessment != OwnerCustomerEvidenceReview.Assessment.NEEDS_INFORMATION):
+            raise CustomerEvidenceError("customer_followup_stale", 409)
+        row, created = OwnerCustomerInquiryFollowup.objects.get_or_create(
+            review=review,
+            defaults={"reminder_text": reminder_text.strip(), "due_on": due_on},
+        )
+        if not created and (row.reminder_text != reminder_text.strip() or row.due_on != due_on):
+            raise CustomerEvidenceError("customer_followup_changed", 409)
+        return row
+
+
+def transition_owner_customer_inquiry_followup(user, customer_id, followup_id, expected_status, decision):
+    _require_owner(user)
+    try:
+        followup_id = UUID(str(followup_id))
+    except (TypeError, ValueError, AttributeError):
+        raise CustomerEvidenceError("invalid_customer_followup_transition", 409) from None
+    allowed = {OwnerCustomerInquiryFollowup.Status.OPEN: {"complete", "dismiss"}}
+    if decision not in {"complete", "dismiss"}:
+        raise CustomerEvidenceError("invalid_customer_followup_transition", 409)
+    with transaction.atomic():
+        reference = OwnerCustomerInquiryFollowup.objects.filter(
+            pk=followup_id, review__owner=user, review__customer_id=customer_id,
+        ).values("review__customer_id").first()
+        if reference is None:
+            raise CustomerEvidenceError("customer_inquiry_not_found", 404)
+        customer = Customer.objects.select_for_update().filter(
+            pk=reference["review__customer_id"], merged_into__isnull=True,
+        ).first()
+        if customer is None:
+            raise CustomerEvidenceError("customer_inquiry_not_found", 404)
+        row = OwnerCustomerInquiryFollowup.objects.select_for_update().select_related("review").filter(
+            pk=followup_id, review__owner=user, review__customer=customer,
+        ).first()
+        if row is None:
+            raise CustomerEvidenceError("customer_inquiry_not_found", 404)
+        _review_source_is_current(user, row.review)
+        latest = _latest_owner_review(user, row.review.event_id)
+        if (latest is None or latest.pk != row.review_id
+                or row.review.assessment != OwnerCustomerEvidenceReview.Assessment.NEEDS_INFORMATION):
+            raise CustomerEvidenceError("customer_followup_stale", 409)
+        if row.status != expected_status:
+            raise CustomerEvidenceError("customer_followup_changed", 409)
+        if decision not in allowed.get(row.status, set()):
+            raise CustomerEvidenceError("invalid_customer_followup_transition", 409)
+        row.status = (OwnerCustomerInquiryFollowup.Status.COMPLETED if decision == "complete"
+                      else OwnerCustomerInquiryFollowup.Status.DISMISSED)
+        row.decided_at = timezone.now()
+        row.save(update_fields=["status", "decided_at", "updated_at"])
+        return row

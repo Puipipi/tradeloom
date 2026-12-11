@@ -355,6 +355,28 @@ class OwnerCustomerEvidenceReview(AppendOnlyModel):
                                 name="owner_cust_evidence_recent")]
 
 
+class OwnerCustomerInquiryFollowup(models.Model):
+    """An owner-confirmed internal reminder bound to one immutable inquiry review."""
+
+    class Status(models.TextChoices):
+        OPEN = "open", "待跟进"
+        COMPLETED = "completed", "已完成"
+        DISMISSED = "dismissed", "已放弃"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    review = models.OneToOneField(OwnerCustomerEvidenceReview, on_delete=models.PROTECT,
+                                  related_name="internal_followup")
+    reminder_text = models.CharField(max_length=500)
+    due_on = models.DateField(null=True, blank=True)
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.OPEN)
+    decided_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["due_on", "created_at", "id"]
+
+
 class OwnerMarketTrial(AppendOnlyModel):
     """A private, owner-recorded market trial attached to an owned SKU."""
 

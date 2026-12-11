@@ -133,6 +133,45 @@
         <td>{{ review.note|default:"—" }}</td>
       </tr>{% endfor %}</tbody></table></div>
     {% endif %}
+    {% if owner_inquiry_followup_reviews %}
+    <h3>确认内部询盘跟进</h3>
+    <p>仅为当前最新的“需要补充信息”复核建立个人提醒；提醒不会发送给客户。</p>
+    <form class="identity-operation-form" method="post" action="{% url 'enterprise-workbench-customer-detail' customer.id %}">
+      {% csrf_token %}
+      <input type="hidden" name="operation" value="create_owner_inquiry_followup">
+      <div class="field"><label for="inquiry-followup-review">来源复核</label>
+        <select id="inquiry-followup-review" name="review_id" required>
+          {% for review in owner_inquiry_followup_reviews %}
+          <option value="{{ review.id }}">{{ review.event.occurred_on|date:"Y-m-d" }} · 版本 {{ review.revision }} · 来源快照 {{ review.source_snapshot_id }}</option>
+          {% endfor %}
+        </select></div>
+      <div class="field"><label for="inquiry-followup-text">内部跟进事项</label>
+        <input id="inquiry-followup-text" name="reminder_text" maxlength="500" required></div>
+      <div class="field"><label for="inquiry-followup-date">到期日（可选）</label>
+        <input id="inquiry-followup-date" type="date" name="due_on"></div>
+      <button class="button primary" type="submit">确认建立个人提醒</button>
+    </form>
+    {% endif %}
+    {% if owner_inquiry_followups %}
+    <h3>个人询盘提醒</h3>
+    <ul class="action-list">
+      {% for reminder in owner_inquiry_followups %}
+      <li><strong>{{ reminder.reminder_text }}</strong> · {{ reminder.due_on|date:"Y-m-d"|default:"未设日期" }}
+        · {{ reminder.review.event.occurred_on|date:"Y-m-d" }} 询盘复核 v{{ reminder.review.revision }}
+        · {% if reminder.is_stale %}来源复核已更新，提醒已失效{% else %}{{ reminder.get_status_display }}{% endif %}
+        {% if not reminder.is_stale and reminder.status == "open" %}
+        <form class="button-row" method="post" action="{% url 'enterprise-workbench-customer-detail' customer.id %}">
+          {% csrf_token %}
+          <input type="hidden" name="followup_id" value="{{ reminder.id }}">
+          <input type="hidden" name="expected_status" value="{{ reminder.status }}">
+          <button class="button secondary" name="operation" value="complete_owner_inquiry_followup" type="submit">标记完成</button>
+          <button class="button secondary" name="operation" value="dismiss_owner_inquiry_followup" type="submit">放弃提醒</button>
+        </form>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
   </section>
   {% endif %}
   <section class="panel" aria-labelledby="customer-follow-up-heading">
