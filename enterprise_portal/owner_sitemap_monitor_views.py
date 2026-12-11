@@ -7,7 +7,8 @@ from django.views.decorators.csrf import csrf_protect
 from django.views.decorators.http import require_GET, require_POST
 
 from .email_login import is_verified_enterprise_session
-from .owner_sitemap_monitor import SitemapFailure, check, projection, public_status, rebind, register
+from .owner_sitemap_monitor import (SitemapFailure, check, projection, public_status,
+                                    rebind, register, set_automatic_checks)
 from .policy import is_enterprise_owner
 
 
@@ -57,6 +58,26 @@ def check_monitor(request, monitor_id):
     except SitemapFailure as exc:
         return redirect(f"/enterprise/console/panes/assistant/?sitemap_result={exc.code}")
     return redirect("/enterprise/console/panes/assistant/?sitemap_result=checked")
+
+
+@login_required
+@csrf_protect
+@require_POST
+def automatic_checks(request, monitor_id):
+    if not _owner_allowed(request):
+        return JsonResponse({"detail": "站点地图监控仅供已验证的企业老板使用。"}, status=403)
+    if set(request.POST) - {"csrfmiddlewaretoken", "enabled", "revision"} or request.FILES:
+        return JsonResponse({"detail": "自动检查设置无效。"}, status=400)
+    enabled = request.POST.get("enabled")
+    revision = request.POST.get("revision", "")
+    if enabled not in {"yes", "no"} or not revision.isascii() or not revision.isdecimal() or len(revision) > 20:
+        return JsonResponse({"detail": "自动检查设置无效。"}, status=400)
+    try:
+        set_automatic_checks(request.user, monitor_id, enabled == "yes", int(revision))
+    except SitemapFailure as exc:
+        return redirect(f"/enterprise/console/panes/assistant/?sitemap_result={exc.code}")
+    result = "automatic_checks_enabled" if enabled == "yes" else "automatic_checks_disabled"
+    return redirect(f"/enterprise/console/panes/assistant/?sitemap_result={result}")
 
 
 @login_required

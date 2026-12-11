@@ -1,10 +1,48 @@
 """Serve the enterprise application on the Windows install's loopback port."""
+import logging
 import os
+import threading
 
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.core.wsgi import get_wsgi_application
-from waitress import serve
+from waitress import create_server
+
+from ...owner_sitemap_monitor import MAX_CHECK_SECONDS
+from ...owner_sitemap_scheduler import OwnerSitemapScheduler
+
+
+def serve_enterprise(application, listen, *, https):
+    """Bind Waitress before starting the in-process, opt-in Sitemap scheduler."""
+    logging.basicConfig()
+    options = {"listen": listen}
+    if https:
+        options.update(
+            trusted_proxy="127.0.0.1",
+            trusted_proxy_headers={"x-forwarded-proto"},
+            clear_untrusted_proxy_headers=True,
+        )
+    else:
+        # In HTTP mode forwarded headers remain visible for the local-console gate.
+        options["clear_untrusted_proxy_headers"] = False
+    server = create_server(application, **options)
+    server.print_listen("Serving on http://{}:{}")
+
+    scheduler = OwnerSitemapScheduler()
+    worker = threading.Thread(target=scheduler.run, name="owner-sitemap-scheduler", daemon=True)
+    try:
+        worker.start()
+        server.run()
+    finally:
+        scheduler.stop()
+        if worker.ident is not None:
+            worker.join(timeout=MAX_CHECK_SECONDS + 1)
+            if worker.is_alive():
+                logging.error("The owner Sitemap scheduler did not stop within its bounded check window.")
+        try:
+            server.close()
+        except OSError:
+            logging.warning("The enterprise listener could not be closed cleanly.")
 
 
 class Command(BaseCommand):
@@ -19,15 +57,5 @@ class Command(BaseCommand):
             raise CommandError("The enterprise listener must use a loopback address and a valid port.")
         if settings.SETTINGS_MODULE != "config.enterprise_settings":
             raise CommandError("The enterprise settings module is required.")
-        if os.environ.get("TRADELOOM_ENTERPRISE_HTTPS") == "1":
-            serve(
-                get_wsgi_application(),
-                listen=listen,
-                trusted_proxy="127.0.0.1",
-                trusted_proxy_headers={"x-forwarded-proto"},
-                clear_untrusted_proxy_headers=True,
-            )
-        else:
-            # Django does not trust forwarded headers in HTTP mode. Keep them
-            # visible so the local-console gate can reject proxied requests.
-            serve(get_wsgi_application(), listen=listen, clear_untrusted_proxy_headers=False)
+        application = get_wsgi_application()
+        serve_enterprise(application, listen, https=os.environ.get("TRADELOOM_ENTERPRISE_HTTPS") == "1")

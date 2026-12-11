@@ -450,12 +450,13 @@ class EnterpriseOwnerDnsChangeEvent(AppendOnlyModel):
 
 
 class EnterpriseOwnerSitemapMonitor(models.Model):
-    """One explicitly selected public HTTPS origin per owner, checked only on request."""
+    """Owner-selected public HTTPS origin with manual checks and explicit hourly opt-in."""
 
     id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
     owner = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
                                  related_name="sitemap_monitor")
     site_origin = models.CharField(max_length=256)
+    automatic_checks_enabled = models.BooleanField(default=False)
     baseline_fingerprint = models.CharField(max_length=64, blank=True, default="")
     current_fingerprint = models.CharField(max_length=64, blank=True, default="")
     entry_hashes = models.JSONField(default=list, blank=True)

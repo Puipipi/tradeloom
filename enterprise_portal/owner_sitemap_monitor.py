@@ -396,8 +396,27 @@ def public_status(monitor):
     if not monitor:
         return None
     return {"id": monitor.pk, "site_origin": monitor.site_origin, "status": monitor.status,
+            "automatic_checks_enabled": monitor.automatic_checks_enabled,
             "revision": monitor.revision, "baseline": bool(monitor.baseline_fingerprint),
             "last_checked_at": monitor.last_checked_at, "baseline_at": monitor.baseline_at}
+
+
+def set_automatic_checks(owner, monitor_id, enabled, expected_revision):
+    if type(enabled) is not bool or type(expected_revision) is not int or expected_revision < 0:
+        raise SitemapFailure("sitemap_settings_invalid")
+    with transaction.atomic():
+        monitor = EnterpriseOwnerSitemapMonitor.objects.select_for_update().filter(
+            owner=owner, pk=monitor_id,
+        ).first()
+        if not monitor:
+            raise SitemapFailure("sitemap_monitor_not_found")
+        if monitor.revision != expected_revision:
+            raise SitemapFailure("sitemap_settings_stale")
+        if monitor.automatic_checks_enabled != enabled:
+            monitor.automatic_checks_enabled = enabled
+            monitor.revision += 1
+            monitor.save(update_fields=["automatic_checks_enabled", "revision", "updated_at"])
+        return monitor.revision
 
 
 def rebind(owner, monitor_id, site_origin):
@@ -415,16 +434,22 @@ def rebind(owner, monitor_id, site_origin):
         monitor.sitemap_count = 0
         monitor.baseline_at = None
         monitor.status = "registered"
+        monitor.automatic_checks_enabled = False
         monitor.revision += 1
         monitor.save(update_fields=["site_origin", "baseline_fingerprint", "current_fingerprint", "entry_hashes",
-                                    "sitemap_count", "baseline_at", "status", "revision", "updated_at"])
+                                    "sitemap_count", "baseline_at", "status", "automatic_checks_enabled",
+                                    "revision", "updated_at"])
         return monitor.revision
 
 
-def check(owner, monitor_id, *, transport=None, resolver=None):
+def check(owner, monitor_id, *, expected_revision=None, require_automatic=False, transport=None, resolver=None):
     monitor = EnterpriseOwnerSitemapMonitor.objects.filter(owner=owner, pk=monitor_id).first()
     if not monitor:
         raise SitemapFailure("sitemap_monitor_not_found")
+    if expected_revision is not None and monitor.revision != expected_revision:
+        raise SitemapFailure("stale_observation")
+    if require_automatic and not monitor.automatic_checks_enabled:
+        raise SitemapFailure("automatic_checks_disabled")
     captured_revision = monitor.revision
     origin, host = canonical_origin(monitor.site_origin)
     deadline = time.monotonic() + MAX_CHECK_SECONDS

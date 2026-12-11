@@ -2,6 +2,7 @@
 import gzip
 import json
 import socket
+from datetime import timedelta
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
@@ -10,6 +11,7 @@ from django.core.management import call_command
 
 from . import owner_sitemap_monitor as sitemap
 from .models import EnterpriseOwnerSitemapChangeEvent, EnterpriseOwnerSitemapMonitor
+from .owner_sitemap_scheduler import run_due_checks
 from .testing import EmailVerifiedClient, EmailVerifiedTestCase
 
 ORIGIN = "https://www.example.com"
@@ -58,6 +60,7 @@ class OwnerSitemapMonitorTests(EmailVerifiedTestCase):
         super().setUp()
         self.client.force_login(self.owner)
         self.monitor, _ = sitemap.register(self.owner, ORIGIN)
+        self.assertFalse(self.monitor.automatic_checks_enabled)
 
     def direct_responses(self, entries, *, robots_status=200, gzip_xml=False):
         body = xml_urlset(entries)
@@ -207,3 +210,100 @@ class OwnerSitemapMonitorTests(EmailVerifiedTestCase):
                                          "https://new.example.com/sitemap.xml": (200, {}, xml_urlset([]),
                                                                                  "https://new.example.com/sitemap.xml")}))
         self.assertEqual(next_baseline["status"], "baseline_created")
+
+    def test_hourly_opt_in_is_owner_only_revision_bound_and_rebind_disables_it(self):
+        route = f"/enterprise/workbench/assistant/sitemap-monitors/{self.monitor.pk}/automatic-checks/"
+        self.assertContains(self.client.get("/enterprise/console/panes/assistant/"), "每小时自动检查站点地图")
+        csrf_client = EmailVerifiedClient(enforce_csrf_checks=True)
+        csrf_client.force_login(self.owner)
+        self.assertEqual(csrf_client.post(route, {"enabled": "yes", "revision": self.monitor.revision}).status_code, 403)
+        self.assertEqual(self.client.post(route, {"enabled": "yes"}).status_code, 400)
+        self.monitor.refresh_from_db()
+        self.assertFalse(self.monitor.automatic_checks_enabled)
+        enabled = self.client.post(route, {"enabled": "yes", "revision": str(self.monitor.revision)})
+        self.assertEqual(enabled.status_code, 302)
+        self.monitor.refresh_from_db()
+        self.assertTrue(self.monitor.automatic_checks_enabled)
+        enabled_revision = self.monitor.revision
+        stale = self.client.post(route, {"enabled": "no", "revision": str(enabled_revision - 1)})
+        self.assertIn("sitemap_settings_stale", stale.url)
+        self.monitor.refresh_from_db()
+        self.assertTrue(self.monitor.automatic_checks_enabled)
+
+        def opt_out_during_read(*args, **kwargs):
+            sitemap.set_automatic_checks(self.owner, self.monitor.pk, False, enabled_revision)
+            return {"https://www.example.com/page": ""}, 1
+
+        self.monitor.refresh_from_db()
+        captured = self.monitor.revision
+        with patch.object(sitemap, "_resolve_public", return_value=PUBLIC), \
+                patch.object(sitemap, "_read_entries", side_effect=opt_out_during_read):
+            with self.assertRaises(sitemap.SitemapFailure) as stale_result:
+                sitemap.check(self.owner, self.monitor.pk, expected_revision=captured, require_automatic=True)
+        self.assertEqual(stale_result.exception.code, "stale_observation")
+        self.monitor.refresh_from_db()
+        self.assertFalse(self.monitor.automatic_checks_enabled)
+        self.assertFalse(self.monitor.baseline_fingerprint)
+        with patch.object(sitemap, "_resolve_public") as resolver:
+            with self.assertRaises(sitemap.SitemapFailure) as not_opted_in:
+                sitemap.check(self.owner, self.monitor.pk, expected_revision=captured,
+                              require_automatic=True)
+        self.assertEqual(not_opted_in.exception.code, "stale_observation")
+        resolver.assert_not_called()
+
+        self.monitor.automatic_checks_enabled = True
+        self.monitor.save(update_fields=["automatic_checks_enabled"])
+        self.monitor.refresh_from_db()
+        old_revision = self.monitor.revision
+        sitemap.rebind(self.owner, self.monitor.pk, "https://new.example.com")
+        self.monitor.refresh_from_db()
+        self.assertFalse(self.monitor.automatic_checks_enabled)
+        with patch.object(sitemap, "_resolve_public") as resolver:
+            with self.assertRaises(sitemap.SitemapFailure) as rebound:
+                sitemap.check(self.owner, self.monitor.pk, expected_revision=old_revision,
+                              require_automatic=True)
+        self.assertEqual(rebound.exception.code, "stale_observation")
+        resolver.assert_not_called()
+
+    def test_hourly_scheduler_checks_only_due_opted_in_eligible_owners_and_obeys_stop(self):
+        from django.utils import timezone
+        now = timezone.now()
+        self.monitor.automatic_checks_enabled = True
+        self.monitor.last_checked_at = now - timedelta(hours=2)
+        self.monitor.save(update_fields=["automatic_checks_enabled", "last_checked_at"])
+        not_due, _ = sitemap.register(self.other, ORIGIN)
+        not_due.automatic_checks_enabled = True
+        not_due.last_checked_at = now - timedelta(minutes=30)
+        not_due.save(update_fields=["automatic_checks_enabled", "last_checked_at"])
+        ineligible = EnterpriseOwnerSitemapMonitor.objects.create(
+            owner=self.registrar, site_origin=ORIGIN, automatic_checks_enabled=True,
+        )
+        calls = []
+
+        def checker(owner, monitor_id, **kwargs):
+            calls.append((owner.pk, monitor_id, kwargs))
+
+        result = run_due_checks(now=now, checker=checker)
+        self.assertEqual(result, {"checked": 1, "failed": 0, "disabled": 1})
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], self.owner.pk)
+        self.assertEqual(calls[0][1], self.monitor.pk)
+        self.assertEqual(calls[0][2], {"expected_revision": self.monitor.revision, "require_automatic": True})
+        ineligible.refresh_from_db()
+        self.assertFalse(ineligible.automatic_checks_enabled)
+
+        stopped_calls = []
+        result = run_due_checks(now=now, checker=lambda *args, **kwargs: stopped_calls.append(args),
+                                is_stopping=lambda: True)
+        self.assertEqual(result, {"checked": 0, "failed": 0, "disabled": 0})
+        self.assertEqual(stopped_calls, [])
+
+        stop_after_first = [False]
+        ordered_calls = []
+        def stop_after_one(owner, monitor_id, **kwargs):
+            ordered_calls.append(monitor_id)
+            stop_after_first[0] = True
+        result = run_due_checks(now=now, checker=stop_after_one,
+                                is_stopping=lambda: stop_after_first[0])
+        self.assertEqual(result, {"checked": 1, "failed": 0, "disabled": 0})
+        self.assertEqual(ordered_calls, [self.monitor.pk])
