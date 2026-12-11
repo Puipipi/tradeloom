@@ -24,6 +24,83 @@ foreach ($path in @($installPath, $startPath, $updateLocalOwnerPath, $packagePat
   Assert-True ($parseErrors.Count -eq 0) "PowerShell parse failed: $path"
 }
 
+$installAst = [Management.Automation.Language.Parser]::ParseFile($installPath, [ref]$tokens, [ref]$parseErrors)
+foreach ($functionName in @('Test-PlainDirectoryTree', 'Write-InstallCopyTiming', 'Copy-BundledRuntimeDirectory', 'Copy-InstallRuntimeDirectory')) {
+  $functionNode = $installAst.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $functionName }, $true)
+  Assert-True ($null -ne $functionNode) "Install helper is missing: $functionName"
+  Invoke-Expression $functionNode.Extent.Text
+}
+
+$copyFixture = Join-Path ([IO.Path]::GetTempPath()) ('tradeloom-runtime-copy-' + [guid]::NewGuid().ToString('N'))
+$bundleFixture = Join-Path $copyFixture 'bundle'
+$installFixture = Join-Path $copyFixture 'install'
+$runtimeFixture = Join-Path $installFixture 'runtime'
+$timingFixture = Join-Path $copyFixture 'copy-timing.csv'
+New-Item -ItemType Directory -Path $bundleFixture,$runtimeFixture -Force | Out-Null
+$priorTimingPath = $env:TRADELOOM_INSTALL_TIMING_PATH
+try {
+  $env:TRADELOOM_INSTALL_TIMING_PATH = $timingFixture
+  $copyCases = @(
+    @{ Entry = 'python'; Required = @('python.exe') }
+    @{ Entry = 'python-packages'; Required = @('django\__init__.py', 'psycopg\__init__.py', 'waitress\__init__.py', 'whitenoise\__init__.py') }
+    @{ Entry = 'postgresql'; Required = @('bin\initdb.exe', 'bin\pg_ctl.exe', 'bin\psql.exe') }
+  )
+  foreach ($copyCase in $copyCases) {
+    $sourceRoot = Join-Path $bundleFixture $copyCase.Entry
+    New-Item -ItemType Directory -Path $sourceRoot -Force | Out-Null
+    foreach ($relative in @($copyCase.Required) + @('nested\payload.dat')) {
+      $sourceFile = Join-Path $sourceRoot $relative
+      New-Item -ItemType Directory -Path (Split-Path -Parent $sourceFile) -Force | Out-Null
+      [IO.File]::WriteAllText($sourceFile, "fixture:$($copyCase.Entry):$relative")
+    }
+    $destination = Join-Path $runtimeFixture $copyCase.Entry
+    Copy-InstallRuntimeDirectory $sourceRoot $destination $runtimeFixture $bundleFixture $copyCase.Entry
+    foreach ($relative in @($copyCase.Required) + @('nested\payload.dat')) {
+      Assert-True (Test-Path -LiteralPath (Join-Path $destination $relative) -PathType Leaf) "Allowlisted runtime copy omitted $($copyCase.Entry): $relative"
+    }
+  }
+
+  $customRoot = Join-Path $copyFixture 'custom-python'
+  New-Item -ItemType Directory -Path $customRoot -Force | Out-Null
+  [IO.File]::WriteAllText((Join-Path $customRoot 'python.exe'), 'custom runtime')
+  $customDestination = Join-Path $runtimeFixture 'custom-python'
+  Copy-InstallRuntimeDirectory $customRoot $customDestination $runtimeFixture $bundleFixture 'python'
+  Assert-True (Test-Path -LiteralPath (Join-Path $customDestination 'python.exe') -PathType Leaf) 'Custom RuntimeSource must retain its Copy-Item fallback.'
+
+  $occupiedInstall = Join-Path $copyFixture 'occupied-install'
+  $occupiedRuntime = Join-Path $occupiedInstall 'runtime'
+  $occupiedDestination = Join-Path $occupiedRuntime 'python'
+  New-Item -ItemType Directory -Path $occupiedDestination -Force | Out-Null
+  [IO.File]::WriteAllText((Join-Path $occupiedDestination 'keep.txt'), 'preserve')
+  $occupiedStrategy = 'Copy-Item'
+  Assert-True (-not (Copy-BundledRuntimeDirectory (Join-Path $bundleFixture 'python') $occupiedDestination $occupiedRuntime $bundleFixture 'python' ([ref]$occupiedStrategy))) `
+    'The fast path must refuse its exact allowlisted pre-existing destination.'
+  Assert-True ([IO.File]::ReadAllText((Join-Path $occupiedDestination 'keep.txt')) -eq 'preserve') 'A pre-existing runtime destination must remain untouched.'
+
+  $timingRows = @(Get-Content -LiteralPath $timingFixture)
+  Assert-True ($timingRows.Count -eq 4 -and $timingRows[0] -match '^python,Robocopy,\d+,success$' -and $timingRows[1] -match '^python-packages,Robocopy,\d+,success$' -and
+    $timingRows[2] -match '^postgresql,Robocopy,\d+,success$' -and $timingRows[3] -match '^python,Copy-Item,\d+,success$') 'Opt-in runtime copy timing must flush stage, strategy, elapsed time, and result.'
+} finally {
+  if ($null -eq $priorTimingPath) { Remove-Item Env:TRADELOOM_INSTALL_TIMING_PATH -ErrorAction SilentlyContinue }
+  else { $env:TRADELOOM_INSTALL_TIMING_PATH = $priorTimingPath }
+  $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
+  $resolvedFixture = [IO.Path]::GetFullPath($copyFixture).TrimEnd('\')
+  $expectedPrefix = $tempRoot + '\tradeloom-runtime-copy-'
+  if (-not $resolvedFixture.StartsWith($expectedPrefix, [StringComparison]::OrdinalIgnoreCase) -or
+      -not [IO.Directory]::Exists($tempRoot) -or
+      (([IO.File]::GetAttributes($tempRoot) -band [IO.FileAttributes]::ReparsePoint) -ne 0) -or
+      -not [IO.Directory]::Exists($resolvedFixture) -or
+      (([IO.File]::GetAttributes($resolvedFixture) -band [IO.FileAttributes]::ReparsePoint) -ne 0)) {
+    throw 'Refusing to remove an unexpected runtime-copy test path.'
+  }
+  Remove-Item -LiteralPath $copyFixture -Recurse -Force
+}
+
+$runtimeCopyCalls = [regex]::Matches($install, 'Copy-InstallRuntimeDirectory \$sourceRuntime\.(Python|Packages|Postgres) \$([a-zA-Z]+Root) \$runtimeRoot \$bundledRuntimeRoot ''([^'']+)''')
+Assert-True ($runtimeCopyCalls.Count -eq 3 -and $runtimeCopyCalls[0].Groups[3].Value -eq 'python' -and
+  $runtimeCopyCalls[1].Groups[3].Value -eq 'python-packages' -and $runtimeCopyCalls[2].Groups[3].Value -eq 'postgresql') `
+  'Python, Python packages, and PostgreSQL runtime must each use the same guarded runtime copy wrapper.'
+
 Assert-True ($install -match "manage\.py', 'check'") 'Install must keep the Django configuration check.'
 Assert-True ($install -notmatch "manage\.py'\) migrate") 'Install must not run migrations outside Start.'
 Assert-True ($install -notmatch 'configure_enterprise_groups') 'Install must not configure groups outside Start.'

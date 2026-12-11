@@ -80,18 +80,41 @@ function Test-PlainDirectoryTree([string]$Root) {
   }
 }
 
-function Copy-BundledPythonPackages([string]$Source, [string]$Destination, [string]$RuntimeRoot) {
+function Write-InstallCopyTiming([string]$Stage, [string]$Strategy, [Diagnostics.Stopwatch]$Elapsed, [string]$Outcome) {
+  $timingPath = $env:TRADELOOM_INSTALL_TIMING_PATH
+  if (-not $timingPath) { return }
+  if ($Stage -notin @('python', 'python-packages', 'postgresql') -or $Strategy -notin @('Robocopy', 'Copy-Item') -or $Outcome -notin @('success', 'failure')) {
+    Write-Warning 'Could not write optional runtime copy timing for the stage.'
+    return
+  }
+  $line = '{0},{1},{2},{3}' -f $Stage, $Strategy, $Elapsed.ElapsedMilliseconds, $Outcome
   try {
-    $bundledRoot = Join-Path $PSScriptRoot '..\enterprise-runtime-bundle'
-    if (-not (Test-Path -LiteralPath $bundledRoot -PathType Container)) { return $false }
-    if (([IO.File]::GetAttributes($bundledRoot) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { return $false }
-    $bundledPackages = [IO.Path]::GetFullPath((Join-Path $bundledRoot 'python-packages'))
-    $sourcePackages = [IO.Path]::GetFullPath($Source)
-    if (-not $sourcePackages.Equals($bundledPackages, [StringComparison]::OrdinalIgnoreCase)) { return $false }
+    [IO.File]::AppendAllText($timingPath, $line + [Environment]::NewLine, [Text.Encoding]::UTF8)
+  } catch {
+    Write-Warning "Could not write optional runtime copy timing for stage '$Stage'."
+  }
+}
+
+function Copy-BundledRuntimeDirectory([string]$Source, [string]$Destination, [string]$RuntimeRoot,
+    [string]$BundleRoot, [string]$Entry, [ref]$Strategy) {
+  $copyMap = @{
+    'python' = @{ Destination = 'python'; Required = @('python.exe') }
+    'python-packages' = @{ Destination = 'python-packages'; Required = @('django\__init__.py', 'psycopg\__init__.py', 'waitress\__init__.py', 'whitenoise\__init__.py') }
+    'postgresql' = @{ Destination = 'postgresql'; Required = @('bin\initdb.exe', 'bin\pg_ctl.exe', 'bin\psql.exe') }
+  }
+  if (-not $copyMap.ContainsKey($Entry)) { return $false }
+  $map = $copyMap[$Entry]
+  try {
+    if (-not (Test-Path -LiteralPath $BundleRoot -PathType Container)) { return $false }
+    $bundleAttributes = [IO.File]::GetAttributes($BundleRoot)
+    if (($bundleAttributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { return $false }
+    $expectedSource = [IO.Path]::GetFullPath((Join-Path $BundleRoot $Entry))
+    $sourcePath = [IO.Path]::GetFullPath($Source)
+    if (-not $sourcePath.Equals($expectedSource, [StringComparison]::OrdinalIgnoreCase)) { return $false }
 
     $runtimePath = [IO.Path]::GetFullPath($RuntimeRoot).TrimEnd('\')
     $destinationPath = [IO.Path]::GetFullPath($Destination).TrimEnd('\')
-    $expectedDestination = [IO.Path]::Combine($runtimePath, 'python-packages')
+    $expectedDestination = [IO.Path]::Combine($runtimePath, $map.Destination)
     if (-not $destinationPath.Equals($expectedDestination, [StringComparison]::OrdinalIgnoreCase)) { return $false }
     $installRoot = [IO.Directory]::GetParent($runtimePath).FullName
     if (-not [IO.Directory]::Exists($runtimePath)) { return $false }
@@ -99,15 +122,18 @@ function Copy-BundledPythonPackages([string]$Source, [string]$Destination, [stri
     $installAttributes = [IO.File]::GetAttributes($installRoot)
     if ((($runtimeAttributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) -or (($installAttributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) -or (Test-Path -LiteralPath $destinationPath)) { return $false }
 
-    # Use the measured parallel copy only for the trusted bundled tree; custom layouts keep Copy-Item behavior.
-    if (-not (Test-PlainDirectoryTree $sourcePackages)) { return $false }
+    # Use the measured parallel copy only for allowlisted official bundle trees; custom layouts keep Copy-Item behavior.
+    if (-not (Test-PlainDirectoryTree $sourcePath)) { return $false }
+    foreach ($requiredFile in $map.Required) {
+      if (-not (Test-Path -LiteralPath (Join-Path $sourcePath $requiredFile) -PathType Leaf)) { return $false }
+    }
     $robocopy = Join-Path ([Environment]::SystemDirectory) 'robocopy.exe'
     if (-not (Test-Path -LiteralPath $robocopy -PathType Leaf)) { return $false }
   } catch {
     return $false
   }
 
-  $arguments = '"{0}" "{1}" /E /COPY:DAT /DCOPY:DA /MT:8 /XJ /R:1 /W:1 /NFL /NDL /NJH /NJS /NP /NS /NC' -f $sourcePackages, $destinationPath
+  $arguments = '"{0}" "{1}" /E /COPY:DAT /DCOPY:DA /MT:8 /XJ /R:1 /W:1 /NFL /NDL /NJH /NJS /NP /NS /NC' -f $sourcePath, $destinationPath
   $startInfo = New-Object Diagnostics.ProcessStartInfo
   $startInfo.FileName = $robocopy
   $startInfo.Arguments = $arguments
@@ -116,6 +142,7 @@ function Copy-BundledPythonPackages([string]$Source, [string]$Destination, [stri
   $process = New-Object Diagnostics.Process
   $process.StartInfo = $startInfo
   try {
+    $Strategy.Value = 'Robocopy'
     if (-not $process.Start()) { throw 'Windows file copy could not start.' }
     $process.WaitForExit()
     $copyExitCode = $process.ExitCode
@@ -124,18 +151,34 @@ function Copy-BundledPythonPackages([string]$Source, [string]$Destination, [stri
   }
 
   # Robocopy 0/1 are success; after dispatch, any other result must fail without a partial-copy fallback.
-  if ($copyExitCode -notin @(0, 1)) { throw "Bundled Python package copy failed (robocopy exit $copyExitCode)." }
+  if ($copyExitCode -notin @(0, 1)) { throw "Bundled runtime copy failed (robocopy exit $copyExitCode)." }
   if (-not [IO.Directory]::Exists($destinationPath)) {
-    throw 'Bundled Python package copy did not create its expected directory.'
+    throw 'Bundled runtime copy did not create its expected directory.'
   }
   $destinationAttributes = [IO.File]::GetAttributes($destinationPath)
-  if (($destinationAttributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Bundled Python package copy created a reparse point.' }
-  foreach ($requiredPackageFile in @('django\__init__.py', 'psycopg\__init__.py', 'waitress\__init__.py', 'whitenoise\__init__.py')) {
-    if (-not (Test-Path -LiteralPath (Join-Path $destinationPath $requiredPackageFile) -PathType Leaf)) {
-      throw "Bundled Python package copy is incomplete: $requiredPackageFile is missing."
+  if (($destinationAttributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Bundled runtime copy created a reparse point.' }
+  foreach ($requiredFile in $map.Required) {
+    if (-not (Test-Path -LiteralPath (Join-Path $destinationPath $requiredFile) -PathType Leaf)) {
+      throw "Bundled runtime copy is incomplete: $requiredFile is missing."
     }
   }
   return $true
+}
+
+function Copy-InstallRuntimeDirectory([string]$Source, [string]$Destination, [string]$RuntimeRoot,
+    [string]$BundleRoot, [string]$Entry) {
+  $timer = [Diagnostics.Stopwatch]::StartNew()
+  $strategy = 'Copy-Item'
+  $outcome = 'failure'
+  try {
+    if (-not (Copy-BundledRuntimeDirectory $Source $Destination $RuntimeRoot $BundleRoot $Entry ([ref]$strategy))) {
+      Copy-Item -LiteralPath $Source -Destination $Destination -Recurse
+    }
+    $outcome = 'success'
+  } finally {
+    $timer.Stop()
+    Write-InstallCopyTiming $Entry $strategy $timer $outcome
+  }
 }
 
 function Assert-FirstInstallLoopbackPort([int]$Port, [string]$Service) {
@@ -196,16 +239,15 @@ $runtimeRoot = Join-Path $dataPath 'runtime'
 $pythonRoot = Join-Path $runtimeRoot 'python'
 $packagesRoot = Join-Path $runtimeRoot 'python-packages'
 $postgresRoot = Join-Path $runtimeRoot 'postgresql'
+$bundledRuntimeRoot = Join-Path $PSScriptRoot '..\enterprise-runtime-bundle'
 New-Item -ItemType Directory -Force -Path $appRoot, $runtimeRoot | Out-Null
 foreach ($entry in @('config', 'workbench', 'enterprise_portal')) {
   Copy-Item -LiteralPath (Join-Path $appSource $entry) -Destination $appRoot -Recurse
 }
 Copy-Item -LiteralPath (Join-Path $appSource 'manage.py') -Destination $appRoot
-Copy-Item -LiteralPath $sourceRuntime.Python -Destination $pythonRoot -Recurse
-if (-not (Copy-BundledPythonPackages $sourceRuntime.Packages $packagesRoot $runtimeRoot)) {
-  Copy-Item -LiteralPath $sourceRuntime.Packages -Destination $packagesRoot -Recurse
-}
-Copy-Item -LiteralPath $sourceRuntime.Postgres -Destination $postgresRoot -Recurse
+Copy-InstallRuntimeDirectory $sourceRuntime.Python $pythonRoot $runtimeRoot $bundledRuntimeRoot 'python'
+Copy-InstallRuntimeDirectory $sourceRuntime.Packages $packagesRoot $runtimeRoot $bundledRuntimeRoot 'python-packages'
+Copy-InstallRuntimeDirectory $sourceRuntime.Postgres $postgresRoot $runtimeRoot $bundledRuntimeRoot 'postgresql'
 
 $pgData = Join-Path $dataPath 'postgres-data'
 $logRoot = Join-Path $dataPath 'logs'
