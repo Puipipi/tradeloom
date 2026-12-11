@@ -49,9 +49,21 @@
     "功能": "复用 Comtrade 网络客户端、国家覆盖修正、指标/建议语义与回归用例",
     "描述": "选择性移植并改造网络客户端、法国报告国代码 251、需求指标和保守建议；保持现有 owner SKU 成本历史与产品版本不变。Customer scene、未适用的旧 generic route/store 与其他 PR 内容不属于本提交。",
     "来源": {
+      "URL": "https://github.com/Puipipi/tradeloom/pull/27",
       "Git Ref": "refs/codex/rc24-upstream-20261210/pr-27",
       "版本": "c1b97fefe9da25c6fce494e5d15793d80ff4e3fd",
       "提交": ["0cb8a47", "cac5778", "7848da1"]
+    }
+  },
+  {
+    "标题": "Cloudflare DNS Records List API",
+    "类别": "documentation",
+    "功能": "服务端老板私有 DNS 巡检",
+    "描述": "在 enterprise_portal/owner_dns_monitor.py 通过固定 Cloudflare HTTPS 接口读已验证 Zone 的 DNS 记录。核对偏移分页元数据后才提交快照，凭据沿用受保护运维凭据库。",
+    "来源": {
+      "URL": "https://developers.cloudflare.com/api/dns/records/methods/list/",
+      "版本": "Cloudflare Client API v4",
+      "章节": "List DNS Records；Authorization；Query parameters；result_info"
     }
   }
 ]
