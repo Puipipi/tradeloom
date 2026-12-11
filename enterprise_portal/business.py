@@ -18,6 +18,7 @@ from django.db.models.fields.json import KeyTextTransform
 from django.http import Http404, HttpResponse, JsonResponse, QueryDict
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
+from django.utils import timezone
 from django.views.decorators.csrf import csrf_protect
 from django.views.decorators.http import require_GET, require_POST, require_http_methods
 from django.views.decorators.cache import never_cache
@@ -42,6 +43,8 @@ from .owner_sku_catalog import (
     owner_sku_rows,
     save_owner_sku,
 )
+from .owner_sku_period import (PERIOD_FIELDS, PERIOD_MARKETS, list_period_months, normalize_period,
+                               period_context, save_period_estimate, save_period_expenses)
 from .market_trials import (
     MarketTrialError,
     create_trial,
@@ -468,6 +471,32 @@ def products_pane(request):
     if not is_verified_enterprise_session(request) or not capability_policy(request.user)["batch_detail"]:
         raise PermissionDenied
     action = request.POST.get("owner_sku_action", "")
+    if action in {"period_expenses_save", "period_estimate_save"}:
+        period_keys = {"period_market", "period_month"}
+        owner_keys = {"owner_sku_q", "owner_sku_active", "owner_sku_page"}
+        common = {"csrfmiddlewaretoken", "owner_sku_action"} | period_keys | owner_keys
+        allowed = (common | set(PERIOD_FIELDS) if action == "period_expenses_save" else
+                   common | {"period_sku_id", "period_cost_entry_id", "period_units",
+                             "period_duty_rate", "period_fx_rate"})
+        if (request.content_type != "application/x-www-form-urlencoded" or request.GET or request.FILES
+                or set(request.POST) != allowed
+                or any(len(request.POST.getlist(key)) != 1 for key in request.POST)):
+            raise PermissionDenied
+        try:
+            if action == "period_expenses_save":
+                save_period_expenses(request.user, request.POST)
+                success = "本市场本月的实际费用已保存。"
+            else:
+                save_period_estimate(request.user, request.POST)
+                success = "本市场本月的 SKU 销量估算已保存。"
+            error = ""
+        except OwnerSkuCatalogError as exc:
+            error = str(exc)
+            success = ""
+        return _read_business(request, "products", embedded=True, owner_sku_params=request.POST,
+                              owner_sku_period_values=request.POST,
+                              owner_sku_period_error=error, owner_sku_period_success=success,
+                              status=400 if error else 200)
     if action == "unit_cost_preview":
         owner_sku_keys = {"owner_sku_q", "owner_sku_active", "owner_sku_page"}
         allowed = {"csrfmiddlewaretoken", "owner_sku_action", "sku_id", "duty_rate", "fx_rate"} | owner_sku_keys
@@ -596,7 +625,8 @@ def products_pane(request):
 def _read_business(request, kind, *, embedded, import_error="", sku_error="", sku_success="",
                    market_trial_error="", market_trial_success="", status=200, owner_sku_params=None,
                    owner_sku_cost_result=None, owner_sku_cost_sku_id="", owner_sku_cost_duty="",
-                   owner_sku_cost_fx="", owner_sku_cost_error=""):
+                   owner_sku_cost_fx="", owner_sku_cost_error="", owner_sku_period_values=None,
+                   owner_sku_period_error="", owner_sku_period_success=""):
     if (embedded or kind == "products") and not is_verified_enterprise_session(request):
         return redirect_to_login(request.get_full_path(), reverse("login"))
     caps = capability_policy(request.user)
@@ -606,10 +636,13 @@ def _read_business(request, kind, *, embedded, import_error="", sku_error="", sk
     if kind == "products":
         owner_sku_request = QueryDict("", mutable=True)
         product_request = QueryDict("", mutable=True)
+        period_request = QueryDict("", mutable=True)
         owner_sku_keys = {"owner_sku_q", "owner_sku_active", "owner_sku_page"}
+        period_keys = {"period_market", "period_month"}
         if embedded:
             for key, values in request.GET.lists():
-                target = owner_sku_request if key in owner_sku_keys else product_request
+                target = (owner_sku_request if key in owner_sku_keys else
+                          period_request if key in period_keys else product_request)
                 for value in values:
                     target.appendlist(key, value)
             if owner_sku_params is not None:
@@ -617,6 +650,11 @@ def _read_business(request, kind, *, embedded, import_error="", sku_error="", sk
                 for key in owner_sku_keys:
                     for value in owner_sku_params.getlist(key):
                         owner_sku_request.appendlist(key, value)
+            if owner_sku_period_values is not None:
+                period_request = QueryDict("", mutable=True)
+                for key in period_keys:
+                    for value in owner_sku_period_values.getlist(key):
+                        period_request.appendlist(key, value)
         else:
             product_request = request.GET
         try:
@@ -654,6 +692,51 @@ def _read_business(request, kind, *, embedded, import_error="", sku_error="", sk
                     active=owner_sku_filter_values["active"], page=owner_sku_page_number)
                 if caps["batch_detail"] else ([], None)
             )
+            period_market = ((owner_sku_period_values or period_request).get("period_market", "").strip().upper())
+            period_month = ((owner_sku_period_values or period_request).get("period_month", "").strip()
+                            or timezone.localdate().strftime("%Y-%m"))
+            period_query_values = {"period_month": period_month}
+            if period_market:
+                period_query_values["period_market"] = period_market
+            owner_sku_query_values.update(period_query_values)
+            owner_sku_period = None
+            period_error = owner_sku_period_error
+            try:
+                normalize_period(period_market or "US", period_month)
+                if period_market:
+                    owner_sku_period = period_context(request.user, period_market, period_month)
+            except OwnerSkuCatalogError as exc:
+                period_error = period_error or str(exc)
+            if owner_sku_period is None:
+                owner_sku_period = {"market": period_market, "month": period_month, "period": None,
+                    "expenses": {"ad_spend_cny": None, "returns_cny": None,
+                                 "shop_fee_cny": None, "other_cny": None},
+                    "expense_labels": {"ad_spend_cny": "广告花费", "returns_cny": "退货损失",
+                                       "shop_fee_cny": "店铺月费", "other_cny": "其他费用"},
+                    "units": None,
+                    "estimates": [], "revenue_cny": None, "gross_profit_cny": None,
+                    "known_expense_total": None, "net_upper_bound_cny": None, "net_estimate_cny": None,
+                    "missing_expenses": [], "has_estimates": False, "has_expense": False,
+                    "markets": PERIOD_MARKETS, "months": list_period_months(request.user, period_market)}
+            estimate_map = {row["sku"].pk: row for row in owner_sku_period["estimates"]}
+            for row in owner_sku_rows_page:
+                row["period_estimate"] = estimate_map.get(row["sku"].pk)
+                row["period_estimate_matches_current"] = bool(
+                    row["period_estimate"] and row["cost_history"]
+                    and row["period_estimate"]["cost_entry_id"] == row["cost_history"][0].pk)
+            owner_sku_period["expense_rows"] = [
+                {"field": field, "label": owner_sku_period["expense_labels"][field],
+                 "value": owner_sku_period["expenses"][field],
+                 "form_value": ((owner_sku_period_values or {}).get(field)
+                                if period_error and owner_sku_period_values is not None
+                                else owner_sku_period["expenses"][field])}
+                for field in PERIOD_FIELDS
+            ]
+            owner_sku_period["month_links"] = [
+                {"month": month, "url": reverse("enterprise-workbench-products") + "?" + urlencode({
+                    **owner_sku_query_values, "period_market": period_market, "period_month": month})}
+                for month in owner_sku_period["months"]
+            ] if period_market else []
             owner_sku_prev_query = urlencode({**owner_sku_query_values,
                 "owner_sku_page": owner_sku_page.previous_page_number() if owner_sku_page and owner_sku_page.has_previous() else 1})
             owner_sku_next_query = urlencode({**owner_sku_query_values,
@@ -689,6 +772,13 @@ def _read_business(request, kind, *, embedded, import_error="", sku_error="", sk
                 "owner_sku_cost_duty": owner_sku_cost_duty,
                 "owner_sku_cost_fx": owner_sku_cost_fx,
                 "owner_sku_cost_error": owner_sku_cost_error,
+                "owner_sku_period": owner_sku_period,
+                "owner_sku_period_values": owner_sku_period_values or period_request,
+                "owner_sku_period_sku_id": ((owner_sku_period_values or {}).get("period_sku_id", "")),
+                "owner_sku_period_form_values": {item["field"]: item["form_value"]
+                                                  for item in owner_sku_period["expense_rows"]},
+                "owner_sku_period_error": period_error,
+                "owner_sku_period_success": owner_sku_period_success,
                 "owner_market_trial_rows": trial_rows(request.user) if caps["batch_detail"] else [],
                 "owner_market_trial_request_key": new_market_trial_request_key(),
                 "owner_market_trial_error": market_trial_error,
@@ -706,7 +796,7 @@ def _read_business(request, kind, *, embedded, import_error="", sku_error="", sk
                 "batch_options": [{"id": batch["id"], "label": f'{batch["title"]} · {batch["id"][:8]}'} for batch in batch_choices
                                   if BATCH_ID.fullmatch(batch["id"])],
                 "empty_library": not any(filters.values()) and not page.paginator.count,
-            }, status=400 if import_error else status)
+            }, status=400 if (import_error or period_error) else status)
         batches = [] if query else list(Task.objects.order_by("-created_at", "id").values(
             "id", "title", "mode", "status", "created_at"
         )[:LIMIT])

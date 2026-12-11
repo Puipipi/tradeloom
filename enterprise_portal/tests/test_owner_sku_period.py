@@ -1,0 +1,143 @@
+import re
+from decimal import Decimal
+from urllib.parse import urlencode
+from uuid import uuid4
+
+from django.contrib.auth.models import Group, Permission, User
+from django.urls import reverse
+
+from enterprise_portal.testing import EmailVerifiedClient, EmailVerifiedTestCase
+from workbench.models import OwnerSku, OwnerSkuCostEntry, OwnerSkuPeriod, OwnerSkuPeriodEstimate, Product
+
+
+class OwnerSkuPeriodTests(EmailVerifiedTestCase):
+    @classmethod
+    def setUpTestData(cls):
+        group = Group.objects.create(name="企业老板")
+        group.permissions.add(*Permission.objects.filter(content_type__app_label="enterprise_portal",
+            codename__in=("view_business_data", "view_all_enterpriseentry")))
+        cls.owner = User.objects.create_user(username="period-owner", email="period@example.test")
+        cls.other = User.objects.create_user(username="period-other", email="period-other@example.test")
+        cls.owner.groups.add(group)
+        cls.other.groups.add(group)
+        cls.sku = OwnerSku.objects.create(owner=cls.owner, sku="PERIOD-USD-1")
+        cls.cost = OwnerSkuCostEntry.objects.create(sku=cls.sku, request_key="a" * 32,
+            payload_digest="b" * 64, price=10, price_currency="USD", cost_cny=40,
+            freight_cny=5, commission=Decimal("0.1"))
+        cls.other_sku = OwnerSku.objects.create(owner=cls.other, sku="OTHER-PERIOD-1")
+        cls.other_cost = OwnerSkuCostEntry.objects.create(sku=cls.other_sku, request_key="c" * 32,
+            payload_digest="d" * 64, price=10, price_currency="USD", cost_cny=1,
+            freight_cny=0, commission=0)
+
+    def verified_client(self, user):
+        client = EmailVerifiedClient(enforce_csrf_checks=True)
+        client.force_login(user)
+        page = client.get(reverse("enterprise-workbench-products"))
+        self.assertEqual(page.status_code, 200)
+        token = re.search(rb'name="csrfmiddlewaretoken" value="([^"]+)"', page.content).group(1).decode()
+        return client, token
+
+    def post(self, client, csrf, values):
+        payload = {"csrfmiddlewaretoken": csrf, "owner_sku_q": "", "owner_sku_active": "all",
+                   "owner_sku_page": "1", **values}
+        return client.post(reverse("enterprise-workbench-products"), urlencode(payload),
+                           content_type="application/x-www-form-urlencoded")
+
+    def expense_fields(self, market, month, *, ad="", returns="", shop="", other=""):
+        return {"owner_sku_action": "period_expenses_save", "period_market": market,
+                "period_month": month, "ad_spend_cny": ad, "returns_cny": returns,
+                "shop_fee_cny": shop, "other_cny": other}
+
+    def test_actual_expenses_are_owner_market_month_scoped_and_blank_differs_from_zero(self):
+        owner_client, owner_csrf = self.verified_client(self.owner)
+        other_client, other_csrf = self.verified_client(self.other)
+        before_products = Product.objects.count()
+        cases = [
+            (owner_client, owner_csrf, self.expense_fields("US", "2026-01", ad="0", returns="", shop="0")),
+            (owner_client, owner_csrf, self.expense_fields("US", "2026-02", ad="10", returns="2", shop="3")),
+            (owner_client, owner_csrf, self.expense_fields("EU", "2026-01", ad="20", returns="0", shop="4")),
+            (other_client, other_csrf, self.expense_fields("US", "2026-01", ad="99", returns="8", shop="7")),
+        ]
+        for client, csrf, fields in cases:
+            response = self.post(client, csrf, fields)
+            self.assertEqual(response.status_code, 200, response.content[:300])
+        self.assertEqual(OwnerSkuPeriod.objects.count(), 4)
+        jan = OwnerSkuPeriod.objects.get(owner=self.owner, market="US", month="2026-01")
+        self.assertEqual(jan.ad_spend_cny, Decimal("0"))
+        self.assertIsNone(jan.returns_cny)
+        self.assertEqual(jan.shop_fee_cny, Decimal("0"))
+        owner_read = owner_client.get(reverse("enterprise-workbench-products"), {
+            "period_market": "US", "period_month": "2026-01"})
+        self.assertContains(owner_read, "广告花费：0.00 CNY")
+        self.assertContains(owner_read, "退货损失：未填写")
+        february = owner_client.get(reverse("enterprise-workbench-products"), {
+            "period_market": "US", "period_month": "2026-02"})
+        self.assertContains(february, "广告花费：10.00 CNY")
+        other_read = other_client.get(reverse("enterprise-workbench-products"), {
+            "period_market": "US", "period_month": "2026-01"})
+        self.assertContains(other_read, "广告花费：99.00 CNY")
+        self.assertEqual(Product.objects.count(), before_products)
+        self.assertEqual(OwnerSkuCostEntry.objects.count(), 2)
+
+    def test_saved_monthly_forecast_pins_cost_and_reports_pending_expense_upper_bound(self):
+        client, csrf = self.verified_client(self.owner)
+        foreign = self.post(client, csrf, {
+            "owner_sku_action": "period_estimate_save", "period_market": "US", "period_month": "2026-03",
+            "period_sku_id": self.other_sku.pk, "period_cost_entry_id": self.other_cost.pk,
+            "period_units": "3", "period_duty_rate": "20%", "period_fx_rate": "7",
+        })
+        self.assertEqual(foreign.status_code, 400)
+        self.assertContains(foreign, "不属于当前账号", status_code=400)
+        self.assertFalse(OwnerSkuPeriodEstimate.objects.exists())
+        filters = {"owner_sku_q": "PERIOD-USD-1", "owner_sku_active": "all", "owner_sku_page": "1"}
+        expense = self.post(client, csrf, {**self.expense_fields("US", "2026-03", ad="0", shop="0"), **filters})
+        self.assertEqual(expense.status_code, 200, expense.content[:300])
+        estimate = self.post(client, csrf, {
+            "owner_sku_action": "period_estimate_save", "period_market": "US", "period_month": "2026-03",
+            "period_sku_id": self.sku.pk, "period_cost_entry_id": self.cost.pk,
+            "period_units": "3", "period_duty_rate": "20%", "period_fx_rate": "7",
+            **filters,
+        })
+        self.assertEqual(estimate.status_code, 200, estimate.content[:300])
+        self.assertEqual(estimate.context["owner_sku_filters"]["q"], "PERIOD-USD-1")
+        saved = OwnerSkuPeriodEstimate.objects.get(period__owner=self.owner, period__market="US",
+                                                   period__month="2026-03", sku=self.sku)
+        self.assertEqual(saved.cost_entry_id, self.cost.pk)
+        self.assertEqual(saved.units, Decimal("3"))
+        summary = estimate.context["owner_sku_period"]
+        self.assertEqual(summary["revenue_cny"], Decimal("210"))
+        self.assertEqual(summary["gross_profit_cny"], Decimal("27.0"))
+        self.assertEqual(summary["expenses"]["ad_spend_cny"], Decimal("0"))
+        self.assertIsNone(summary["expenses"]["returns_cny"])
+        self.assertEqual(summary["net_upper_bound_cny"], Decimal("27.0"))
+        self.assertIsNone(summary["net_estimate_cny"])
+        self.assertIn("退货损失", summary["missing_expenses"])
+
+        complete = self.post(client, csrf, {
+            **self.expense_fields("US", "2026-03", ad="0", returns="0", shop="0"), **filters,
+        })
+        self.assertEqual(complete.status_code, 200, complete.content[:300])
+        complete_summary = complete.context["owner_sku_period"]
+        self.assertEqual(complete_summary["missing_expenses"], [])
+        self.assertEqual(complete_summary["net_estimate_cny"], Decimal("27.0"))
+        self.assertIsNone(complete_summary["expenses"]["other_cny"])
+
+        stale_cost = OwnerSkuCostEntry.objects.create(sku=self.sku, request_key=uuid4().hex,
+            payload_digest="e" * 64, price=20, price_currency="EUR", cost_cny=40,
+            freight_cny=5, commission=Decimal("0.1"))
+        refreshed = client.get(reverse("enterprise-workbench-products"), {
+            "period_market": "US", "period_month": "2026-03"})
+        self.assertEqual(refreshed.status_code, 200)
+        self.assertFalse(refreshed.context["owner_sku_rows"][0]["period_estimate_matches_current"])
+        self.assertContains(refreshed, "当前 SKU 成本快照已变化")
+        stale = self.post(client, csrf, {
+            "owner_sku_action": "period_estimate_save", "period_market": "US", "period_month": "2026-03",
+            "period_sku_id": self.sku.pk, "period_cost_entry_id": self.cost.pk,
+            "period_units": "3", "period_duty_rate": "20%", "period_fx_rate": "7",
+            **filters,
+        })
+        self.assertEqual(stale.status_code, 400)
+        self.assertContains(stale, "成本资料已更新", status_code=400)
+        saved.refresh_from_db()
+        self.assertEqual(saved.cost_entry_id, self.cost.pk)
+        self.assertNotEqual(self.cost.pk, stale_cost.pk)

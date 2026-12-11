@@ -1610,6 +1610,47 @@ class OwnerSkuCostEntry(AppendOnlyModel):
         ]
 
 
+class OwnerSkuPeriod(models.Model):
+    """One owner's actual expense inputs for a market and calendar month."""
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="owner_sku_periods")
+    market = models.CharField(max_length=2)
+    month = models.CharField(max_length=7)
+    ad_spend_cny = models.DecimalField(max_digits=18, decimal_places=6, null=True, blank=True)
+    returns_cny = models.DecimalField(max_digits=18, decimal_places=6, null=True, blank=True)
+    shop_fee_cny = models.DecimalField(max_digits=18, decimal_places=6, null=True, blank=True)
+    other_cny = models.DecimalField(max_digits=18, decimal_places=6, null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-month", "market"]
+        constraints = [
+            models.UniqueConstraint(fields=["owner", "market", "month"], name="uniq_owner_sku_period"),
+        ]
+
+
+class OwnerSkuPeriodEstimate(models.Model):
+    """A period estimate pins the exact immutable cost snapshot and explicit assumptions used."""
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    period = models.ForeignKey(OwnerSkuPeriod, on_delete=models.CASCADE, related_name="estimates")
+    sku = models.ForeignKey(OwnerSku, on_delete=models.PROTECT, related_name="period_estimates")
+    cost_entry = models.ForeignKey(OwnerSkuCostEntry, on_delete=models.PROTECT, related_name="period_estimates")
+    units = models.DecimalField(max_digits=18, decimal_places=6)
+    duty_rate = models.DecimalField(max_digits=18, decimal_places=6)
+    fx_rate = models.DecimalField(max_digits=18, decimal_places=6)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["sku__sku", "sku_id"]
+        constraints = [
+            models.UniqueConstraint(fields=["period", "sku"], name="uniq_owner_sku_period_estimate"),
+        ]
+
+
 class OwnerSkuImport(models.Model):
     """Idempotency receipt for one owner-scoped CSV submission."""
 
