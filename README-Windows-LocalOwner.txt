@@ -10,7 +10,8 @@
 本机数据和升级
 - 数据目录固定为 `%LOCALAPPDATA%\TradeLoomLocalOwner\Data`。
 - Electron 配置与登录资料固定为 `%LOCALAPPDATA%\TradeLoomLocalOwner\Profile`。
-- 关闭老板工作台后，服务可能继续在后台运行。替换程序文件前，先关闭工作台并运行本包内 `Stop-LocalOwnerServer.ps1`；随后将新的完整 Local Owner 包解压到新程序目录，再运行新的 `Start-LocalOwner.vbs`。这两个用户目录会原样保留，普通程序升级不要删除或改名。
+- 关闭老板工作台后，服务可能继续在后台运行。升级时先关闭工作台并运行当前程序包内 `Stop-LocalOwnerServer.ps1`，确认服务停止；然后将新的完整 Local Owner 包解压到新程序目录，在新目录运行 `Update-LocalOwnerServer.ps1`，完成后再运行 `Start-LocalOwner.vbs`。更新入口只接受带有本机老板版标记、且当前配置未启用公网 HTTPS 的包，并调用共用的冷更新流程。
+- 更新期间会按共用流程保留受保护的程序、数据库和配置恢复副本。若更新失败，按更新输出中的恢复提示处理；不要删除恢复副本。更新成功后，原数据、配置和登录资料仍保留在这两个用户目录中，普通程序升级不要删除或改名。
 - 不要为 Local Owner 指定其他 Server 安装的数据目录。首次安装和普通登录使用本机回环地址；不会自动发布公网地址，也不要求设置 Cloudflare。
 
 隔离验收（仅测试）

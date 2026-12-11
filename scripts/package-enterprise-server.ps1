@@ -77,7 +77,7 @@ if ($Edition -eq 'Server') {
   }
 }
 if ($Edition -eq 'LocalOwner') {
-  foreach ($entry in @('config','enterprise_portal','workbench','scripts','docs','manage.py','README-Windows-LocalOwner.txt','Stop-LocalOwnerServer.ps1')) {
+  foreach ($entry in @('config','enterprise_portal','workbench','scripts','docs','manage.py','README-Windows-LocalOwner.txt','Stop-LocalOwnerServer.ps1','Update-LocalOwnerServer.ps1')) {
     Copy-ServerProjectEntry (Get-Item -LiteralPath (Join-Path $repo $entry)) $output
   }
   Copy-Item -LiteralPath (Join-Path $repo 'Start-ServerGui.vbs') -Destination (Join-Path $output 'Start-LocalOwner.vbs')
