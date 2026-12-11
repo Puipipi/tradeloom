@@ -35,6 +35,7 @@ from .owner_sku_catalog import (
     OwnerSkuCatalogError,
     import_owner_skus,
     new_request_key as new_owner_sku_request_key,
+    owner_sku_filters,
     owner_sku_rows,
     save_owner_sku,
 )
@@ -471,7 +472,8 @@ def products_pane(request):
             if action == "save":
                 allowed = {"csrfmiddlewaretoken", "owner_sku_action", "owner_sku_id", "request_key", "sku",
                            "name", "series", "sub_category", "size", "material", "active", "hs_code",
-                           "price", "price_currency", "cost_cny", "freight_cny", "units", "commission"}
+                           "price", "price_currency", "cost_cny", "freight_cny", "units", "commission",
+                           "owner_sku_q", "owner_sku_active", "owner_sku_page"}
                 if (request.content_type != "application/x-www-form-urlencoded" or request.FILES
                         or not set(request.POST) <= allowed
                         or any(len(request.POST.getlist(key)) != 1 for key in request.POST)):
@@ -479,12 +481,15 @@ def products_pane(request):
                 if len(request.POST.getlist("request_key")) != 1:
                     raise OwnerSkuCatalogError("保存表单内容无效，请刷新产品资料页后重试。")
                 save_owner_sku(request.user, request.POST)
-                return _read_business(request, "products", embedded=True, sku_success="SKU 已保存。")
+                return _read_business(request, "products", embedded=True, sku_success="SKU 已保存。",
+                                      owner_sku_params=request.POST)
 
-            allowed = {"csrfmiddlewaretoken", "owner_sku_action", "sku_import_key"}
+            allowed = {"csrfmiddlewaretoken", "owner_sku_action", "sku_import_key",
+                       "owner_sku_q", "owner_sku_active", "owner_sku_page"}
             files = request.FILES.getlist("sku_csv")
             if (request.content_type != "multipart/form-data" or request.GET
-                    or set(request.POST) != allowed
+                    or not set(request.POST) <= allowed
+                    or not {"csrfmiddlewaretoken", "owner_sku_action", "sku_import_key"} <= set(request.POST)
                     or any(len(request.POST.getlist(key)) != 1 for key in request.POST)
                     or set(request.FILES) != {"sku_csv"}
                     or len(files) != 1 or len(request.POST.getlist("sku_import_key")) != 1):
@@ -495,9 +500,11 @@ def products_pane(request):
             result = import_owner_skus(request.user, upload.read(), request.POST["sku_import_key"])
             status = (f"SKU CSV 导入完成：新增 {result['added']}，更新 {result['updated']}，"
                       f"跳过 {result['skipped']}，新增成本记录 {result['cost_entries']}。")
-            return _read_business(request, "products", embedded=True, sku_success=status)
+            return _read_business(request, "products", embedded=True, sku_success=status,
+                                  owner_sku_params=request.POST)
         except OwnerSkuCatalogError as exc:
-            return _read_business(request, "products", embedded=True, sku_error=str(exc), status=400)
+            return _read_business(request, "products", embedded=True, sku_error=str(exc), status=400,
+                                  owner_sku_params=request.POST)
     if action in {"market_trial_create", "market_trial_outcome"}:
         try:
             common = {"csrfmiddlewaretoken", "owner_sku_action", "request_key"}
@@ -528,7 +535,7 @@ def products_pane(request):
 
 
 def _read_business(request, kind, *, embedded, import_error="", sku_error="", sku_success="",
-                   market_trial_error="", market_trial_success="", status=200):
+                   market_trial_error="", market_trial_success="", status=200, owner_sku_params=None):
     if (embedded or kind == "products") and not is_verified_enterprise_session(request):
         return redirect_to_login(request.get_full_path(), reverse("login"))
     caps = capability_policy(request.user)
@@ -536,8 +543,24 @@ def _read_business(request, kind, *, embedded, import_error="", sku_error="", sk
         raise PermissionDenied
     page, query = None, ""
     if kind == "products":
+        owner_sku_request = QueryDict("", mutable=True)
+        product_request = QueryDict("", mutable=True)
+        owner_sku_keys = {"owner_sku_q", "owner_sku_active", "owner_sku_page"}
+        if embedded:
+            for key, values in request.GET.lists():
+                target = owner_sku_request if key in owner_sku_keys else product_request
+                for value in values:
+                    target.appendlist(key, value)
+            if owner_sku_params is not None:
+                owner_sku_request = QueryDict("", mutable=True)
+                for key in owner_sku_keys:
+                    for value in owner_sku_params.getlist(key):
+                        owner_sku_request.appendlist(key, value)
+        else:
+            product_request = request.GET
         try:
-            filters, page_number = product_filters(request.GET if not import_error else QueryDict())
+            filters, page_number = product_filters(product_request if not import_error else QueryDict())
+            owner_sku_filter_values, owner_sku_page_number = owner_sku_filters(owner_sku_request) if embedded else ({"q": "", "active": "all"}, "1")
         except ValueError as exc:
             return JsonResponse({"detail": str(exc)}, status=400)
         query, state, batch_id = filters["q"], filters["state"], filters["batch"]
@@ -558,6 +581,22 @@ def _read_business(request, kind, *, embedded, import_error="", sku_error="", sk
                 "id", "title",
             ).order_by("title", "id")
             detail_query = product_filter_query({**filters, "page": page.number})
+            owner_sku_query_values = {
+                **{key: value for key, value in filters.items() if value or key == "q"},
+                "page": page.number,
+                "owner_sku_q": owner_sku_filter_values["q"],
+                "owner_sku_active": owner_sku_filter_values["active"],
+                "owner_sku_page": owner_sku_page_number,
+            }
+            owner_sku_rows_page, owner_sku_page = (
+                owner_sku_rows(request.user, query=owner_sku_filter_values["q"],
+                    active=owner_sku_filter_values["active"], page=owner_sku_page_number)
+                if caps["batch_detail"] else ([], None)
+            )
+            owner_sku_prev_query = urlencode({**owner_sku_query_values,
+                "owner_sku_page": owner_sku_page.previous_page_number() if owner_sku_page and owner_sku_page.has_previous() else 1})
+            owner_sku_next_query = urlencode({**owner_sku_query_values,
+                "owner_sku_page": owner_sku_page.next_page_number() if owner_sku_page and owner_sku_page.has_next() else 1})
             histories = product_revision_history([product["id"] for product in rows])
             for product in rows:
                 product_display(product, can_view_batch=can_view_batch)
@@ -575,7 +614,11 @@ def _read_business(request, kind, *, embedded, import_error="", sku_error="", sk
                 "product_import_token": new_import_token(request.user) if caps["batch_detail"] else "",
                 "product_import_error": import_error,
                 "caps": caps,
-                "owner_sku_rows": owner_sku_rows(request.user) if caps["batch_detail"] else [],
+                "owner_sku_rows": owner_sku_rows_page,
+                "owner_sku_page": owner_sku_page,
+                "owner_sku_filters": owner_sku_filter_values,
+                "owner_sku_prev_query": owner_sku_prev_query,
+                "owner_sku_next_query": owner_sku_next_query,
                 "owner_sku_request_key": new_owner_sku_request_key(),
                 "owner_sku_import_key": new_owner_sku_request_key(),
                 "owner_sku_error": sku_error,

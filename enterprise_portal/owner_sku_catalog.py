@@ -7,7 +7,8 @@ import re
 from uuid import uuid4
 
 from django.db import IntegrityError, transaction
-from django.db.models import F, Window
+from django.core.paginator import Paginator
+from django.db.models import F, Q, Window
 from django.db.models.functions import RowNumber
 
 from workbench.models import OwnerSku, OwnerSkuCostEntry, OwnerSkuImport, OwnerSkuMutation
@@ -30,6 +31,8 @@ _COST_TEXT = ("hs_code", "price_currency")
 _COST_FIELDS = (*COST_DECIMAL_FIELDS, *_COST_TEXT)
 _TEXT_LIMITS = {"name": 300, "series": 200, "sub_category": 200, "size": 120, "material": 300}
 _COST_LIMITS = {"hs_code": 40, "price_currency": 3}
+OWNER_SKU_PAGE_SIZE = 25
+_OWNER_SKU_PAGE = re.compile(r"^[1-9][0-9]{0,8}$")
 
 
 class OwnerSkuCatalogError(ValueError):
@@ -246,9 +249,33 @@ def save_owner_sku(owner, data):
     return {"sku": sku, "replayed": False}
 
 
-def owner_sku_rows(owner):
-    """Read only one owner's private SKU rows and latest five cost evidence rows."""
-    skus = list(OwnerSku.objects.filter(owner=owner).order_by("sku", "id")[:200])
+def owner_sku_filters(params):
+    """Validate the split catalog's independent search, active and page parameters."""
+    allowed = {"owner_sku_q", "owner_sku_active", "owner_sku_page"}
+    if any(key not in allowed or len(values) != 1 for key, values in params.lists()):
+        raise ValueError("SKU 清单查询参数无效。")
+    query = params.get("owner_sku_q", "").strip()
+    active = params.get("owner_sku_active", "all")
+    page = params.get("owner_sku_page", "1")
+    if (len(query) > 120 or any(ord(char) < 32 for char in query)
+            or active not in {"all", "active", "inactive"}
+            or not _OWNER_SKU_PAGE.fullmatch(page)):
+        raise ValueError("请输入 120 字以内的 SKU 查询词，选择有效在售状态和正整数页码。")
+    return {"q": query, "active": active}, page
+
+
+def owner_sku_rows(owner, *, query="", active="all", page="1"):
+    """Read one owner's filtered SKU page and its latest five cost evidence rows."""
+    skus = OwnerSku.objects.filter(owner=owner)
+    if query:
+        skus = skus.filter(Q(sku__icontains=query) | Q(name__icontains=query)
+                           | Q(series__icontains=query) | Q(sub_category__icontains=query))
+    if active == "active":
+        skus = skus.filter(active=True)
+    elif active == "inactive":
+        skus = skus.filter(active=False)
+    page_obj = Paginator(skus.order_by("sku", "id"), OWNER_SKU_PAGE_SIZE).get_page(page)
+    skus = list(page_obj.object_list)
     ids = [sku.pk for sku in skus]
     entries = list(OwnerSkuCostEntry.objects.filter(sku_id__in=ids).annotate(
         position=Window(expression=RowNumber(), partition_by=[F("sku_id")],
@@ -259,5 +286,6 @@ def owner_sku_rows(owner):
         bucket = by_sku.setdefault(entry.sku_id, [])
         if len(bucket) < 5:
             bucket.append(entry)
-    return [{"sku": sku, "request_key": new_request_key(), "cost_history": by_sku.get(sku.pk, [])}
+    rows = [{"sku": sku, "request_key": new_request_key(), "cost_history": by_sku.get(sku.pk, [])}
             for sku in skus]
+    return rows, page_obj

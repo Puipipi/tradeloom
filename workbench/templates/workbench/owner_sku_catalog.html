@@ -14,6 +14,9 @@
       {% csrf_token %}
       <input type="hidden" name="owner_sku_action" value="save">
       <input type="hidden" name="request_key" value="{{ owner_sku_request_key }}">
+      <input type="hidden" name="owner_sku_q" value="{{ owner_sku_filters.q }}">
+      <input type="hidden" name="owner_sku_active" value="{{ owner_sku_filters.active }}">
+      <input type="hidden" name="owner_sku_page" value="{{ owner_sku_page.number }}">
       <label>SKU <input name="sku" required maxlength="120"></label>
       <label>商品名称 <input name="name" maxlength="300"></label>
       <label>系列 <input name="series" maxlength="200"></label>
@@ -46,13 +49,31 @@
       {% csrf_token %}
       <input type="hidden" name="owner_sku_action" value="import">
       <input type="hidden" name="sku_import_key" value="{{ owner_sku_import_key }}">
+      <input type="hidden" name="owner_sku_q" value="{{ owner_sku_filters.q }}">
+      <input type="hidden" name="owner_sku_active" value="{{ owner_sku_filters.active }}">
+      <input type="hidden" name="owner_sku_page" value="{{ owner_sku_page.number }}">
       <label>SKU CSV <input type="file" name="sku_csv" accept=".csv,text/csv" required></label>
       <button class="button secondary" type="submit">校验并导入</button>
     </form>
   </section>
 
   <section aria-labelledby="owner-sku-list-heading">
-    <h3 id="owner-sku-list-heading">当前账号 SKU（最多显示 200 条）</h3>
+    <h3 id="owner-sku-list-heading">当前账号 SKU（{{ owner_sku_page.paginator.count }} 条，当前第 {{ owner_sku_page.number }} / {{ owner_sku_page.paginator.num_pages|default:1 }} 页）</h3>
+    <form method="get" action="{{ product_pane_url }}" class="filter-form" aria-label="筛选当前账号 SKU">
+      {% for key, value in filters.items %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+      <input type="hidden" name="page" value="{{ product_page.number }}">
+      <label>SKU、商品名称或系列
+        <input type="search" name="owner_sku_q" maxlength="120" value="{{ owner_sku_filters.q }}" placeholder="SKU、名称、系列">
+      </label>
+      <label>在售状态
+        <select name="owner_sku_active">
+          <option value="all"{% if owner_sku_filters.active == "all" %} selected{% endif %}>全部</option>
+          <option value="active"{% if owner_sku_filters.active == "active" %} selected{% endif %}>在售</option>
+          <option value="inactive"{% if owner_sku_filters.active == "inactive" %} selected{% endif %}>停售</option>
+        </select>
+      </label>
+      <button class="button secondary" type="submit">筛选 SKU</button>
+    </form>
     {% if owner_sku_rows %}
     <div class="page-stack">
       {% for row in owner_sku_rows %}
@@ -62,6 +83,9 @@
           <input type="hidden" name="owner_sku_action" value="save">
           <input type="hidden" name="owner_sku_id" value="{{ row.sku.pk }}">
           <input type="hidden" name="request_key" value="{{ row.request_key }}">
+          <input type="hidden" name="owner_sku_q" value="{{ owner_sku_filters.q }}">
+          <input type="hidden" name="owner_sku_active" value="{{ owner_sku_filters.active }}">
+          <input type="hidden" name="owner_sku_page" value="{{ owner_sku_page.number }}">
           <label>SKU <input name="sku" required maxlength="120" value="{{ row.sku.sku }}"></label>
           <label>商品名称 <input name="name" maxlength="300" value="{{ row.sku.name }}"></label>
           <label>系列 <input name="series" maxlength="200" value="{{ row.sku.series }}"></label>
@@ -101,7 +125,14 @@
       </article>
       {% endfor %}
     </div>
-    {% else %}<p>当前账号还没有自有 SKU。登记或导入后，记录会显示在这里。</p>{% endif %}
+      {% if owner_sku_page.has_other_pages %}
+      <nav class="pagination" aria-label="SKU 清单分页">
+        {% if owner_sku_page.has_previous %}<a rel="prev" href="{{ product_pane_url }}?{{ owner_sku_prev_query }}">上一页</a>{% endif %}
+        <span>第 {{ owner_sku_page.number }} / {{ owner_sku_page.paginator.num_pages }} 页</span>
+        {% if owner_sku_page.has_next %}<a rel="next" href="{{ product_pane_url }}?{{ owner_sku_next_query }}">下一页</a>{% endif %}
+      </nav>
+      {% endif %}
+    {% else %}<p>{% if owner_sku_filters.q or owner_sku_filters.active != "all" %}没有符合当前筛选条件的自有 SKU。{% else %}当前账号还没有自有 SKU。登记或导入后，记录会显示在这里。{% endif %}</p>{% endif %}
   </section>
 
   {% if product_pane_url %}

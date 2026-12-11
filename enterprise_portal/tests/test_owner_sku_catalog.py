@@ -190,3 +190,62 @@ class OwnerSkuCatalogRouteTests(EmailVerifiedTestCase):
         }, content_type="application/x-www-form-urlencoded")
         self.assertEqual(registrar_post.status_code, 403)
         self.assertFalse(OwnerSku.objects.filter(owner=self.registrar, sku="REGISTRAR-SHOULD-FAIL").exists())
+
+    def test_owner_catalog_search_finds_and_edits_inactive_rows_beyond_first_200(self):
+        rows = [OwnerSku(owner=self.owner, sku=f"SKU-{index:03d}", name=f"Catalog item {index}")
+                for index in range(220)]
+        rows.append(OwnerSku(owner=self.owner, sku="TARGET-220", name="Owner target", active=False))
+        OwnerSku.objects.bulk_create(rows)
+        other_duplicate = OwnerSku.objects.create(owner=self.other_owner, sku="TARGET-220",
+                                                   name="Other owner's private SKU")
+        route = reverse("enterprise-workbench-products")
+        client, csrf = self.verified_client(self.owner)
+
+        # The target sorts after the former 200-row cap. Search is SQL-filtered and owner-scoped.
+        page = client.get(route, {"owner_sku_q": "TARGET-220", "owner_sku_active": "inactive"})
+        self.assertEqual(page.status_code, 200, page.content[:500])
+        self.assertContains(page, "Owner target")
+        self.assertNotContains(page, "Other")
+        self.assertEqual([row["sku"].pk for row in page.context["owner_sku_rows"]],
+                         [OwnerSku.objects.get(owner=self.owner, sku="TARGET-220").pk])
+        self.assertEqual(page.context["owner_sku_page"].paginator.count, 1)
+
+        edit_row = page.context["owner_sku_rows"][0]
+        edited = self.post_form(client, route, csrf, {
+            "owner_sku_action": "save", "owner_sku_id": edit_row["sku"].pk,
+            "request_key": edit_row["request_key"], "sku": "TARGET-220", "name": "Owner target edited",
+            "series": "", "sub_category": "", "size": "", "material": "", "active": "no",
+            "owner_sku_q": "TARGET-220", "owner_sku_active": "inactive", "owner_sku_page": "1",
+        })
+        self.assertEqual(edited.status_code, 200, edited.content[:500])
+        self.assertContains(edited, "Owner target edited")
+        self.assertNotContains(edited, "Other")
+        other_duplicate.refresh_from_db()
+        self.assertEqual(other_duplicate.name, "Other owner's private SKU")
+
+        active_only = client.get(route, {"owner_sku_q": "TARGET-220", "owner_sku_active": "active"})
+        self.assertEqual(active_only.status_code, 200, active_only.content[:500])
+        self.assertEqual(active_only.context["owner_sku_page"].paginator.count, 0)
+
+    def test_owner_catalog_page_links_preserve_search_status_and_product_filters(self):
+        OwnerSku.objects.bulk_create([
+            OwnerSku(owner=self.owner, sku=f"PAGE-{index:03d}", name=f"Page item {index}")
+            for index in range(30)
+        ])
+        client, _ = self.verified_client(self.owner)
+        route = reverse("enterprise-workbench-products")
+        page = client.get(route, {"owner_sku_q": "PAGE", "owner_sku_active": "active",
+                                  "q": "product-query", "state": "draft", "page": "1"})
+        self.assertEqual(page.status_code, 200, page.content[:500])
+        self.assertContains(page, "owner_sku_page=2")
+        self.assertContains(page, "owner_sku_q=PAGE")
+        self.assertContains(page, "owner_sku_active=active")
+        self.assertContains(page, "q=product-query")
+        self.assertContains(page, "state=draft")
+        next_page = client.get(route, {"owner_sku_q": "PAGE", "owner_sku_active": "active",
+                                       "owner_sku_page": "2", "q": "product-query",
+                                       "state": "draft", "page": "1"})
+        self.assertEqual(next_page.status_code, 200, next_page.content[:500])
+        self.assertEqual(next_page.context["owner_sku_page"].number, 2)
+        self.assertContains(next_page, "PAGE-025")
+        self.assertNotContains(next_page, "PAGE-000")
