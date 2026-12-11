@@ -24,7 +24,10 @@ from django.views.decorators.cache import never_cache
 from workbench.customers.service import normalize_party_text, CustomerError
 
 from workbench.delivery.storage import DeliveryStorageError, read_task_image, task_file_path
-from workbench.models import Customer, CustomerEvent, IntakeMappingRevision, Product, ProductRevision, Task, TaskFile
+from workbench.models import (Customer, CustomerEvent, IntakeMappingRevision, OwnerSku, OwnerSkuCostEntry,
+                              Product, ProductRevision, Task, TaskFile)
+from workbench.sku.catalog import CatalogError, parse_decimal
+from workbench.sku.unit_cost import calculate_unit_cost
 from workbench.products.query import PRODUCT_LIBRARY_STATUSES
 from workbench.services import FIELD_LABELS, UploadValidationError, WorkbenchService, confirm_task_record
 from workbench.views import SOURCE_LABELS, STATUS_LABELS
@@ -465,6 +468,62 @@ def products_pane(request):
     if not is_verified_enterprise_session(request) or not capability_policy(request.user)["batch_detail"]:
         raise PermissionDenied
     action = request.POST.get("owner_sku_action", "")
+    if action == "unit_cost_preview":
+        owner_sku_keys = {"owner_sku_q", "owner_sku_active", "owner_sku_page"}
+        allowed = {"csrfmiddlewaretoken", "owner_sku_action", "sku_id", "duty_rate", "fx_rate"} | owner_sku_keys
+        if (request.content_type != "application/x-www-form-urlencoded" or request.GET or request.FILES
+                or set(request.POST) != allowed
+                or any(len(request.POST.getlist(key)) != 1 for key in request.POST)):
+            raise PermissionDenied
+        sku = get_object_or_404(OwnerSku.objects.filter(owner=request.user), pk=request.POST["sku_id"])
+        snapshot = OwnerSkuCostEntry.objects.filter(sku=sku).order_by("-created_at", "-id").first()
+        result = None
+        error = ""
+        duty_text = request.POST["duty_rate"]
+        fx_text = request.POST["fx_rate"]
+        try:
+            if snapshot is None:
+                raise OwnerSkuCatalogError("该 SKU 尚无成本快照，不能测算。")
+            if not snapshot.price_currency:
+                raise OwnerSkuCatalogError("成本快照缺少售价币种。")
+            missing = [label for field, label in (("price", "售价"), ("cost_cny", "采购价 CNY"),
+                                                   ("freight_cny", "头程 CNY"), ("commission", "佣金率"))
+                       if getattr(snapshot, field) is None]
+            if missing:
+                raise OwnerSkuCatalogError("成本快照缺少：" + "、".join(missing) + "。")
+            if len(duty_text) > 64 or len(fx_text) > 64:
+                raise OwnerSkuCatalogError("关税率和汇率输入不得超过 64 个字符。")
+            duty = parse_decimal(duty_text, "关税率", percent=True)
+            fx = Decimal("1") if snapshot.price_currency == "CNY" else parse_decimal(
+                fx_text, "汇率（每外币兑 CNY）")
+            if duty is None:
+                raise OwnerSkuCatalogError("请输入关税率。")
+            if fx is None or fx <= 0:
+                raise OwnerSkuCatalogError("外币汇率必须大于零。")
+            commission = snapshot.commission
+            if commission < 0 or commission > 1:
+                raise OwnerSkuCatalogError("佣金率须在 0% 到 100% 之间。")
+            values = calculate_unit_cost(price=snapshot.price, cost_cny=snapshot.cost_cny,
+                                         freight_cny=snapshot.freight_cny, commission=commission,
+                                         duty_rate=duty, fx_rate=fx)
+            display = {key: format(value.quantize(Decimal("0.01")), "f") if value is not None else None
+                       for key, value in values.items() if key in {
+                           "price_cny", "duty_base", "duty_cny", "landed_cost", "commission_cny",
+                           "profit", "bep_price"}}
+            display["margin_pct"] = (format((values["margin"] * 100).quantize(Decimal("0.01")), "f")
+                                     if values["margin"] is not None else None)
+            display["roi_pct"] = (format((values["roi"] * 100).quantize(Decimal("0.01")), "f")
+                                  if values["roi"] is not None else None)
+            result = {"sku_id": sku.pk, "sku": sku.sku, "currency": snapshot.price_currency,
+                      "snapshot_created_at": snapshot.created_at, "values": values, "display": display}
+        except (CatalogError, OwnerSkuCatalogError) as exc:
+            error = str(exc)
+        return _read_business(request, "products", embedded=True, owner_sku_cost_result=result,
+                              owner_sku_cost_sku_id=request.POST["sku_id"],
+                              owner_sku_cost_duty=duty_text[:64],
+                              owner_sku_cost_fx=fx_text[:64], owner_sku_cost_error=error,
+                              owner_sku_params=request.POST,
+                              status=400 if error else 200)
     if action in {"save", "import"}:
         if request.GET:
             raise PermissionDenied
@@ -535,7 +594,9 @@ def products_pane(request):
 
 
 def _read_business(request, kind, *, embedded, import_error="", sku_error="", sku_success="",
-                   market_trial_error="", market_trial_success="", status=200, owner_sku_params=None):
+                   market_trial_error="", market_trial_success="", status=200, owner_sku_params=None,
+                   owner_sku_cost_result=None, owner_sku_cost_sku_id="", owner_sku_cost_duty="",
+                   owner_sku_cost_fx="", owner_sku_cost_error=""):
     if (embedded or kind == "products") and not is_verified_enterprise_session(request):
         return redirect_to_login(request.get_full_path(), reverse("login"))
     caps = capability_policy(request.user)
@@ -623,6 +684,11 @@ def _read_business(request, kind, *, embedded, import_error="", sku_error="", sk
                 "owner_sku_import_key": new_owner_sku_request_key(),
                 "owner_sku_error": sku_error,
                 "owner_sku_success": sku_success,
+                "owner_sku_cost_result": owner_sku_cost_result,
+                "owner_sku_cost_sku_id": owner_sku_cost_sku_id,
+                "owner_sku_cost_duty": owner_sku_cost_duty,
+                "owner_sku_cost_fx": owner_sku_cost_fx,
+                "owner_sku_cost_error": owner_sku_cost_error,
                 "owner_market_trial_rows": trial_rows(request.user) if caps["batch_detail"] else [],
                 "owner_market_trial_request_key": new_market_trial_request_key(),
                 "owner_market_trial_error": market_trial_error,
