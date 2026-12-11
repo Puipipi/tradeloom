@@ -234,6 +234,13 @@ def console(request, component=None):
         mailbox_monitor_result = {
             "baseline_created": "邮箱连接已核验并保存；本次只建立既有邮件基线。",
             "checked": "邮箱检查已完成；新邮件数量为本次显式检查以来的变化。",
+            "disconnected": "邮箱连接已断开并清除；断开时未连接邮箱服务器。",
+            "already_disconnected": "邮箱连接已处于断开状态。",
+            "disconnect_cleanup_pending": "邮箱绑定已清除；保护文件清理状态请查看当前邮箱状态。",
+            "disconnect_cleanup_unverified": "邮箱绑定已清除，但保护文件清理未能确认；请查看当前状态。",
+            "disconnect_confirmation_required": "断开连接需要明确确认；当前设置未更改。",
+            "mailbox_disconnect_request_invalid": "断开请求已过期或无效；刷新状态后重试。",
+            "mailbox_disconnect_outcome_unknown": "断开保存状态尚待复核；请刷新状态确认。",
             "mailbox_configuration_invalid": "邮箱配置无效；请核对主机、端口和登录字段。",
             "mailbox_dns_unavailable": "邮箱主机暂时无法解析；未保存新配置。",
             "mailbox_dns_timeout": "邮箱主机解析超时；未保存新配置。",
@@ -257,6 +264,8 @@ def console(request, component=None):
         }.get(mailbox_code, "")
         mailbox_monitor_label = {
             "unconfigured": "尚未配置",
+            "disconnect_pending": "连接已断开；保护文件清理状态待复核",
+            "cleanup_failed": "连接已断开，但保护文件清理未确认",
             "ready": "正常",
             "new_messages": "发现新邮件",
             "unavailable": "暂不可用，可重试",

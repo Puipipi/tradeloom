@@ -188,6 +188,129 @@ class OwnerMailboxMonitorTests(EmailVerifiedTestCase):
         # A bundle from an uncertain outer rollback is harmless and unreferenced.
         self.assertEqual(len(list(Path(self.temp.name).iterdir())), 2)
 
+    def test_disconnect_is_owner_only_idempotent_and_never_reads_or_contacts_mailbox(self):
+        self.snapshots.append(["old-1"])
+        self.bind()
+        monitor = EnterpriseOwnerMailboxMonitor.objects.get(owner=self.owner)
+        binding, revision = monitor.binding_id, monitor.revision
+        bundle = mailbox._bundle_path(self.vault, self.owner.pk, binding)
+        self.client.force_login(self.owner)
+        post_data = {"expected_revision": str(revision), "expected_binding_id": binding,
+                     "confirm_disconnect": "yes"}
+        with patch.object(mailbox, "_read_bundle", side_effect=AssertionError("must not read credentials")), \
+             patch.object(CredentialStore, "_unprotect", side_effect=AssertionError("must not decrypt credentials")), \
+             patch.object(mailbox, "_snapshot", side_effect=AssertionError("must not contact mailbox")):
+            with self.captureOnCommitCallbacks(execute=True) as callbacks:
+                response = self.client.post(
+                    f"/enterprise/workbench/assistant/mailbox-monitor/{monitor.pk}/disconnect/", post_data)
+            self.assertEqual(len(callbacks), 1)
+            self.assertRedirects(response, "/enterprise/console/panes/assistant/?mailbox_result=disconnect_cleanup_pending",
+                                 fetch_redirect_response=False)
+            monitor.refresh_from_db()
+            self.assertEqual((monitor.binding_id, monitor.uid_fingerprints, monitor.message_count,
+                              monitor.new_message_count, monitor.status, monitor.baseline_at),
+                             ("", [], 0, 0, "unconfigured", None))
+            self.assertFalse(bundle.exists())
+            response = self.client.post(
+                f"/enterprise/workbench/assistant/mailbox-monitor/{monitor.pk}/disconnect/", post_data)
+            self.assertRedirects(response, "/enterprise/console/panes/assistant/?mailbox_result=already_disconnected",
+                                 fetch_redirect_response=False)
+            self.client.force_login(self.other)
+            response = self.client.post(
+                f"/enterprise/workbench/assistant/mailbox-monitor/{monitor.pk}/disconnect/", post_data)
+            self.assertRedirects(response,
+                                 "/enterprise/console/panes/assistant/?mailbox_result=monitor_not_found",
+                                 fetch_redirect_response=False)
+
+    def test_disconnect_requires_csrf_and_exact_binding_revision(self):
+        self.snapshots.append(["old-1"])
+        self.bind()
+        monitor = EnterpriseOwnerMailboxMonitor.objects.get(owner=self.owner)
+        old_binding, old_revision = monitor.binding_id, monitor.revision
+        self.snapshots.append(["old-1", "new-2"])
+        mailbox.bind_and_check(self.owner, {**CONFIG, "host": "replacement.example.com"},
+                               confirm_rebind=True, pop3_factory=self.pop3_factory,
+                               resolver=lambda *args: "93.184.216.34")
+        monitor.refresh_from_db()
+        new_binding = monitor.binding_id
+        self.assertNotEqual(new_binding, old_binding)
+        with self.assertRaisesMessage(mailbox.CheckFailure, "stale_observation"):
+            mailbox.disconnect(self.owner, monitor.pk, expected_revision=old_revision,
+                               expected_binding_id=old_binding, confirmed=True)
+        monitor.refresh_from_db()
+        self.assertEqual(monitor.binding_id, new_binding)
+        self.assertTrue(mailbox._bundle_path(self.vault, self.owner.pk, new_binding).is_file())
+        self.client.force_login(self.owner)
+        response = self.client.post(
+            f"/enterprise/workbench/assistant/mailbox-monitor/{monitor.pk}/disconnect/",
+            {"expected_revision": str(monitor.revision), "expected_binding_id": new_binding,
+             "confirm_disconnect": "no"})
+        self.assertRedirects(response,
+                             "/enterprise/console/panes/assistant/?mailbox_result=disconnect_confirmation_required",
+                             fetch_redirect_response=False)
+        csrf_client = EmailVerifiedClient(enforce_csrf_checks=True)
+        csrf_client.force_login(self.owner)
+        response = self.client.post(
+            f"/enterprise/workbench/assistant/mailbox-monitor/{monitor.pk}/disconnect/",
+            {"expected_revision": "²", "expected_binding_id": new_binding,
+             "confirm_disconnect": "yes"})
+        self.assertEqual(response.status_code, 400)
+        response = csrf_client.post(
+            f"/enterprise/workbench/assistant/mailbox-monitor/{monitor.pk}/disconnect/",
+            {"expected_revision": str(monitor.revision), "expected_binding_id": new_binding,
+             "confirm_disconnect": "yes"})
+        self.assertEqual(response.status_code, 403)
+        monitor.refresh_from_db()
+        self.assertEqual(monitor.binding_id, new_binding)
+
+    def test_rebind_after_disconnect_needs_no_confirmation_for_a_missing_binding(self):
+        self.snapshots.append(["old-1"])
+        self.bind()
+        monitor = EnterpriseOwnerMailboxMonitor.objects.get(owner=self.owner)
+        with self.captureOnCommitCallbacks(execute=True):
+            result = mailbox.disconnect(self.owner, monitor.pk, expected_revision=monitor.revision,
+                                        expected_binding_id=monitor.binding_id, confirmed=True)
+        self.assertEqual(result["status"], "disconnect_cleanup_pending")
+        self.snapshots.append(["new-1"])
+        result = mailbox.bind_and_check(self.owner, CONFIG, pop3_factory=self.pop3_factory,
+                                        resolver=lambda *args: "93.184.216.34")
+        self.assertEqual(result["status"], "baseline_created")
+        monitor.refresh_from_db()
+        self.assertTrue(monitor.binding_id)
+
+    def test_disconnect_reports_failed_exact_bundle_removal(self):
+        self.snapshots.append(["old-1"])
+        self.bind()
+        monitor = EnterpriseOwnerMailboxMonitor.objects.get(owner=self.owner)
+        old_binding = monitor.binding_id
+        bundle = mailbox._bundle_path(self.vault, self.owner.pk, old_binding)
+        with patch.object(mailbox, "_delete_bundle", return_value=False):
+            with self.captureOnCommitCallbacks(execute=True) as callbacks:
+                result = mailbox.disconnect(self.owner, monitor.pk, expected_revision=monitor.revision,
+                                            expected_binding_id=old_binding, confirmed=True)
+        self.assertEqual(len(callbacks), 1)
+        self.assertEqual(result["status"], "disconnect_cleanup_pending")
+        monitor.refresh_from_db()
+        self.assertEqual((monitor.binding_id, monitor.status), ("", "cleanup_failed"))
+        self.assertTrue(bundle.is_file())
+
+    def test_outer_rollback_of_disconnect_preserves_bundle_and_binding(self):
+        self.snapshots.append(["old-1"])
+        self.bind()
+        monitor = EnterpriseOwnerMailboxMonitor.objects.get(owner=self.owner)
+        old_binding, old_revision = monitor.binding_id, monitor.revision
+        bundle = mailbox._bundle_path(self.vault, self.owner.pk, old_binding)
+        with self.assertRaisesRegex(RuntimeError, "rollback disconnect"):
+            with transaction.atomic():
+                result = mailbox.disconnect(self.owner, monitor.pk, expected_revision=old_revision,
+                                            expected_binding_id=old_binding, confirmed=True)
+                self.assertEqual(result["status"], "disconnect_cleanup_pending")
+                self.assertTrue(bundle.is_file())
+                raise RuntimeError("rollback disconnect")
+        monitor.refresh_from_db()
+        self.assertEqual(monitor.binding_id, old_binding)
+        self.assertTrue(bundle.is_file())
+
     def test_invalid_or_private_endpoints_and_command_controls_are_rejected(self):
         for host in ("127.0.0.1", "localhost", "mail.example.invalid\r\nQUIT"):
             with self.subTest(host=host):
@@ -200,6 +323,8 @@ class OwnerMailboxMonitorTests(EmailVerifiedTestCase):
                 else:
                     with self.assertRaises(mailbox.CheckFailure):
                         mailbox.validate_config(config)
+
+
 
     def test_owner_only_routes_and_csrf_reject_credentials_and_hide_uidl(self):
         self.client.force_login(self.owner)

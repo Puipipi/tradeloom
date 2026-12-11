@@ -327,12 +327,14 @@ def _read_bundle(vault, owner_id, binding_id):
 
 def _delete_bundle(vault, owner_id, binding_id):
     if not binding_id:
-        return
+        return True
     try:
-        _bundle_path(vault, owner_id, binding_id).unlink(missing_ok=True)
+        path = _bundle_path(vault, owner_id, binding_id)
+        path.unlink(missing_ok=True)
+        return not path.exists()
     except (OSError, StoreUnavailable):
         # A cleanup failure must not change the monitor's committed binding.
-        return
+        return False
 
 
 def _monitor(owner):
@@ -356,9 +358,10 @@ def public_status(monitor):
 def bind_and_check(owner, raw_config, *, confirm_rebind=False, pop3_factory=None, resolver=None):
     config = validate_config(raw_config)
     monitor = _monitor(owner)
-    if monitor is not None and not confirm_rebind:
+    existing_binding = bool(monitor and monitor.binding_id)
+    if existing_binding and not confirm_rebind:
         raise CheckFailure("rebind_confirmation_required")
-    if monitor is None and confirm_rebind:
+    if not existing_binding and confirm_rebind:
         raise CheckFailure("stale_observation")
     captured_revision = monitor.revision if monitor else 0
     digests, count = _snapshot(config, owner.pk, pop3_factory=pop3_factory, resolver=resolver)
@@ -469,6 +472,72 @@ def check(owner, monitor_id, *, pop3_factory=None, resolver=None):
         revision = latest.revision
     return {"status": "new_messages" if new_count else "no_new_messages", "revision": revision,
             "message_count": count, "new_message_count": new_count}
+
+
+def disconnect(owner, monitor_id, *, expected_revision, expected_binding_id, confirmed):
+    """Revoke the exact owner binding without reading its bundle or contacting POP3."""
+    if confirmed is not True:
+        raise CheckFailure("disconnect_confirmation_required")
+    if (type(expected_revision) is not int or expected_revision < 0
+            or not isinstance(expected_binding_id, str)
+            or (expected_binding_id and not re.fullmatch(r"[0-9a-f]{32}", expected_binding_id))):
+        raise CheckFailure("mailbox_disconnect_request_invalid")
+    vault = None
+    old_binding = ""
+    cleanup_state = {"removed": None}
+    try:
+        with transaction.atomic():
+            monitor = EnterpriseOwnerMailboxMonitor.objects.select_for_update().filter(
+                owner=owner, pk=monitor_id).first()
+            if monitor is None:
+                raise CheckFailure("monitor_not_found")
+            if not monitor.binding_id:
+                return {"status": "already_disconnected", "revision": monitor.revision}
+            if (monitor.revision != expected_revision or monitor.binding_id != expected_binding_id):
+                raise CheckFailure("stale_observation")
+            old_binding = monitor.binding_id
+            vault = operations.vault()
+            monitor.binding_id = ""
+            monitor.uid_fingerprints = []
+            monitor.message_count = 0
+            monitor.new_message_count = 0
+            monitor.status = "disconnect_pending"
+            monitor.last_checked_at = None
+            monitor.baseline_at = None
+            monitor.revision += 1
+            monitor.save(update_fields=["binding_id", "uid_fingerprints", "message_count",
+                                       "new_message_count", "status", "last_checked_at", "baseline_at",
+                                       "revision", "updated_at"])
+
+            def cleanup_after_commit():
+                try:
+                    removed = _delete_bundle(vault, owner.pk, old_binding)
+                except Exception:
+                    removed = False
+                cleanup_state["removed"] = removed
+                try:
+                    EnterpriseOwnerMailboxMonitor.objects.filter(
+                        owner=owner, pk=monitor.pk, binding_id="",
+                    ).update(status="unconfigured" if removed else "cleanup_failed")
+                except Exception:
+                    # The disconnected pointer remains safe; status stays pending for a later readback.
+                    pass
+
+            transaction.on_commit(cleanup_after_commit)
+    except CheckFailure:
+        raise
+    except (StoreUnavailable, OSError):
+        raise CheckFailure("vault_unavailable") from None
+    except Exception:
+        # Keep the bundle when database commit status cannot be proven.
+        raise CheckFailure("mailbox_disconnect_outcome_unknown") from None
+    if cleanup_state["removed"] is None:
+        status = "disconnect_cleanup_pending"
+    elif cleanup_state["removed"]:
+        status = "disconnected"
+    else:
+        status = "disconnect_cleanup_unverified"
+    return {"status": status, "revision": expected_revision + 1}
 
 
 def _record_failure(owner, monitor_id, captured_revision, binding_id):
