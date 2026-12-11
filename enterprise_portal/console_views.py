@@ -133,6 +133,49 @@ def console(request, component=None):
             for group in selected.groups.all()]
     selected_permission_rows = permission_rows(selected) if show_permissions else []
     selected_group_projection = group_permission_projection(selected_group) if selected_group else None
+    dns_monitor = None
+    dns_monitor_events = []
+    dns_monitor_result = ""
+    dns_monitor_label = ""
+    can_manage_dns_monitor = False
+    if owner and component in (None, "assistant"):
+        from .email_login import is_verified_enterprise_session
+        from .owner_dns_monitor import owner_projection
+        dns_monitor, dns_monitor_events = owner_projection(request.user)
+        can_manage_dns_monitor = is_verified_enterprise_session(request)
+        result_code = request.GET.get("dns_monitor_result", "")[:64]
+        dns_monitor_result = {
+            "registered": "已启用手动监控；请点击“立即检查”建立基线。",
+            "checked": "检查已完成；请查看状态和变更摘要。",
+            "cloudflare_not_configured": "服务器 Cloudflare 固定凭据槽尚未配置。",
+            "cloudflare_configuration_invalid": "服务器 Cloudflare 固定配置不可用。",
+            "vault_unavailable": "受保护的服务器凭据库暂不可用，可稍后重试。",
+            "cloudflare_zone_unverified": "配置的 Cloudflare Zone 未能核实。",
+            "cloudflare_zone_changed_rebind_required": "配置的 Zone 已变化；当前监控未重绑，需明确重新建立基线。",
+            "cloudflare_http_error": "Cloudflare 未接受读取请求，请检查只读 API 权限后重试。",
+            "provider_unavailable": "Cloudflare 读取暂不可用，可稍后重试。",
+            "provider_redirect_refused": "Cloudflare 请求未按固定 HTTPS 地址返回，已拒绝。",
+            "provider_response_too_large": "Cloudflare 响应超过安全上限，未保存快照。",
+            "cloudflare_pagination_missing": "Cloudflare 未返回完整分页信息，未保存快照。",
+            "cloudflare_pagination_invalid": "Cloudflare 分页信息无效，未保存快照。",
+            "cloudflare_pagination_changed": "读取期间分页总量变化，未保存快照，请重试。",
+            "cloudflare_pagination_incomplete": "未能确认所有 DNS 分页完整，未保存快照。",
+            "cloudflare_duplicate_record": "分页中出现重复记录标识，未保存快照。",
+            "cloudflare_record_limit": "DNS 记录超过本地比较上限，未保存快照。",
+            "cloudflare_record_invalid": "Cloudflare DNS 记录响应无效，未保存快照。",
+            "cloudflare_invalid_response": "Cloudflare 响应格式无效，未保存快照。",
+            "stale_observation": "检查结果已过期；请重新执行一次显式检查。",
+            "monitor_not_found": "未找到此账号的监控记录。",
+            "provider_timeout": "Cloudflare 完整读取超过本地时间上限，未保存快照。",
+            "rebound": "当前 Zone 锚点已清除；请明确执行检查以核实新 Zone 并建立新基线。",
+            "rebind_not_required": "只有检测到 Zone 已变化时才可重新绑定。",
+        }.get(result_code, "")
+        dns_monitor_label = {
+            "registered": "尚未检查",
+            "ready": "正常",
+            "zone_changed": "Zone 配置已变化，需要明确重绑",
+            "unavailable": "暂不可用，可重试",
+        }.get(dns_monitor.status if dns_monitor else "", "")
     return render(request, "enterprise_portal/console.html", {
         "component": component,
         "personal_client_origin": request.build_absolute_uri("/").rstrip("/") if component is None else None,
@@ -155,6 +198,11 @@ def console(request, component=None):
         })),
         "can_manage_credentials": owner,
         "can_operate": can_operate,
+        "owner_dns_monitor": dns_monitor,
+        "owner_dns_monitor_events": dns_monitor_events,
+        "owner_dns_monitor_result": dns_monitor_result,
+        "owner_dns_monitor_label": dns_monitor_label,
+        "can_manage_dns_monitor": can_manage_dns_monitor,
         "selected_account": selected,
         "permission_rows": selected_permission_rows,
         "permission_sections": permission_table_sections(selected_permission_rows),

@@ -407,3 +407,43 @@ class OwnerMarketTrialOutcome(AppendOnlyModel):
             models.UniqueConstraint(fields=["owner", "request_key"], name="owner_market_outcome_request_uniq"),
         ]
         indexes = [models.Index(fields=["owner", "trial", "occurred_on"], name="owner_market_outcome_recent")]
+
+
+class EnterpriseOwnerDnsMonitor(models.Model):
+    """An owner-opted-in, manually checked view of the server's fixed Cloudflare Zone."""
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    owner = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+                                 related_name="dns_monitor")
+    source_handle = models.CharField(max_length=32, default="operations_cloudflare", editable=False)
+    zone_fingerprint = models.CharField(max_length=64, blank=True, default="")
+    baseline_fingerprint = models.CharField(max_length=64, blank=True, default="")
+    current_fingerprint = models.CharField(max_length=64, blank=True, default="")
+    record_fingerprints = models.JSONField(default=list, blank=True)
+    revision = models.PositiveBigIntegerField(default=0)
+    status = models.CharField(max_length=24, default="registered")
+    last_checked_at = models.DateTimeField(null=True, blank=True)
+    baseline_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["owner", "updated_at"], name="owner_dns_monitor_recent")]
+
+
+class EnterpriseOwnerDnsChangeEvent(AppendOnlyModel):
+    """Owner-private append-only DNS transition with only opaque digests and counts."""
+
+    monitor = models.ForeignKey(EnterpriseOwnerDnsMonitor, on_delete=models.CASCADE, related_name="events")
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+                              related_name="dns_change_events")
+    revision = models.PositiveBigIntegerField()
+    previous_fingerprint = models.CharField(max_length=64)
+    current_fingerprint = models.CharField(max_length=64)
+    summary = models.JSONField()
+    observed_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-revision", "-id"]
+        constraints = [models.UniqueConstraint(fields=["monitor", "revision"], name="owner_dns_event_revision_uniq")]
+        indexes = [models.Index(fields=["owner", "monitor", "-observed_at"], name="owner_dns_event_recent")]

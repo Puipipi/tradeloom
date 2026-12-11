@@ -1,6 +1,7 @@
 from django.urls import path
 
 from . import portable_canvas, source_fields, views, workbooks
+from . import owner_dns_monitor_views
 
 urlpatterns = [
     path("workbench/panes/sources/", workbooks.workbook_list, {"embedded": True}, name="enterprise-workbench-sources"),
@@ -15,6 +16,13 @@ urlpatterns = [
     path("workbooks/<uuid:import_id>/download/", workbooks.workbook_download, name="enterprise-workbook-download"),
     path("capabilities/", views.capabilities, name="enterprise-capabilities"),
     path("workbench/assistant-scope/", views.assistant_scope, name="enterprise-assistant-scope"),
+    path("workbench/assistant/dns-monitors/", owner_dns_monitor_views.monitors, name="enterprise-owner-dns-monitors"),
+    path("workbench/assistant/dns-monitors/register/", owner_dns_monitor_views.register_monitor,
+         name="enterprise-owner-dns-monitor-register"),
+    path("workbench/assistant/dns-monitors/<str:monitor_id>/check/", owner_dns_monitor_views.check_monitor,
+         name="enterprise-owner-dns-monitor-check"),
+    path("workbench/assistant/dns-monitors/<str:monitor_id>/rebind/", owner_dns_monitor_views.rebind_monitor,
+         name="enterprise-owner-dns-monitor-rebind"),
     path("portable-canvas/", portable_canvas.canvas_list, name="enterprise-portable-canvas"),
     path("portable-canvas/<uuid:canvas_id>/export/", portable_canvas.canvas_export, name="enterprise-portable-canvas-export"),
     path("portable-canvas/<uuid:canvas_id>/", portable_canvas.canvas_detail, name="enterprise-portable-canvas-detail"),
