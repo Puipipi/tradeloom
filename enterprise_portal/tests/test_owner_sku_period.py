@@ -141,3 +141,23 @@ class OwnerSkuPeriodTests(EmailVerifiedTestCase):
         saved.refresh_from_db()
         self.assertEqual(saved.cost_entry_id, self.cost.pk)
         self.assertNotEqual(self.cost.pk, stale_cost.pk)
+
+    def test_monthly_forecast_uses_and_displays_pinned_rebate_snapshot(self):
+        rebate_cost = OwnerSkuCostEntry.objects.create(sku=self.sku, request_key="9" * 32,
+            payload_digest="8" * 64, price=10, price_currency="USD", cost_cny=40,
+            freight_cny=5, commission=Decimal("0.1"), export_rebate_basis_cny=Decimal("100"),
+            export_rebate_rate=Decimal("0.15"))
+        client, csrf = self.verified_client(self.owner)
+        response = self.post(client, csrf, {
+            "owner_sku_action": "period_estimate_save", "period_market": "US", "period_month": "2026-04",
+            "period_sku_id": self.sku.pk, "period_cost_entry_id": rebate_cost.pk,
+            "period_units": "3", "period_duty_rate": "20%", "period_fx_rate": "7",
+        })
+        self.assertEqual(response.status_code, 200, response.content[:500])
+        estimate = response.context["owner_sku_period"]["estimates"][0]
+        self.assertEqual(estimate["cost_entry_id"], rebate_cost.pk)
+        self.assertEqual(estimate["unit_export_rebate_cny"], Decimal("15.00"))
+        self.assertEqual(estimate["export_rebate_cny"], Decimal("45.00"))
+        self.assertEqual(estimate["gross_profit_cny"], Decimal("72.00"))
+        self.assertEqual(response.context["owner_sku_period"]["export_rebate_cny"], Decimal("45.00"))
+        self.assertContains(response, "成本快照中登记的出口退税估算抵减")

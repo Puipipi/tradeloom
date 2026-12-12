@@ -127,20 +127,26 @@ def period_context(owner, market, month):
             context.prec = 80
             values = calculate_unit_cost(price=entry.price, cost_cny=entry.cost_cny,
                                          freight_cny=entry.freight_cny, commission=entry.commission,
-                                         duty_rate=estimate.duty_rate, fx_rate=estimate.fx_rate)
+                                         duty_rate=estimate.duty_rate, fx_rate=estimate.fx_rate,
+                                         export_rebate_basis_cny=entry.export_rebate_basis_cny,
+                                         export_rebate_rate=entry.export_rebate_rate)
             revenue = values["price_cny"] * estimate.units
             gross = values["profit"] * estimate.units
+            rebate_total = values["estimated_export_rebate_cny"] * estimate.units
         estimates.append({"sku": estimate.sku, "cost_entry_id": entry.pk, "snapshot_at": entry.created_at,
                           "currency": entry.price_currency, "units": estimate.units,
                           "fx_rate": estimate.fx_rate, "duty_rate": estimate.duty_rate,
                           "unit_revenue_cny": values["price_cny"], "unit_gross_cny": values["profit"],
-                          "revenue_cny": revenue, "gross_profit_cny": gross})
+                          "unit_export_rebate_cny": values["estimated_export_rebate_cny"],
+                          "revenue_cny": revenue, "gross_profit_cny": gross,
+                          "export_rebate_cny": rebate_total})
     expense = {field: getattr(period, field) if period else None for field in PERIOD_FIELDS}
     with localcontext() as context:
         context.prec = 80
         known_expense_total = sum((value for value in expense.values() if value is not None), Decimal("0"))
         revenue_total = sum((row["revenue_cny"] for row in estimates), Decimal("0")) if estimates else None
         gross_total = sum((row["gross_profit_cny"] for row in estimates), Decimal("0")) if estimates else None
+        rebate_total = sum((row["export_rebate_cny"] for row in estimates), Decimal("0")) if estimates else None
         units_total = sum((row["units"] for row in estimates), Decimal("0")) if estimates else None
     has_expense = any(value is not None for value in expense.values())
     missing = [PERIOD_LABELS[field] for field in PERIOD_REQUIRED if expense[field] is None]
@@ -151,6 +157,7 @@ def period_context(owner, market, month):
     return {"market": market, "month": month, "period": period, "expenses": expense,
             "expense_labels": PERIOD_LABELS, "units": units_total,
             "estimates": estimates, "revenue_cny": revenue_total, "gross_profit_cny": gross_total,
+            "export_rebate_cny": rebate_total,
             "known_expense_total": known_expense_total if has_expense else None,
             "net_upper_bound_cny": upper_bound if missing and estimates else None,
             "net_estimate_cny": net, "missing_expenses": missing,

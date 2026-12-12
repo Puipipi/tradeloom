@@ -90,3 +90,31 @@ class OwnerSkuUnitCostTests(EmailVerifiedTestCase):
         self.assertEqual(missing.status_code, 400)
         self.assertContains(missing, "采购价 CNY", status_code=400)
         self.assertIsNone(missing.context["owner_sku_cost_result"])
+
+    def test_preview_applies_owner_entered_rebate_without_changing_duty_and_bounds_break_even(self):
+        snapshot = OwnerSkuCostEntry.objects.create(sku=self.sku, request_key="9" * 32,
+            payload_digest="8" * 64, price=10, price_currency="USD", cost_cny=40,
+            freight_cny=5, commission=Decimal("0.1"),
+            export_rebate_basis_cny=Decimal("100"), export_rebate_rate=Decimal("0.15"))
+        client, csrf = self.verified_client()
+        response = self.post(client, csrf, self.sku.pk, duty="20%", fx="7")
+        self.assertEqual(response.status_code, 200, response.content[:400])
+        result = response.context["owner_sku_cost_result"]
+        self.assertEqual(result["snapshot_created_at"], snapshot.created_at)
+        values = result["values"]
+        self.assertEqual(values["duty_base"], Decimal("45"))
+        self.assertEqual(values["duty_cny"], Decimal("9.00"))
+        self.assertEqual(values["landed_cost"], Decimal("54.00"))
+        self.assertEqual(values["estimated_export_rebate_cny"], Decimal("15.00"))
+        self.assertEqual(values["net_operating_cost"], Decimal("39.00"))
+        self.assertEqual(values["profit"], Decimal("24.00"))
+        self.assertEqual(values["roi"], Decimal("24") / Decimal("54"))
+        self.assertEqual(values["bep_price_cny"], Decimal("39") / Decimal("0.9"))
+
+        OwnerSkuCostEntry.objects.create(sku=self.sku, request_key="7" * 32,
+            payload_digest="6" * 64, price=10, price_currency="USD", cost_cny=40,
+            freight_cny=5, commission=Decimal("0.1"),
+            export_rebate_basis_cny=Decimal("100"), export_rebate_rate=Decimal("1"))
+        full_credit = self.post(client, csrf, self.sku.pk, duty="20%", fx="7")
+        self.assertEqual(full_credit.status_code, 200)
+        self.assertEqual(full_credit.context["owner_sku_cost_result"]["values"]["bep_price_cny"], Decimal("0"))

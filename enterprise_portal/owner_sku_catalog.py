@@ -28,7 +28,8 @@ CSV_MAX_ROWS = 1000
 _REQUEST_KEY = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 _CURRENCY = re.compile(r"^[A-Z]{3}$")
 _COST_TEXT = ("hs_code", "price_currency")
-_COST_FIELDS = (*COST_DECIMAL_FIELDS, *_COST_TEXT)
+_REBATE_FIELDS = ("export_rebate_basis_cny", "export_rebate_rate")
+_COST_FIELDS = (*COST_DECIMAL_FIELDS, *_COST_TEXT, *_REBATE_FIELDS)
 _TEXT_LIMITS = {"name": 300, "series": 200, "sub_category": 200, "size": 120, "material": 300}
 _COST_LIMITS = {"hs_code": 40, "price_currency": 3}
 OWNER_SKU_PAGE_SIZE = 25
@@ -73,6 +74,23 @@ def _normalize_cost_patch(raw, *, line_number=None):
             if not _CURRENCY.fullmatch(value):
                 raise OwnerSkuCatalogError(f"{prefix}币种必须使用三个大写字母代码。")
         result[field] = value
+    rebate_keys = {field for field in _REBATE_FIELDS if field in raw}
+    if rebate_keys:
+        raw_basis = raw.get("export_rebate_basis_cny")
+        raw_rate = raw.get("export_rebate_rate")
+        basis_text = str(raw_basis).strip() if raw_basis is not None else ""
+        rate_text = str(raw_rate).strip() if raw_rate is not None else ""
+        if bool(basis_text) != bool(rate_text):
+            raise OwnerSkuCatalogError("出口退税估算须同时填写免税计税基数和退税率。")
+        if basis_text:
+            try:
+                basis = parse_decimal(basis_text, "出口退税免税计税基数 CNY")
+                rate = parse_decimal(rate_text, "出口退税估算率", percent=True)
+            except CatalogError as exc:
+                raise OwnerSkuCatalogError(str(exc)) from exc
+            if rate > 1:
+                raise OwnerSkuCatalogError("出口退税估算率须在 0% 到 100% 之间。")
+            result.update({"export_rebate_basis_cny": basis, "export_rebate_rate": rate})
     return result
 
 

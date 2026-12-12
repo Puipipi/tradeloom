@@ -570,10 +570,13 @@ def products_pane(request):
                 raise OwnerSkuCatalogError("佣金率须在 0% 到 100% 之间。")
             values = calculate_unit_cost(price=snapshot.price, cost_cny=snapshot.cost_cny,
                                          freight_cny=snapshot.freight_cny, commission=commission,
-                                         duty_rate=duty, fx_rate=fx)
+                                         duty_rate=duty, fx_rate=fx,
+                                         export_rebate_basis_cny=snapshot.export_rebate_basis_cny,
+                                         export_rebate_rate=snapshot.export_rebate_rate)
             display = {key: format(value.quantize(Decimal("0.01")), "f") if value is not None else None
                        for key, value in values.items() if key in {
                            "price_cny", "duty_base", "duty_cny", "landed_cost", "commission_cny",
+                           "estimated_export_rebate_cny", "net_operating_cost",
                            "profit", "bep_price"}}
             display["margin_pct"] = (format((values["margin"] * 100).quantize(Decimal("0.01")), "f")
                                      if values["margin"] is not None else None)
@@ -651,6 +654,7 @@ def products_pane(request):
                 allowed = {"csrfmiddlewaretoken", "owner_sku_action", "owner_sku_id", "request_key", "sku",
                            "name", "series", "sub_category", "size", "material", "active", "hs_code",
                            "price", "price_currency", "cost_cny", "freight_cny", "units", "commission",
+                           "export_rebate_basis_cny", "export_rebate_rate",
                            "owner_sku_q", "owner_sku_active", "owner_sku_page"}
                 if (request.content_type != "application/x-www-form-urlencoded" or request.FILES
                         or not set(request.POST) <= allowed

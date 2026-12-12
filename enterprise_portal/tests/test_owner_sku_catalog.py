@@ -11,6 +11,7 @@ from django.utils import timezone
 from urllib.parse import urlencode
 
 from enterprise_portal.testing import EmailVerifiedClient, EmailVerifiedTestCase
+from enterprise_portal.owner_sku_catalog import _normalize_cost_patch
 from workbench.models import OwnerSku, OwnerSkuCostEntry, OwnerSkuImport, Product, Task
 
 
@@ -152,6 +153,56 @@ class OwnerSkuCatalogRouteTests(EmailVerifiedTestCase):
         self.assertEqual(latest.cost_cny, Decimal("0"))
         self.assertEqual(latest.freight_cny, Decimal("2.5"))
         self.assertEqual(latest.commission, Decimal("0.15"))
+
+    def test_rebate_pair_validation_zero_snapshot_carry_forward_and_legacy_replay(self):
+        normalized_zero = _normalize_cost_patch({"export_rebate_basis_cny": 0,
+                                                 "export_rebate_rate": Decimal("0")})
+        self.assertEqual(normalized_zero["export_rebate_basis_cny"], Decimal("0"))
+        self.assertEqual(normalized_zero["export_rebate_rate"], Decimal("0"))
+        route = reverse("enterprise-workbench-products")
+        client, csrf = self.verified_client(self.owner)
+        key = uuid4().hex
+        legacy_payload = {
+            "owner_sku_action": "save", "request_key": key, "sku": "REBATE-01",
+            "name": "", "series": "", "sub_category": "", "size": "", "material": "",
+            "active": "yes", "price": "25", "price_currency": "USD", "cost_cny": "10",
+            "freight_cny": "2", "units": "", "commission": "15%", "hs_code": "",
+        }
+        created = self.post_form(client, route, csrf, legacy_payload)
+        self.assertEqual(created.status_code, 200, created.content[:500])
+        sku = OwnerSku.objects.get(owner=self.owner, sku="REBATE-01")
+        legacy_entry = sku.cost_entries.get()
+        self.assertIsNone(legacy_entry.export_rebate_basis_cny)
+        self.assertIsNone(legacy_entry.export_rebate_rate)
+
+        replay = self.post_form(client, route, csrf, {**legacy_payload,
+            "export_rebate_basis_cny": "", "export_rebate_rate": ""})
+        self.assertEqual(replay.status_code, 200, replay.content[:500])
+        self.assertEqual(sku.cost_entries.count(), 1)
+
+        partial = self.post_form(client, route, csrf, {**legacy_payload, "owner_sku_id": sku.pk,
+            "request_key": uuid4().hex,
+            "price": "", "export_rebate_basis_cny": "100", "export_rebate_rate": ""})
+        self.assertEqual(partial.status_code, 400)
+        self.assertContains(partial, "同时填写", status_code=400)
+        self.assertEqual(sku.cost_entries.count(), 1)
+
+        entered = self.post_form(client, route, csrf, {**legacy_payload, "owner_sku_id": sku.pk,
+            "request_key": uuid4().hex,
+            "price": "", "export_rebate_basis_cny": "100", "export_rebate_rate": "0"})
+        self.assertEqual(entered.status_code, 200, entered.content[:500])
+        zero = sku.cost_entries.order_by("-created_at", "-id").first()
+        self.assertEqual(zero.export_rebate_basis_cny, Decimal("100"))
+        self.assertEqual(zero.export_rebate_rate, Decimal("0"))
+
+        updated = self.post_form(client, route, csrf, {**legacy_payload, "owner_sku_id": sku.pk,
+            "request_key": uuid4().hex,
+            "price": "30", "export_rebate_basis_cny": "", "export_rebate_rate": ""})
+        self.assertEqual(updated.status_code, 200, updated.content[:500])
+        latest = sku.cost_entries.order_by("-created_at", "-id").first()
+        self.assertEqual(latest.price, Decimal("30"))
+        self.assertEqual(latest.export_rebate_basis_cny, Decimal("100"))
+        self.assertEqual(latest.export_rebate_rate, Decimal("0"))
 
     def test_invalid_csv_is_atomic_and_other_owner_and_registrar_cannot_read_or_write(self):
         route = reverse("enterprise-workbench-products")

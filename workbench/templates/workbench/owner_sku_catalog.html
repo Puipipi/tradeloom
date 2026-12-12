@@ -103,6 +103,7 @@
       {% if owner_sku_period.has_estimates %}
         <p>已登记 SKU 预估销售额：{{ owner_sku_period.revenue_cny|floatformat:2 }} CNY</p>
         <p>已登记 SKU 商品毛利预测：{{ owner_sku_period.gross_profit_cny|floatformat:2 }} CNY</p>
+        <p>成本快照中登记的出口退税估算抵减：{{ owner_sku_period.export_rebate_cny|floatformat:2 }} CNY（按登记销量汇总，不代表实际取得）。</p>
         <p>已登记 SKU 预估销量：{{ owner_sku_period.units|floatformat:2 }}</p>
       {% else %}<p>待录入至少一个 SKU 的本月预估销量；空缺不按零处理。</p>{% endif %}
       <h5>期间实际费用</h5>
@@ -117,7 +118,7 @@
       {% endif %}
       <p>本摘要只汇总已录入的 SKU 估算。未录入的商品不视为零销量。</p>
       {% if owner_sku_period.estimates %}<details open><summary>本月已登记 SKU 估算明细</summary><ul>
-        {% for estimate in owner_sku_period.estimates %}<li>{{ estimate.sku.sku }} · {{ estimate.units|floatformat:2 }} 件 · {{ estimate.revenue_cny|floatformat:2 }} CNY 预估销售额 · {{ estimate.gross_profit_cny|floatformat:2 }} CNY 预测商品毛利 · 成本快照 {{ estimate.snapshot_at|date:"Y-m-d H:i" }}</li>{% endfor %}
+        {% for estimate in owner_sku_period.estimates %}<li>{{ estimate.sku.sku }} · {{ estimate.units|floatformat:2 }} 件 · {{ estimate.revenue_cny|floatformat:2 }} CNY 预估销售额 · {{ estimate.export_rebate_cny|floatformat:2 }} CNY 出口退税估算抵减 · {{ estimate.gross_profit_cny|floatformat:2 }} CNY 预测商品毛利 · 成本快照 {{ estimate.snapshot_at|date:"Y-m-d H:i" }}</li>{% endfor %}
       </ul></details>{% endif %}
     </div>
     {% endif %}
@@ -170,6 +171,7 @@
             <p>头程 CNY：{% if latest.freight_cny is not None %}{{ latest.freight_cny }}{% else %}未填{% endif %}</p>
             <p>预估月销：{% if latest.units is not None %}{{ latest.units }}{% else %}未填{% endif %}</p>
             <p>佣金率：{% if latest.commission is not None %}{{ latest.commission }}{% else %}未填{% endif %}</p>
+            <p>出口退税估算假设：{% if latest.export_rebate_basis_cny is not None and latest.export_rebate_rate is not None %}符合条件的不含税基数 {{ latest.export_rebate_basis_cny }} CNY × {{ latest.export_rebate_rate|floatformat:4 }}{% else %}未登记（按 0 计）{% endif %}</p>
             <p>HS 编码：{{ latest.hs_code|default:"未填" }}</p>
             <p>最近记录：{{ latest.created_at|date:"Y-m-d H:i" }} · {{ latest.source }}</p>
             {% else %}<p>尚无成本记录。</p>{% endif %}
@@ -185,6 +187,9 @@
               <label>头程 CNY <input name="freight_cny" inputmode="decimal"></label>
               <label>预估月销 <input name="units" inputmode="decimal"></label>
               <label>佣金率（15、0.15 或 15%） <input name="commission" inputmode="decimal"></label>
+              <label>符合条件的不含税基数 CNY / 件 <input name="export_rebate_basis_cny" inputmode="decimal"></label>
+              <label>出口退税估算率（15、0.15 或 15%） <input name="export_rebate_rate" inputmode="decimal"></label>
+              <p>填写你估计符合条件的不含税基数与退税率；两项一起用于利润和退税估算。留空沿用上一成本快照；关税仍按现有计税基数估算。</p>
               <label>HS 编码 <input name="hs_code" maxlength="40"></label>
             </div>
           </details>
@@ -232,6 +237,8 @@
               <dt>关税计税基数</dt><dd>{{ owner_sku_cost_result.display.duty_base }}</dd>
               <dt>关税</dt><dd>{{ owner_sku_cost_result.display.duty_cny }}</dd>
               <dt>含关税单件成本</dt><dd>{{ owner_sku_cost_result.display.landed_cost }}</dd>
+              <dt>出口退税估算（经营成本抵减）</dt><dd>{{ owner_sku_cost_result.display.estimated_export_rebate_cny }}</dd>
+              <dt>抵减后经营成本（仅估算）</dt><dd>{{ owner_sku_cost_result.display.net_operating_cost }}</dd>
               <dt>佣金</dt><dd>{{ owner_sku_cost_result.display.commission_cny }}</dd>
               <dt>单件利润</dt><dd>{{ owner_sku_cost_result.display.profit }}</dd>
               <dt>利润率</dt><dd>{% if values.margin is None %}未定义（售价为零）{% else %}{{ owner_sku_cost_result.display.margin_pct }}%{% endif %}</dd>
