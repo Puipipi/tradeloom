@@ -56,7 +56,7 @@ def po_drafts(request):
     denied = _denial(request)
     if denied:
         return denied
-    return _private(erpnext_api.po_drafts(request))
+    return _private(erpnext_api.po_drafts(request, owner_id=request.user.pk))
 
 
 @never_cache
@@ -65,4 +65,4 @@ def po_draft_operation(request, operation_id):
     denied = _denial(request)
     if denied:
         return denied
-    return _private(erpnext_api.po_draft_operation(request, operation_id))
+    return _private(erpnext_api.po_draft_operation(request, operation_id, owner_id=request.user.pk))

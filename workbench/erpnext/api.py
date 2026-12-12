@@ -336,7 +336,7 @@ def quotation_draft_operation(request: HttpRequest, operation_id: str) -> JsonRe
 
 
 @require_POST
-def po_drafts(request: HttpRequest) -> JsonResponse:
+def po_drafts(request: HttpRequest, *, owner_id: Any = None) -> JsonResponse:
     try:
         body = _strict_json_object(request)
         if set(body) - {"idempotency_key", "payload", "workflow_id"}:
@@ -355,6 +355,7 @@ def po_drafts(request: HttpRequest) -> JsonResponse:
             idempotency_key=body["idempotency_key"],
             payload=body["payload"],
             workflow_id=body.get("workflow_id"),
+            owner_id=owner_id,
         )
         if result.operation.status == ErpNextDraftOperation.Status.SUCCEEDED:
             status_code = 201 if result.created else 200
@@ -368,7 +369,7 @@ def po_drafts(request: HttpRequest) -> JsonResponse:
 
 
 @require_http_methods(["GET", "PUT"])
-def po_draft_operation(request: HttpRequest, operation_id: str) -> JsonResponse:
+def po_draft_operation(request: HttpRequest, operation_id: str, *, owner_id: Any = None) -> JsonResponse:
     if request.method == "PUT":
         try:
             body = _strict_json_object(request)
@@ -389,6 +390,7 @@ def po_draft_operation(request: HttpRequest, operation_id: str) -> JsonResponse:
                 expected_modified=body["expected_modified"],
                 payload=body["payload"],
                 workflow_id=body.get("workflow_id"),
+                owner_id=owner_id,
             )
             status_code = {
                 ErpNextDraftOperation.Status.SUCCEEDED: 200,
@@ -405,7 +407,7 @@ def po_draft_operation(request: HttpRequest, operation_id: str) -> JsonResponse:
     except ErpNextError:
         client = None
     try:
-        result = get_purchase_order_draft_operation(client, operation_id)
+        result = get_purchase_order_draft_operation(client, operation_id, owner_id=owner_id)
         return JsonResponse(_draft_operation_payload(result))
     except DraftOperationError as exc:
         return _error(exc.code, str(exc), exc.status)

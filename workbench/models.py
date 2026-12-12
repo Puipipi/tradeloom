@@ -1032,6 +1032,7 @@ class ErpNextDraftOperationQuerySet(models.QuerySet):
     immutable_fields = frozenset({
         "instance_id", "idempotency_key", "action", "fingerprint",
         "payload_sha256", "request_payload", "expected_modified",
+        "owner", "owner_id",
         "workflow", "workflow_id", "target_operation", "target_operation_id",
         "doctype", "source",
     })
@@ -1073,6 +1074,10 @@ class ErpNextDraftOperation(models.Model):
     payload_sha256 = models.CharField(max_length=64)
     request_payload = models.JSONField()
     expected_modified = models.CharField(max_length=64, blank=True, default="")
+    owner = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT,
+        related_name="erpnext_draft_operations",
+    )
     workflow = models.ForeignKey(
         WorkflowTask, null=True, blank=True, on_delete=models.PROTECT,
         related_name="erpnext_draft_operations",
@@ -1101,7 +1106,13 @@ class ErpNextDraftOperation(models.Model):
         constraints = [
             models.UniqueConstraint(
                 fields=["instance_id", "idempotency_key"],
-                name="uniq_erp_draft_instance_key",
+                condition=models.Q(owner__isnull=True),
+                name="uniq_erp_draft_legacy_key",
+            ),
+            models.UniqueConstraint(
+                fields=["owner", "instance_id", "idempotency_key"],
+                condition=models.Q(owner__isnull=False),
+                name="uniq_erp_draft_owner_key",
             ),
             models.CheckConstraint(
                 condition=models.Q(doctype="Quotation") | models.Q(doctype="Purchase Order"),
@@ -1116,7 +1127,7 @@ class ErpNextDraftOperation(models.Model):
                 stored = type(self).objects.using(using).select_for_update().filter(pk=self.pk).values(
                     "instance_id", "idempotency_key", "action", "fingerprint",
                     "payload_sha256", "request_payload", "expected_modified",
-                    "workflow_id", "target_operation_id", "doctype", "source",
+                    "owner_id", "workflow_id", "target_operation_id", "doctype", "source",
                     "status", "receipt", "remote_name", "remote_modified", "result_ref",
                     "error_code", "updated_at",
                 ).first()
@@ -1146,6 +1157,7 @@ class ErpNextDraftOperation(models.Model):
                         "payload_sha256": self.payload_sha256,
                         "request_payload": self.request_payload,
                         "expected_modified": self.expected_modified,
+                        "owner_id": self.owner_id,
                         "workflow_id": self.workflow_id,
                         "target_operation_id": self.target_operation_id,
                         "doctype": self.doctype,

@@ -99,6 +99,7 @@ def _reserve_create(
     *,
     doctype: str,
     payload_prefix: dict[str, Any],
+    owner_id: int | None = None,
 ):
     instance_id = client.instance_id
     if not isinstance(instance_id, str) or not instance_id:
@@ -121,6 +122,7 @@ def _reserve_create(
                 fingerprint=fingerprint,
                 payload_sha256=payload_sha,
                 request_payload=json.loads(payload_json),
+                owner_id=owner_id,
                 workflow=workflow,
                 doctype=doctype,
                 source=ErpNextDraftOperation.Source.LOCAL_WORKBENCH,
@@ -140,7 +142,7 @@ def _reserve_create(
         return operation, True
     except IntegrityError:
         operation = ErpNextDraftOperation.objects.filter(
-            instance_id=instance_id, idempotency_key=key,
+            owner_id=owner_id, instance_id=instance_id, idempotency_key=key,
         ).first()
         if operation is None:
             raise
@@ -159,6 +161,7 @@ def _reserve_update(
     workflow_id: Any,
     doctype: str,
     payload_prefix: dict[str, Any],
+    owner_id: int | None = None,
 ):
     instance_id = client.instance_id
     if not isinstance(instance_id, str) or not instance_id:
@@ -170,7 +173,9 @@ def _reserve_update(
     explicit_workflow = _workflow(workflow_id)
     try:
         with transaction.atomic():
-            target = ErpNextDraftOperation.objects.select_for_update().get(pk=target_id, doctype=doctype)
+            target = ErpNextDraftOperation.objects.select_for_update().get(
+                pk=target_id, doctype=doctype, owner_id=owner_id,
+            )
             if target.status != ErpNextDraftOperation.Status.SUCCEEDED or not target.remote_name:
                 raise DraftOperationError("not_found", "目标操作没有可修改的已确认草稿", 409)
             if target.instance_id != instance_id:
@@ -188,7 +193,7 @@ def _reserve_update(
                 workflow_id=workflow.id if workflow else "",
             )
             existing = ErpNextDraftOperation.objects.filter(
-                instance_id=instance_id, idempotency_key=key,
+                owner_id=owner_id, instance_id=instance_id, idempotency_key=key,
             ).first()
             if existing is not None:
                 if existing.fingerprint != fingerprint:
@@ -201,6 +206,7 @@ def _reserve_update(
                 fingerprint=fingerprint,
                 payload_sha256=payload_sha,
                 request_payload=json.loads(payload_json),
+                owner_id=owner_id,
                 expected_modified=expected_modified,
                 workflow=workflow,
                 target_operation=target,
@@ -227,7 +233,7 @@ def _reserve_update(
         raise DraftOperationError("not_found", "目标操作不存在", 404) from None
     except IntegrityError:
         operation = ErpNextDraftOperation.objects.filter(
-            instance_id=instance_id, idempotency_key=key,
+            owner_id=owner_id, instance_id=instance_id, idempotency_key=key,
         ).first()
         if operation is None:
             raise
@@ -576,16 +582,19 @@ def create_purchase_order_draft(
     idempotency_key: Any,
     payload: Any,
     workflow_id: Any = None,
+    owner_id: int | None = None,
 ) -> DraftOperationResult:
     key = _validate_key(idempotency_key)
     try:
         normalized = normalize_purchase_order_payload(payload)
     except ValueError:
         raise DraftOperationError("invalid_arguments", "采购订单草稿内容无效", 422) from None
-    workflow = _workflow(workflow_id)
+    if owner_id is not None and workflow_id is not None:
+        raise DraftOperationError("invalid_arguments", "企业采购订单草稿不接受未绑定所有者的工作流", 422)
+    workflow = _workflow(workflow_id) if owner_id is None else None
     operation, created = _reserve_create(
         client, key, normalized, workflow,
-        doctype="Purchase Order", payload_prefix={},
+        doctype="Purchase Order", payload_prefix={}, owner_id=owner_id,
     )
     if not created:
         operation.refresh_from_db()
@@ -629,6 +638,7 @@ def update_purchase_order_draft(
     expected_modified: Any,
     payload: Any,
     workflow_id: Any = None,
+    owner_id: int | None = None,
 ) -> DraftOperationResult:
     key = _validate_key(idempotency_key)
     try:
@@ -637,6 +647,8 @@ def update_purchase_order_draft(
         raise DraftOperationError("invalid_arguments", "采购订单草稿内容无效", 422) from None
     if not _valid_modified(expected_modified):
         raise DraftOperationError("invalid_arguments", "预期版本格式无效", 422)
+    if owner_id is not None and workflow_id is not None:
+        raise DraftOperationError("invalid_arguments", "企业采购订单草稿不接受未绑定所有者的工作流", 422)
     operation, created = _reserve_update(
         client,
         key=key,
@@ -646,6 +658,7 @@ def update_purchase_order_draft(
         workflow_id=workflow_id,
         doctype="Purchase Order",
         payload_prefix={},
+        owner_id=owner_id,
     )
     if not created:
         operation.refresh_from_db()
@@ -688,9 +701,13 @@ def update_purchase_order_draft(
         return DraftOperationResult(operation, True, None, operation.error_code)
 
 
-def get_purchase_order_draft_operation(client: ErpNextClient | None, operation_id: str) -> DraftOperationResult:
+def get_purchase_order_draft_operation(
+    client: ErpNextClient | None, operation_id: str, *, owner_id: Any = None,
+) -> DraftOperationResult:
     try:
-        operation = ErpNextDraftOperation.objects.get(pk=operation_id, doctype="Purchase Order")
+        operation = ErpNextDraftOperation.objects.get(
+            pk=operation_id, doctype="Purchase Order", owner_id=owner_id,
+        )
     except ErpNextDraftOperation.DoesNotExist:
         raise DraftOperationError("not_found", "草稿操作不存在", 404) from None
     _upgrade_legacy_reserved(operation)
