@@ -422,7 +422,7 @@ _PURCHASE_ORDER_RECORD_FIELDS = frozenset({
     "transaction_date", "schedule_date", "currency", "total_qty", "total", "grand_total",
 })
 _PURCHASE_ORDER_ITEM_FIELDS = frozenset({
-    "item_code", "item_name", "qty", "uom", "schedule_date", "rate", "amount", "description",
+    "item_code", "item_name", "qty", "uom", "schedule_date", "rate", "amount", "description", "warehouse",
 })
 
 

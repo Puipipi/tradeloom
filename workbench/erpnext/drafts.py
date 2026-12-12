@@ -401,6 +401,9 @@ def _matches_reserved_payload(operation: ErpNextDraftOperation, record: dict[str
                 return False
             if "rate" in expected_item and not _decimal_equal(actual_item.get("rate"), expected_item.get("rate")):
                 return False
+            for field in ("schedule_date", "warehouse"):
+                if field in expected_item and actual_item.get(field) != expected_item[field]:
+                    return False
     return True
 
 

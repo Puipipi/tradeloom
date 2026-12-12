@@ -118,7 +118,7 @@ class MobileOrderPortalTests(TestCase):
             self.assertEqual(row["label"], "ERPNext 连接状态")
             self.assertIs(row["read"], can_read)
             self.assertIs(row["write"], False)
-        with patch("enterprise_portal.orders.connection_status") as check:
+        with patch("workbench.erpnext.api.connection_status") as check:
             self.assertEqual(self.client.get(endpoint).status_code, 401)
             self.client.force_login(owner)
             self.assertEqual(self.client.get(endpoint).status_code, 401)
@@ -129,7 +129,7 @@ class MobileOrderPortalTests(TestCase):
             self.log_in_verified(owner)
             self.assertEqual(self.client.get(endpoint, HTTP_SEC_FETCH_SITE="cross-site").status_code, 403)
             self.assertEqual(self.client.get(endpoint, {"url": "https://outside.example.test"}).status_code, 400)
-            self.assertEqual(self.client.post(endpoint).status_code, 405)
+            self.assertEqual(self.client.post(endpoint).status_code, 400)
             check.assert_not_called()
 
         without_configuration = {
@@ -164,7 +164,7 @@ class MobileOrderPortalTests(TestCase):
             self.assertEqual(calls, [("GET", "https://erp.example.test/api/method/frappe.auth.get_logged_user", 10.0)] * 2)
 
         owner.groups.clear()
-        with patch("enterprise_portal.orders.connection_status") as check:
+        with patch("workbench.erpnext.api.connection_status") as check:
             self.assertEqual(self.client.get(endpoint).status_code, 403)
             check.assert_not_called()
 

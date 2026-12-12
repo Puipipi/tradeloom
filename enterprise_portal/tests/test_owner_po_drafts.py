@@ -1,0 +1,264 @@
+import json
+from urllib.parse import unquote
+
+from django.contrib.auth import get_user_model
+from django.test import Client, TestCase, override_settings
+from unittest.mock import patch
+
+from enterprise_portal.email_login import VERIFIED, fingerprint
+from workbench.erpnext.client import ErpNextClient, ErpNextConfig
+from workbench.models import ErpNextDraftOperation
+
+
+@override_settings(ROOT_URLCONF="config.enterprise_urls")
+class OwnerPurchaseOrderDraftPageTests(TestCase):
+    url = "/enterprise/workbench/panes/erpnext-status/"
+
+    def setUp(self):
+        User = get_user_model()
+        self.owner_a = User.objects.create_superuser("po-owner-a", "po-a@example.test", "test-only")
+        self.owner_b = User.objects.create_superuser("po-owner-b", "po-b@example.test", "test-only")
+        self.registrar = User.objects.create_user("po-registrar", password="test-only")
+        self.calls = []
+        self.documents = {}
+        self.fail_next_create = False
+        self.mismatch_next_warehouse = False
+
+        def transport(method, url, _headers, body, _timeout):
+            name = unquote(url.rsplit("/", 1)[-1])
+            self.calls.append((method, url, body))
+            if method == "POST":
+                if self.fail_next_create:
+                    self.fail_next_create = False
+                    raise OSError("synthetic transport interruption")
+                payload = json.loads(body)
+                remote_name = f"PO-TEST-{len(self.documents) + 1}"
+                data = {
+                    "doctype": "Purchase Order", "name": remote_name,
+                    "modified": "2026-12-12 12:00:00.000000", "docstatus": 0,
+                    "supplier_name": payload["supplier"], "grand_total": 0,
+                    **payload,
+                }
+                data["items"] = [
+                    {**row, "amount": float(row["qty"]) * float(row.get("rate", 0))}
+                    for row in payload["items"]
+                ]
+                if self.mismatch_next_warehouse:
+                    self.mismatch_next_warehouse = False
+                    data["items"][0]["warehouse"] = "WRONG-WAREHOUSE"
+                self.documents[remote_name] = data
+                return 200, {"content-type": "application/json"}, json.dumps({"data": data}).encode()
+            if method == "GET":
+                return 200, {"content-type": "application/json"}, json.dumps({"data": self.documents[name]}).encode()
+            if method == "PUT":
+                update = json.loads(body)
+                current = self.documents[name]
+                if update.get("modified") != current["modified"]:
+                    return 409, {"content-type": "application/json"}, b'{"exc_type":"TimestampMismatchError"}'
+                current.update(update)
+                current["modified"] = "2026-12-12 12:30:00.000000"
+                return 200, {"content-type": "application/json"}, json.dumps({"data": current}).encode()
+            raise AssertionError(f"unexpected synthetic ERP method: {method}")
+
+        self.adapter = ErpNextClient(ErpNextConfig(
+            "https://erp.example.test", "owner-po-fixture", "synthetic-key", "synthetic-secret",
+        ), transport=transport)
+        self.client_a = self._client_for(self.owner_a)
+        self.client_b = self._client_for(self.owner_b)
+
+    @staticmethod
+    def _client_for(user, *, csrf=False):
+        client = Client(enforce_csrf_checks=csrf)
+        client.force_login(user)
+        session = client.session
+        session[VERIFIED] = fingerprint(user)
+        session.save()
+        return client
+
+    def request(self, client, method="get", data=None, **extra):
+        with patch("workbench.erpnext.api._client_from_settings", return_value=self.adapter), \
+             patch("workbench.erpnext.api.connection_status", return_value={"status": "connected"}):
+            return getattr(client, method)(self.url, data=data or {}, **extra)
+
+    @staticmethod
+    def create_data(key="owner-po-create", *, count=1, supplier="SYNTH-SUPPLIER"):
+        data = {
+            "action": "create", "create-idempotency_key": key,
+            "create-supplier": supplier, "create-company": "SYNTH-COMPANY",
+            "create-currency": "USD", "create-items-TOTAL_FORMS": str(count),
+            "create-items-INITIAL_FORMS": "0", "create-items-MIN_NUM_FORMS": "1",
+            "create-items-MAX_NUM_FORMS": "100",
+        }
+        for index in range(count):
+            data.update({
+                f"create-items-{index}-item_code": f"ITEM-{index + 1}",
+                f"create-items-{index}-qty": "1.12345678" if index == 0 else str(index + 1),
+                f"create-items-{index}-rate": "0" if index == 0 else "10.25",
+                f"create-items-{index}-uom": "Nos",
+                f"create-items-{index}-warehouse": f"WAREHOUSE-{index + 1}",
+            })
+        return data
+
+    def post(self, client, data, **extra):
+        return self.request(client, "post", data=data, **extra)
+
+    def test_verified_owner_route_csrf_and_origin_boundaries(self):
+        page = self.request(self.client_a)
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(page, "ERPNext 服务")
+        self.assertContains(page, "采购订单草稿")
+        self.assertContains(page, "name=\"csrfmiddlewaretoken\"")
+
+        strict_client = self._client_for(self.owner_a, csrf=True)
+        self.request(strict_client)
+        rejected = self.post(strict_client, self.create_data())
+        self.assertEqual(rejected.status_code, 403)
+        accepted = self.post(strict_client, self.create_data(), HTTP_X_CSRFTOKEN=strict_client.cookies["csrftoken"].value,
+                             HTTP_SEC_FETCH_SITE="same-origin")
+        self.assertEqual(accepted.status_code, 200)
+
+        cross_site = self.post(self.client_a, self.create_data("cross-site"), HTTP_SEC_FETCH_SITE="cross-site")
+        self.assertEqual(cross_site.status_code, 403)
+        registrar = self._client_for(self.registrar)
+        self.assertEqual(self.request(registrar).status_code, 403)
+        anonymous = Client()
+        self.assertEqual(self.request(anonymous).status_code, 401)
+
+    def test_multiline_create_read_update_and_owner_only_summaries(self):
+        with patch("workbench.erpnext.api._client_from_settings", return_value=self.adapter), \
+             patch("workbench.erpnext.api.connection_status", return_value={"status": "connected"}):
+            created = self.client_a.post(self.url, self.create_data(count=2))
+        self.assertEqual(created.status_code, 200)
+        self.assertContains(created, "已回读确认的草稿")
+        operation = ErpNextDraftOperation.objects.get(owner=self.owner_a, idempotency_key="owner-po-create")
+        self.assertEqual(len(operation.receipt["data"]["items"]), 2)
+        self.assertEqual(operation.receipt["data"]["items"][0]["warehouse"], "WAREHOUSE-1")
+        self.assertEqual(operation.request_payload["items"][0]["qty"], "1.12345678")
+        self.assertEqual(operation.request_payload["items"][0]["rate"], "0")
+        self.assertEqual(operation.status, ErpNextDraftOperation.Status.SUCCEEDED)
+        post_calls = [call for call in self.calls if call[0] == "POST"]
+        self.assertEqual(len(post_calls), 1)
+        replay = self.post(self.client_a, self.create_data("owner-po-create", count=2))
+        self.assertEqual(replay.status_code, 200)
+        self.assertContains(replay, operation.pk)
+        self.assertEqual(len([call for call in self.calls if call[0] == "POST"]), 1)
+
+        before = len(self.calls)
+        read = self.post(self.client_a, {"action": "read", "operation_id": operation.pk})
+        self.assertEqual(read.status_code, 200)
+        self.assertGreater(len(self.calls), before)
+        self.assertContains(read, f'name="update-{operation.pk}-expected_modified"')
+        self.assertContains(read, 'value="2026-12-12 12:00:00.000000"')
+        self.assertEqual(read.content.decode().count('name="action" value="update"'), 1)
+
+        update = {
+            "action": "update", "operation_id": operation.pk,
+            f"update-{operation.pk}-idempotency_key": "owner-po-update",
+            f"update-{operation.pk}-expected_modified": operation.remote_modified,
+            f"update-{operation.pk}-supplier": "SYNTH-UPDATED",
+            f"update-{operation.pk}-company": "SYNTH-COMPANY",
+            f"update-{operation.pk}-currency": "USD",
+            f"update-items-{operation.pk}-TOTAL_FORMS": "1",
+            f"update-items-{operation.pk}-INITIAL_FORMS": "1",
+            f"update-items-{operation.pk}-MIN_NUM_FORMS": "1",
+            f"update-items-{operation.pk}-MAX_NUM_FORMS": "100",
+            f"update-items-{operation.pk}-0-item_code": "ITEM-1",
+            f"update-items-{operation.pk}-0-qty": "2",
+            f"update-items-{operation.pk}-0-rate": "10.25",
+            f"update-items-{operation.pk}-0-uom": "Nos",
+        }
+        saved = self.post(self.client_a, update)
+        self.assertEqual(saved.status_code, 200)
+        self.assertContains(saved, "已回读确认的草稿")
+        update_operation = ErpNextDraftOperation.objects.get(owner=self.owner_a, idempotency_key="owner-po-update")
+        self.assertEqual(update_operation.status, ErpNextDraftOperation.Status.SUCCEEDED)
+
+        other = self.request(self.client_b)
+        self.assertNotContains(other, operation.pk)
+        self.assertNotContains(other, "SYNTH-SUPPLIER")
+
+    def test_stale_update_conflict_and_uncertain_create_retry_keep_same_key(self):
+        created = self.post(self.client_a, self.create_data("create-for-stale"))
+        self.assertEqual(created.status_code, 200)
+        operation = ErpNextDraftOperation.objects.get(owner=self.owner_a, idempotency_key="create-for-stale")
+        self.documents[operation.remote_name]["modified"] = "2026-12-12 13:00:00.000000"
+        stale = {
+            "action": "update", "operation_id": operation.pk,
+            f"update-{operation.pk}-idempotency_key": "stale-update-key",
+            f"update-{operation.pk}-expected_modified": "2026-12-12 11:59:00.000000",
+            f"update-{operation.pk}-supplier": "MUST-NOT-APPLY",
+            f"update-{operation.pk}-company": "SYNTH-COMPANY",
+            f"update-items-{operation.pk}-TOTAL_FORMS": "1",
+            f"update-items-{operation.pk}-INITIAL_FORMS": "1",
+            f"update-items-{operation.pk}-MIN_NUM_FORMS": "1",
+            f"update-items-{operation.pk}-MAX_NUM_FORMS": "100",
+            f"update-items-{operation.pk}-0-item_code": "ITEM-1",
+            f"update-items-{operation.pk}-0-qty": "1",
+            f"update-items-{operation.pk}-0-rate": "10.25",
+            f"update-items-{operation.pk}-0-uom": "Nos",
+            f"update-items-{operation.pk}-0-warehouse": "WAREHOUSE-1",
+        }
+        conflict = self.post(self.client_a, stale)
+        self.assertEqual(conflict.status_code, 200)
+        self.assertContains(conflict, "版本冲突")
+        self.assertEqual(self.documents[operation.remote_name]["supplier"], "SYNTH-SUPPLIER")
+
+        reread = self.post(self.client_a, {"action": "read", "operation_id": operation.pk})
+        self.assertContains(reread, f'name="update-{operation.pk}-expected_modified"')
+        self.assertContains(reread, "value=\"2026-12-12 13:00:00.000000\"")
+        current = {
+            "action": "update", "operation_id": operation.pk,
+            f"update-{operation.pk}-idempotency_key": "after-reread-update",
+            f"update-{operation.pk}-expected_modified": "2026-12-12 13:00:00.000000",
+            f"update-{operation.pk}-supplier": "AFTER-REREAD",
+            f"update-{operation.pk}-company": "SYNTH-COMPANY",
+            f"update-items-{operation.pk}-TOTAL_FORMS": "1",
+            f"update-items-{operation.pk}-INITIAL_FORMS": "1",
+            f"update-items-{operation.pk}-MIN_NUM_FORMS": "1",
+            f"update-items-{operation.pk}-MAX_NUM_FORMS": "100",
+            f"update-items-{operation.pk}-0-item_code": "ITEM-1",
+            f"update-items-{operation.pk}-0-qty": "1",
+        }
+        accepted = self.post(self.client_a, current)
+        self.assertContains(accepted, "已回读确认的草稿")
+        self.assertEqual(self.documents[operation.remote_name]["supplier"], "AFTER-REREAD")
+
+        self.fail_next_create = True
+        retry_data = self.create_data("uncertain-create-key")
+        pending = self.post(self.client_a, retry_data)
+        self.assertContains(pending, "结果待核对")
+        first = ErpNextDraftOperation.objects.get(owner=self.owner_a, idempotency_key="uncertain-create-key")
+        self.assertEqual(first.status, ErpNextDraftOperation.Status.OUTCOME_UNKNOWN)
+        post_count = len([call for call in self.calls if call[0] == "POST"])
+        retried = self.post(self.client_a, retry_data)
+        replay = ErpNextDraftOperation.objects.get(owner=self.owner_a, idempotency_key="uncertain-create-key")
+        self.assertEqual(replay.pk, first.pk)
+        self.assertContains(retried, "uncertain-create-key")
+        self.assertEqual(len([call for call in self.calls if call[0] == "POST"]), post_count)
+
+    def test_cross_owner_operation_id_is_not_rendered_or_read(self):
+        self.post(self.client_a, self.create_data("owner-a-only"))
+        operation = ErpNextDraftOperation.objects.get(owner=self.owner_a, idempotency_key="owner-a-only")
+        before = len(self.calls)
+        response = self.post(self.client_b, {"action": "read", "operation_id": operation.pk})
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "未找到此采购订单操作")
+        self.assertNotContains(response, operation.pk)
+        self.assertEqual(len(self.calls), before)
+
+    def test_mismatching_requested_warehouse_stays_unknown_and_replay_does_not_create(self):
+        self.mismatch_next_warehouse = True
+        body = self.create_data("warehouse-readback-key")
+        created = self.post(self.client_a, body)
+        self.assertContains(created, "结果待核对")
+        operation = ErpNextDraftOperation.objects.get(owner=self.owner_a, idempotency_key="warehouse-readback-key")
+        self.assertEqual(operation.status, ErpNextDraftOperation.Status.OUTCOME_UNKNOWN)
+        self.assertEqual(operation.request_payload["items"][0]["warehouse"], "WAREHOUSE-1")
+        self.assertEqual(self.documents[operation.remote_name]["items"][0]["warehouse"], "WRONG-WAREHOUSE")
+        post_count = len([call for call in self.calls if call[0] == "POST"])
+
+        replay = self.post(self.client_a, body)
+        refreshed = ErpNextDraftOperation.objects.get(pk=operation.pk)
+        self.assertContains(replay, "结果待核对")
+        self.assertEqual(refreshed.status, ErpNextDraftOperation.Status.OUTCOME_UNKNOWN)
+        self.assertEqual(len([call for call in self.calls if call[0] == "POST"]), post_count)

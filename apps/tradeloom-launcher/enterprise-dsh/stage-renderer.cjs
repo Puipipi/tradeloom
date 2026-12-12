@@ -292,7 +292,7 @@ function showAppearanceSettings(includeConnection = false, notice = '') {`)
       ['应用 / 编辑', '打开桌面应用和编辑菜单。', showAppsEditor],
     ] : []),
     ...(enterpriseErpNextStatus ? [
-      ['ERPNext 服务', '检查服务端 ERPNext 连接状态。', openEnterpriseErpNextStatus],
+      ['ERPNext 服务', '检查连接状态并管理采购订单草稿。', openEnterpriseErpNextStatus],
     ] : []),`)
   source = replace(source, 'function showAppsEditor() {', `function showAppsEditor() {
   if (enterpriseApplicationMenus) {
