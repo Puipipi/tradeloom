@@ -513,14 +513,9 @@ def products_pane(request):
             allowed.add("fx_rate")
         else:
             allowed.update({"fx_reference_token", "fx_rate"})
-        allowed_with_optional_controls = allowed | {"cost_entry_id", "origin"}
-        allowed_with_period = allowed | period_keys
-        allowed_with_period_and_optional = allowed_with_period | {"cost_entry_id", "origin"}
         fields_without_optional_controls = set(request.POST) - {"cost_entry_id", "origin"}
         if (request.content_type != "application/x-www-form-urlencoded" or request.GET or request.FILES
-                or set(request.POST) not in (allowed, allowed_with_period,
-                                             allowed_with_optional_controls, allowed_with_period_and_optional)
-                or fields_without_optional_controls not in (allowed, allowed_with_period)
+                or fields_without_optional_controls not in (allowed, allowed | period_keys)
                 or any(len(request.POST.getlist(key)) != 1 for key in request.POST)):
             raise PermissionDenied
         sku = get_object_or_404(OwnerSku.objects.filter(owner=request.user), pk=request.POST["sku_id"])
@@ -533,6 +528,9 @@ def products_pane(request):
         try:
             if snapshot is None:
                 raise OwnerSkuCatalogError("该 SKU 尚无成本快照，不能测算。")
+            if ("cost_entry_id" in request.POST
+                    and request.POST["cost_entry_id"] != snapshot.pk):
+                raise OwnerSkuCatalogError("SKU 成本快照已更新，请刷新产品页后重新测算。")
             if not snapshot.price_currency:
                 raise OwnerSkuCatalogError("成本快照缺少售价币种。")
             missing = [label for field, label in (("price", "售价"), ("cost_cny", "采购价 CNY"),

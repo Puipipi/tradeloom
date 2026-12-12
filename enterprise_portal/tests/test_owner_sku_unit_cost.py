@@ -118,3 +118,43 @@ class OwnerSkuUnitCostTests(EmailVerifiedTestCase):
         full_credit = self.post(client, csrf, self.sku.pk, duty="20%", fx="7")
         self.assertEqual(full_credit.status_code, 200)
         self.assertEqual(full_credit.context["owner_sku_cost_result"]["values"]["bep_price_cny"], Decimal("0"))
+
+    def test_actual_cny_preview_form_accepts_snapshot_and_period_controls_independently(self):
+        snapshot = OwnerSkuCostEntry.objects.create(sku=self.sku, request_key="5" * 32,
+            payload_digest="4" * 64, price=200, price_currency="CNY", cost_cny=100,
+            freight_cny=20, commission=Decimal("0.1"), export_rebate_basis_cny=Decimal("40"),
+            export_rebate_rate=Decimal("0.15"))
+        client, csrf = self.verified_client()
+        payload = {
+            "csrfmiddlewaretoken": csrf, "owner_sku_action": "unit_cost_preview", "sku_id": self.sku.pk,
+            "cost_entry_id": snapshot.pk, "period_market": "US", "period_month": "2026-04",
+            "owner_sku_q": "", "owner_sku_active": "all", "owner_sku_page": "1",
+            "duty_rate": "10", "fx_rate": "1",
+        }
+        response = client.post(reverse("enterprise-workbench-products"), urlencode(payload),
+                               content_type="application/x-www-form-urlencoded")
+        self.assertEqual(response.status_code, 200, response.content[:500])
+        values = response.context["owner_sku_cost_result"]["values"]
+        self.assertEqual(values["duty_base"], Decimal("120"))
+        self.assertEqual(values["duty_cny"], Decimal("12.0"))
+        self.assertEqual(values["landed_cost"], Decimal("132.0"))
+        self.assertEqual(values["estimated_export_rebate_cny"], Decimal("6.00"))
+        self.assertEqual(values["profit"], Decimal("54.00"))
+        self.assertEqual(values["bep_price_cny"], Decimal("140"))
+
+        OwnerSkuCostEntry.objects.create(sku=self.sku, request_key="3" * 32,
+            payload_digest="2" * 64, price=220, price_currency="CNY", cost_cny=100,
+            freight_cny=20, commission=Decimal("0.1"))
+        stale = client.post(reverse("enterprise-workbench-products"), urlencode(payload),
+                            content_type="application/x-www-form-urlencoded")
+        self.assertEqual(stale.status_code, 400)
+        self.assertContains(stale, "成本快照已更新", status_code=400)
+
+        unexpected = client.post(reverse("enterprise-workbench-products"),
+            urlencode({**payload, "unexpected": "value"}),
+            content_type="application/x-www-form-urlencoded")
+        self.assertEqual(unexpected.status_code, 403)
+        duplicate_payload = list(payload.items()) + [("duty_rate", "20")]
+        duplicate = client.post(reverse("enterprise-workbench-products"), urlencode(duplicate_payload),
+                                content_type="application/x-www-form-urlencoded")
+        self.assertEqual(duplicate.status_code, 403)
