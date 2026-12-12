@@ -23,6 +23,7 @@ class OwnerPurchaseOrderDraftPageTests(TestCase):
         self.documents = {}
         self.fail_next_create = False
         self.mismatch_next_warehouse = False
+        self.iso_modified_next_create = False
 
         def transport(method, url, _headers, body, _timeout):
             name = unquote(url.rsplit("/", 1)[-1])
@@ -33,9 +34,11 @@ class OwnerPurchaseOrderDraftPageTests(TestCase):
                     raise OSError("synthetic transport interruption")
                 payload = json.loads(body)
                 remote_name = f"PO-TEST-{len(self.documents) + 1}"
+                modified = "2026-12-12T12:00:00Z" if self.iso_modified_next_create else "2026-12-12 12:00:00.000000"
+                self.iso_modified_next_create = False
                 data = {
                     "doctype": "Purchase Order", "name": remote_name,
-                    "modified": "2026-12-12 12:00:00.000000", "docstatus": 0,
+                    "modified": modified, "docstatus": 0,
                     "supplier_name": payload["supplier"], "grand_total": 0,
                     **payload,
                 }
@@ -262,3 +265,30 @@ class OwnerPurchaseOrderDraftPageTests(TestCase):
         self.assertContains(replay, "结果待核对")
         self.assertEqual(refreshed.status, ErpNextDraftOperation.Status.OUTCOME_UNKNOWN)
         self.assertEqual(len([call for call in self.calls if call[0] == "POST"]), post_count)
+
+    def test_malformed_frappe_modified_stays_pending_until_valid_readback(self):
+        self.iso_modified_next_create = True
+        body = self.create_data("iso-modified-key")
+        created = self.post(self.client_a, body)
+        self.assertContains(created, "结果待核对")
+        operation = ErpNextDraftOperation.objects.get(owner=self.owner_a, idempotency_key="iso-modified-key")
+        self.assertEqual(operation.status, ErpNextDraftOperation.Status.OUTCOME_UNKNOWN)
+        self.assertEqual(operation.remote_name, "PO-TEST-1")
+        post_count = len([call for call in self.calls if call[0] == "POST"])
+
+        read = self.post(self.client_a, {"action": "read", "operation_id": operation.pk})
+        self.assertEqual(read.status_code, 200)
+        self.assertContains(read, "ERPNext 未返回可编辑的未提交草稿")
+        self.assertEqual(read.content.decode().count('name="action" value="update"'), 0)
+        self.assertEqual(ErpNextDraftOperation.objects.get(pk=operation.pk).status,
+                         ErpNextDraftOperation.Status.OUTCOME_UNKNOWN)
+
+        retry = self.post(self.client_a, body)
+        self.assertContains(retry, "ERPNext 未返回可编辑的未提交草稿")
+        self.assertEqual(len([call for call in self.calls if call[0] == "POST"]), post_count)
+
+        self.documents[operation.remote_name]["modified"] = "2026-12-12 12:00:00.000000"
+        recovered = self.post(self.client_a, {"action": "read", "operation_id": operation.pk})
+        self.assertEqual(ErpNextDraftOperation.objects.get(pk=operation.pk).status,
+                         ErpNextDraftOperation.Status.SUCCEEDED)
+        self.assertContains(recovered, 'name="update-' + operation.pk + '-expected_modified"')

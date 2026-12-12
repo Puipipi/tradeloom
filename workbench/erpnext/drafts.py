@@ -445,6 +445,30 @@ def _succeed(operation: ErpNextDraftOperation, record: dict[str, Any], *, doctyp
         operation.refresh_from_db()
 
 
+def _purchase_order_readback(operation, remote_current, remote_error):
+    """Return only Frappe-versioned PO reads; reconcile without leaking readback errors."""
+    if remote_current is None:
+        return None, remote_error
+    data = remote_current.get("data") if isinstance(remote_current, dict) else None
+    external_ref = remote_current.get("external_ref") if isinstance(remote_current, dict) else None
+    modified = data.get("modified") if isinstance(data, dict) else None
+    if (
+        not _valid_modified(modified)
+        or not isinstance(external_ref, dict)
+        or external_ref.get("modified") != modified
+    ):
+        return None, "invalid_response"
+    if operation.status == ErpNextDraftOperation.Status.OUTCOME_UNKNOWN and _matches_reserved_payload(
+        operation, remote_current, doctype="Purchase Order",
+    ):
+        try:
+            _succeed(operation, remote_current, doctype="Purchase Order", subject="采购订单")
+        except ErpNextError as exc:
+            return None, exc.code if exc.code in _SAFE_ERROR_CODES else "unavailable"
+        operation.refresh_from_db()
+    return remote_current, remote_error
+
+
 def create_quotation_draft(
     client: ErpNextClient,
     *,
@@ -603,10 +627,7 @@ def create_purchase_order_draft(
         operation.refresh_from_db()
         _upgrade_legacy_reserved(operation)
         remote_current, remote_error = _current_remote(client, operation, doctype="Purchase Order")
-        if remote_current is not None and operation.status == ErpNextDraftOperation.Status.OUTCOME_UNKNOWN:
-            if _matches_reserved_payload(operation, remote_current, doctype="Purchase Order"):
-                _succeed(operation, remote_current, doctype="Purchase Order", subject="采购订单")
-                operation.refresh_from_db()
+        remote_current, remote_error = _purchase_order_readback(operation, remote_current, remote_error)
         return DraftOperationResult(operation, False, remote_current, remote_error)
 
     try:
@@ -667,10 +688,7 @@ def update_purchase_order_draft(
         operation.refresh_from_db()
         _upgrade_legacy_reserved(operation)
         remote_current, remote_error = _current_remote(client, operation, doctype="Purchase Order")
-        if remote_current is not None and operation.status == ErpNextDraftOperation.Status.OUTCOME_UNKNOWN:
-            if _matches_reserved_payload(operation, remote_current, doctype="Purchase Order"):
-                _succeed(operation, remote_current, doctype="Purchase Order", subject="采购订单")
-                operation.refresh_from_db()
+        remote_current, remote_error = _purchase_order_readback(operation, remote_current, remote_error)
         return DraftOperationResult(operation, False, remote_current, remote_error)
 
     try:
@@ -717,8 +735,5 @@ def get_purchase_order_draft_operation(
     if client is None:
         return DraftOperationResult(operation, False, None, "not_configured")
     remote_current, remote_error = _current_remote(client, operation, doctype="Purchase Order")
-    if remote_current is not None and operation.status == ErpNextDraftOperation.Status.OUTCOME_UNKNOWN:
-        if _matches_reserved_payload(operation, remote_current, doctype="Purchase Order"):
-            _succeed(operation, remote_current, doctype="Purchase Order", subject="采购订单")
-            operation.refresh_from_db()
+    remote_current, remote_error = _purchase_order_readback(operation, remote_current, remote_error)
     return DraftOperationResult(operation, False, remote_current, remote_error)
