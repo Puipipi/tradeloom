@@ -11,7 +11,7 @@
 <body class="portal business-page">
   <header class="portal-header">
     <h1>关联已核验客户事件</h1>
-    <a href="{% url 'enterprise-workbench-products' %}">返回市场试验</a>
+    <a href="{% url 'enterprise-workbench-products' %}#market-trial-{{ trial.pk }}">返回此项市场试验</a>
   </header>
   <main class="portal-content">
     <section>
@@ -20,17 +20,17 @@
         · {{ trial.country }}{% if trial.cohort %} · {{ trial.cohort }}{% endif %}
       </h2>
       <p>试验时间窗：{{ trial.window_start|date:"Y-m-d" }} 至 {{ trial.window_end|date:"Y-m-d" }}</p>
-      <p>这里只列出当前老板账号名下、来源仍通过校验、且日期落在此试验窗口内的询盘与订单事件。关联会保存事件标识及脱敏工作簿定位，不显示原始表格内容。没有 SKU 或国家字段的来源需要你说明为何适用于本试验；系统不会从报价草稿、潜在客户或缺失字段推断关系。此关联不能证明该试验导致了询盘或订单。</p>
-      {% if error %}<p role="alert">{{ error }}</p>{% endif %}
-      {% if success %}<p role="status">{{ success }}</p>{% endif %}
+      <p>仅列当前老板账号名下、日期在试验窗口内且来源复核通过的询盘或订单；不会展示原始表格内容。缺少 SKU 或国家的来源请说明其与本试验的关系。不会从报价草稿或潜在客户推断关联；关联也不证明试验导致该事件。</p>
+      {% if error %}<p class="notice" role="alert">{{ error }}</p>{% endif %}
+      {% if success %}<p class="notice" role="status">{{ success }}</p>{% endif %}
       {% if choices %}
         <form method="post" action="{% url 'enterprise-owner-market-trial-events' trial.pk %}"
-              class="filter-form" data-testid="market-trial-customer-event-link">
+              class="entry-form" data-testid="market-trial-customer-event-link">
           {% csrf_token %}
           <input type="hidden" name="action" value="link_customer_event">
           <input type="hidden" name="request_key" value="{{ request_key }}">
           <input type="hidden" name="event_page" value="{{ page_number }}">
-          <label>当前老板账号的客户事件
+          <label class="entry-body">当前老板账号的客户事件
             <select name="event_id" required>
               <option value="">请选择</option>
               {% for choice in choices %}
@@ -38,10 +38,10 @@
               {% endfor %}
             </select>
           </label>
-          <label>关联说明（为什么该事件适用于此 SKU、国家/地区和试验）
-            <input name="explanation" maxlength="500" required value="{{ explanation }}">
+          <label class="entry-body">关联说明（为何适用于此 SKU、国家/地区和试验）
+            <textarea name="explanation" rows="4" maxlength="500" required>{{ explanation }}</textarea>
           </label>
-          <button class="button primary" type="submit">保存追加关联</button>
+          <button class="button primary entry-body" type="submit">保存追加关联</button>
         </form>
       {% else %}
         <p>第 {{ page_number }} 页没有通过来源校验的事件。若存在更早记录，可用下方页码继续浏览。</p>
