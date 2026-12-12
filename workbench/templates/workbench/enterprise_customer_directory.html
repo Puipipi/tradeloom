@@ -9,11 +9,15 @@
         <h2>{% if caps.customer_insights %}客户与跟进建议{% else %}服务端客户名录{% endif %}</h2>
         <p>{{ page.paginator.count }} 个客户</p>
       </div>
-      {% if caps.customer_event_create or caps.customer_alias_decide %}
-      <a class="button secondary" href="{% url 'enterprise-workbench-customer-candidates' %}">处理商业候选</a>
-      {% endif %}
-      {% if caps.customer_insights %}
-      <a class="button secondary" href="{% url 'enterprise-prospect-discovery' %}">寻找新客户</a>
+      {% if caps.customer_event_create or caps.customer_alias_decide or caps.customer_insights %}
+      <div class="filter-actions">
+        {% if caps.customer_event_create or caps.customer_alias_decide %}
+        <a class="button secondary" href="{% url 'enterprise-workbench-customer-candidates' %}">处理商业候选</a>
+        {% endif %}
+        {% if caps.customer_insights %}
+        <a class="button secondary" href="{% url 'enterprise-prospect-discovery' %}">寻找新客户</a>
+        {% endif %}
+      </div>
       {% endif %}
     </div>
     <form class="filter-form" method="get" action="{% url 'enterprise-workbench-customers' %}" data-testid="customer-filter">
