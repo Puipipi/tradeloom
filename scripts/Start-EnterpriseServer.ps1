@@ -398,7 +398,8 @@ Push-Location $appRoot
 try {
   & $python -B -c 'import waitress, whitenoise'
   if ($LASTEXITCODE -ne 0) { throw 'Enterprise Waitress or WhiteNoise runtime dependency is missing.' }
-  & $python -B manage.py prepare_enterprise_intake
+  # Storage validation still runs here; defer full Django checks to default-group preparation below.
+  & $python -B manage.py prepare_enterprise_intake --skip-checks
   if ($LASTEXITCODE -ne 0) { throw 'Enterprise private workbook storage initialization failed.' }
   $migrationExitCode = 0
   Invoke-EnterpriseMigration ([ref]$migrationExitCode)
