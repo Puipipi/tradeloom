@@ -12,8 +12,10 @@ from django.db.models import F, Prefetch, Window
 from django.db.models.functions import RowNumber
 from django.utils import timezone
 
+from .customer_evidence import CustomerEvidenceError, owned_customer_event_source
 from .models import BusinessQuoteDraft, BusinessQuoteRevision, OwnerMarketTrial, OwnerMarketTrialOutcome
-from workbench.models import OwnerSku, OwnerSkuCostEntry, OwnerTradeRun, OwnerTradeSnapshot
+from .workbook_customer_sources import PRIVATE, customer_eligibility
+from workbench.models import CustomerEvent, IntakeCandidate, OwnerSku, OwnerSkuCostEntry, OwnerTradeRun, OwnerTradeSnapshot
 from .trade import client as trade_client, metrics as trade_metrics
 
 _KEY = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
@@ -228,9 +230,150 @@ def record_outcome(owner, raw):
             raise MarketTrialError("进展记录未保存，请刷新后重试。") from None
 
 
-def trial_rows(owner):
+def _event_source_reference(event, candidate, workbook, mapping, snapshot, row_refs):
+    return {
+        "schema": "owner-market-trial-customer-event.v1",
+        "customer_id": event.customer_id,
+        "event_id": event.pk,
+        "candidate_id": candidate.pk,
+        "workbook_id": str(workbook.pk),
+        "mapping_id": mapping.pk,
+        "mapping_revision": mapping.revision,
+        "snapshot_id": snapshot.pk,
+        "source_id": snapshot.source_id,
+        "source_sha256": candidate.source_sha256,
+        "row_refs": row_refs,
+    }
+
+
+def _explicit_scope_value(candidate, keys):
+    payload = candidate.typed_payload if isinstance(candidate.typed_payload, dict) else {}
+    fields = payload.get("fields") if isinstance(payload.get("fields"), dict) else {}
+    for key in keys:
+        if key not in fields:
+            continue
+        values = fields[key]
+        if not isinstance(values, list) or len(values) != 1 or not isinstance(values[0], dict):
+            raise MarketTrialError("来源中的商品或市场标识无法核验。")
+        if values[0].get("state") == "empty":
+            return None
+        if (values[0].get("state") != "present" or not isinstance(values[0].get("value"), str)
+                or not values[0]["value"].strip()):
+            raise MarketTrialError("来源中的商品或市场标识无法核验。")
+        return values[0]["value"].strip()
+    return None
+
+
+def _validate_event_scope(trial, candidate):
+    frozen_sku = ((trial.basis or {}).get("sku") or {}).get("code")
+    explicit_sku = _explicit_scope_value(candidate, ("sku_code", "sku"))
+    explicit_country = _explicit_scope_value(candidate, ("country", "market_code", "market"))
+    if explicit_sku is not None and not isinstance(frozen_sku, str):
+        raise MarketTrialError("该历史试验没有冻结的 SKU 标识，不能核验来源中的 SKU。")
+    if explicit_sku is not None and explicit_sku.casefold() != frozen_sku.casefold():
+        raise MarketTrialError("客户事件来源明确标注了其他 SKU，不能关联此试验。")
+    if explicit_country is not None and explicit_country.upper() != trial.country:
+        raise MarketTrialError("客户事件来源明确标注了其他国家/地区，不能关联此试验。")
+
+
+def trial_customer_event_choices(owner, trial, *, page=1):
+    """Return a small owner-scoped list of revalidated INQUIRY/ORDER events for one trial."""
+    choices = []
+    rows = CustomerEvent.objects.filter(
+        source_candidate__in=IntakeCandidate.objects.filter(
+            customer_eligibility(owner.pk), candidate_type=PRIVATE).values("pk"),
+        alias__decision="confirmed",
+        event_type__in=(CustomerEvent.Kind.INQUIRY, CustomerEvent.Kind.ORDER),
+        occurred_on__gte=trial.window_start,
+        occurred_on__lte=min(trial.window_end, timezone.localdate()),
+    ).select_related("customer").order_by("-occurred_on", "-created_at", "id")
+    offset = (page - 1) * 25
+    rows = list(rows[offset:offset + 26])
+    has_next = len(rows) > 25
+    rows = rows[:25]
+    for event in rows:
+        try:
+            _event, candidate, _workbook, _mapping, _snapshot, _row_refs = owned_customer_event_source(
+                owner.pk, event.customer_id, event.pk, event.event_type)
+            _validate_event_scope(trial, candidate)
+        except (CustomerEvidenceError, MarketTrialError):
+            continue
+        choices.append({"id": event.pk, "customer_id": event.customer_id,
+                        "label": f"{event.customer.display_name} · {event.get_event_type_display()} · {event.occurred_on:%Y-%m-%d}"})
+        if len(choices) >= 25:
+            break
+    return {"choices": choices, "has_previous": page > 1, "has_next": has_next}
+
+
+def link_customer_event(owner, trial_id, raw):
+    key = _key(raw)
+    event_id = _text(raw, "event_id", 32, required=True)
+    explanation = _text(raw, "explanation", 500, required=True)
+    trial = OwnerMarketTrial.objects.select_related("sku").filter(
+        owner=owner, pk=trial_id, sku__owner=owner).first()
+    if trial is None:
+        raise MarketTrialError("找不到当前账号拥有的市场试验。")
+    scoped_event = CustomerEvent.objects.filter(
+        source_candidate__in=IntakeCandidate.objects.filter(
+            customer_eligibility(owner.pk), candidate_type=PRIVATE).values("pk"),
+        pk=event_id,
+        event_type__in=(CustomerEvent.Kind.INQUIRY, CustomerEvent.Kind.ORDER),
+        occurred_on__gte=trial.window_start, occurred_on__lte=min(trial.window_end, timezone.localdate()),
+    ).select_related("customer").first()
+    if scoped_event is None:
+        raise MarketTrialError("找不到当前账号可关联的已核验客户事件或来源。")
+    try:
+        event, candidate, workbook, mapping, snapshot, row_refs = owned_customer_event_source(
+            owner.pk, scoped_event.customer_id, scoped_event.pk, scoped_event.event_type)
+    except CustomerEvidenceError as exc:
+        raise MarketTrialError("找不到当前账号可关联的已核验客户事件或来源。") from exc
+    if event.occurred_on > timezone.localdate() or not trial.window_start <= event.occurred_on <= trial.window_end:
+        raise MarketTrialError("客户事件日期须在本试验时间窗内且不得晚于今天。")
+    _validate_event_scope(trial, candidate)
+    provenance = _event_source_reference(event, candidate, workbook, mapping, snapshot, row_refs)
+    stage = (OwnerMarketTrialOutcome.Stage.INQUIRY if event.event_type == CustomerEvent.Kind.INQUIRY
+             else OwnerMarketTrialOutcome.Stage.ORDERED)
+    payload = {"trial_id": trial.pk, "event_id": event.pk, "customer_id": event.customer_id,
+               "stage": stage, "occurred_on": event.occurred_on.isoformat(),
+               "explanation": explanation, "source_reference": provenance}
+    digest = _digest(payload)
+    with transaction.atomic():
+        prior = OwnerMarketTrialOutcome.objects.select_for_update().filter(owner=owner, request_key=key).first()
+        if prior:
+            if prior.payload_digest != digest:
+                raise MarketTrialError("此保存请求已用于其他内容，请刷新后重试。")
+            return prior
+        linked = OwnerMarketTrialOutcome.objects.select_for_update().filter(
+            owner=owner, trial=trial, customer_event=event).first()
+        if linked:
+            if linked.payload_digest != digest:
+                raise MarketTrialError("此客户事件已关联到该试验，不能重复计入或更改关联说明。")
+            return linked
+        try:
+            with transaction.atomic():
+                return OwnerMarketTrialOutcome.objects.create(
+                    owner=owner, trial=trial, stage=stage, occurred_on=event.occurred_on,
+                    source_note=explanation, request_key=key, payload_digest=digest,
+                    provenance="customer_event_link", customer_event=event,
+                    source_reference=provenance)
+        except IntegrityError:
+            linked = OwnerMarketTrialOutcome.objects.filter(owner=owner, trial=trial, customer_event=event).first()
+            prior = OwnerMarketTrialOutcome.objects.filter(owner=owner, request_key=key).first()
+            if prior and prior.payload_digest == digest:
+                return prior
+            if prior:
+                raise MarketTrialError("此保存请求已用于其他内容，请刷新后重试。") from None
+            if linked and linked.payload_digest == digest:
+                return linked
+            raise MarketTrialError("客户事件关联未保存，请刷新后重试。") from None
+
+
+def trial_rows(owner, *, include_customer_events=True):
+    outcomes = OwnerMarketTrialOutcome.objects.filter(owner=owner)
+    if not include_customer_events:
+        outcomes = outcomes.filter(customer_event__isnull=True)
     rows = list(OwnerMarketTrial.objects.filter(owner=owner, sku__owner=owner).select_related("sku")
-        .prefetch_related(Prefetch("outcomes", queryset=OwnerMarketTrialOutcome.objects.filter(owner=owner)))
+        .prefetch_related(Prefetch("outcomes", queryset=outcomes.select_related("customer_event__customer")))
         .order_by("-created_at", "id")[:50])
     for row in rows:
         row.outcome_request_key = new_request_key()

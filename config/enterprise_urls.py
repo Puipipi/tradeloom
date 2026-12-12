@@ -9,7 +9,7 @@ from django.views.generic import RedirectView
 from enterprise_portal import business_workflows, customer_insights, customer_operations, views, workflow_creation, workflow_handoff
 from enterprise_portal.business import (batch_confirm, batch_csv, batch_detail, batch_product_edit,
                                         batch_product_photo, owner_sku_fx_reference, product_detail,
-                                        products_pane)
+                                        owner_market_trial_events, products_pane)
 from enterprise_portal.business import read as business_read
 from enterprise_portal.company_identity import connection_info
 from enterprise_portal.connection_contract import CONNECTION_INFO_PATH
@@ -54,6 +54,8 @@ urlpatterns = [
          name="enterprise-owner-quote-sourcing-detail"),
     path("enterprise/business/quotation-drafts/from-trial/<str:trial_id>/", owner_quote_market_start,
          name="enterprise-owner-quote-market-start"),
+    path("enterprise/business/market-trials/<str:trial_id>/customer-events/", owner_market_trial_events,
+         name="enterprise-owner-market-trial-events"),
     path("enterprise/business/orders/", order_search, name="enterprise-orders"),
     path("enterprise/business/api/orders", order_api, name="enterprise-orders-api"),
     path("enterprise/business/api/erpnext/records", erpnext_gateway.records, name="enterprise-erpnext-records"),

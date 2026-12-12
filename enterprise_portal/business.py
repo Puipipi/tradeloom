@@ -55,9 +55,11 @@ from .market_trials import (
     create_trial,
     new_request_key as new_market_trial_request_key,
     record_outcome,
+    link_customer_event,
+    trial_customer_event_choices,
     trial_rows,
 )
-from .models import OwnerMarketTrialOutcome
+from .models import OwnerMarketTrial, OwnerMarketTrialOutcome
 
 audit = logging.getLogger("tradeloom.operations.audit")
 BATCH_PENDING = "awaiting_confirmation"
@@ -710,6 +712,70 @@ def products_pane(request):
     return redirect("enterprise-batch-detail", batch_id=task["id"])
 
 
+def owner_market_trial_event_access(caps):
+    return bool(caps["batch_detail"] and caps["owner_tools"] and caps["customer_insights"]
+                and caps["workbook_requirement_read"])
+
+
+@login_required
+@require_http_methods(["GET", "POST"])
+@csrf_protect
+@never_cache
+def owner_market_trial_events(request, trial_id):
+    if not is_verified_enterprise_session(request):
+        raise PermissionDenied
+    caps = capability_policy(request.user)
+    if not owner_market_trial_event_access(caps):
+        raise PermissionDenied
+    trial = OwnerMarketTrial.objects.filter(owner=request.user, pk=trial_id, sku__owner=request.user).select_related(
+        "sku").first()
+    if trial is None:
+        raise Http404
+    if request.method == "POST":
+        raw_page = request.POST.get("event_page", "1")
+        if not re.fullmatch(r"[1-9][0-9]{0,4}", raw_page) or int(raw_page) > 10000:
+            raise PermissionDenied
+        page_number = int(raw_page)
+        if (request.content_type != "application/x-www-form-urlencoded" or request.GET or request.FILES
+                or set(request.POST) != {"csrfmiddlewaretoken", "action", "request_key", "event_id", "explanation", "event_page"}
+                or request.POST.get("action") != "link_customer_event"
+                or any(len(request.POST.getlist(key)) != 1 for key in request.POST)):
+            raise PermissionDenied
+        try:
+            link_customer_event(request.user, trial.pk, request.POST)
+        except MarketTrialError as exc:
+            return _owner_market_trial_events_page(request, trial, error=str(exc),
+                request_key=request.POST.get("request_key", new_market_trial_request_key()),
+                selected_event=request.POST.get("event_id", ""), explanation=request.POST.get("explanation", ""),
+                page_number=page_number, status=400)
+        return _owner_market_trial_events_page(request, trial,
+            success="已追加关联客户事件；关联理由由老板填写，此记录不证明试验导致询盘或订单。",
+            page_number=page_number)
+    if set(request.GET) - {"page"} or any(len(request.GET.getlist(key)) != 1 for key in request.GET):
+        return HttpResponse("查询参数无效。", status=400)
+    raw_page = request.GET.get("page", "1")
+    if not re.fullmatch(r"[1-9][0-9]{0,4}", raw_page) or int(raw_page) > 10000:
+        return HttpResponse("页码无效。", status=400)
+    return _owner_market_trial_events_page(request, trial, page_number=int(raw_page))
+
+
+def _owner_market_trial_events_page(request, trial, *, error="", success="", request_key=None,
+                                    selected_event="", explanation="", page_number=1, status=200):
+    listing = trial_customer_event_choices(request.user, trial, page=page_number)
+    return render(request, "enterprise_portal/owner_market_trial_events.html", {
+        "trial": trial,
+        "choices": listing["choices"],
+        "has_previous": listing["has_previous"],
+        "has_next": listing["has_next"],
+        "page_number": page_number,
+        "request_key": request_key or new_market_trial_request_key(),
+        "selected_event": selected_event,
+        "explanation": explanation,
+        "error": error,
+        "success": success,
+    }, status=status)
+
+
 @require_POST
 @csrf_protect
 @never_cache
@@ -928,7 +994,9 @@ def _read_business(request, kind, *, embedded, import_error="", sku_error="", sk
                 "owner_sku_duty_reference_sku_id": owner_sku_duty_reference_sku_id,
                 "owner_sku_duty_reference_error": owner_sku_duty_reference_error,
                 "owner_sku_duty_reference_origin": owner_sku_duty_reference_origin,
-                "owner_market_trial_rows": trial_rows(request.user) if caps["batch_detail"] else [],
+                "owner_market_trial_rows": trial_rows(request.user,
+                    include_customer_events=owner_market_trial_event_access(caps)) if caps["batch_detail"] else [],
+                "owner_market_trial_event_access": owner_market_trial_event_access(caps),
                 "owner_market_trial_request_key": new_market_trial_request_key(),
                 "owner_market_trial_error": market_trial_error,
                 "owner_market_trial_success": market_trial_success,

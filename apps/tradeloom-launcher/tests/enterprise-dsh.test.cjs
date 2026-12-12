@@ -981,7 +981,8 @@ test('the isolated host themes fixed panes and opens authenticated previews in t
   const aboutRequests = []
   let quits = 0
   t.mock.method(Module, '_load', function (id, parent, isMain) {
-    if (id === 'electron' && parent?.filename.endsWith('enterprise-dsh' + path.sep + 'host.cjs')) {
+    if (id === 'electron' && (parent?.filename.endsWith('enterprise-dsh' + path.sep + 'host.cjs')
+        || parent?.filename.endsWith('enterprise-dsh' + path.sep + 'legacy-layout-import.cjs'))) {
       return {
         screen: { getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1200, height: 800 } }) },
         Menu: { buildFromTemplate: items => ({ popup: options => menuRequests.push({ items, options }) }) },
@@ -1194,6 +1195,7 @@ test('the isolated host themes fixed panes and opens authenticated previews in t
       '/enterprise/business/batches/4ca576df2cb149ddbac5d0e1eb3cae3f/', '/enterprise/workbooks/',
       '/enterprise/workbench/panes/products/legacy-product_01/',  '/enterprise/workbench/panes/customers/',
       '/enterprise/workbench/panes/customers/4ca576df2cb149ddbac5d0e1eb3cae3f/',
+      '/enterprise/business/market-trials/0123456789abcdef0123456789abcdef/customer-events/',
       '/enterprise/workbooks/00000000-0000-0000-0000-000000000001/',
       '/enterprise/workflows/', '/enterprise/workflows/workflow-1/', '/enterprise/workflow-runs/']) {
       const count = guest.scripts.length
@@ -1215,9 +1217,22 @@ test('the isolated host themes fixed panes and opens authenticated previews in t
       assert.equal(styles['--wb-ui-scale'], '1')
       assert.equal(styles['--wb-control-height'], '28px')
     }
+    const trialEventsPath = '/enterprise/business/market-trials/0123456789abcdef0123456789abcdef/customer-events/'
+    for (const search of ['?page=2', '?page=10000']) {
+      const count = guest.scripts.length
+      await guest.loadURL('https://example.test' + trialEventsPath + search)
+      assert.equal(guest.scripts.length, count + 1, trialEventsPath + search)
+      assert.match(guest.scripts.at(-1), /dataset\.colorScheme = "light"/)
+    }
     const count = guest.scripts.length
     for (const url of [
       'https://other.test/enterprise/workflows/',
+      'https://other.test' + trialEventsPath,
+      'https://example.test/enterprise/business/market-trials/0123456789ABCDEF0123456789ABCDEF/customer-events/',
+      'https://example.test/enterprise/business/market-trials/0123456789abcdef0123456789abcdef/customer-events/?page=0',
+      'https://example.test/enterprise/business/market-trials/0123456789abcdef0123456789abcdef/customer-events/?page=10001',
+      'https://example.test/enterprise/business/market-trials/0123456789abcdef0123456789abcdef/customer-events/?page=2&other=1',
+      'https://example.test/enterprise/business/market-trials/0123456789abcdef0123456789abcdef/customer-events/#other',
       'https://other.test/enterprise/business/batches/legacy-batch_01/',
       'https://other.test/enterprise/workbench/panes/products/legacy-product_01/',
       'https://example.test/enterprise/workbench/panes/products/legacy-product_01/save/',

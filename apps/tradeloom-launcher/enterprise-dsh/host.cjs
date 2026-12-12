@@ -23,6 +23,7 @@ const themedPersonalPaths = new Set([
   '/enterprise/workbench/panes/customers/',
   '/enterprise/workbench/panes/customers/candidates/',
 ])
+const ownerMarketTrialEventsPath = /^\/enterprise\/business\/market-trials\/[a-f0-9]{32}\/customer-events\/$/
 const personalUuidDetailPath = /^\/enterprise\/(?:workbooks|portable-canvas)\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\/$/
 const workflowDetailPath = /^\/enterprise\/workflows\/[A-Za-z0-9_-]{1,64}\/$/
 const batchDetailPath = /^\/enterprise\/business\/batches\/[A-Za-z0-9_-]{1,32}\/$/
@@ -1090,9 +1091,11 @@ async function openEnterpriseWorkbench({
     if (typeof route !== 'string' || route === originalPaneRoutes.credentials || guest.isDestroyed()) return
     const current = new URL(guest.getURL() || 'about:blank')
     const pathname = current.pathname
+    const marketTrialEventsPage = mode === 'personal' && ownerMarketTrialEventsPath.test(pathname)
+      && !current.hash && (!current.search || /^\?page=(?:[1-9][0-9]{0,3}|10000)$/.test(current.search))
     const knownPage = themedPanePaths.has(pathname) || (mode === 'server'
       ? themedServerPaths.has(pathname)
-      : themedPersonalPaths.has(pathname) || personalUuidDetailPath.test(pathname)
+      : themedPersonalPaths.has(pathname) || marketTrialEventsPage || personalUuidDetailPath.test(pathname)
         || workflowDetailPath.test(pathname) || (!current.search && batchDetailPath.test(pathname))
         || productDetailPath.test(pathname) || customerDetailPath.test(pathname) || customerOperationPath.test(pathname)
         || sourcePaneDetailPath.test(pathname) || referencePaneDetailPath.test(pathname))

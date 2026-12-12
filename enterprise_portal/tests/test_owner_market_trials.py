@@ -1,16 +1,26 @@
 import re
+from datetime import timedelta
+from io import BytesIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from urllib.parse import urlencode
 from uuid import uuid4
 
 from django.contrib.auth.models import Group, Permission, User
-from django.test import Client
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import Client, override_settings
 from django.urls import reverse
+from django.utils import timezone
+from openpyxl import Workbook
+from unittest.mock import patch
 
 from enterprise_portal.models import (BusinessQuoteDraft, BusinessQuoteRevision, OwnerMarketTrial,
-    OwnerMarketTrialOutcome)
+    OwnerMarketTrialOutcome, WorkbookCustomerCandidate)
 from enterprise_portal.testing import EmailVerifiedClient, EmailVerifiedTestCase
 from workbench.models import (OwnerSku, OwnerSkuCostEntry, OwnerTradeRun, OwnerTradeSnapshot,
-    ProspectCompany, ProspectSearch)
+    ProspectCompany, ProspectSearch, Customer, CustomerAlias, CustomerEvent)
+from workbench.intake.schemas import FIELD_SCHEMAS
+from .test_workbooks import initialize_test_store
 
 
 class OwnerMarketTrialTests(EmailVerifiedTestCase):
@@ -30,6 +40,20 @@ class OwnerMarketTrialTests(EmailVerifiedTestCase):
         cls.registrar.groups.add(registrar_group)
         cls.sku = OwnerSku.objects.create(owner=cls.owner, sku="OWN-TRIAL-1", name="本地试验 SKU")
         cls.other_sku = OwnerSku.objects.create(owner=cls.other, sku="OTHER-TRIAL-1")
+        grants = Permission.objects.filter(content_type__app_label="workbench",
+            codename__in=("add_customerevent", "add_customeralias", "change_customeralias"))
+        cls.owner.user_permissions.add(*grants)
+        cls.other.user_permissions.add(*grants)
+
+    def setUp(self):
+        super().setUp()
+        self.scratch = TemporaryDirectory(prefix="market-trial-customer-event-")
+        self.addCleanup(self.scratch.cleanup)
+        data = Path(self.scratch.name).resolve()
+        self.staged = override_settings(TRADELOOM_DATA_ROOT=data,
+            TRADELOOM_INTAKE_ROOT=initialize_test_store(data), MEDIA_ROOT=data / "media", STATIC_ROOT=data / "static")
+        self.staged.enable()
+        self.addCleanup(self.staged.disable)
 
     def verified_client(self, user):
         client = EmailVerifiedClient(enforce_csrf_checks=True)
@@ -44,6 +68,71 @@ class OwnerMarketTrialTests(EmailVerifiedTestCase):
         payload = dict(fields, csrfmiddlewaretoken=csrf)
         return client.post(reverse("enterprise-workbench-products"), urlencode(payload),
                            content_type="application/x-www-form-urlencoded")
+
+    @staticmethod
+    def _workbook_bytes(user):
+        book = Workbook()
+        sheet = book.active
+        sheet.append([f"Synthetic customer {user.pk}", "SYNTHETIC-REF", 3.25, "USD", "private synthetic cell",
+                      "Trial ribbon", "roll", 10])
+        output = BytesIO()
+        book.save(output)
+        return output.getvalue()
+
+    @staticmethod
+    def _post_with_csrf(client, url, fields):
+        token = client.cookies.get("csrftoken")
+        payload = {**fields, **({"csrfmiddlewaretoken": token.value} if token else {})}
+        if any(hasattr(value, "read") for value in fields.values()):
+            return client.post(url, payload)
+        return client.post(url, urlencode(payload), content_type="application/x-www-form-urlencoded")
+
+    def create_source_event(self, user):
+        client, _csrf = self.verified_client(user)
+        existing = set(WorkbookCustomerCandidate.objects.values_list("candidate_id", flat=True))
+        listing = reverse("enterprise-workbench-sources")
+        self.assertEqual(client.get(listing).status_code, 200)
+        response = self._post_with_csrf(client, listing, {"workbook": SimpleUploadedFile("synthetic-event.xlsx",
+            self._workbook_bytes(user), content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")})
+        self.assertEqual(response.status_code, 302)
+        mapping_url = response.url + "?tab=fields&type=commercial_source"
+        self.assertEqual(client.get(mapping_url).status_code, 200)
+        coordinates = {"party_text": "1:A1", "document_reference": "1:B1", "unit_price": "1:C1",
+            "currency": "1:D1", "notes": "1:E1", "item_description": "1:F1", "unit": "1:G1",
+            "quantity": "1:H1"}
+        mapped = {f"field_{field}": coordinates.get(field, "") for field in FIELD_SCHEMAS["commercial_source"]}
+        saved = self._post_with_csrf(client, mapping_url, {"action": "save", "revision": "0", "commercial_role": "sales_or_pricing",
+            "price_nature": "unknown", **mapped})
+        self.assertEqual(saved.status_code, 302)
+        candidate_ready = self._post_with_csrf(client, saved.url, {"action": "candidate", "revision": "1"})
+        self.assertEqual(candidate_ready.status_code, 302)
+        self.assertEqual(self._post_with_csrf(client, saved.url, {"action": "send_customer", "revision": "1",
+            "confirm_customer": "yes"}).status_code, 302)
+        candidate = WorkbookCustomerCandidate.objects.exclude(candidate_id__in=existing).order_by(
+            "-created_at", "-candidate_id").first().candidate
+        record_url = reverse("enterprise-workbench-customer-record-event", args=[candidate.pk])
+        event_data = {"event_type": "inquiry", "occurred_on": timezone.localdate().isoformat()}
+        self.assertEqual(self._post_with_csrf(client, record_url, event_data).status_code, 302)
+        alias = CustomerAlias.objects.get(source_candidate=candidate)
+        customer = Customer.objects.create(display_name=f"Synthetic owner {user.pk}")
+        self.assertEqual(self._post_with_csrf(client, reverse("enterprise-workbench-customer-decide-alias", args=[candidate.pk]), {
+            "alias_id": alias.pk, "decision": "confirm", "customer_id": customer.pk}).status_code, 302)
+        self.assertEqual(self._post_with_csrf(client, record_url, event_data).status_code, 302)
+        event = CustomerEvent.objects.get(source_candidate=candidate)
+        return client, candidate, customer, event
+
+    def create_trial(self, user=None, *, start=None, end=None):
+        user = user or self.owner
+        today = timezone.localdate()
+        return OwnerMarketTrial.objects.create(owner=user,
+            sku=self.sku if user == self.owner else self.other_sku, country="US", cohort="synthetic",
+            window_start=start or today.replace(day=1), window_end=end or today,
+            request_key=uuid4().hex, payload_digest=uuid4().hex.ljust(64, "0"),
+            basis={"sku": {"code": self.sku.sku if user == self.owner else self.other_sku.sku}})
+
+    def link_fields(self, trial, event, *, key=None, explanation="Event applies to the selected trial."):
+        return {"action": "link_customer_event", "request_key": key or uuid4().hex,
+                "event_id": event.pk, "explanation": explanation, "event_page": "1"}
 
     def create_trial_fields(self, *, sku_id=None, key=None):
         return {"owner_sku_action": "market_trial_create", "request_key": key or uuid4().hex,
@@ -195,3 +284,117 @@ class OwnerMarketTrialTests(EmailVerifiedTestCase):
         self.assertNotContains(response, "初次创建日期在试验窗口外")
         self.assertContains(response, "历史记录没有保存创建时依据")
         self.assertTrue(OwnerMarketTrial.objects.get(pk=legacy.pk).basis is None)
+
+    def test_same_owner_event_route_revalidates_source_saves_safe_append_only_link_and_retries(self):
+        client, candidate, _customer, event = self.create_source_event(self.owner)
+        trial = self.create_trial()
+        route = reverse("enterprise-owner-market-trial-events", args=[trial.pk])
+        page = client.get(route)
+        self.assertEqual(page.status_code, 200, page.content[:500])
+        self.assertContains(page, f"{event.get_event_type_display()}")
+        self.assertContains(page, event.occurred_on.isoformat())
+        for private_value in ("SYNTHETIC-REF", "private synthetic cell", "Trial ribbon"):
+            self.assertNotContains(page, private_value)
+        self.assertContains(client.get(route + "?page=2"), "更新的事件")
+        key = uuid4().hex
+        fields = self.link_fields(trial, event, key=key)
+        response = self._post_with_csrf(client, route, fields)
+        self.assertEqual(response.status_code, 200, response.content[:500])
+        self.assertContains(response, "不证明试验导致询盘或订单")
+        outcome = OwnerMarketTrialOutcome.objects.get(owner=self.owner)
+        self.assertEqual(outcome.customer_event_id, event.pk)
+        self.assertEqual(outcome.stage, "inquiry")
+        self.assertEqual(outcome.occurred_on, event.occurred_on)
+        self.assertEqual(outcome.provenance, "customer_event_link")
+        self.assertEqual(outcome.source_reference["schema"], "owner-market-trial-customer-event.v1")
+        self.assertEqual(outcome.source_reference["event_id"], event.pk)
+        self.assertTrue(outcome.source_reference["source_sha256"])
+        self.assertTrue(outcome.source_reference["row_refs"])
+        workbook_id = WorkbookCustomerCandidate.objects.get(candidate_id=candidate.pk).source.mapping.workbook_id
+        self.assertEqual(outcome.source_reference["workbook_id"], str(workbook_id))
+        serialized = str(outcome.source_reference)
+        for private_value in ("SYNTHETIC-REF", "private synthetic cell", "Trial ribbon"):
+            self.assertNotIn(private_value, serialized)
+        self.assertEqual(self._post_with_csrf(client, route, fields).status_code, 200)
+        self.assertEqual(self._post_with_csrf(client, route,
+            self.link_fields(trial, event, key=uuid4().hex)).status_code, 200)
+        self.assertEqual(OwnerMarketTrialOutcome.objects.filter(owner=self.owner).count(), 1)
+        self.assertEqual(self._post_with_csrf(client, route,
+            self.link_fields(trial, event, key=key, explanation="changed")).status_code, 400)
+        self.assertEqual(self._post_with_csrf(client, route,
+            self.link_fields(trial, event, explanation="different reason")).status_code, 400)
+        self.assertEqual(OwnerMarketTrialOutcome.objects.filter(owner=self.owner).count(), 1)
+        OwnerMarketTrialOutcome.objects.create(owner=self.owner, trial=trial, stage="sampled",
+            occurred_on=event.occurred_on, source_note="legacy manual note", request_key=uuid4().hex,
+            payload_digest="c" * 64)
+        from enterprise_portal.policy import capability_policy as real_capability_policy
+        def partial_capability(user):
+            values = real_capability_policy(user)
+            values["customer_insights"] = False
+            return values
+        with patch("enterprise_portal.business.capability_policy", side_effect=partial_capability):
+            products = client.get(reverse("enterprise-workbench-products"))
+        self.assertEqual(products.status_code, 200)
+        self.assertContains(products, "legacy manual note")
+        self.assertNotContains(products, event.customer.display_name)
+        self.assertNotContains(products, "关联已有核验客户事件")
+
+    def test_foreign_kind_and_out_of_window_events_are_rejected_by_actual_route(self):
+        client, _candidate, _customer, event = self.create_source_event(self.owner)
+        trial = self.create_trial()
+        route = reverse("enterprise-owner-market-trial-events", args=[trial.pk])
+        # An event owned by another account is never present in the current owner's selector or POST scope.
+        _other_client, _other_candidate, _other_customer, foreign_event = self.create_source_event(self.other)
+        page = client.get(route)
+        self.assertNotContains(page, "Synthetic owner " + str(self.other.pk))
+        self.assertEqual(self._post_with_csrf(client, route, self.link_fields(trial, foreign_event)).status_code, 400)
+
+        quotation = CustomerEvent.objects.create(customer=event.customer, alias=event.alias,
+            source_candidate=event.source_candidate, event_type=CustomerEvent.Kind.QUOTATION,
+            occurred_on=event.occurred_on, payload=event.payload, source_refs=event.source_refs,
+            dedupe_key=uuid4().hex)
+        self.assertEqual(self._post_with_csrf(client, route,
+            self.link_fields(trial, quotation)).status_code, 400)
+        yesterday = timezone.localdate() - timedelta(days=1)
+        past_trial = self.create_trial(start=yesterday - timedelta(days=1), end=yesterday)
+        past_route = reverse("enterprise-owner-market-trial-events", args=[past_trial.pk])
+        self.assertEqual(self._post_with_csrf(client, past_route,
+            self.link_fields(past_trial, event)).status_code, 400)
+        self.assertFalse(OwnerMarketTrialOutcome.objects.filter(customer_event__isnull=False).exists())
+
+    def test_explicit_conflicting_source_sku_or_country_is_rejected(self):
+        client, candidate, _customer, event = self.create_source_event(self.owner)
+        trial = self.create_trial()
+        route = reverse("enterprise-owner-market-trial-events", args=[trial.pk])
+        import types
+        handoff = WorkbookCustomerCandidate.objects.select_related("source__mapping__workbook").get(candidate_id=candidate.pk)
+        original = (event, candidate, handoff.source.mapping.workbook, handoff.source.mapping,
+                    candidate.mapping_revision.snapshot, [])
+        for field, value in (("sku_code", "OTHER-SKU"), ("country", "CA")):
+            with self.subTest(field=field):
+                payload = dict(candidate.typed_payload)
+                payload["fields"] = dict(payload["fields"])
+                payload["fields"][field] = [{"state": "present", "type": "text", "value": value}]
+                explicit_candidate = types.SimpleNamespace(pk=candidate.pk, source_sha256=candidate.source_sha256,
+                                                           typed_payload=payload)
+                helper_result = (event, explicit_candidate, original[2], original[3], original[4], original[5])
+                with patch("enterprise_portal.market_trials.owned_customer_event_source", return_value=helper_result):
+                    response = self._post_with_csrf(client, route,
+                        self.link_fields(trial, event, explanation="explicit scope must match"))
+                self.assertEqual(response.status_code, 400)
+        self.assertFalse(OwnerMarketTrialOutcome.objects.exists())
+
+    def test_order_event_is_linked_as_order_with_server_event_date(self):
+        client, candidate, customer, inquiry = self.create_source_event(self.owner)
+        order = CustomerEvent.objects.create(customer=customer, alias=inquiry.alias,
+            source_candidate=candidate, event_type=CustomerEvent.Kind.ORDER,
+            occurred_on=inquiry.occurred_on, payload=candidate.typed_payload,
+            source_refs=inquiry.source_refs, dedupe_key=uuid4().hex)
+        trial = self.create_trial()
+        route = reverse("enterprise-owner-market-trial-events", args=[trial.pk])
+        response = self._post_with_csrf(client, route, self.link_fields(trial, order))
+        self.assertEqual(response.status_code, 200, response.content[:500])
+        saved = OwnerMarketTrialOutcome.objects.get(owner=self.owner)
+        self.assertEqual(saved.customer_event_id, order.pk)
+        self.assertEqual(saved.stage, "ordered")
+        self.assertEqual(saved.occurred_on, order.occurred_on)

@@ -1,0 +1,59 @@
+{% load static %}
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>关联市场试验客户事件</title>
+  <link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}">
+  <link rel="stylesheet" href="{% static 'enterprise_portal/portal.css' %}">
+</head>
+<body class="portal business-page">
+  <header class="portal-header">
+    <h1>关联已核验客户事件</h1>
+    <a href="{% url 'enterprise-workbench-products' %}">返回市场试验</a>
+  </header>
+  <main class="portal-content">
+    <section>
+      <h2>
+        {% if trial.basis %}{{ trial.basis.sku.code }}{% else %}{{ trial.sku.sku }}{% endif %}
+        · {{ trial.country }}{% if trial.cohort %} · {{ trial.cohort }}{% endif %}
+      </h2>
+      <p>试验时间窗：{{ trial.window_start|date:"Y-m-d" }} 至 {{ trial.window_end|date:"Y-m-d" }}</p>
+      <p>这里只列出当前老板账号名下、来源仍通过校验、且日期落在此试验窗口内的询盘与订单事件。关联会保存事件标识及脱敏工作簿定位，不显示原始表格内容。没有 SKU 或国家字段的来源需要你说明为何适用于本试验；系统不会从报价草稿、潜在客户或缺失字段推断关系。此关联不能证明该试验导致了询盘或订单。</p>
+      {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+      {% if success %}<p role="status">{{ success }}</p>{% endif %}
+      {% if choices %}
+        <form method="post" action="{% url 'enterprise-owner-market-trial-events' trial.pk %}"
+              class="filter-form" data-testid="market-trial-customer-event-link">
+          {% csrf_token %}
+          <input type="hidden" name="action" value="link_customer_event">
+          <input type="hidden" name="request_key" value="{{ request_key }}">
+          <input type="hidden" name="event_page" value="{{ page_number }}">
+          <label>当前老板账号的客户事件
+            <select name="event_id" required>
+              <option value="">请选择</option>
+              {% for choice in choices %}
+                <option value="{{ choice.id }}"{% if selected_event == choice.id %} selected{% endif %}>{{ choice.label }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <label>关联说明（为什么该事件适用于此 SKU、国家/地区和试验）
+            <input name="explanation" maxlength="500" required value="{{ explanation }}">
+          </label>
+          <button class="button primary" type="submit">保存追加关联</button>
+        </form>
+      {% else %}
+        <p>第 {{ page_number }} 页没有通过来源校验的事件。若存在更早记录，可用下方页码继续浏览。</p>
+      {% endif %}
+    </section>
+    {% if has_previous or has_next %}
+      <nav aria-label="客户事件页码">
+        {% if has_previous %}<a href="?page={{ page_number|add:'-1' }}">更新的事件</a>{% endif %}
+        <span>第 {{ page_number }} 页</span>
+        {% if has_next %}<a href="?page={{ page_number|add:'1' }}">更早的事件</a>{% endif %}
+      </nav>
+    {% endif %}
+  </main>
+</body>
+</html>

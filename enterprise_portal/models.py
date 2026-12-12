@@ -626,12 +626,18 @@ class OwnerMarketTrialOutcome(AppendOnlyModel):
     request_key = models.CharField(max_length=64)
     payload_digest = models.CharField(max_length=64)
     provenance = models.CharField(max_length=24, default="owner_entered", editable=False)
+    customer_event = models.ForeignKey("workbench.CustomerEvent", null=True, blank=True, on_delete=models.PROTECT,
+                                       related_name="owner_market_trial_outcomes")
+    source_reference = models.JSONField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         ordering = ["occurred_on", "created_at", "id"]
         constraints = [
             models.UniqueConstraint(fields=["owner", "request_key"], name="owner_market_outcome_request_uniq"),
+            models.UniqueConstraint(fields=["owner", "trial", "customer_event"],
+                                    condition=models.Q(customer_event__isnull=False),
+                                    name="owner_market_event_trial_uniq"),
         ]
         indexes = [models.Index(fields=["owner", "trial", "occurred_on"], name="owner_market_outcome_recent")]
 

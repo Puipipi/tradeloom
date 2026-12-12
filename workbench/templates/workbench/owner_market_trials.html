@@ -49,11 +49,12 @@
       {% if trial.market_quote_drafts %}<ul>{% for quote in trial.market_quote_drafts %}<li><a href="{% url 'enterprise-owner-quote-drafts' %}?draft={{ quote.draft_id }}&amp;revision={{ quote.revision }}">报价已准备</a>（草稿，未证明已发送或成交） · {{ quote.candidate_label }} · {{ quote.customer_label }} · 第 {{ quote.revision }} 版 · 初次创建 {{ quote.draft_created_at|date:"Y-m-d" }}{% if not quote.window_eligible %} · 初次创建日期在试验窗口外，不计入窗口结果{% endif %}</li>{% endfor %}</ul>
       {% else %}<p>尚无可核验关联的报价草稿。</p>{% endif %}
       <p><a class="button secondary" href="{% url 'enterprise-owner-quote-market-start' trial.pk %}">选择已保存潜在客户并预填报价</a></p>
+      {% if owner_market_trial_event_access %}<p><a class="button secondary" href="{% url 'enterprise-owner-market-trial-events' trial.pk %}">关联已有核验客户事件</a></p>{% endif %}
       <h4>老板填写的试验进展</h4>
       {% if trial.market_outcomes %}
       <ol>
         {% for outcome in trial.market_outcomes %}
-        <li>{{ outcome.get_stage_display }} · {{ outcome.occurred_on|date:"Y-m-d" }} · {{ outcome.source_note }} <span class="muted-text">（老板填写；未关联核验客户事件）</span></li>
+        <li>{{ outcome.get_stage_display }} · {{ outcome.occurred_on|date:"Y-m-d" }} · {{ outcome.source_note }} {% if outcome.customer_event_id %}<span class="muted-text">（关联已核验的 {{ outcome.customer_event.customer.display_name }} {{ outcome.customer_event.get_event_type_display }}；关联理由由老板填写，不代表已证明此试验产生该事件）</span>{% else %}<span class="muted-text">（老板填写；未关联核验客户事件）</span>{% endif %}</li>
         {% endfor %}
       </ol>
       {% else %}<p>尚无进展记录。</p>{% endif %}

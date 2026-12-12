@@ -80,7 +80,7 @@ def _source_row_refs(candidate, snapshot):
     return [refs[key] for key in sorted(refs)]
 
 
-def _owned_customer_event_source(owner_id, customer_id, event_id, event_kind):
+def owned_customer_event_source(owner_id, customer_id, event_id, event_kind):
     if (event_kind not in (CustomerEvent.Kind.INQUIRY, CustomerEvent.Kind.ORDER)
             or not CUSTOMER_ID.fullmatch(str(customer_id)) or not CUSTOMER_ID.fullmatch(str(event_id))):
         raise CustomerEvidenceError("customer_inquiry_not_found", 404)
@@ -127,7 +127,7 @@ def _owned_customer_event_source(owner_id, customer_id, event_id, event_kind):
 
 
 def _owned_inquiry_source(owner_id, customer_id, event_id):
-    return _owned_customer_event_source(owner_id, customer_id, event_id, CustomerEvent.Kind.INQUIRY)
+    return owned_customer_event_source(owner_id, customer_id, event_id, CustomerEvent.Kind.INQUIRY)
 
 
 def _owned_profile_source(owner_id, customer_id, event_id):
@@ -136,7 +136,7 @@ def _owned_profile_source(owner_id, customer_id, event_id):
     ).values_list("event_type", flat=True).first()
     if event not in (CustomerEvent.Kind.INQUIRY, CustomerEvent.Kind.ORDER):
         raise CustomerEvidenceError("customer_inquiry_not_found", 404)
-    return _owned_customer_event_source(owner_id, customer_id, event_id, event)
+    return owned_customer_event_source(owner_id, customer_id, event_id, event)
 
 
 PROFILE_DIMENSIONS = {
