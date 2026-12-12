@@ -305,6 +305,49 @@ function Invoke-EnterpriseMigration([ref]$ExitCode) {
   }
 }
 
+function Test-NativeAccessViolationExitCode([object]$ExitCode) {
+  $numericExitCode = 0L
+  if (-not [long]::TryParse([string]$ExitCode, [ref]$numericExitCode)) { return $false }
+  return $numericExitCode -eq -1073741819L -or $numericExitCode -eq 3221225477L
+}
+
+function Write-MigrationResumeOutcome([string]$Outcome) {
+  try {
+    $outcomePath = Join-Path $logRoot 'migration-resume.status'
+    if ((Test-Path -LiteralPath $outcomePath) -and
+        ((Get-Item -LiteralPath $outcomePath -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { return }
+    $status = [ordered]@{
+      schema = 1
+      event = 'native_migration_resume'
+      outcome = $Outcome
+      observedAtUtc = [DateTime]::UtcNow.ToString('o')
+    }
+    [IO.File]::WriteAllText($outcomePath, ($status | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
+  } catch {
+    # This diagnostic is best effort and must never prevent local recovery.
+  }
+}
+
+function Resume-EnterpriseMigrationAfterFailure([ref]$ExitCode) {
+  if (Test-NativeAccessViolationExitCode $ExitCode.Value) {
+    # Reuse this private DB: Django skips committed migrations and PostgreSQL rolls back the interrupted transaction.
+    $retryExitCode = 0
+    Invoke-EnterpriseMigration ([ref]$retryExitCode)
+    $ExitCode.Value = $retryExitCode
+    $outcome = if ($retryExitCode -eq 0) { 'retry_succeeded' } else { 'retry_failed' }
+    Write-MigrationResumeOutcome $outcome
+    if ($retryExitCode -ne 0) { throw 'Enterprise database migration failed after resuming the interrupted local migration.' }
+    return
+  }
+
+  if (Repair-InterruptedEnterpriseBootstrap) {
+    Invoke-EnterpriseMigration $ExitCode
+    if ($ExitCode.Value -ne 0) { throw 'Enterprise database migration failed after resuming the interrupted local bootstrap.' }
+  } else {
+    throw 'Enterprise database migration failed.'
+  }
+}
+
 function Assert-RecoveryWeb($ExpectedProcess) {
   $currentPid = (Get-Content -LiteralPath $pidFile -Raw).Trim()
   if ($currentPid -cne [string]$ExpectedProcess.ProcessId) { throw 'The saved web PID changed.' }
@@ -404,10 +447,7 @@ try {
   $migrationExitCode = 0
   Invoke-EnterpriseMigration ([ref]$migrationExitCode)
   if ($migrationExitCode -ne 0) {
-    if (Repair-InterruptedEnterpriseBootstrap) {
-      Invoke-EnterpriseMigration ([ref]$migrationExitCode)
-      if ($migrationExitCode -ne 0) { throw 'Enterprise database migration failed after resuming the interrupted local bootstrap.' }
-    } else { throw 'Enterprise database migration failed.' }
+    Resume-EnterpriseMigrationAfterFailure ([ref]$migrationExitCode)
   }
   $combinedStartupCommand = Join-Path $appRoot 'enterprise_portal\management\commands\prepare_enterprise_assets_and_groups.py'
   if (Test-Path -LiteralPath $combinedStartupCommand -PathType Leaf) {

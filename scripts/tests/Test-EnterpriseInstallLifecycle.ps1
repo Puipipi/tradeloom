@@ -108,7 +108,7 @@ Assert-True ($install -notmatch 'configure_enterprise_groups') 'Install must not
 $initialConfig = $install.IndexOf('$config | Set-Content -LiteralPath $configFile', [StringComparison]::Ordinal)
 $finalConfig = $install.LastIndexOf('$config | Set-Content -LiteralPath $configFile', [StringComparison]::Ordinal)
 $configurationCheck = $install.IndexOf("manage.py', 'check'", [StringComparison]::Ordinal)
-$startCall = $install.IndexOf("Start-EnterpriseServer.ps1') -DataRoot `$dataPath", [StringComparison]::Ordinal)
+$startCall = $install.IndexOf("Start-EnterpriseServer.ps1') @startArgs", [StringComparison]::Ordinal)
 $deferGuard = $install.IndexOf('if (-not $DeferAdministratorSetup)', [StringComparison]::Ordinal)
 $adminBootstrap = $install.IndexOf('bootstrap_enterprise_admin', [StringComparison]::Ordinal)
 Assert-True ($initialConfig -ge 0 -and $finalConfig -gt $configurationCheck) 'The owned path marker must exist early, and the final config write must follow the Django check.'
@@ -124,6 +124,100 @@ $groups = $startup.IndexOf("manage.py configure_enterprise_groups", [StringCompa
 Assert-True ($prepare -ge 0 -and $migrate -gt $prepare -and $collect -gt $migrate -and $groups -gt $collect) `
   'Start must preserve intake preparation, migration, static collection, then default group setup.'
 Assert-True ($start.Contains('Repair-InterruptedEnterpriseBootstrap')) 'Start must retain its owned interrupted-bootstrap recovery path.'
+
+$startAst = [Management.Automation.Language.Parser]::ParseFile($startPath, [ref]$tokens, [ref]$parseErrors)
+foreach ($functionName in @('Test-NativeAccessViolationExitCode', 'Write-MigrationResumeOutcome', 'Resume-EnterpriseMigrationAfterFailure')) {
+  $functionNode = $startAst.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $functionName }, $true)
+  Assert-True ($null -ne $functionNode) "Migration recovery helper is missing: $functionName"
+  Invoke-Expression $functionNode.Extent.Text
+}
+Assert-True (Test-NativeAccessViolationExitCode -1073741819) 'The signed Windows access-violation status must be recognized.'
+Assert-True (Test-NativeAccessViolationExitCode 3221225477) 'The unsigned Windows access-violation status must be recognized.'
+Assert-True (-not (Test-NativeAccessViolationExitCode 1)) 'A generic migration failure must not use the native-resume path.'
+
+$migrationTestBase = 'D:\ICT\workspace\staging\rc24-native-cold-migration-resume'
+New-Item -ItemType Directory -Path $migrationTestBase -Force | Out-Null
+$migrationTestRoot = Join-Path $migrationTestBase ('test-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $migrationTestRoot | Out-Null
+$script:logRoot = $migrationTestRoot
+$script:MigrationMockExitCodes = @()
+$script:MigrationMockCalls = 0
+$script:RepairMockCalls = 0
+$script:RepairMockResult = $false
+function Invoke-EnterpriseMigration([ref]$ExitCode) {
+  $script:MigrationMockCalls++
+  $ExitCode.Value = $script:MigrationMockExitCodes[$script:MigrationMockCalls - 1]
+}
+function Repair-InterruptedEnterpriseBootstrap {
+  $script:RepairMockCalls++
+  return $script:RepairMockResult
+}
+try {
+  $script:MigrationMockExitCodes = @(-1073741819, 0)
+  $script:MigrationMockCalls = 0
+  $script:RepairMockCalls = 0
+  $script:RepairMockResult = $false
+  $migrationExitCode = 0
+  Invoke-EnterpriseMigration ([ref]$migrationExitCode)
+  Resume-EnterpriseMigrationAfterFailure ([ref]$migrationExitCode)
+  Assert-True ($script:MigrationMockCalls -eq 2 -and $migrationExitCode -eq 0 -and $script:RepairMockCalls -eq 0) `
+    'An access violation must make exactly one migration retry without bootstrap repair.'
+  $resumeStatus = Get-Content -LiteralPath (Join-Path $migrationTestRoot 'migration-resume.status') -Raw | ConvertFrom-Json
+  Assert-True ($resumeStatus.event -eq 'native_migration_resume' -and $resumeStatus.outcome -eq 'retry_succeeded') `
+    'The native-resume branch must write one bounded safe success status.'
+
+  Remove-Item -LiteralPath (Join-Path $migrationTestRoot 'migration-resume.status') -Force
+  $script:MigrationMockExitCodes = @(-1073741819, 3221225477)
+  $script:MigrationMockCalls = 0
+  $migrationExitCode = 0
+  Invoke-EnterpriseMigration ([ref]$migrationExitCode)
+  $failedResume = $false
+  try { Resume-EnterpriseMigrationAfterFailure ([ref]$migrationExitCode) } catch { $failedResume = $_.Exception.Message -eq 'Enterprise database migration failed after resuming the interrupted local migration.' }
+  Assert-True ($failedResume -and $script:MigrationMockCalls -eq 2) 'A failed native retry must stop without a third migration attempt.'
+
+  Remove-Item -LiteralPath (Join-Path $migrationTestRoot 'migration-resume.status') -Force
+  $script:logRoot = Join-Path $migrationTestRoot 'missing-log-directory'
+  $script:MigrationMockExitCodes = @(-1073741819, 0)
+  $script:MigrationMockCalls = 0
+  $migrationExitCode = 0
+  Invoke-EnterpriseMigration ([ref]$migrationExitCode)
+  Resume-EnterpriseMigrationAfterFailure ([ref]$migrationExitCode)
+  Assert-True ($script:MigrationMockCalls -eq 2 -and $migrationExitCode -eq 0) 'A diagnostic write failure must not prevent migration recovery.'
+
+  $script:logRoot = $migrationTestRoot
+  $script:MigrationMockExitCodes = @(1, 0)
+  Remove-Item -LiteralPath (Join-Path $migrationTestRoot 'migration-resume.status') -Force -ErrorAction SilentlyContinue
+  $script:MigrationMockCalls = 0
+  $script:RepairMockCalls = 0
+  $script:RepairMockResult = $true
+  $migrationExitCode = 0
+  Invoke-EnterpriseMigration ([ref]$migrationExitCode)
+  Resume-EnterpriseMigrationAfterFailure ([ref]$migrationExitCode)
+  Assert-True ($script:MigrationMockCalls -eq 2 -and $script:RepairMockCalls -eq 1 -and $migrationExitCode -eq 0) `
+    'Generic migration failures must retain the original guarded bootstrap-repair path.'
+  Assert-True (-not (Test-Path -LiteralPath (Join-Path $migrationTestRoot 'migration-resume.status'))) `
+    'Generic migration failures must not write native-resume telemetry.'
+
+  $script:MigrationMockExitCodes = @(1)
+  $script:MigrationMockCalls = 0
+  $script:RepairMockCalls = 0
+  $script:RepairMockResult = $false
+  $migrationExitCode = 0
+  Invoke-EnterpriseMigration ([ref]$migrationExitCode)
+  $genericFailure = $false
+  try { Resume-EnterpriseMigrationAfterFailure ([ref]$migrationExitCode) } catch { $genericFailure = $_.Exception.Message -eq 'Enterprise database migration failed.' }
+  Assert-True ($genericFailure -and $script:MigrationMockCalls -eq 1 -and $script:RepairMockCalls -eq 1) `
+    'A generic migration failure without bootstrap repair must not be retried.'
+} finally {
+  $resolvedMigrationTestRoot = [IO.Path]::GetFullPath($migrationTestRoot).TrimEnd('\')
+  $resolvedMigrationTestBase = [IO.Path]::GetFullPath($migrationTestBase).TrimEnd('\')
+  if (-not $resolvedMigrationTestRoot.StartsWith($resolvedMigrationTestBase + '\test-', [StringComparison]::OrdinalIgnoreCase) -or
+      (([IO.File]::GetAttributes($resolvedMigrationTestRoot) -band [IO.FileAttributes]::ReparsePoint) -ne 0)) {
+    throw 'Refusing to remove an unexpected migration-resume test path.'
+  }
+  Remove-Item -LiteralPath (Join-Path $migrationTestRoot 'migration-resume.status') -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath $migrationTestRoot -Force
+}
 
 $localOwnerStart = $package.IndexOf("if (`$Edition -eq 'LocalOwner') {", [StringComparison]::Ordinal)
 $localOwnerStart = $package.IndexOf("if (`$Edition -eq 'LocalOwner') {", $localOwnerStart + 1, [StringComparison]::Ordinal)
@@ -142,7 +236,7 @@ Assert-True ($updateLocalOwner -match 'https_enabled' -and $updateLocalOwner -ma
 Assert-True ($updateLocalOwner -match 'scripts\\Update-EnterpriseServer\.ps1' -and $updateLocalOwner -match ' -DataRoot \$dataRoot') 'LocalOwner update must delegate to the shared cold updater.'
 Assert-True ($localOwnerReadme -match 'Stop-LocalOwnerServer\.ps1' -and $localOwnerReadme -match 'Update-LocalOwnerServer\.ps1' -and $localOwnerReadme -match 'Start-LocalOwner\.vbs') 'LocalOwner upgrade instructions must cover stop, update, and restart.'
 
-Assert-True ($package -match "'workbench\\tests','enterprise_portal\\tests','scripts\\tests','docs\\verification'") 'Package test exclusions must be exact repository-root-relative paths.'
+Assert-True ($package -match "'workbench\\tests','enterprise_portal\\tests','scripts\\tests','scripts\\dsh\\tests','docs\\verification'") 'Package test exclusions must be exact repository-root-relative paths.'
 Assert-True ($package -match "\$parentPath -in @\('workbench','enterprise_portal'\)") 'Test module exclusions must be limited to direct app children.'
 Assert-True ($package -match '\$entry\.Name -ceq ''tests\.py''') 'Exact tests.py exclusion must be case-sensitive.'
 Assert-True ($package -notmatch "\$entry\.Name -ieq '__pycache__'.*test") 'Package filtering must not use a global basename test.'
