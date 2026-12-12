@@ -161,3 +161,16 @@ class OwnerSkuPeriodTests(EmailVerifiedTestCase):
         self.assertEqual(estimate["gross_profit_cny"], Decimal("72.00"))
         self.assertEqual(response.context["owner_sku_period"]["export_rebate_cny"], Decimal("45.00"))
         self.assertContains(response, "成本快照中登记的出口退税估算抵减")
+
+    def test_period_selection_accepts_keyboard_yyyy_mm_and_returns_to_summary(self):
+        client, _csrf = self.verified_client(self.owner)
+        route = reverse("enterprise-workbench-products")
+        response = client.get(route, {"period_market": "US", "period_month": "2026-10"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["owner_sku_period"]["month"], "2026-10")
+        self.assertContains(response, 'type="text" name="period_month" required maxlength="7"')
+        self.assertContains(response, 'pattern="[0-9]{4}-(0[1-9]|1[0-2])"')
+        self.assertContains(response, "格式 YYYY-MM，例如 2026-10。")
+        self.assertContains(response, f'action="{route}#owner-sku-period"')
+        self.assertContains(response, f'action="{route}#owner-sku-period-summary"')
+        self.assertContains(response, 'id="owner-sku-period-summary"')

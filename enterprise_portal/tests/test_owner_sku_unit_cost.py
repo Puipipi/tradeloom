@@ -62,6 +62,10 @@ class OwnerSkuUnitCostTests(EmailVerifiedTestCase):
         self.assertEqual(response.status_code, 200, response.content[:400])
         self.assertEqual(response.context["owner_sku_filters"]["q"], "COST-USD-1")
         self.assertContains(response, "成本快照时间")
+        cost_anchor = f"#owner-sku-cost-result-{self.sku.pk}"
+        self.assertContains(response, f'action="{reverse("enterprise-workbench-products")}{cost_anchor}"')
+        self.assertContains(response, f'<summary id="owner-sku-cost-result-{self.sku.pk}" autofocus>单件成本测算</summary>')
+        self.assertContains(response, f'formaction="{reverse("enterprise-workbench-products-fx-reference")}{cost_anchor}"')
         result = response.context["owner_sku_cost_result"]
         self.assertEqual(result["snapshot_created_at"], self.foreign.created_at)
         values = result["values"]
@@ -141,6 +145,9 @@ class OwnerSkuUnitCostTests(EmailVerifiedTestCase):
         self.assertEqual(values["estimated_export_rebate_cny"], Decimal("6.00"))
         self.assertEqual(values["profit"], Decimal("54.00"))
         self.assertEqual(values["bep_price_cny"], Decimal("140"))
+        result_fragment = f"#owner-sku-cost-result-{self.sku.pk}"
+        self.assertContains(response, f'action="{reverse("enterprise-workbench-products")}{result_fragment}"')
+        self.assertContains(response, f'<summary id="owner-sku-cost-result-{self.sku.pk}" autofocus>单件成本测算</summary>')
 
         OwnerSkuCostEntry.objects.create(sku=self.sku, request_key="3" * 32,
             payload_digest="2" * 64, price=220, price_currency="CNY", cost_cny=100,
@@ -149,6 +156,7 @@ class OwnerSkuUnitCostTests(EmailVerifiedTestCase):
                             content_type="application/x-www-form-urlencoded")
         self.assertEqual(stale.status_code, 400)
         self.assertContains(stale, "成本快照已更新", status_code=400)
+        self.assertContains(stale, 'role="alert" tabindex="-1" autofocus')
 
         unexpected = client.post(reverse("enterprise-workbench-products"),
             urlencode({**payload, "unexpected": "value"}),
