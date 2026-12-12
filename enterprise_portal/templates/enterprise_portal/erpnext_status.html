@@ -52,9 +52,7 @@
 
     {% if editor %}
       <nav class="erpnext-actions" aria-label="草稿操作导航">
-        <form method="get" action="{% url 'enterprise-erpnext-status' %}#create-heading">
-          <button type="submit" class="primary">新建采购草稿</button>
-        </form>
+        <a class="primary" href="{% url 'enterprise-erpnext-status' %}">新建采购草稿</a>
         <a href="#recent-heading">最近草稿操作</a>
       </nav>
     {% else %}
