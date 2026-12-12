@@ -1,13 +1,20 @@
-# Windows 双端快速入门
+# Windows 安装与使用快速入门
 
-使用当前交付的同一版本 Server 和 Personal ZIP，文件名、启动入口与升级条件以包内说明为准。历史双端预发布包见 [`v6.18.0-rc.1` 发布页](https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.1)。原稳定版完整工作台见 [Stage 6.17 发布页](https://github.com/Puipipi/tradeloom/releases/tag/stage6.17-windows-x64)及[原桌面部署说明](windows-desktop-deployment.md)。
+本指南介绍两种 Windows 部署选择：一台电脑可单独运行 Local Owner；多台电脑分工可运行 Server + Personal。仅在已获得相应程序包后按包内说明操作；文件名、启动入口和升级条件以包内 README 为准。历史双端预发布包见 [`v6.18.0-rc.1` 发布页](https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.1)。原稳定版完整工作台见 [Stage 6.17 发布页](https://github.com/Puipipi/tradeloom/releases/tag/stage6.17-windows-x64)及[原桌面部署说明](windows-desktop-deployment.md)。
 
-| 资产 | 安装位置与用途 |
+| 方案 | 安装位置与用途 |
 |---|---|
-| Server ZIP | 在服务器电脑解压，运行企业台账服务 |
-| Personal ZIP | 在个人电脑完整解压，运行企业连接客户端，登录后直接进入企业工作台 |
+| Local Owner | 在一台电脑运行独立的老板工作台 |
+| Server + Personal | Server 在服务电脑运行企业台账服务；Personal 在员工电脑运行企业连接客户端，登录后进入企业工作台 |
 
-完整解压 ZIP，保留原目录结构。如需核对下载是否完整，可用支持 SHA-256 的校验工具计算 ZIP 文件的校验值，并与同版本 `SHA256SUMS.txt` 中同名文件的值比较。
+完整解压所选程序包并保留原目录结构。如需核对下载是否完整，可用支持 SHA-256 的校验工具计算压缩包的校验值，并与同版本 `SHA256SUMS.txt` 中同名文件的值比较。
+
+## 单机方案：Local Owner
+
+1. 将完整 Local Owner 包解压到新的程序文件夹，以日常使用的 Windows 账号双击 `Start-LocalOwner.vbs`。首次启动会准备本机数据库和服务；按界面配置 SMTP，并验证首位管理员邮箱、创建管理员。
+2. 以后以同一 Windows 账号从同一入口启动并登录。程序会复用该账号的 Local Owner 数据、配置和登录资料；不要改用其他 Server 安装的数据目录。
+3. 关闭工作台后服务可能仍在后台运行。需要停止服务时，在当前 Local Owner 程序包中运行 `Stop-LocalOwnerServer.ps1`。
+4. 升级前先关闭工作台并停止服务。更新入口、数据保留和失败恢复步骤见随包的 [Local Owner 使用说明](../README-Windows-LocalOwner.txt)，包括 `Update-LocalOwnerServer.ps1` 的使用方法。
 
 ## 1. 安装企业台账服务
 
