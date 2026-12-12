@@ -17,6 +17,7 @@ const themedPanePaths = new Set(Object.values(originalPaneRoutes).filter(route =
 const themedServerPaths = new Set(['/enterprise/console/', '/enterprise/console/login-security/'])
 const themedPersonalPaths = new Set([
   '/enterprise/business/products/', '/enterprise/business/customers/',
+  '/enterprise/business/prospecting/',
   '/enterprise/business/quotations/', '/enterprise/business/quotation-drafts/', '/enterprise/business/orders/',
   '/enterprise/deliveries/', '/enterprise/workbooks/', '/enterprise/workflows/',
   '/enterprise/workflow-runs/', '/enterprise/portable-canvas/',

@@ -12,6 +12,9 @@
       {% if caps.customer_event_create or caps.customer_alias_decide %}
       <a class="button secondary" href="{% url 'enterprise-workbench-customer-candidates' %}">处理商业候选</a>
       {% endif %}
+      {% if caps.customer_insights %}
+      <a class="button secondary" href="{% url 'enterprise-prospect-discovery' %}">寻找新客户</a>
+      {% endif %}
     </div>
     <form class="filter-form" method="get" action="{% url 'enterprise-workbench-customers' %}" data-testid="customer-filter">
       <div class="filter-field filter-search">

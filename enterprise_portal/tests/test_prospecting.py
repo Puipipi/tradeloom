@@ -91,23 +91,32 @@ class EnterpriseProspectingTests(SimpleTestCase):
         with self.assertRaises(Resolver404):
             resolve("/customers/discover", urlconf="config.enterprise_urls")
 
-    def test_customer_page_link_resolves_only_inside_the_existing_insights_scope(self):
+    def test_customer_insights_directory_links_to_owner_prospecting_only_with_capability(self):
         link = reverse("enterprise-prospect-discovery")
         context = {
-            "title": "服务端客户名录", "kind": "customers", "caps": {"customer_insights": True},
-            "limit": 20, "rows": [], "columns": [], "page": None,
+            "customer_title": "客户洞察",
+            "caps": {"business_data": True, "customer_data": True, "customer_insights": True},
+            "page": SimpleNamespace(paginator=SimpleNamespace(count=0), has_other_pages=False),
+            "customers": [], "query": "", "page_query": "",
         }
-        rendered = render_to_string("enterprise_portal/business.html", context)
-        self.assertIn(f'href="{link}"', rendered)
+        rendered = render_to_string("workbench/enterprise_customer_directory.html", context)
+        self.assertIn(f'<a class="button secondary" href="{link}">寻找新客户</a>', rendered)
         context["caps"]["customer_insights"] = False
-        rendered = render_to_string("enterprise_portal/business.html", context)
+        context["customer_title"] = "客户名录"
+        rendered = render_to_string("workbench/enterprise_customer_directory.html", context)
         self.assertNotIn(f'href="{link}"', rendered)
 
-    def test_enterprise_page_return_navigation_targets_the_guarded_customer_view(self):
-        back = reverse("enterprise-workbench-customers")
+    def test_prospecting_route_and_return_navigation_use_the_same_personal_host(self):
+        prospect = reverse("enterprise-prospect-discovery")
+        customers = reverse("enterprise-workbench-customers")
+        self.assertEqual(resolve(prospect).url_name, "enterprise-prospect-discovery")
         rendered = render_to_string("workbench/prospect_discovery.html", {
             "business_embed": True, "enterprise_business_pane": True,
             "form": SearchForm(), "history": [],
         })
-        self.assertIn(f'href="{back}"', rendered)
+        self.assertIn(f'href="{customers}"', rendered)
         self.assertNotIn('href="/customers"', rendered)
+
+    def test_unscoped_legacy_prospect_route_is_absent_from_enterprise_urlconf(self):
+        with self.assertRaises(Resolver404):
+            resolve("/customers/discover", urlconf="config.enterprise_urls")
