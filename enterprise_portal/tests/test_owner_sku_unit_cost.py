@@ -157,6 +157,7 @@ class OwnerSkuUnitCostTests(EmailVerifiedTestCase):
         self.assertEqual(stale.status_code, 400)
         self.assertContains(stale, "成本快照已更新", status_code=400)
         self.assertContains(stale, 'role="alert" tabindex="-1" autofocus')
+        self.assertEqual(stale.content.count(b"autofocus"), 1)
 
         unexpected = client.post(reverse("enterprise-workbench-products"),
             urlencode({**payload, "unexpected": "value"}),

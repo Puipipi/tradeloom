@@ -70,6 +70,8 @@ class OwnerSkuPeriodTests(EmailVerifiedTestCase):
             "period_market": "US", "period_month": "2026-01"})
         self.assertContains(owner_read, "广告花费：0.00 CNY")
         self.assertContains(owner_read, "退货损失：未填写")
+        self.assertContains(owner_read, 'name="ad_spend_cny" inputmode="decimal" value="0.000000"')
+        self.assertContains(owner_read, 'name="returns_cny" inputmode="decimal" value=""')
         february = owner_client.get(reverse("enterprise-workbench-products"), {
             "period_market": "US", "period_month": "2026-02"})
         self.assertContains(february, "广告花费：10.00 CNY")

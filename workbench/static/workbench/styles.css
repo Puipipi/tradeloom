@@ -4861,3 +4861,43 @@ html[data-business-iframe="true"][data-business-browser-mode] .file-preview-empt
   flex: 0 1 30rem;
   min-width: min(100%, 18rem);
 }
+
+#owner-sku-cost-ledger .unit-cost-results {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content minmax(0, 1fr) max-content;
+  gap: var(--wb-space-2) var(--wb-space-3);
+  margin: var(--wb-space-3) 0;
+}
+
+#owner-sku-cost-ledger .unit-cost-results dt {
+  min-width: 0;
+  align-self: center;
+  color: var(--muted);
+  font-size: var(--wb-font-compact);
+  overflow-wrap: anywhere;
+}
+
+#owner-sku-cost-ledger .unit-cost-results dd {
+  min-width: 0;
+  margin: 0;
+  align-self: center;
+  text-align: right;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+#owner-sku-cost-ledger .unit-cost-results .unit-cost-profit {
+  padding: var(--wb-space-2);
+  border-top: 2px solid var(--teal);
+  background: var(--surface-soft);
+  color: var(--teal);
+  font-size: var(--wb-font-lg);
+  font-weight: 800;
+}
+
+@media (max-width: 880px) {
+  #owner-sku-cost-ledger .unit-cost-results {
+    grid-template-columns: minmax(0, 1fr) max-content;
+  }
+}
