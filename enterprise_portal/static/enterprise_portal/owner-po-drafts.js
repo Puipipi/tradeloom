@@ -50,8 +50,18 @@
     const row = remove.closest("[data-item-row]")
     const checkbox = row?.querySelector('input[type="checkbox"][name$="-DELETE"]')
     if (row && checkbox) {
+      const moveFocus = document.activeElement === remove
       checkbox.checked = true
       row.hidden = true
+      if (moveFocus) remove.closest("form")?.querySelector("[data-add-item]")?.focus()
     }
+  })
+
+  document.querySelectorAll("[data-item-row]").forEach(row => {
+    const fallback = row.querySelector("[data-delete-fallback]")
+    const remove = row.querySelector("[data-remove-item]")
+    if (!fallback || !remove) return
+    fallback.hidden = true
+    remove.hidden = false
   })
 })()

@@ -8,8 +8,8 @@
       </div>
     {% endif %}
   {% endfor %}
-  <div data-delete-field>
+  <div data-delete-fallback>
     {{ item.DELETE }}<label for="{{ item.DELETE.id_for_label }}">移除此明细</label>
-    <button type="button" data-remove-item>移除此行</button>
   </div>
+  <button type="button" data-remove-item hidden>移除此行</button>
 </fieldset>

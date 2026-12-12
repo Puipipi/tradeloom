@@ -15,13 +15,14 @@
     .erpnext-field input { box-sizing: border-box; width: 100%; min-width: 0; }
     .erpnext-items { display: grid; gap: 12px; }
     .erpnext-item { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; border: 1px solid var(--border); border-radius: 8px; padding: 12px; }
-    .erpnext-item [data-delete-field] { display: flex; align-items: center; gap: 8px; }
+    .erpnext-item [data-delete-fallback] { display: flex; align-items: center; gap: 8px; }
     .erpnext-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
     .erpnext-errors { color: var(--danger, #a12); }
     .erpnext-message { padding: 12px; border: 1px solid var(--border); border-radius: 8px; }
     .erpnext-operation { overflow-wrap: anywhere; }
     .erpnext-operation details { margin-top: 10px; }
     .erpnext-help { color: var(--dim); }
+    .erpnext-page [hidden] { display: none; }
     @media (max-width: 520px) {
       .erpnext-form-grid, .erpnext-item { grid-template-columns: minmax(0, 1fr); }
       .portal .portal-content { padding: 16px 12px; }
@@ -49,8 +50,19 @@
 
     {% if message %}<p class="erpnext-message" role="status" aria-live="polite">{{ message }}</p>{% endif %}
 
-    <section aria-labelledby="create-heading">
-      <h2 id="create-heading">采购订单草稿</h2>
+    {% if editor %}
+      <nav class="erpnext-actions" aria-label="草稿操作导航">
+        <a class="primary" href="{% url 'enterprise-erpnext-status' %}#create-heading">新建采购草稿</a>
+        <a href="#recent-heading">最近草稿操作</a>
+      </nav>
+    {% else %}
+    {% if recent_operations %}
+      <nav class="erpnext-actions" aria-label="草稿操作导航">
+        <a href="#recent-heading">最近草稿操作</a>
+      </nav>
+    {% endif %}
+    <section id="create-heading" aria-labelledby="create-title">
+      <h2 id="create-title">采购订单草稿</h2>
       <form method="post" action="{% url 'enterprise-erpnext-status' %}" novalidate>
         {% csrf_token %}
         <input type="hidden" name="action" value="create">
@@ -77,6 +89,7 @@
         </div>
       </form>
     </section>
+    {% endif %}
 
     {% if editor %}
       <section aria-labelledby="edit-heading">
@@ -110,8 +123,8 @@
       </section>
     {% endif %}
 
-    <section aria-labelledby="recent-heading">
-      <h2 id="recent-heading">最近的草稿操作</h2>
+    <section id="recent-heading" aria-labelledby="recent-title">
+      <h2 id="recent-title">最近的草稿操作</h2>
       {% if recent_operations %}
         <ul>
           {% for item in recent_operations %}
