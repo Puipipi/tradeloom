@@ -86,7 +86,7 @@ test('Enterprise memory reuses account profile identity and revokes on a new ses
   }
 })
 
-test('Personal Stock Entry reads stay in the verified account session and reject a changed scope', async t => {
+test('Owner Stock Entry reads stay in the verified account session and reject a changed scope', async t => {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'tl-stock-provider-')))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   writeFileSync(path.join(root, 'release-manifest.json'), '{}')
@@ -101,9 +101,11 @@ test('Personal Stock Entry reads stay in the verified account session and reject
     if (calls.length === 3) current = { ...scope, scope: 'c'.repeat(64) }
     return Response.json(reply)
   } }
-  for (const mode of ['server', 'personal']) {
+  for (const edition of ['server', 'local-owner', 'personal']) {
+    const mode = edition === 'personal' ? 'personal' : 'server'
     const provider = createAccountProvider({
-      origin, session, mode, profileBase: path.join(root, mode), runtime: { root },
+      origin, session, mode, profileBase: path.join(root, edition), runtime: { root },
+      ...(edition === 'local-owner' ? { stockTools: true } : {}),
       ownsSession: () => true, readAccountScope: async () => current,
       async launchHost(options) {
         reader = options.readStock
@@ -114,7 +116,7 @@ test('Personal Stock Entry reads stay in the verified account session and reject
       signal, policyRevision: scope.revision,
       authorize: async () => true, authorizeRequest: () => true, authorizeGuest: () => true,
     }))
-    assert.equal(typeof reader, mode === 'server' ? 'undefined' : 'function')
+    assert.equal(typeof reader, edition === 'server' ? 'undefined' : 'function')
   }
   assert.equal(await reader({ kind: 'list', offset: 0, url: 'https://example.invalid' }, signal), null)
   assert.equal(await reader({ kind: 'detail', name: '' }, signal), null)

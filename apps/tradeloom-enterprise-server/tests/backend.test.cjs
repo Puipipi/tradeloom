@@ -309,14 +309,17 @@ test('Local Owner opens only the same-install loopback target and keeps the sess
   assert.equal(shells[0].options.mode, 'personal')
   assert.equal(shells[0].options.requireOwner, true)
   assert.equal(shells[0].options.origin, 'http://127.0.0.1:27417')
+  assert.equal(shells[0].options.nativeAccountAuthority.stockTools, true)
   const first = shells[0]
   assert.equal(await first.options.onEditionSwitch('server'), true)
   const second = shells[1]
   assert.equal(second.options.mode, 'server')
   assert.equal(second.options.session, session)
+  assert.equal(second.options.nativeAccountAuthority.stockTools, false)
   assert.equal(await second.options.onEditionSwitch('personal'), true)
   assert.equal(shells[2].options.mode, 'personal')
   assert.equal(shells[2].options.session, session)
+  assert.equal(shells[2].options.nativeAccountAuthority.stockTools, true)
   first.destroy()
   second.destroy()
   await new Promise(resolve => setImmediate(resolve))

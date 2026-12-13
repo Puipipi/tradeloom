@@ -9,7 +9,7 @@ const { exactKeys } = require('./panel-theme.cjs')
 
 function createAccountProvider({ origin, session, profileBase, ownsSession, scopeHeaders = {},
   readAccountScope = signal => readScope(session, origin, scopeHeaders, signal),
-  mode = 'server', hasLocalDeepSeekKey, readLocalDeepSeekKey,
+  mode = 'server', stockTools = mode === 'personal', hasLocalDeepSeekKey, readLocalDeepSeekKey,
   launchHost = startNativeHost,
   runtime = createOriginalRuntime(path.join(__dirname, 'original-runtime-stage617'), 'stage6.17'),
 }) {
@@ -96,7 +96,7 @@ function createAccountProvider({ origin, session, profileBase, ownsSession, scop
     const transport = await launchHost({
       runtime, profileRoot, signal, account: true, accountSettings: mode === 'personal',
       verifyAccountPluginAuthority: mode === 'personal' ? async () => sameScope(await getScope()) : undefined,
-      readStock: mode === 'personal' && session?.fetch ? readStock : undefined,
+      readStock: stockTools && session?.fetch ? readStock : undefined,
       readDeepSeekKey: mode === 'personal' && readLocalDeepSeekKey ? resolveLocalDeepSeekKey : undefined,
       authorizeRequest: request => current() && authorizeRequest(request) === true,
       authorizeGuest: (operation, event) => current() && authorizeGuest(operation, event) === true,
