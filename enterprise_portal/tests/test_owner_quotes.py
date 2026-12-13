@@ -68,6 +68,23 @@ class OwnerQuoteTests(EmailVerifiedTestCase):
         return client.post(reverse("enterprise-owner-quote-drafts"), urlencode(fields),
                            content_type="application/x-www-form-urlencoded")
 
+    def test_market_trial_form_lists_owned_sku_and_can_create_trial(self):
+        client, csrf = self.verified_client(self.owner)
+        route = reverse("enterprise-workbench-products")
+        page = client.get(route)
+        option = f'<option value="{self.sku.pk}">{self.sku.sku} · {self.sku.name}</option>'
+        self.assertContains(page, option)
+        self.assertNotContains(page, f'<option value="{self.other_sku.pk}">')
+
+        today = timezone.localdate()
+        fields = {"csrfmiddlewaretoken": csrf, "owner_sku_action": "market_trial_create",
+                  "request_key": uuid4().hex, "sku_id": str(self.sku.pk), "country": "CA",
+                  "cohort": "Form verification", "window_start": today.isoformat(),
+                  "window_end": (today + timedelta(days=7)).isoformat()}
+        response = client.post(route, urlencode(fields), content_type="application/x-www-form-urlencoded")
+        trial = OwnerMarketTrial.objects.get(owner=self.owner, sku=self.sku, cohort="Form verification")
+        self.assertContains(response, reverse("enterprise-owner-market-trial-prospecting", args=[trial.pk]))
+
     def test_workbench_entry_create_readback_append_only_revision_and_idempotence(self):
         route = reverse("enterprise-owner-quote-drafts")
         client, csrf = self.verified_client(self.owner)
