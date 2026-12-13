@@ -51,6 +51,10 @@ class SearchForm(forms.Form):
         return data
 
 
+def has_available_continuation(search):
+    return bool(search and search.frontier and len(search.visited) < service.MAX_VISITS)
+
+
 @never_cache
 @require_http_methods(["GET", "POST"])
 def discovery(request):
@@ -92,6 +96,7 @@ def discovery(request):
     ctx = {
         "form": form,
         "selected": selected,
+        "can_continue": not form.is_bound and has_available_continuation(selected),
         "history": Paginator(ProspectSearch.objects.filter(owner_key__isnull=True).order_by("-updated", "-pk"), 20).get_page(
             request.GET.get("history_page")
         ),

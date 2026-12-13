@@ -23,8 +23,19 @@
     .erpnext-operation details { margin-top: 10px; }
     .erpnext-help { color: var(--dim); }
     .erpnext-page [hidden] { display: none; }
+    .erpnext-stock-list, .erpnext-stock-items { display: grid; gap: 8px; padding: 0; list-style: none; }
+    .erpnext-stock-row, .erpnext-stock-detail { min-width: 0; border: 1px solid var(--border); border-radius: 8px; padding: 12px; }
+    .erpnext-stock-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px; }
+    .erpnext-stock-row p, .erpnext-stock-detail p { margin: 4px 0; }
+    .erpnext-stock-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; }
+    .erpnext-stock-fields div { min-width: 0; }
+    .erpnext-stock-fields dt { color: var(--dim); font-size: .9em; }
+    .erpnext-stock-fields dd { margin: 0; overflow-wrap: anywhere; }
+    .erpnext-stock-items { margin-top: 8px; }
+    .erpnext-stock-items li { border-top: 1px solid var(--border); padding-top: 8px; }
     @media (max-width: 520px) {
-      .erpnext-form-grid, .erpnext-item { grid-template-columns: minmax(0, 1fr); }
+      .erpnext-form-grid, .erpnext-item, .erpnext-stock-fields { grid-template-columns: minmax(0, 1fr); }
+      .erpnext-stock-row { grid-template-columns: minmax(0, 1fr); }
       .portal .portal-content { padding: 16px 12px; }
       .portal section { padding: 16px 12px; }
       .erpnext-actions > * { width: 100%; }
@@ -49,6 +60,23 @@
     </section>{% endif %}
 
     {% if message %}<p class="erpnext-message" role="status" aria-live="polite">{{ message }}</p>{% endif %}
+
+    {% if not editor %}
+    <section id="stock-entry-browser" aria-labelledby="stock-entry-title"
+             data-records-url="{% url 'enterprise-erpnext-records' %}"
+             data-record-url="{% url 'enterprise-erpnext-record' %}">
+      <h2 id="stock-entry-title">库存单据（Stock Entry）</h2>
+      <p>只读查看。选择读取后连接 ERPNext；不会创建或修改单据。</p>
+      <div class="erpnext-actions">
+        <button type="button" class="secondary" data-stock-entry-load>读取库存单据</button>
+        <button type="button" data-stock-entry-previous hidden>上一页</button>
+        <button type="button" data-stock-entry-next hidden>下一页</button>
+      </div>
+      <p role="status" aria-live="polite" data-stock-entry-status>点击“读取库存单据”后加载。</p>
+      <ul class="erpnext-stock-list" data-stock-entry-list aria-label="库存单据列表"></ul>
+      <section class="erpnext-stock-detail" data-stock-entry-detail aria-live="polite" hidden></section>
+    </section>
+    {% endif %}
 
     {% if editor %}
       <nav class="erpnext-actions" aria-label="草稿操作导航">
@@ -146,5 +174,6 @@
     </section>
   </main>
   <script src="{% static 'enterprise_portal/owner-po-drafts.js' %}" defer></script>
+  <script src="{% static 'enterprise_portal/stock-entry-readonly.js' %}" defer></script>
 </body>
 </html>

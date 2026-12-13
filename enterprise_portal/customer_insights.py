@@ -191,7 +191,7 @@ def detail(request, customer_id):
     return render_detail(request, customer_id)
 
 
-def render_detail(request, customer_id, *, backtest=None, backtest_fields=None):
+def render_detail(request, customer_id, *, backtest=None, backtest_fields=None, inquiry_assessment_preview=None):
     if not is_verified_enterprise_session(request):
         return redirect_to_login(request.get_full_path(), reverse("login"))
     caps = capability_policy(request.user)
@@ -219,6 +219,8 @@ def render_detail(request, customer_id, *, backtest=None, backtest_fields=None):
         "directory_url": directory_url + ("?" + return_query if return_query else ""),
         "return_query": return_query,
     }
+    if inquiry_assessment_preview:
+        context["inquiry_assessment_preview"] = inquiry_assessment_preview
     if caps["customer_alias_reassign"] or caps["customer_merge"]:
         context["identity_customers"] = list(Customer.objects.filter(
             merged_into__isnull=True, pk__regex=CUSTOMER_ID.pattern,

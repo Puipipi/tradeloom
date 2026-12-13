@@ -1,5 +1,6 @@
 import re
 from datetime import timedelta
+from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -16,9 +17,10 @@ from unittest.mock import patch
 
 from enterprise_portal.models import (BusinessQuoteDraft, BusinessQuoteRevision, OwnerMarketTrial,
     OwnerMarketTrialOutcome, WorkbookCustomerCandidate)
+from enterprise_portal.market_trials import _strict_pareto_winner
 from enterprise_portal.testing import EmailVerifiedClient, EmailVerifiedTestCase
 from workbench.models import (OwnerSku, OwnerSkuCostEntry, OwnerTradeRun, OwnerTradeSnapshot,
-    ProspectCompany, ProspectSearch, Customer, CustomerAlias, CustomerEvent)
+    OwnerSkuPeriod, OwnerSkuPeriodEstimate, ProspectCompany, ProspectSearch, Customer, CustomerAlias, CustomerEvent)
 from workbench.intake.schemas import FIELD_SCHEMAS
 from .test_workbooks import initialize_test_store
 
@@ -134,6 +136,20 @@ class OwnerMarketTrialTests(EmailVerifiedTestCase):
         return {"action": "link_customer_event", "request_key": key or uuid4().hex,
                 "event_id": event.pk, "explanation": explanation, "event_page": "1"}
 
+    def test_market_trial_pareto_rule_keeps_ties_and_tradeoffs_unranked(self):
+        base = [{"gross_margin": "0.2", "moq": "100 pieces", "inquiry_buyers": 2},
+                {"gross_margin": "0.2", "moq": "100 pieces", "inquiry_buyers": 1}]
+        self.assertEqual(_strict_pareto_winner(base), 0)
+        self.assertIsNone(_strict_pareto_winner([
+            {"gross_margin": "0.2", "moq": "100 pieces", "inquiry_buyers": 2},
+            {"gross_margin": "0.2", "moq": "100 pieces", "inquiry_buyers": 2}]))
+        self.assertIsNone(_strict_pareto_winner([
+            {"gross_margin": "0.3", "moq": "100 pieces", "inquiry_buyers": 1},
+            {"gross_margin": "0.2", "moq": "100 pieces", "inquiry_buyers": 2}]))
+        self.assertIsNone(_strict_pareto_winner([
+            {"gross_margin": "0.2", "moq": "100 pieces", "inquiry_buyers": 0},
+            {"gross_margin": "0.1", "moq": "100 pieces", "inquiry_buyers": 0}]))
+
     def create_trial_fields(self, *, sku_id=None, key=None):
         return {"owner_sku_action": "market_trial_create", "request_key": key or uuid4().hex,
                 "sku_id": sku_id or self.sku.pk, "country": "us", "cohort": "ribbon-test",
@@ -169,6 +185,64 @@ class OwnerMarketTrialTests(EmailVerifiedTestCase):
             "request_key": outcome_key, "stage": "inquiry", "occurred_on": "2026-12-03",
             "source_note": "老板填写的线下展会记录"}).status_code, 200)
         self.assertEqual(OwnerMarketTrialOutcome.objects.filter(owner=self.owner).count(), 1)
+
+    def test_optional_confirmed_moq_and_saved_margin_are_pinned_in_owner_trial_basis(self):
+        second = OwnerSku.objects.create(owner=self.owner, sku="OWN-TRIAL-2", name="第二个本地 SKU")
+        first_cost = OwnerSkuCostEntry.objects.create(sku=self.sku, request_key="a" * 32,
+            payload_digest="1" * 64, price=20, price_currency="USD", cost_cny=5,
+            freight_cny=1, commission=0)
+        second_cost = OwnerSkuCostEntry.objects.create(sku=second, request_key="b" * 32,
+            payload_digest="2" * 64, price=10, price_currency="USD", cost_cny=7,
+            freight_cny=1, commission=0)
+        period = OwnerSkuPeriod.objects.create(owner=self.owner, market="US", month="2026-11")
+        for sku, cost in ((self.sku, first_cost), (second, second_cost)):
+            OwnerSkuPeriodEstimate.objects.create(period=period, sku=sku, cost_entry=cost,
+                units=10, duty_rate="0.1", fx_rate="7")
+        client, csrf = self.verified_client(self.owner)
+        base = {**self.create_trial_fields(), "owner_moq_confirmed": "yes",
+            "owner_moq_quantity": "100", "owner_moq_unit": "pieces", "margin_period_month": "2026-11"}
+        first_response = self.post(client, csrf, base)
+        self.assertEqual(first_response.status_code, 200, first_response.content[:400])
+        second_response = self.post(client, csrf, {**base, "sku_id": second.pk,
+            "request_key": uuid4().hex})
+        self.assertEqual(second_response.status_code, 200, second_response.content[:400])
+        no_inquiry = client.get(reverse("enterprise-workbench-products"))
+        self.assertContains(no_inquiry, "当前资料不足以作出可比较的选品优先建议。")
+        self.assertNotContains(no_inquiry, "同组指标存在持平或取舍")
+        event_client, _candidate, _customer, event = self.create_source_event(self.owner)
+        first_trial = OwnerMarketTrial.objects.get(owner=self.owner, sku=self.sku)
+        route = reverse("enterprise-owner-market-trial-events", args=[first_trial.pk])
+        linked = self._post_with_csrf(event_client, route, self.link_fields(first_trial, event))
+        self.assertEqual(linked.status_code, 200, linked.content[:400])
+        self.assertContains(linked, "已追加关联客户事件")
+        first_trial.refresh_from_db()
+        self.assertEqual(first_trial.basis["market_margin"]["status"], "available")
+        self.assertEqual(first_trial.basis["market_margin"]["month"], "2026-11")
+        self.assertEqual(first_trial.basis["market_margin"]["cost_entry_id"], first_cost.pk)
+        self.assertEqual(first_trial.basis["owner_confirmed_moq"]["quantity"], "100")
+        self.assertIsNone(first_trial.basis["reviewed_product"])
+        second_trial = OwnerMarketTrial.objects.get(owner=self.owner, sku=second)
+        self.assertIsNone(second_trial.basis["reviewed_product"])
+        from enterprise_portal.market_trials import trial_rows
+        decorated = trial_rows(self.owner)
+        representative = next(row for row in decorated if row.market_trial_comparison)
+        self.assertEqual(representative.market_trial_comparison[0]["sku"], "OWN-TRIAL-1")
+        self.assertEqual(len(representative.market_trial_comparison), 2)
+        self.assertGreater(Decimal(representative.market_trial_comparison[0]["gross_margin"]),
+                           Decimal(representative.market_trial_comparison[1]["gross_margin"]))
+        self.assertEqual([item["inquiry_buyers"] for item in representative.market_trial_comparison], [1, 0])
+        self.assertIn("OWN-TRIAL-1 在同月毛利率和已关联核验询盘买家数比较中领先", representative.market_trial_recommendation)
+        self.assertIn("当前老板 SKU 尚缺关联的已审核商品版本", representative.market_trial_recommendation)
+        self.assertIn("优先试单待确认", representative.market_trial_recommendation)
+        self.assertNotIn("可优先试单", representative.market_trial_recommendation)
+        rendered = event_client.get(reverse("enterprise-workbench-products"))
+        self.assertEqual(rendered.status_code, 200)
+        self.assertContains(rendered, "OWN-TRIAL-1")
+        self.assertContains(rendered, "当前老板 SKU 尚缺关联的已审核商品版本")
+        self.assertNotContains(rendered, "可优先试单")
+        for peer in representative.market_trial_comparison:
+            percentage = Decimal(peer["gross_margin"]) * 100
+            self.assertContains(rendered, f"{percentage:.2f}%")
 
     def test_other_owner_sku_trial_and_out_of_window_outcome_are_rejected(self):
         client, csrf = self.verified_client(self.owner)

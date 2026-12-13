@@ -2,7 +2,17 @@
 
 [English](README.md) / 简体中文
 
-**[Windows 双端快速入门（6.18 预发布版）](docs/windows-two-role-quickstart.md)**：企业台账服务、两种业务角色登录与独立个人工作台。稳定版完整桌面下载入口保留如下。
+## ICT 初赛 Windows 预发行
+
+[下载 v6.18.0-rc.24](https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.24) · [三版快速入门](Windows-Quickstart-zh-CN.md)
+
+| 版本 | 适用场景 | 启动入口 |
+| --- | --- | --- |
+| Server 服务端 | 部署企业台账与工作台。初赛演示可用本机回环地址。 | `Start-ServerGui.vbs` |
+| Personal 个人端 | 老板或登记员连接已启动的 Server。 | `TradeLoom 企业服务器客户端.exe` |
+| LocalOwner 老板合并版 | 在一台 Windows 电脑运行本机服务和老板工作台。 | `Start-LocalOwner.vbs` |
+
+初赛预发行以 Windows 本机回环为验收范围。公网登录和外部集成的待验项目见 Release。
 
 ## Windows Electron 桌面版
 

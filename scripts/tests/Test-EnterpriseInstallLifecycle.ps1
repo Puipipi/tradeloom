@@ -117,12 +117,18 @@ Assert-True ($startCall -gt $finalConfig -and $deferGuard -gt $startCall -and $a
 $startupStart = $start.IndexOf("Push-Location `$appRoot", [StringComparison]::Ordinal)
 Assert-True ($startupStart -ge 0) 'Start must retain its application preparation block.'
 $startup = $start.Substring($startupStart)
-$prepare = $startup.IndexOf("manage.py prepare_enterprise_intake", [StringComparison]::Ordinal)
-$migrate = $startup.IndexOf('Invoke-EnterpriseMigration ([ref]$migrationExitCode)', [StringComparison]::Ordinal)
+$combinedMigration = $startup.IndexOf('Invoke-EnterpriseIntakeAndMigration ([ref]$migrationExitCode)', [StringComparison]::Ordinal)
+$legacyPrepare = $startup.IndexOf('manage.py prepare_enterprise_intake --skip-checks', [StringComparison]::Ordinal)
+$legacyMigration = $startup.IndexOf('Invoke-EnterpriseMigration ([ref]$migrationExitCode)', [StringComparison]::Ordinal)
+$phaseFailure = $startup.IndexOf("if (-not `$migrationPhaseStarted) { throw 'Enterprise private workbook storage initialization failed.' }", [StringComparison]::Ordinal)
+$migrationRecovery = $startup.IndexOf('Resume-EnterpriseMigrationAfterFailure ([ref]$migrationExitCode)', [StringComparison]::Ordinal)
 $collect = $startup.IndexOf("manage.py collectstatic --noinput", [StringComparison]::Ordinal)
 $groups = $startup.IndexOf("manage.py configure_enterprise_groups", [StringComparison]::Ordinal)
-Assert-True ($prepare -ge 0 -and $migrate -gt $prepare -and $collect -gt $migrate -and $groups -gt $collect) `
-  'Start must preserve intake preparation, migration, static collection, then default group setup.'
+Assert-True ($combinedMigration -ge 0 -and $legacyPrepare -gt $combinedMigration -and $legacyMigration -gt $legacyPrepare -and
+  $phaseFailure -gt $combinedMigration -and $migrationRecovery -gt $phaseFailure -and $collect -gt $migrationRecovery -and $groups -gt $collect) `
+  'Start must use combined intake/migration when available, retain legacy commands, require the phase marker before migration recovery, then collect assets and configure groups.'
+Assert-True ($start.Contains('TL_ENTERPRISE_STARTUP_PHASE:MIGRATION') -and $start.Contains('$markers.Count -eq 1')) `
+  'Combined startup must require exactly one migration phase marker before migration recovery.'
 Assert-True ($start.Contains('Repair-InterruptedEnterpriseBootstrap')) 'Start must retain its owned interrupted-bootstrap recovery path.'
 
 $startAst = [Management.Automation.Language.Parser]::ParseFile($startPath, [ref]$tokens, [ref]$parseErrors)

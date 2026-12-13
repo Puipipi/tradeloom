@@ -4,12 +4,9 @@ from django.contrib.contenttypes.models import ContentType
 from django.core.management import call_command
 from django.test import override_settings
 from .testing import EmailVerifiedTestCase as TestCase
-from django.urls import include, path
-
-urlpatterns = [path("enterprise/console/", include("enterprise_portal.console_urls"))]
 
 
-@override_settings(ROOT_URLCONF=__name__, LOGIN_URL="/accounts/login/")
+@override_settings(ROOT_URLCONF="config.enterprise_urls", LOGIN_URL="/accounts/login/")
 class EnterpriseConsoleTests(TestCase):
     @classmethod
     def setUpTestData(cls):
@@ -59,14 +56,16 @@ class EnterpriseConsoleTests(TestCase):
         self.assertContains(https_response, 'value="https://trade.fixture.test" readonly')
 
         for response in (http_response, https_response):
-            self.assertContains(response, "工作台工具 → 个人端连接地址")
+            self.assertContains(response, "「公网发布」按钮或「设置 → 公网发布」页面")
             self.assertContains(response, "复制公司连接")
             self.assertContains(response, "包含公司标识的完整链接")
             self.assertNotContains(response, "将下列地址填入")
 
+        self.assertContains(http_response, "发布并验证 HTTPS")
+
         for http_text in (
             "<p>其他设备无法通过当前 HTTP 地址连接。</p>",
-            "填入公司已配置的 HTTPS 地址",
+            "填写维护人员已准备好的 HTTPS 地址",
             "验证并启用 HTTPS",
             "本机 HTTP 地址（仅限同一台电脑）",
             "如果织贸个人端和服务端在同一台电脑上",

@@ -9,7 +9,7 @@ from urllib.parse import urlencode
 from unittest.mock import patch
 
 from django.contrib.auth.models import Group, Permission, User
-from django.test import override_settings
+from django.test import Client, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from openpyxl import Workbook
@@ -25,6 +25,7 @@ from enterprise_portal.customer_followups import (
     transition_owner_followup_action,
 )
 from enterprise_portal.owner_customer_followup_scheduler import run_due_followups
+from enterprise_portal.owner_inquiry_analysis import analyze_owner_inquiry_excerpt
 from enterprise_portal.testing import EmailVerifiedClient, EmailVerifiedTestCase
 from workbench.intake.schemas import FIELD_SCHEMAS
 from workbench.models import Customer, CustomerAlias, CustomerEvent
@@ -182,6 +183,100 @@ class PrivateCustomerEvidenceReviewTests(EmailVerifiedTestCase):
             "assessment": "unknown", "note": "registrar attempt",
         }).status_code, 403)
         self.assertEqual(OwnerCustomerEvidenceReview.objects.count(), 1)
+
+    def test_owner_inquiry_assessment_is_bound_request_only_and_cites_the_selected_excerpt(self):
+        customer, _candidate, event = self._owned_inquiry()
+        detail_url = reverse("enterprise-workbench-customer-detail", args=[customer.pk])
+        page = self.client.get(detail_url)
+        self.assertContains(page, 'name="operation" value="preview_owner_inquiry_assessment"')
+
+        excerpt = (
+            "Buyer: SKU-ALPHA 用于礼盒包装，褪色，100 米定制，样品下周要。\n"
+            "Seller: SKU-ALPHA 最低起订量 500 米，我们可以定制，建议先打样。\n"
+            "Buyer: SKU-ALPHA 只接受定制，现货不行。"
+        )
+        before = (
+            OwnerCustomerEvidenceReview.objects.count(), OwnerCustomerInquiryFollowup.objects.count(),
+            BusinessQuoteDraft.objects.count(), BusinessQuoteRevision.objects.count(),
+        )
+        with patch("enterprise_portal.customer_operations.audit.info") as audit_info:
+            response = self._post(self.client, detail_url, {
+                "operation": "preview_owner_inquiry_assessment", "event_id": event.pk,
+                "excerpt_text": excerpt, "buyer_label": "Buyer", "seller_label": "Seller",
+                "topic": "SKU-ALPHA",
+            })
+        self.assertEqual(response.status_code, 200, response.content[:500])
+        self.assertIn("no-store", response.headers.get("Cache-Control", ""))
+        self.assertContains(response, 'data-testid="owner-inquiry-assessment-preview"')
+        self.assertContains(response, "停止本次定制报价")
+        self.assertContains(response, "100 米定制")
+        self.assertContains(response, "最低起订量 500 米")
+        self.assertContains(response, "摘录第 1 行")
+        self.assertContains(response, "摘录第 2 行")
+        self.assertContains(response, "摘录第 3 行")
+        self.assertNotContains(response, "SYNTHETIC-PRIVATE-CELL")
+        audit_info.assert_not_called()
+        self.assertEqual((
+            OwnerCustomerEvidenceReview.objects.count(), OwnerCustomerInquiryFollowup.objects.count(),
+            BusinessQuoteDraft.objects.count(), BusinessQuoteRevision.objects.count(),
+        ), before)
+
+        # Only the selected persisted owner event is eligible; a peer owner cannot
+        # use its event ID to run the preview, and the analyzer is not invoked.
+        peer = EmailVerifiedClient()
+        peer.force_login(self.peer)
+        self.assertEqual(peer.get(detail_url).status_code, 200)
+        with patch("enterprise_portal.customer_operations.analyze_owner_inquiry_excerpt") as analyzer:
+            denied = self._post(peer, detail_url, {
+                "operation": "preview_owner_inquiry_assessment", "event_id": event.pk,
+                "excerpt_text": excerpt, "buyer_label": "Buyer", "seller_label": "Seller",
+                "topic": "SKU-ALPHA",
+            })
+        self.assertEqual(denied.status_code, 404)
+        analyzer.assert_not_called()
+
+        invalid_labels = self._post(self.client, detail_url, {
+            "operation": "preview_owner_inquiry_assessment", "event_id": event.pk,
+            "excerpt_text": excerpt, "buyer_label": "卖家", "seller_label": "买家",
+            "topic": "SKU-ALPHA",
+        })
+        self.assertEqual(invalid_labels.status_code, 400)
+        self.assertNotContains(invalid_labels, excerpt, status_code=400)
+
+        unverified = Client()
+        unverified.force_login(self.owner)
+        with patch("enterprise_portal.customer_operations.analyze_owner_inquiry_excerpt") as analyzer:
+            unverified_response = unverified.post(detail_url, {
+                "operation": "preview_owner_inquiry_assessment", "event_id": event.pk,
+                "excerpt_text": excerpt, "buyer_label": "Buyer", "seller_label": "Seller",
+                "topic": "SKU-ALPHA",
+            })
+        self.assertIn(unverified_response.status_code, (302, 403))
+        self.assertNotContains(unverified_response, 'data-testid="owner-inquiry-assessment-preview"', status_code=unverified_response.status_code)
+        self.assertNotContains(unverified_response, excerpt, status_code=unverified_response.status_code)
+        analyzer.assert_not_called()
+
+    def test_owner_inquiry_analysis_keeps_seller_proposals_separate_and_rejects_topic_collisions(self):
+        proposal = analyze_owner_inquiry_excerpt(
+            "Buyer: SKU-QA-10 用于礼盒。\nSeller: SKU-QA-10 建议先打样。",
+            "Buyer", "Seller", "SKU-QA-10",
+        )
+        self.assertEqual(proposal["axes"]["progress"]["status"], "proposed")
+        self.assertEqual(proposal["action"]["kind"], "clarify")
+        self.assertEqual(proposal["axes"]["progress"]["findings"][0]["label"], "卖方提出的步骤")
+
+        with self.assertRaisesRegex(ValueError, "inquiry_buyer_seller_topic_required"):
+            analyze_owner_inquiry_excerpt(
+                "Buyer: SKU-QA-10 用于礼盒。\nSeller: SKU-QA-10 起订 500 米。",
+                "Buyer", "Seller", "SKU-QA-1",
+            )
+
+        for conditional in ("Buyer: SKU-QA-10 如果下周方便再联系。",
+                            "Buyer: SKU-QA-10 不要下周联系。"):
+            result = analyze_owner_inquiry_excerpt(
+                conditional + "\nSeller: SKU-QA-10 可以生产。", "Buyer", "Seller", "SKU-QA-10",
+            )
+            self.assertNotEqual(result["action"]["kind"], "defer")
 
     def test_latest_quote_ready_inquiry_opens_signed_owner_scoped_quote_and_replays_exactly(self):
         customer, _candidate, event = self._owned_inquiry()

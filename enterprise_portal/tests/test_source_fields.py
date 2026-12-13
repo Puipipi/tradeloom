@@ -392,7 +392,9 @@ class EnterpriseSourceFieldTests(EmailVerifiedTestCase):
         c1 = WorkbookPlanSourceCandidate.objects.get(mapping=m1)
         self.assertEqual(c1.typed_payload["semantics"]["commercial_role"], "unknown")
         self.assertEqual(c1.typed_payload["semantics"]["price_nature"], "unknown")
-        self.assertContains(self.client.get(url + "&mapping=1"), 'data-testid="workbook-send-customer"')
+        unknown_role_page = self.client.get(url + "&mapping=1")
+        self.assertNotContains(unknown_role_page, 'data-testid="workbook-send-customer"')
+        self.assertContains(unknown_role_page, 'data-testid="workbook-customer-role-required"')
 
         # 2. Invalid semantics values and semantics on non-commercial types are rejected
         bad_sem = {**self.mapping_form(1, candidate_type="commercial_source", party_text="1:A1"), "commercial_role": "bogus"}

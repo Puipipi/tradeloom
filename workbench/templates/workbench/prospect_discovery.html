@@ -6,7 +6,7 @@
 <section class="panel">{% if enterprise_business_pane %}<a href="{% url 'enterprise-workbench-customers' %}">返回客户洞察</a>{% else %}<a href="{% business_path '/customers' %}">返回客户洞察</a>{% endif %}<h2>寻找新客户</h2>
 <p>零售商需有目标商品和面向消费者销售的证据；中间人需有代理品类及下游零售买家证据。缺少地区或渠道依据的线索标为待核实。只做批发的供应商从零售结果中排除。</p>
 <p>美国和英国均有多公司行业名录。加拿大的中间人来源为代理名录和代理官网，零售商来源为一家礼品包装店的公开目录；其他市场目前没有自动入口。</p>
-<form method="post" data-prospect-search-form>{% csrf_token %}{{ form.as_p }}<button class="button primary" type="submit">查找公开网页 / 继续下一批</button><p class="intake-message" data-prospect-pending role="status" aria-live="polite" aria-atomic="true" style="margin:0; min-height:0"></p></form>
+<form method="post" data-prospect-search-form>{% csrf_token %}{{ form.as_p }}<button class="button primary" type="submit" data-prospect-action data-continuation-available="{% if can_continue %}true{% else %}false{% endif %}" data-initial-label="查找公开网页" data-continuation-label="继续下一批">{% if can_continue %}继续下一批{% else %}查找公开网页{% endif %}</button><p class="intake-message" data-prospect-pending role="status" aria-live="polite" aria-atomic="true" style="margin:0; min-height:0"></p></form>
 </section>
 {% if selected %}<section class="panel"><h2>{{ selected.product }} · {{ selected.market }}</h2>
 {% if selected.site %}<p>指定网站 · {{ selected.site.url }} · {{ selected.site.status }}</p>{% if recheck_pass %}<form method="post">{% csrf_token %}<input type="hidden" name="pass_id" value="{{ recheck_pass }}"><button name="action" value="recheck_site">重新检查此网站一次</button></form>{% endif %}{% for f in operator_facts %}<p>操作员转录（尚待官网核实） · {{ f.label }} · {{ f.quote }}</p>{% endfor %}{% for note in selected.site.notes %}<p>操作员提供的文字 · <span style="white-space:pre-wrap">{{ note }}</span></p>{% endfor %}{% if selected.site.usage == "reference" %}<p>网页不可读时，可在上方补充公开产品说明，再继续同一搜索。</p>{% for t in selected.site.terms %}<p>{{ t.term }} · {{ t.source }}</p>{% endfor %}{% endif %}{% endif %}
@@ -30,4 +30,4 @@
 {% if history %}<section class="panel"><h2>最近搜索</h2>{% for s in history %}<p><a href="?search={{ s.criteria }}">{{ s.product }} · {{ s.market }} · {% if s.mode == "retailer" %}零售商{% else %}中间人{% endif %}{% if s.site %} · {% if s.site.usage == "reference" %}产品参考{% else %}核实公司{% endif %} · {{ s.site.url }}{% endif %}</a></p>{% endfor %}{% if history.has_next %}<a href="?history_page={{ history.next_page_number }}">更早搜索</a>{% endif %}</section>{% endif %}
 </div>
 {% endblock %}
-{% block scripts %}{{ block.super }}<script src="{{ '/static/workbench/prospect-discovery.js?v=pending-feedback1'|business_url }}" defer></script>{% endblock %}
+{% block scripts %}{{ block.super }}<script src="{{ '/static/workbench/prospect-discovery.js?v=pending-feedback2'|business_url }}" defer></script>{% endblock %}

@@ -7,6 +7,7 @@ from django.contrib.auth.models import Group, Permission, User
 from django.urls import reverse
 
 from enterprise_portal.testing import EmailVerifiedClient, EmailVerifiedTestCase
+from enterprise_portal.owner_sku_period import cross_market_sku_advice
 from workbench.models import OwnerSku, OwnerSkuCostEntry, OwnerSkuPeriod, OwnerSkuPeriodEstimate, Product
 
 
@@ -169,6 +170,7 @@ class OwnerSkuPeriodTests(EmailVerifiedTestCase):
         route = reverse("enterprise-workbench-products")
         response = client.get(route, {"period_market": "US", "period_month": "2026-10"})
         self.assertEqual(response.status_code, 200)
+        self.assertContains(response, '<a class="customer-context-link" href="#owner-sku-period">月度估算与选品</a>')
         self.assertEqual(response.context["owner_sku_period"]["month"], "2026-10")
         self.assertContains(response, 'type="text" name="period_month" required maxlength="7"')
         self.assertContains(response, 'pattern="[0-9]{4}-(0[1-9]|1[0-2])"')
@@ -176,3 +178,83 @@ class OwnerSkuPeriodTests(EmailVerifiedTestCase):
         self.assertContains(response, f'action="{route}#owner-sku-period"')
         self.assertContains(response, f'action="{route}#owner-sku-period-summary"')
         self.assertContains(response, 'id="owner-sku-period-summary"')
+
+    def test_cross_market_advice_is_opt_in_and_uses_saved_monthly_volume_and_owner_scope(self):
+        other_sku = OwnerSku.objects.create(owner=self.owner, sku="PERIOD-NO-BASELINE")
+        other_cost = OwnerSkuCostEntry.objects.create(sku=other_sku, request_key="f" * 32,
+            payload_digest="0" * 64, price=10, price_currency="USD", cost_cny=40,
+            freight_cny=5, commission=Decimal("0.1"))
+        periods = {market: OwnerSkuPeriod.objects.create(owner=self.owner, market=market, month="2026-11")
+                   for market in ("US", "EU", "JP")}
+        OwnerSkuPeriodEstimate.objects.create(period=periods["US"], sku=self.sku,
+            cost_entry=self.cost, units=1, duty_rate=Decimal("0.2"), fx_rate=7)
+        OwnerSkuPeriodEstimate.objects.create(period=periods["EU"], sku=self.sku,
+            cost_entry=self.cost, units=5, duty_rate=Decimal("0.2"), fx_rate=7)
+        OwnerSkuPeriodEstimate.objects.create(period=periods["JP"], sku=self.sku,
+            cost_entry=self.cost, units=2, duty_rate=Decimal("1"), fx_rate=7)
+        OwnerSkuPeriodEstimate.objects.create(period=periods["EU"], sku=other_sku,
+            cost_entry=other_cost, units=50, duty_rate=Decimal("0.2"), fx_rate=7)
+
+        foreign_period = OwnerSkuPeriod.objects.create(owner=self.other, market="EU", month="2026-11")
+        OwnerSkuPeriodEstimate.objects.create(period=foreign_period, sku=self.other_sku,
+            cost_entry=self.other_cost, units=500, duty_rate=0, fx_rate=7)
+
+        client, _csrf = self.verified_client(self.owner)
+        route = reverse("enterprise-workbench-products")
+        normal = client.get(route, {"period_market": "US", "period_month": "2026-11",
+                                    "owner_sku_q": "PERIOD", "owner_sku_active": "all"})
+        self.assertEqual(normal.status_code, 200)
+        self.assertContains(normal, "跨市场选品建议")
+        self.assertContains(normal, "owner_sku_market_advice=1")
+        self.assertIsNone(normal.context["owner_sku_advice"])
+        self.assertNotContains(normal, "预测月毛利至少提高")
+
+        advice = client.get(route, {"period_market": "US", "period_month": "2026-11",
+                                    "owner_sku_q": "PERIOD", "owner_sku_active": "all",
+                                    "owner_sku_market_advice": "1"})
+        self.assertEqual(advice.status_code, 200)
+        self.assertEqual(advice.context["owner_sku_filters"]["q"], "PERIOD")
+        cards = {row["sku"].sku: row for row in advice.context["owner_sku_advice"]["comparisons"]}
+        self.assertEqual(set(cards), {"PERIOD-USD-1", "PERIOD-NO-BASELINE"})
+
+        current = cards["PERIOD-USD-1"]
+        self.assertEqual(current["baseline"]["units"], Decimal("1"))
+        self.assertEqual(current["baseline"]["gross_profit_cny"], Decimal("9"))
+        self.assertEqual(current["best"]["market"], "EU")
+        self.assertEqual(current["best"]["units"], Decimal("5"))
+        self.assertEqual(current["delta_cny"], Decimal("36"))
+        self.assertTrue(current["recommend_switch"])
+        self.assertTrue(current["thin_current_margin"])
+        self.assertEqual(current["loss_scenarios"][0]["market"], "JP")
+        self.assertEqual(current["loss_scenarios"][0]["gross_profit_cny"], Decimal("-54"))
+        self.assertIn("GB", current["missing_markets"])
+
+        no_baseline = cards["PERIOD-NO-BASELINE"]
+        self.assertIsNone(no_baseline["baseline"])
+        self.assertEqual(no_baseline["baseline_unavailable_reason"], "当前选定市场没有已保存估算")
+        self.assertIsNotNone(no_baseline["best"])
+        self.assertFalse(no_baseline["recommend_switch"])
+        self.assertIsNone(no_baseline["delta_cny"])
+        self.assertContains(advice, "没有已保存估算")
+        self.assertContains(advice, "缺少可比估算的市场")
+        self.assertContains(advice, "不是实际净利润")
+
+        self.assertFalse(OwnerSkuPeriod.objects.filter(owner=self.other, market="US", month="2026-11").exists())
+        other_client, _other_csrf = self.verified_client(self.other)
+        other_advice = other_client.get(route, {"period_market": "US", "period_month": "2026-11",
+                                                 "owner_sku_market_advice": "1"})
+        self.assertEqual(other_advice.status_code, 200)
+        other_comparison = other_advice.context["owner_sku_advice"]["comparisons"][0]
+        self.assertEqual(other_comparison["sku"], self.other_sku)
+        self.assertIsNone(other_comparison["baseline"])
+        self.assertEqual(other_comparison["baseline_unavailable_reason"], "当前选定市场没有已保存估算")
+        self.assertFalse(other_comparison["recommend_switch"])
+        self.assertContains(other_advice, "不提供切换建议")
+
+        zero_period = OwnerSkuPeriod.objects.create(owner=self.owner, market="AU", month="2026-12")
+        OwnerSkuPeriodEstimate.objects.create(period=zero_period, sku=self.sku,
+            cost_entry=self.cost, units=0, duty_rate=Decimal("0.2"), fx_rate=7)
+        zero = cross_market_sku_advice(self.owner, "AU", "2026-12")["comparisons"][0]
+        self.assertEqual(zero["baseline"]["gross_profit_cny"], Decimal("0"))
+        self.assertIsNone(zero["current_margin_percent"])
+        self.assertFalse(zero["thin_current_margin"])

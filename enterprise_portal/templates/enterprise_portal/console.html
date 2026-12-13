@@ -143,6 +143,12 @@
   <section id="assistant" aria-labelledby="assistants-title">
     <div class="section-header"><h2 id="assistants-title">运营助手</h2><span class="badge">受限命令</span></div>
     <p>选择服务检查或准备公告变更提案。网站变更仍须在上方表单明确确认。</p>
+    {% if owner_monitor_suggestions %}
+    <section aria-labelledby="monitor-suggestions-title">
+      <h3 id="monitor-suggestions-title">监控建议</h3>
+      <ul>{% for suggestion in owner_monitor_suggestions %}<li><a href="{{ suggestion.href }}">{{ suggestion.title }}</a>：{{ suggestion.text }}</li>{% endfor %}</ul>
+    </section>
+    {% endif %}
     <p id="model-status" class="muted" role="status">正在核对模型配置…</p>
     {% if can_manage_credentials %}<p>输入“发布公告 正文”“替换公告 正文”（正文1–500字），或精确输入“撤下公告”，可本地准备提案，无需模型。准备不会修改网站；核对全文和版本后明确确认，也可取消。</p>{% endif %}
     <div id="assistant-chat" class="chat-log" role="log" aria-label="助手对话" aria-live="polite"></div>

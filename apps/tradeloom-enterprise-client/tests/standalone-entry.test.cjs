@@ -48,6 +48,7 @@ function loginWindowHarness(presentation = null) {
   const show = main.slice(main.indexOf('function showClientWindow('), main.indexOf("app.setName("))
   const begin = runInNewContext('let settingsWindow = null, requestSettingsPresentation;\n' + show + block + '\nlocalSettingsWindow', {
     presentation,
+    productWindow: null, workbenchBoundsByProduct: new WeakMap(),
     BrowserWindow: Window, path, __dirname, session: { fromPartition: () => ({}) }, SETTINGS_PARTITION: 'isolated',
     settingsWindows: new Set(), pendingSignIns: new Set(), emailChallenges: new Map(), SMOKE_STANDALONE: false,
     setTimeout: callback => { timers.add(callback); return callback },

@@ -163,3 +163,85 @@ def period_context(owner, market, month):
             "net_estimate_cny": net, "missing_expenses": missing,
             "has_estimates": bool(estimates), "has_expense": has_expense,
             "markets": PERIOD_MARKETS, "months": list_period_months(owner, market)}
+
+
+def cross_market_sku_advice(owner, market, month):
+    """Compare saved, calculable monthly SKU scenarios without writing or fetching data."""
+    market, month = normalize_period(market, month)
+    estimates = (OwnerSkuPeriodEstimate.objects.filter(
+        period__owner=owner, period__month=month, sku__owner=owner, sku__active=True,
+        period__market__in=tuple(_MARKETS), cost_entry__sku_id=F("sku_id"),
+    ).select_related("period", "sku", "cost_entry")
+        .order_by("sku__sku", "sku_id", "period__market"))
+
+    by_sku = {}
+    for estimate in estimates:
+        entry = estimate.cost_entry
+        key = estimate.sku_id
+        item = by_sku.setdefault(key, {"sku": estimate.sku, "scenarios": {}})
+        labels = {"price": "售价", "cost_cny": "采购价 CNY", "freight_cny": "头程 CNY",
+                  "commission": "佣金率"}
+        missing = [labels[name] for name in labels if getattr(entry, name) is None]
+        if not entry.price_currency:
+            missing.append("售价币种")
+        if estimate.duty_rate is None or estimate.fx_rate is None:
+            missing.append("关税率或汇率")
+        scenario = {"market": estimate.period.market, "units": estimate.units, "calculable": False}
+        if not missing:
+            try:
+                values = _unit_cost(price=entry.price, cost_cny=entry.cost_cny,
+                    freight_cny=entry.freight_cny, commission=entry.commission,
+                    duty_rate=estimate.duty_rate, fx_rate=estimate.fx_rate,
+                    export_rebate_basis_cny=entry.export_rebate_basis_cny,
+                    export_rebate_rate=entry.export_rebate_rate)
+            except (CatalogError, ArithmeticError, TypeError, ValueError):
+                missing.append("成本快照无法计算")
+            else:
+                with localcontext() as context:
+                    context.prec = 80
+                    scenario.update({"revenue_cny": values["price_cny"] * estimate.units,
+                                     "gross_profit_cny": values["profit"] * estimate.units,
+                                     "calculable": True})
+        if missing:
+            scenario["missing"] = "、".join(missing)
+        item["scenarios"][estimate.period.market] = scenario
+
+    market_order = {code: index for index, (code, _label) in enumerate(PERIOD_MARKETS)}
+    comparisons = []
+    for item in by_sku.values():
+        scenarios = item["scenarios"]
+        baseline = scenarios.get(market)
+        missing_markets = [code for code, _label in PERIOD_MARKETS if code != market and
+                           (code not in scenarios or not scenarios[code]["calculable"])]
+        comparable = [scenario for code, scenario in scenarios.items()
+                      if code != market and scenario["calculable"]]
+        current = baseline if baseline and baseline["calculable"] else None
+        margin = None
+        if current and current["revenue_cny"] > 0:
+            with localcontext() as context:
+                context.prec = 80
+                margin = current["gross_profit_cny"] / current["revenue_cny"]
+        best = None
+        if comparable:
+            best = sorted(comparable, key=lambda scenario: (
+                -scenario["gross_profit_cny"], market_order[scenario["market"]]))[0]
+        delta = (best["gross_profit_cny"] - current["gross_profit_cny"]
+                 if best and current else None)
+        comparisons.append({
+            "sku": item["sku"], "baseline": current,
+            "baseline_unavailable_reason": (baseline.get("missing") if baseline and not baseline["calculable"]
+                                             else "当前选定市场没有已保存估算" if not baseline else ""),
+            "best": best, "delta_cny": delta,
+            "recommend_switch": bool(delta is not None and delta >= Decimal("30")),
+            "thin_current_margin": bool(margin is not None and margin < Decimal("0.15")),
+            "current_margin_percent": margin * Decimal("100") if margin is not None else None,
+            "loss_scenarios": sorted((scenario for scenario in scenarios.values()
+                                       if scenario["calculable"] and scenario["gross_profit_cny"] < 0),
+                                      key=lambda scenario: market_order[scenario["market"]]),
+            "missing_markets": missing_markets,
+        })
+    comparisons.sort(key=lambda row: (
+        not row["recommend_switch"],
+        -(row["delta_cny"] if row["delta_cny"] is not None else Decimal("0")),
+        row["sku"].sku.casefold(), row["sku"].pk))
+    return {"market": market, "month": month, "comparisons": comparisons[:8]}

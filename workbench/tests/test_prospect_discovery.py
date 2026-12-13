@@ -24,6 +24,31 @@ class PublicPipelineTests(TestCase):
         env.start()
         self.addCleanup(env.stop)
 
+    def test_search_action_distinguishes_initial_search_from_available_continuation(self):
+        initial = self.client.get(reverse("prospect-discovery"))
+        self.assertRegex(initial.content.decode(), r'<button\b[^>]*data-prospect-action[^>]*>查找公开网页</button>')
+        self.assertNotRegex(initial.content.decode(), r'<button\b[^>]*data-prospect-action[^>]*>继续下一批</button>')
+
+        q = service.start("retailer", "ribbon", "UK")
+        q.frontier = [routes.task("https://shop.example", "shop", 90, "公开目录")]
+        q.save()
+        continued = self.client.get(reverse("prospect-discovery") + "?search=" + q.criteria)
+        self.assertRegex(continued.content.decode(), r'<button\b[^>]*data-prospect-action[^>]*>继续下一批</button>')
+        self.assertNotRegex(continued.content.decode(), r'<button\b[^>]*data-prospect-action[^>]*>查找公开网页</button>')
+
+        invalid_post = self.client.post(
+            reverse("prospect-discovery") + "?search=" + q.criteria,
+            {"mode": "retailer", "product": "x" * 101, "market": "UK"},
+        )
+        self.assertRegex(invalid_post.content.decode(), r'<button\b[^>]*data-prospect-action[^>]*>查找公开网页</button>')
+        self.assertNotRegex(invalid_post.content.decode(), r'<button\b[^>]*data-prospect-action[^>]*>继续下一批</button>')
+
+        q.visited = [f"https://visited{index}.example" for index in range(service.MAX_VISITS)]
+        q.save(update_fields=["visited"])
+        capped = self.client.get(reverse("prospect-discovery") + "?search=" + q.criteria)
+        self.assertRegex(capped.content.decode(), r'<button\b[^>]*data-prospect-action[^>]*>查找公开网页</button>')
+        self.assertNotRegex(capped.content.decode(), r'<button\b[^>]*data-prospect-action[^>]*>继续下一批</button>')
+
     def search(self, seeds):
         q = service.start("retailer", "彩带", "英国")
         q.frontier = seeds

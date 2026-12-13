@@ -352,7 +352,7 @@ async function openEnterpriseWorkbench({
       if (!current() || !bounds) { keepPending(); return }
       removeView(id)
       if (!stillCurrent() || activeScene !== entry.sceneId) return
-      const fresh = { bounds }
+      const fresh = { bounds, surfaceGeneration: panel.surfaceGeneration }
       panels.set(id, fresh)
       void mountPanel(id, fresh, entry.route)
     }
@@ -375,10 +375,11 @@ async function openEnterpriseWorkbench({
       panel.ready = true
       panel.parkedEntry = undefined
       placeView(panel)
+      notifyPanelReady(id, panel)
     } catch {
       if (panels.get(id) === panel && !win.isDestroyed()) {
         removeView(id)
-        contents.send('enterprise-dsh:panel-unavailable', id)
+        contents.send('enterprise-dsh:panel-unavailable', id, panel.surfaceGeneration)
       }
     }
   }
@@ -494,9 +495,18 @@ async function openEnterpriseWorkbench({
       return true
     }
     const url = base + erpNextStatusPath
+    const ownerBounds = win.getContentBounds()
+    const workArea = require('electron').screen?.getDisplayMatching?.(ownerBounds)?.workArea || ownerBounds
+    const width = Math.max(1, Math.min(680, workArea.width))
+    const height = Math.max(1, Math.min(440, workArea.height))
+    const x = Math.round(Math.max(workArea.x,
+      Math.min(ownerBounds.x + (ownerBounds.width - width) / 2, workArea.x + workArea.width - width)))
+    const y = Math.round(Math.max(workArea.y,
+      Math.min(ownerBounds.y + (ownerBounds.height - height) / 2, workArea.y + workArea.height - height)))
     const child = new BrowserWindow({
-      title: 'ERPNext 服务 · 织贸工作台', width: 680, height: 440, minWidth: 420, minHeight: 280,
-      center: true, show: false, autoHideMenuBar: true,
+      title: 'ERPNext 服务 · 织贸工作台', x, y, width, height,
+      minWidth: Math.min(420, width), minHeight: Math.min(280, height),
+      show: false, autoHideMenuBar: true,
       webPreferences: { session, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true },
     })
     erpNextWindow = child
@@ -705,6 +715,17 @@ async function openEnterpriseWorkbench({
     panel.onSitemapDeliveryVisibility?.(visible)
   }
 
+  function notifyPanelReady(id, panel) {
+    const generation = panel.surfaceGeneration
+    const visible = !accountVisible && Boolean(panel.bounds) && panel.ready
+      && !panel.assistantWindow && !(workflowWindow && panels.get(workflowPanel) === panel)
+    if (!projection.routes.has(id) || id === workflowPanel || id.endsWith('/preview')
+        || !Number.isSafeInteger(generation) || generation < 1 || panel.readyGenerationNotified === generation || !visible || !panel.view
+        || panel.view.webContents.isDestroyed() || !stillCurrent() || panels.get(id) !== panel) return
+    panel.readyGenerationNotified = generation
+    contents.send('enterprise-dsh:panel-ready', id, generation)
+  }
+
   function notifyAssistantPlacement(id, panel) {
     if (stillCurrent()) contents.send('enterprise-dsh:assistant-placement', id, assistantPlacement(panel))
   }
@@ -747,7 +768,7 @@ async function openEnterpriseWorkbench({
       removeView(id)
       if (!child.isDestroyed()) child.destroy()
       notifyAssistantPlacement(id)
-      contents.send('enterprise-dsh:panel-unavailable', id)
+      contents.send('enterprise-dsh:panel-unavailable', id, panel.surfaceGeneration)
     }
   }
 
@@ -1657,10 +1678,11 @@ async function openEnterpriseWorkbench({
       panel.ready = true
       panel.loading = false
       placeView(panel)
+      notifyPanelReady(id, panel)
     } catch {
       if (panels.get(id) === panel && stillCurrent()) {
         removeView(id)
-        contents.send('enterprise-dsh:panel-unavailable', id)
+        contents.send('enterprise-dsh:panel-unavailable', id, panel.surfaceGeneration)
       }
     }
   }
@@ -1707,7 +1729,7 @@ async function openEnterpriseWorkbench({
       if (!current()) return
       removeView(id)
       notifyAssistantPlacement(id)
-      contents.send('enterprise-dsh:panel-unavailable', id)
+      contents.send('enterprise-dsh:panel-unavailable', id, panel.surfaceGeneration)
       retryAssistantSeats(panel)
     }
     void authorize().then(allowed => {
@@ -1772,7 +1794,7 @@ async function openEnterpriseWorkbench({
 
   contents.ipc.on('enterprise-dsh:place', (event, placement) => {
     if (!Array.isArray(placement)) return
-    const [id, rect] = placement
+    const [id, rect, generation] = placement
     if (!localSender(event) || (!projection.routes.has(id)
         && (!assistants.has(id) || assistants.get(id).sceneId !== activeScene))) return
     const route = projection.routes.get(id)
@@ -1792,11 +1814,15 @@ async function openEnterpriseWorkbench({
       panel = {}
       panels.set(id, panel)
     }
+    const nextGeneration = Number.isSafeInteger(generation) && generation > 0 ? generation : undefined
+    if (panel.surfaceGeneration !== nextGeneration) panel.readyGenerationNotified = undefined
+    panel.surfaceGeneration = nextGeneration
     const bounds = panelBounds(rect, win)
     if (id === orderPanel && panel.bounds && !bounds) orderVisibility++
     panel.bounds = bounds
     if (id === workflowPanel && !panel.bounds && !workflowWindow) startingWorkflow?.abort()
     placeView(panel)
+    notifyPanelReady(id, panel)
     parked = panel.parkedEntry ?? parked
     if (parked && panel.view) {
       if (panel.loading || !panel.bounds) return
@@ -1808,9 +1834,10 @@ async function openEnterpriseWorkbench({
     else if (panel.bounds && assistants.has(id)) mountAssistant(id, panel)
   })
 
-  contents.ipc.on('enterprise-dsh:remove', (event, id, reason) => {
+  contents.ipc.on('enterprise-dsh:remove', (event, id, reason, generation) => {
     if (!localSender(event) || (reason !== undefined && !['scene-change', 'discard'].includes(reason))) return
     const panel = panels.get(id)
+    if (Number.isSafeInteger(generation) && generation > 0 && panel?.surfaceGeneration !== generation) return
     if ((id === workflowPanel && workflowWindow) || panel?.assistantWindow) {
       if (panel) {
         panel.bounds = null

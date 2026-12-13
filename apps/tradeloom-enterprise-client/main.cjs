@@ -104,6 +104,7 @@ if (!LEGACY_LAYOUT_READER && edition !== 'generic') {
   app.setPath('sessionData', profile)
 }
 let productWindow = null
+const workbenchBoundsByProduct = new WeakMap()
 let connectedOrigin = ''
 let connectedCompanyId = ''
 let authorizationEpoch = 0
@@ -118,6 +119,28 @@ const providerSettingsScopes = new WeakMap()
 let policyRequest = null
 let installedMenuState = ''
 const assistantScopeHeader = 'x-tradeloom-desktop-scope-request'
+
+function rememberWorkbenchBounds(win, owner) {
+  if (!owner) return
+  const update = () => {
+    if (win.isDestroyed?.() || win.isVisible?.() === false) return
+    const bounds = win.getBounds?.()
+    if ([bounds?.x, bounds?.y, bounds?.width, bounds?.height].every(Number.isFinite)
+        && bounds.width > 0 && bounds.height > 0) {
+      workbenchBoundsByProduct.set(owner, { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height })
+    }
+  }
+  const onBoundsChange = () => update()
+  update()
+  win.on?.('move', onBoundsChange)
+  win.on?.('resize', onBoundsChange)
+  win.on?.('show', onBoundsChange)
+  win.once?.('closed', () => {
+    win.removeListener?.('move', onBoundsChange)
+    win.removeListener?.('resize', onBoundsChange)
+    win.removeListener?.('show', onBoundsChange)
+  })
+}
 const assistantScopeProof = randomUUID()
 
 const signedOut = Symbol('signed-out')
@@ -206,7 +229,7 @@ function restrictedSurface(url) {
   return workbenchSurfaces.find(([, , route]) => pathname.startsWith(route))
 }
 
-async function refreshLocalMenu() {
+async function refreshLocalMenu({ navigateOverview = true } = {}) {
   const context = policyContext()
   const policy = await currentPolicy()
   if (!currentContext(context)) return
@@ -219,7 +242,7 @@ async function refreshLocalMenu() {
   const active = restrictedSurface(context.url)
   const home = enterpriseUrl(context.origin)
   if (active && !surfaces.includes(active)) await context.win.loadURL(home).catch(() => {})
-  if (!SMOKE_ENTERPRISE && context.url === home && surfaces.some(([id]) => id === 'records')) {
+  if (navigateOverview && !SMOKE_ENTERPRISE && context.url === home && surfaces.some(([id]) => id === 'records')) {
     await context.win.loadURL(context.origin + PERSONAL_OVERVIEW_PATH).catch(() => {})
   }
 }
@@ -299,13 +322,36 @@ function localSettingsWindow(show = true, startup = false) {
     if (show) requestSettingsPresentation()
     return settingsWindow
   }
+  const presentationOptions = presentation?.options(500, 600, 430, 560) ?? {}
+  const savedWorkbenchBounds = productWindow && !productWindow.isDestroyed()
+    ? workbenchBoundsByProduct.get(productWindow) : undefined
+  const ownerBounds = savedWorkbenchBounds ?? (productWindow && !productWindow.isDestroyed() && productWindow.isVisible()
+    ? productWindow.getBounds() : null)
+  let savedDisplayPosition = {}
+  if (!Number.isFinite(presentationOptions.x) || !Number.isFinite(presentationOptions.y)) {
+    const workArea = ownerBounds && require('electron').screen?.getDisplayMatching?.(ownerBounds)?.workArea
+    if (workArea) {
+      const width = Math.min(presentationOptions.width ?? 500, workArea.width)
+      const height = Math.min(presentationOptions.height ?? 600, workArea.height)
+      const place = (value, origin, extent, size) => Math.round(Math.max(origin, Math.min(value, origin + extent - size)))
+      savedDisplayPosition = {
+        x: place(ownerBounds.x + (ownerBounds.width - width) / 2, workArea.x, workArea.width, width),
+        y: place(ownerBounds.y + (ownerBounds.height - height) / 2, workArea.y, workArea.height, height),
+        width,
+        height,
+        minWidth: Math.min(presentationOptions.minWidth ?? 430, width),
+        minHeight: Math.min(presentationOptions.minHeight ?? 560, height),
+      }
+    }
+  }
   const win = new BrowserWindow({
     width: 500,
     height: 600,
     show: false,
     minWidth: 430,
     minHeight: 560,
-    ...presentation?.options(500, 600, 430, 560),
+    ...savedDisplayPosition,
+    ...presentationOptions,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -429,8 +475,8 @@ async function restoreSharedWorkbench(context, productSession) {
     if (await restoreWorkbenchForContext(active, productSession, attempt === 0)) return
   }
   if (sameConnection()) {
-    installLocalMenu(false)
     localSettingsWindow()
+    closeProductWindow(context.win)
   }
 }
 
@@ -451,8 +497,8 @@ async function restoreWorkbenchForContext(context, productSession, allowDiscover
       // Let restoreSharedWorkbench make at most one retry with a fresh context.
       return false
     } else {
-      installLocalMenu(false)
       localSettingsWindow()
+      closeProductWindow(context.win)
     }
     return true
   }
@@ -583,6 +629,7 @@ async function openSharedWorkbench(parent, origin, productSession, restoreContex
       shellWindow.close()
       return false
     }
+    rememberWorkbenchBounds(shellWindow, parent)
     shellWindow.once('closed', async () => {
       if (parent !== productWindow || parent.isDestroyed()) return
       const context = policyContext()
@@ -659,10 +706,14 @@ async function connect(company, settingsWindow) {
     connectedCompanyId = companyId
     productWindow = candidate
     if (previous && !previous.isDestroyed()) previous.destroy()
-    await refreshLocalMenu()
+    const nativeWorkbenchAvailable = !SMOKE_ENTERPRISE && Boolean(WebContentsView) && Boolean(enterpriseModule('host.cjs'))
+    await refreshLocalMenu({ navigateOverview: !nativeWorkbenchAvailable })
     if (!SMOKE_ENTERPRISE && !candidate.isDestroyed()) {
-      const opened = await openSharedWorkbench(candidate, serverOrigin, ses)
-      if (!opened && candidate === productWindow && !candidate.isDestroyed()) showClientWindow(candidate)
+      const opened = nativeWorkbenchAvailable && await openSharedWorkbench(candidate, serverOrigin, ses)
+      if (!opened && candidate === productWindow && !candidate.isDestroyed()) {
+        if (nativeWorkbenchAvailable) await refreshLocalMenu()
+        if (candidate === productWindow && !candidate.isDestroyed()) showClientWindow(candidate)
+      }
     }
     if (settingsWindow && !settingsWindow.isDestroyed()) setTimeout(() => {
       if (candidate === productWindow && !settingsWindow.isDestroyed()) settingsWindow.close()

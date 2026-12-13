@@ -26,6 +26,9 @@ test('Django CSRF POST requires explicit success redirect before checking existi
   assert.equal(options.redirect, 'manual')
   assert.equal(options.headers.Origin, origin)
   assert.equal(new URLSearchParams(options.body).get('csrfmiddlewaretoken'), token)
+  assert.equal(ses.requests[2].url, `${origin}/enterprise/capabilities/?ui=1`)
+  assert.equal(ses.requests[2].options.redirect, 'error')
+  assert.equal(ses.requests[2].options.credentials, 'include')
   for (const response of [{ status: 200 }, { status: 403 }, { status: 302, headers: new Headers({ location: 'https://other.example.com/enterprise/' }) }]) {
     const failed = fixture(response)
     await assert.rejects(verifyCode(failed, origin, '123456', post))
@@ -39,6 +42,27 @@ test('generic Django login page never receives credentials', async () => {
   assert.equal(requests, 1)
 })
 
+test('explicit Cloudflare challenge on login GET gives safe guidance and never posts', async () => {
+  const requests = []
+  let posts = 0
+  const ses = { async fetch(url, options) {
+    requests.push({ url, options })
+    return { ok: false, status: 403, headers: new Headers({ 'cf-mitigated': 'challenge' }) }
+  } }
+  await assert.rejects(signIn(ses, origin, 'synthetic', 'secret', async () => { posts++; throw new Error('unexpected POST') }), {
+    message: '登录入口被 Cloudflare 网页验证拦截，请联系公司管理员检查公网连接。',
+  })
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].url, `${origin}/accounts/login/?next=/enterprise/`)
+  assert.equal(posts, 0)
+
+  const ordinary403 = { async fetch() { return { ok: false, status: 403, headers: new Headers() } } }
+  await assert.rejects(signIn(ordinary403, origin, 'synthetic', 'secret', async () => { posts++; throw new Error('unexpected POST') }), {
+    message: '登录入口不可用。',
+  })
+  assert.equal(posts, 0)
+})
+
 test('password success only starts email challenge, password-only redirect is rejected', async () => {
   const post = (ses, url, options) => ses.fetch(url, options)
   const started = fixture({ status: 202, text: async () => JSON.stringify({ step: 'email_code' }) })
@@ -46,6 +70,21 @@ test('password success only starts email challenge, password-only redirect is re
   assert.equal(started.requests.length, 2)
   const legacy = fixture({ status: 302, headers: new Headers({ location: '/enterprise/' }) })
   await assert.rejects(signIn(legacy, origin, 'synthetic', 'secret', post))
+})
+
+test('login preserves exact cooldown guidance without forwarding arbitrary errors', async () => {
+  const post = (ses, url, options) => ses.fetch(url, options)
+  const guidance = '验证码仍在发送冷却中，请 17 秒后再试。'
+  const fallback = '登录未完成，请检查账号、绑定邮箱、验证码或发送频率。'
+  for (const [error, message] of [
+    [guidance, guidance],
+    ['发送过于频繁，请 60 秒后重新操作。', '发送过于频繁，请 60 秒后重新操作。'],
+    [`${guidance}\n服务器诊断内容`, fallback],
+    ['验证码仍在发送冷却中，请 99 秒后再试。', fallback],
+  ]) {
+    const ses = fixture({ status: 400, text: async () => JSON.stringify({ error }) })
+    await assert.rejects(signIn(ses, origin, 'synthetic', 'secret', post), { message })
+  }
 })
 
 test('logout uses the current origin and home form CSRF and requires the logout redirect', async () => {

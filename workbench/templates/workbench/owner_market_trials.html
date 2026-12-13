@@ -7,21 +7,41 @@
   </div>
   {% if owner_market_trial_error %}<p class="form-error" role="alert">{{ owner_market_trial_error }}</p>{% endif %}
   {% if owner_market_trial_success %}<p class="form-success" role="status">{{ owner_market_trial_success }}</p>{% endif %}
-  <form method="post" action="{{ product_pane_url }}" class="filter-form" data-testid="market-trial-create">
+  <form method="post" action="{{ product_pane_url }}" class="filter-form market-trial-create-form" data-testid="market-trial-create">
     {% csrf_token %}
     <input type="hidden" name="owner_sku_action" value="market_trial_create">
     <input type="hidden" name="request_key" value="{{ owner_market_trial_request_key }}">
-    <label>我的 SKU
-      <select name="sku_id" required>
-        <option value="">请选择</option>
-        {% for row in owner_sku_trial_choices %}<option value="{{ row.sku.pk }}">{{ row.sku.sku }} · {{ row.sku.name }}</option>{% endfor %}
-      </select>
-    </label>
-    <label>国家/地区代码 <input name="country" required maxlength="2" pattern="[A-Za-z]{2}" placeholder="US"></label>
-    <label>本地分组备注 <input name="cohort" maxlength="120" placeholder="可留空"></label>
-    <label>试验开始 <input type="date" name="window_start" required></label>
-    <label>试验结束 <input type="date" name="window_end" required></label>
-    <button class="button primary" type="submit"{% if not owner_sku_trial_choices %} disabled{% endif %}>保存市场试验</button>
+    <fieldset class="market-trial-form-group">
+      <legend>试验范围</legend>
+      <div class="market-trial-field-grid">
+        <label>我的 SKU
+          <select name="sku_id" required>
+            <option value="">请选择</option>
+            {% for row in owner_sku_trial_choices %}<option value="{{ row.sku.pk }}">{{ row.sku.sku }} · {{ row.sku.name }}</option>{% endfor %}
+          </select>
+        </label>
+        <label>国家/地区代码 <input name="country" required maxlength="2" pattern="[A-Za-z]{2}" placeholder="US"></label>
+        <label>本地分组备注 <input name="cohort" maxlength="120" placeholder="可留空"></label>
+        <div class="market-trial-date-pair">
+          <label>试验开始 <input type="date" name="window_start" required></label>
+          <label>试验结束 <input type="date" name="window_end" required></label>
+        </div>
+      </div>
+    </fieldset>
+    <fieldset class="market-trial-form-group">
+      <legend>比较依据（可选）</legend>
+      <div class="market-trial-field-grid">
+        <label>毛利比较月份（可选） <input type="month" name="margin_period_month"></label>
+        <div class="market-trial-moq-group">
+          <label class="market-trial-checkbox"><input type="checkbox" name="owner_moq_confirmed" value="yes"><span>老板已确认起订量</span></label>
+          <label>起订量（可选） <input name="owner_moq_quantity" inputmode="decimal" placeholder="仅填写已确认数量"></label>
+          <label>起订量单位（可选） <input name="owner_moq_unit" maxlength="64" placeholder="仅填写已确认单位"></label>
+        </div>
+      </div>
+    </fieldset>
+    <div class="market-trial-form-actions">
+      <button class="button primary" type="submit"{% if not owner_sku_trial_choices %} disabled{% endif %}>保存市场试验</button>
+    </div>
   </form>
   {% if owner_market_trial_rows %}
   <div class="page-stack">
@@ -34,7 +54,8 @@
       <section aria-label="创建时市场试验依据">
         <h4>创建时保存的依据</h4>
         {% if trial.basis.cost %}<p>本人 SKU 成本记录：CNY {{ trial.basis.cost.cost_cny|default_if_none:"未知" }} · 已录售价 {{ trial.basis.cost.price|default_if_none:"未知" }} {{ trial.basis.cost.price_currency|default:"" }} · 记录于 {{ trial.basis.cost.as_of }}</p>{% else %}<p>本人 SKU 成本依据缺失。</p>{% endif %}
-        <p>已审核商品版本与本人 SKU 的可信绑定不可用，起订量未知。</p>
+        <p>已审核商品版本与本人 SKU 的可信绑定不可用。{% if trial.basis.owner_confirmed_moq %}老板确认起订量：{{ trial.basis.owner_confirmed_moq.quantity }} {{ trial.basis.owner_confirmed_moq.unit }}。{% else %}起订量未知。{% endif %}</p>
+        {% if trial.basis.market_margin %}<p>保存时目标市场毛利估算（{{ trial.basis.market_margin.month }}）：{% if trial.basis.market_margin.status == 'available' %}毛利率 {{ trial.basis.market_margin.gross_margin }} · CNY 收入 {{ trial.basis.market_margin.revenue_cny }} · 估算毛利 {{ trial.basis.market_margin.gross_profit_cny }}。{% else %}不可比较：{{ trial.basis.market_margin.gap }}{% endif %}</p>{% endif %}
         {% if trial.basis.trade.status == 'available' or trial.basis.trade.status == 'stale' %}
           <p>HS6 {{ trial.basis.trade.hs6 }} 分类背景 · 最近年度 {{ trial.basis.trade.latest_year|default:"未知" }} · 获取于 {{ trial.basis.trade.as_of }} · {% if trial.basis.trade.status == 'stale' %}数据较旧{% else %}已保存{% endif %}{% if trial.basis.trade.market_metric.coverage_complete %}，该年覆盖完整{% else %}，该年覆盖不完整{% endif %}。此数据不代表本 SKU 需求、销量或买家意向。</p>
         {% elif trial.basis.trade.status == 'missing' %}<p>HS6 {{ trial.basis.trade.hs6 }} 暂无匹配的已保存贸易数据，需求未知。</p>
@@ -42,7 +63,7 @@
         {% elif trial.basis.trade.status == 'value_missing' %}<p>存在匹配的查询记录，但没有可用的目标市场世界合计进口额，数值未知。</p>
         {% else %}<p>目标市场没有匹配的贸易分类背景。</p>{% endif %}
         {% if trial.basis.gaps %}<ul>{% for gap in trial.basis.gaps %}<li>{{ gap }}</li>{% endfor %}</ul>{% endif %}
-        {% if trial.market_trial_comparison %}<p>同分组、同国家和时间窗的老板 SKU 依据参考（未排序、非需求判断；HS6 数值仅作分类背景）：{% for peer in trial.market_trial_comparison %}{{ peer.sku }} · CNY 成本 {{ peer.cost|default_if_none:"未知" }} · 售价 {{ peer.price|default_if_none:"未知" }} {{ peer.price_currency|default:"" }} · HS6 {{ peer.hs6|default:"未知" }} · {{ peer.latest_year|default_if_none:"未知" }} 年 {% if peer.coverage_complete %}市场进口额{% else %}已覆盖报告方进口额之和{% endif %} {{ peer.import_value|default_if_none:"未知" }}（{% if peer.coverage_complete %}完整覆盖{% else %}覆盖不完整{% endif %}）{% if not forloop.last %}；{% endif %}{% endfor %}</p>{% endif %}
+        {% if trial.market_trial_comparison %}<section aria-label="同组市场试验比较"><h4>同组 SKU 比较</h4><p>{{ trial.market_trial_recommendation }}</p><ul>{% for peer in trial.market_trial_comparison %}<li>{{ peer.sku }} · {% if peer.margin_month %}{{ peer.margin_month }} 毛利率 {% if peer.gross_margin_percent is not None %}{{ peer.gross_margin_percent|floatformat:2 }}%{% else %}缺失{% endif %}{% else %}毛利月份未选择{% endif %} · 起订量 {{ peer.moq|default:"未确认" }} · 已关联核验的询盘买家 {% if peer.inquiry_buyers is None %}不可用{% else %}{{ peer.inquiry_buyers }}{% endif %} · 原始依据 CNY 成本 {{ peer.cost_cny|default_if_none:"未知" }}，售价 {{ peer.price|default_if_none:"未知" }} {{ peer.price_currency|default:"" }}{% if peer.trade_year %} · HS6 {{ peer.hs6|default:"未知" }} {{ peer.trade_year }} 年{% if peer.trade_coverage_complete %}完整覆盖市场进口额{% else %}已覆盖报告方进口额之和{% endif %} {{ peer.import_value|default_if_none:"未知" }}{% endif %}{% if peer.trade_growth_percent is not None %} · 分类背景同比 {{ peer.trade_growth_percent }}%{% endif %}</li>{% endfor %}</ul></section>{% endif %}
       </section>
       {% endif %}
       <h4>与此试验来源绑定的报价草稿</h4>

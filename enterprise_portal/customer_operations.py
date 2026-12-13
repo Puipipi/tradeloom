@@ -35,9 +35,10 @@ from .customer_insights import (
     detail, render_detail,
 )
 from .customer_evidence import (
-    CustomerEvidenceError, create_owner_customer_inquiry_followup, save_owner_customer_review,
+    CustomerEvidenceError, _owned_inquiry_source, create_owner_customer_inquiry_followup, save_owner_customer_review,
     save_owner_customer_profile_evidence, transition_owner_customer_inquiry_followup,
 )
+from .owner_inquiry_analysis import InquiryAnalysisError, analyze_owner_inquiry_excerpt
 from .customer_followups import (
     evaluate_owner_silence_followup, owner_followup_backtest,
     reconcile_owner_followup_outcomes, transition_owner_followup_action,
@@ -177,6 +178,10 @@ def _error(request, exc, back_url):
         "invalid_event_date": "请输入有效的发生日期，日期不能晚于今天。",
         "customer_inquiry_not_found": "此询盘不属于当前账号可复核的工作簿来源。",
         "customer_source_unavailable": "原始工作簿行引用不完整或来源已变更，无法保存复核。",
+        "invalid_inquiry_assessment_form": "评估表单字段无效。",
+        "invalid_inquiry_excerpt": "请提供不超过 12000 字、200 行的摘录。",
+        "invalid_inquiry_selection": "请填写不同的买方与卖方标签及本次主题。",
+        "inquiry_buyer_seller_topic_required": "所选主题中须包含明确的买方和卖方发言。",
         "invalid_customer_review": "复核字段、评估状态或说明无效。",
         "customer_review_fields_required": "请至少选择一个已复核字段。",
         "invalid_customer_followup": "请输入有效的内部跟进事项和到期日。",
@@ -569,6 +574,29 @@ def customer_detail(request, customer_id):
                    request.user.pk, row.pk, row.status)
         messages.success(request, "客户画像证据版本已保存；只有负责人确认的记录进入当前画像。")
         return redirect(detail_url)
+    if operation == "preview_owner_inquiry_assessment":
+        _post_caps(request, "owner_tools")
+        if not CUSTOMER_ID.fullmatch(customer_id):
+            raise Http404
+        detail_url = reverse("enterprise-workbench-customer-detail", args=[customer_id])
+        try:
+            caps = _fresh_post_caps(request, "owner_tools")
+            if not (caps["customer_insights"] and caps["workbook_requirement_read"]):
+                raise PermissionDenied
+            try:
+                fields = _values(request, ("operation", "event_id", "excerpt_text", "buyer_label", "seller_label", "topic"))
+            except CustomerError:
+                raise CustomerEvidenceError("invalid_inquiry_assessment_form") from None
+            _owned_inquiry_source(request.user.pk, customer_id, fields["event_id"])
+            preview = analyze_owner_inquiry_excerpt(
+                fields["excerpt_text"], fields["buyer_label"], fields["seller_label"], fields["topic"],
+            )
+            preview["event_id"] = fields["event_id"]
+            return render_detail(request, customer_id, inquiry_assessment_preview=preview)
+        except CustomerEvidenceError as exc:
+            return _error(request, exc, detail_url)
+        except InquiryAnalysisError as exc:
+            return _error(request, CustomerEvidenceError(exc.code), detail_url)
     if operation in ("create_owner_inquiry_followup", "complete_owner_inquiry_followup",
                      "dismiss_owner_inquiry_followup"):
         _post_caps(request, "owner_tools")

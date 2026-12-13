@@ -127,6 +127,19 @@ class OwnerPurchaseOrderDraftPageTests(TestCase):
         anonymous = Client()
         self.assertEqual(self.request(anonymous).status_code, 401)
 
+    def test_owner_status_page_exposes_manual_read_only_stock_entry_list_and_detail(self):
+        with patch("enterprise_portal.erpnext_gateway.erpnext_api.records") as records, \
+             patch("enterprise_portal.erpnext_gateway.erpnext_api.record") as record:
+            page = self.request(self.client_a)
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(page, 'id="stock-entry-browser"')
+        self.assertContains(page, 'data-records-url="/enterprise/business/api/erpnext/records"')
+        self.assertContains(page, 'data-record-url="/enterprise/business/api/erpnext/record"')
+        self.assertContains(page, "读取库存单据")
+        self.assertContains(page, "stock-entry-readonly.js")
+        records.assert_not_called()
+        record.assert_not_called()
+
     def test_multiline_create_read_update_and_owner_only_summaries(self):
         with patch("workbench.erpnext.api._client_from_settings", return_value=self.adapter), \
              patch("workbench.erpnext.api.connection_status", return_value={"status": "connected"}):

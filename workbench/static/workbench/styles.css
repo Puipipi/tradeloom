@@ -4901,3 +4901,98 @@ html[data-business-iframe="true"][data-business-browser-mode] .file-preview-empt
     grid-template-columns: minmax(0, 1fr) max-content;
   }
 }
+
+#owner-market-trials .market-trial-create-form {
+  width: 100%;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: stretch;
+}
+
+#owner-market-trials .market-trial-form-group {
+  display: grid;
+  gap: var(--wb-space-3);
+  min-width: 0;
+  margin: 0;
+  padding: var(--wb-nested-card-inset);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+#owner-market-trials .market-trial-form-group legend {
+  padding-inline: var(--wb-space-2);
+  color: var(--muted);
+  font-size: var(--wb-font-compact);
+  font-weight: 700;
+}
+
+#owner-market-trials .market-trial-field-grid,
+#owner-market-trials .market-trial-date-pair,
+#owner-market-trials .market-trial-moq-group {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: var(--wb-space-3);
+  min-width: 0;
+}
+
+#owner-market-trials .market-trial-date-pair,
+#owner-market-trials .market-trial-moq-group {
+  grid-column: 1 / -1;
+}
+#owner-market-trials .market-trial-form-group label:not(.market-trial-checkbox) {
+  display: grid;
+  align-content: start;
+  gap: var(--wb-space-1);
+  min-width: 0;
+  color: var(--ink);
+  font-size: var(--wb-font-compact);
+  font-weight: 650;
+}
+
+#owner-market-trials .market-trial-form-group input:not([type="checkbox"]),
+#owner-market-trials .market-trial-form-group select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  padding: var(--wb-space-2) var(--wb-space-3);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  color: var(--ink);
+  background: var(--surface);
+  font: inherit;
+}
+
+#owner-market-trials .market-trial-checkbox {
+  display: flex;
+  align-items: center;
+  gap: var(--wb-space-2);
+  min-width: 0;
+  min-height: 40px;
+  margin: 0;
+  padding: var(--wb-space-2) var(--wb-space-3);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  color: var(--ink);
+  background: var(--surface-soft);
+  font-size: var(--wb-font-compact);
+  font-weight: 650;
+}
+
+#owner-market-trials .market-trial-checkbox input[type="checkbox"] {
+  flex: 0 0 auto;
+  width: auto;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+}
+
+#owner-market-trials .market-trial-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--wb-space-2);
+  min-width: 0;
+  padding-top: var(--wb-space-2);
+  border-top: 1px solid var(--line);
+}`n

@@ -25,11 +25,7 @@ from workbench.models import (
 from ..materials.rules import BLOCKING, evaluate_line
 from ..materials.store import load_items
 
-_COLUMNS = {
-    "purchase_plan": ("material", "quantity", "unit"),
-    "stock_receipt": ("material", "quantity", "unit"),
-    "shipment_payment": ("reference", "amount", "currency"),
-}
+_SHIPMENT_COLUMNS = ("reference", "amount", "currency")
 _MODEL_BY_TYPE = {
     "purchase_plan": PurchasePlan,
     "stock_receipt": StockReceipt,
@@ -58,25 +54,81 @@ def _present_text(cells: Any) -> list[str]:
     return values
 
 
+def _optional_text(cells: Any) -> list[str] | None:
+    """可选列保留空白位置；列未映射时返回 None。"""
+    if cells is None:
+        return None
+    if not isinstance(cells, list):
+        raise DocumentError("row_shape_mismatch")
+    values = []
+    for cell in cells:
+        if not isinstance(cell, dict):
+            raise DocumentError("row_shape_mismatch")
+        if cell.get("state") == "present":
+            value = cell.get("value")
+            values.append(value if isinstance(value, str) else ("" if value is None else str(value)))
+        else:
+            values.append("")
+    return values
+
+
 def _rows(candidate: IntakeCandidate, doc_type: str) -> list[dict[str, Any]]:
-    columns = {name: _present_text(candidate.typed_payload.get("fields", {}).get(name))
-               for name in _COLUMNS[doc_type]}
-    lengths = {len(values) for values in columns.values()}
+    fields = candidate.typed_payload.get("fields", {})
+    if doc_type == "shipment_payment":
+        columns = {name: _present_text(fields.get(name)) for name in _SHIPMENT_COLUMNS}
+        source_column = _SHIPMENT_COLUMNS[0]
+    else:
+        columns = {
+            "quantity": _present_text(fields.get("quantity")),
+            "material": _optional_text(fields.get("material")),
+            "unit": _optional_text(fields.get("unit")),
+        }
+        source_column = "material" if columns["material"] is not None else "quantity"
+    lengths = {len(values) for values in columns.values() if values is not None}
     if len(lengths) != 1:
         raise DocumentError("row_shape_mismatch")
     count = lengths.pop()
     if count == 0:
         raise DocumentError("empty_rows")
-    provenance = candidate.provenance.get(_COLUMNS[doc_type][0], [])
+    provenance = candidate.provenance.get(source_column, [])
     rows = []
     for index in range(count):
         source = provenance[index] if isinstance(provenance, list) and index < len(provenance) else {}
         rows.append({
             "position": index + 1,
-            "values": {name: columns[name][index].strip() for name in columns},
+            "values": {
+                name: (values[index].strip() if values is not None else "")
+                for name, values in columns.items()
+            },
             "source": source if isinstance(source, dict) else {},
         })
     return rows
+
+
+def _material_issues(material: str, issues: list[dict[str, Any]], position: int) -> list[dict[str, Any]]:
+    if material.strip():
+        return issues
+
+    missing_keys = {"missing_item", "missing_material_reference"}
+    matched_index = next((index for index, issue in enumerate(issues)
+                          if isinstance(issue, dict) and issue.get("issue_key") in missing_keys), None)
+    normalized = list(issues)
+    missing_issue = dict(normalized[matched_index]) if matched_index is not None else None
+    if missing_issue is None:
+        missing_issue = {
+            "item_ref": f"doc:{position}", "detail": {"position": position}, "options": [],
+        }
+    missing_issue.update(
+        issue_key="missing_material_reference",
+        question="请在来源表格补齐物料编码或名称后重新打表。",
+        severity=BLOCKING,
+    )
+    if matched_index is None:
+        normalized.append(missing_issue)
+        return normalized
+    normalized[matched_index] = missing_issue
+    return [issue for index, issue in enumerate(normalized)
+            if index == matched_index or not (isinstance(issue, dict) and issue.get("issue_key") in missing_keys)]
 
 
 def _material_line(row: dict[str, Any], items: tuple) -> dict[str, Any]:
@@ -86,13 +138,14 @@ def _material_line(row: dict[str, Any], items: tuple) -> dict[str, Any]:
         quantity=values["quantity"] or None, unit=values["unit"] or None, items=items,
     )
     resolved = check.resolution.item
+    issues = _material_issues(values["material"], [issue.to_dict() for issue in check.issues], row["position"])
     return {
         "material": values["material"],
         "item_ref": ({"doctype": "Item", "name": resolved.item_code} if resolved else None),
         "item_status": check.resolution.status,
         "quantity": values["quantity"],
         "unit": values["unit"],
-        "issues": [issue.to_dict() for issue in check.issues],
+        "issues": issues,
     }
 
 
@@ -129,10 +182,13 @@ def _doc_payload(row) -> dict[str, Any]:
         data.update(kind=row.kind, reference=row.reference, amount=row.amount,
                     currency=row.currency, occurred_on=row.occurred_on.isoformat() if row.occurred_on else None)
     else:
+        issues = list(row.issues or [])
+        if row.status != "confirmed":
+            issues = _material_issues(row.material or "", issues, row.position)
         data.update(material=row.material, item_ref=row.item_ref, item_status=row.item_status,
-                    quantity=row.quantity, unit=row.unit, issues=list(row.issues or []))
+                    quantity=row.quantity, unit=row.unit, issues=issues)
         data["blocked"] = any(isinstance(issue, dict) and issue.get("severity") == BLOCKING
-                              for issue in (row.issues or []))
+                              for issue in issues)
         if isinstance(row, PurchasePlan):
             data["expected_on"] = row.expected_on.isoformat() if row.expected_on else None
             data["requirement_id"] = row.requirement_draft_id

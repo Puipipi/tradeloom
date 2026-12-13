@@ -113,6 +113,55 @@ class EnterprisePortalAccessTests(TestCase):
         self.assertEqual(response.status_code, 403)
         self.assertFalse(EnterpriseEntry.objects.filter(body="not-shared-to-unapproved-factory").exists())
 
+    def test_single_factory_registrar_gets_accessible_scope_radios(self):
+        self.client.force_login(self.registrar)
+        no_factory_page = self.client.get("/enterprise/")
+        self.assertContains(no_factory_page, '<select name="factory_group">')
+        self.assertNotContains(no_factory_page, 'type="radio"')
+
+        first = Group.objects.create(name="工厂:唯一可选")
+        second = Group.objects.create(name="工厂:未授权")
+        self.registrar.groups.add(first)
+        page = self.client.get("/enterprise/")
+        html = page.content.decode()
+        scope = re.search(r'<fieldset class="entry-factory-choice">(.*?)</fieldset>', html, re.S)
+        self.assertIsNotNone(scope)
+        choices = re.findall(
+            r'<input\b[^>]*type="radio"[^>]*name="factory_group"[^>]*value="([^"]*)"([^>]*)>',
+            scope.group(1),
+        )
+        self.assertEqual([(value, "checked" in attrs) for value, attrs in choices], [("", True), (str(first.pk), False)])
+        self.assertNotIn("工厂:未授权", scope.group(1))
+        self.assertNotIn('name="task_id"', html)
+        self.assertNotIn("关联业务批次", html)
+        form_action = re.search(r'<form class="entry-form" method="post" action="([^"]+)"', html)
+        self.assertIsNotNone(form_action)
+        self.assertEqual(form_action.group(1), "/enterprise/entries")
+        csrf = re.search(rb'name="csrfmiddlewaretoken" value="([^"]+)"', page.content).group(1).decode()
+
+        private_write = self.client.post("/enterprise/entries", {
+            "csrfmiddlewaretoken": csrf, "factory_group": "", "body": "accessible-private-choice",
+        })
+        self.assertEqual(private_write.status_code, 302)
+        self.assertIsNone(EnterpriseEntry.objects.get(body="accessible-private-choice").factory_group_id)
+        factory_write = self.client.post("/enterprise/entries", {
+            "csrfmiddlewaretoken": csrf, "factory_group": str(first.pk), "body": "accessible-factory-choice",
+        })
+        self.assertEqual(factory_write.status_code, 302)
+        self.assertEqual(EnterpriseEntry.objects.get(body="accessible-factory-choice").factory_group_id, first.pk)
+
+        self.registrar.groups.add(second)
+        multi_factory_page = self.client.get("/enterprise/")
+        self.assertContains(multi_factory_page, '<select name="factory_group">')
+        self.assertNotContains(multi_factory_page, 'type="radio"')
+
+        self.client.force_login(self.owner)
+        owner_page = self.client.get("/enterprise/")
+        self.assertContains(owner_page, '<select name="factory_group">')
+        self.assertNotContains(owner_page, 'type="radio"')
+        option_values = re.findall(r'<option value="([^"]*)">', owner_page.content.decode())
+        self.assertTrue({"", str(first.pk), str(second.pk)}.issubset(option_values))
+
     def test_owner_factory_picker_and_two_factory_registration_scope(self):
         first = Group.objects.create(name="工厂:合成甲")
         second = Group.objects.create(name="工厂:合成乙")

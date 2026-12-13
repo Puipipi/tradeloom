@@ -65,10 +65,15 @@ contextBridge.exposeInMainWorld('enterpriseWorkbench', {
   },
   windowAction: action => ipcRenderer.invoke('enterprise-dsh:window', action),
   setPanelTheme: theme => ipcRenderer.send('enterprise-dsh:theme', theme),
-  placePanel: (id, rect) => ipcRenderer.send('enterprise-dsh:place', [id, rect]),
-  removePanel: (id, reason) => ipcRenderer.send('enterprise-dsh:remove', id, reason),
+  placePanel: (id, rect, generation) => ipcRenderer.send('enterprise-dsh:place', [id, rect, generation]),
+  removePanel: (id, reason, generation) => ipcRenderer.send('enterprise-dsh:remove', id, reason, generation),
+  onPanelReady: handler => {
+    const receive = (_event, id, generation) => handler(id, generation)
+    ipcRenderer.on('enterprise-dsh:panel-ready', receive)
+    return () => ipcRenderer.removeListener('enterprise-dsh:panel-ready', receive)
+  },
   onPanelUnavailable: handler => {
-    const receive = (_event, id) => handler(id)
+    const receive = (_event, id, generation) => handler(id, generation)
     ipcRenderer.on('enterprise-dsh:panel-unavailable', receive)
     return () => ipcRenderer.removeListener('enterprise-dsh:panel-unavailable', receive)
   },

@@ -1,4 +1,5 @@
 const enterpriseOverlayIds = ['modal-mask', 'ui-sidebar-backdrop', 'toolbar-overflow-menu']
+let nextEnterpriseSurfaceGeneration = 0
 
 function enterpriseOverlayVisible(element) {
   return element && !element.hidden && getComputedStyle(element).display !== 'none'
@@ -214,9 +215,12 @@ window.enterprisePanelRenderers = {
   },
   'enterprise-surface'(panel, content) {
     const enterprise = window.enterpriseWorkbench
+    const generation = ++nextEnterpriseSurfaceGeneration
+    const assistantLoading = '正在加载助手…'
+    const assistantUnavailable = '助手暂不可用。请刷新面板。'
     const status = el('p', 'reserved-copy', panel.hostPanelId === 'preview'
       ? '从已登记的交付版本选择「安全预览」。'
-      : '正在打开企业工作区…')
+      : panel.assistantPopout ? assistantLoading : '正在打开企业工作区…')
     let surface = content
     if (panel.databaseBackup) {
       addDatabaseBackup(enterprise, content)
@@ -239,7 +243,7 @@ window.enterprisePanelRenderers = {
       const key = JSON.stringify(bounds)
       if (key === previous) return
       previous = key
-      enterprise.placePanel(panel.surfaceId, bounds)
+      enterprise.placePanel(panel.surfaceId, bounds, generation)
     }
     const schedule = () => { frame ??= requestAnimationFrame(place) }
     const resize = new ResizeObserver(schedule)
@@ -255,10 +259,16 @@ window.enterprisePanelRenderers = {
       const overlay = document.getElementById(id)
       if (overlay) changes.observe(overlay, attributes)
     }
-    const removeFailureListener = enterprise.onPanelUnavailable(id => {
-      if (id !== panel.surfaceId) return
+    const suppressPendingCopy = !panel.assistantPopout && !panel.workflowPopout
+      && panel.type !== 'canvas' && panel.hostPanelId !== 'preview'
+    const removeReadyListener = suppressPendingCopy ? enterprise.onPanelReady((id, readyGeneration) => {
+      if (id === panel.surfaceId && readyGeneration === generation && content.isConnected) status.hidden = true
+    }) : undefined
+    const removeFailureListener = enterprise.onPanelUnavailable((id, failedGeneration) => {
+      if (id !== panel.surfaceId || failedGeneration !== generation) return
       unavailable = true
-      status.textContent = '企业工作区暂不可用。请刷新面板。'
+      status.hidden = false
+      status.textContent = panel.assistantPopout ? assistantUnavailable : '企业工作区暂不可用。请刷新面板。'
     })
     window.addEventListener('resize', schedule)
     document.addEventListener('scroll', schedule, true)
@@ -268,13 +278,14 @@ window.enterprisePanelRenderers = {
       cancelAnimationFrame(frame)
       resize.disconnect()
       changes.disconnect()
+      removeReadyListener?.()
       removeFailureListener()
       removeWorkflowControl?.()
       removeAssistantControl?.()
       window.removeEventListener('resize', schedule)
       document.removeEventListener('scroll', schedule, true)
       grid?.removeEventListener('transitionend', schedule)
-      enterprise.removePanel(panel.surfaceId, reason)
+      enterprise.removePanel(panel.surfaceId, reason, generation)
       content.replaceChildren()
     }
     if (panel.type === 'canvas' || panel.assistantPopout) {
@@ -282,7 +293,8 @@ window.enterprisePanelRenderers = {
         if (unavailable) {
           unavailable = false
           previous = undefined
-          status.textContent = '正在打开企业工作区…'
+          status.hidden = false
+          status.textContent = panel.assistantPopout ? assistantLoading : '正在打开企业工作区…'
           schedule()
         } else if (panel.type === 'canvas') {
           void enterprise.refreshWorkflowPanel().catch(() => {})

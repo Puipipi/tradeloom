@@ -81,6 +81,75 @@ def permission_table_sections(rows):
     return sections
 
 
+def _owner_monitor_suggestions(dns_monitor, dns_events, sitemap_monitor, sitemap_events,
+                               sitemap_tasks, mailbox_monitor):
+    """Project small, private next steps from the current persisted monitor state."""
+    suggestions = []
+
+    def count(summary, key):
+        value = summary.get(key, 0) if isinstance(summary, dict) else 0
+        return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+
+    def has_changes(summary):
+        return any(count(summary, key) > 0 for key in ("added", "removed", "modified"))
+
+    if dns_monitor and dns_monitor.status == "ready":
+        event = next((item for item in dns_events
+                      if item.revision == dns_monitor.revision
+                      and (count(item.summary, "added") > 0 or count(item.summary, "removed") > 0)), None)
+        if event:
+            summary = event.summary
+            suggestions.append({
+                "title": "复核当前 DNS 变更",
+                "text": f"当前检查发现新增 {count(summary, 'added')} 条、移除 {count(summary, 'removed')} 条。",
+                "href": "#dns-monitor-title",
+            })
+    if sitemap_monitor and sitemap_monitor.status == "ready":
+        pending_count = sitemap_tasks.get("pending_count", 0) if sitemap_tasks else 0
+        if isinstance(pending_count, int) and pending_count > 0:
+            suggestions.append({
+                "title": "继续站点地图手动复核",
+                "text": f"现有复核队列有 {pending_count} 项待处理。",
+                "href": "#sitemap-monitor-title",
+            })
+        else:
+            event = next((item for item in sitemap_events
+                          if item.revision == sitemap_monitor.revision
+                          and has_changes(item.summary)
+                          and not item.review_disposition and not item.review_task_state), None)
+            if event:
+                suggestions.append({
+                    "title": "复核当前站点地图变化",
+                    "text": "当前修订有尚未记录处理状态的页面变化，请查看现有复核区。",
+                    "href": "#sitemap-monitor-title",
+                })
+    if mailbox_monitor and mailbox_monitor.binding_id:
+        if (mailbox_monitor.status == "new_messages"
+                and isinstance(mailbox_monitor.new_message_count, int)
+                and mailbox_monitor.new_message_count > 0):
+            suggestions.append({
+                "title": "查看新邮件",
+                "text": f"最近一次手动检查发现 {mailbox_monitor.new_message_count} 封新邮件。",
+                "href": "#mailbox-monitor-title",
+            })
+        elif mailbox_monitor.status == "unavailable":
+            suggestions.append({
+                "title": "检查邮箱连接",
+                "text": "邮箱监控当前暂不可用，可在邮箱检查区查看状态并重试。",
+                "href": "#mailbox-monitor-title",
+            })
+    if dns_monitor and dns_monitor.status == "unavailable":
+        suggestions.append({"title": "检查 DNS 连接", "text": "DNS 监控当前暂不可用，可查看状态并重试。",
+                            "href": "#dns-monitor-title"})
+    elif dns_monitor and dns_monitor.status == "zone_changed":
+        suggestions.append({"title": "核对 DNS Zone", "text": "固定 Zone 配置已变化，需在 DNS 区明确核对后再重绑。",
+                            "href": "#dns-monitor-title"})
+    if sitemap_monitor and sitemap_monitor.status == "unavailable":
+        suggestions.append({"title": "检查站点地图连接", "text": "站点地图监控当前暂不可用，可查看状态并重试。",
+                            "href": "#sitemap-monitor-title"})
+    return suggestions
+
+
 @login_required
 @require_GET
 def console(request, component=None):
@@ -287,6 +356,10 @@ def console(request, component=None):
             "new_messages": "发现新邮件",
             "unavailable": "暂不可用，可重试",
         }.get(mailbox_monitor.status if mailbox_monitor else "", "")
+    owner_monitor_suggestions = (_owner_monitor_suggestions(
+        dns_monitor, dns_monitor_events, sitemap_monitor, sitemap_monitor_events,
+        sitemap_review_tasks, mailbox_monitor,
+    ) if can_manage_dns_monitor else [])
     return render(request, "enterprise_portal/console.html", {
         "component": component,
         "personal_client_origin": request.build_absolute_uri("/").rstrip("/") if component is None else None,
@@ -322,6 +395,7 @@ def console(request, component=None):
         "owner_mailbox_monitor": mailbox_monitor,
         "owner_mailbox_monitor_result": mailbox_monitor_result,
         "owner_mailbox_monitor_label": mailbox_monitor_label,
+        "owner_monitor_suggestions": owner_monitor_suggestions,
         "selected_account": selected,
         "permission_rows": selected_permission_rows,
         "permission_sections": permission_table_sections(selected_permission_rows),

@@ -305,6 +305,25 @@ function Invoke-EnterpriseMigration([ref]$ExitCode) {
   }
 }
 
+function Invoke-EnterpriseIntakeAndMigration([ref]$ExitCode, [ref]$MigrationPhaseStarted) {
+  $marker = 'TL_ENTERPRISE_STARTUP_PHASE:MIGRATION'
+  $previousErrorActionPreference = $ErrorActionPreference
+  try {
+    # Capture native stderr locally so PS5.1 preserves the process exit code and
+    # startup errors remain fixed, sanitized messages at the caller boundary.
+    $ErrorActionPreference = 'Continue'
+    $nativeOutput = @(& $python -B manage.py prepare_enterprise_intake_and_migrate 2>&1)
+    $ExitCode.Value = $LASTEXITCODE
+    $markers = @($nativeOutput | Where-Object { $_ -isnot [Management.Automation.ErrorRecord] -and [string]$_ -ceq $marker })
+    $MigrationPhaseStarted.Value = $markers.Count -eq 1
+    foreach ($item in $nativeOutput) {
+      if ($item -isnot [Management.Automation.ErrorRecord] -and [string]$item -cne $marker) { Write-Output $item }
+    }
+  } finally {
+    $ErrorActionPreference = $previousErrorActionPreference
+  }
+}
+
 function Test-NativeAccessViolationExitCode([object]$ExitCode) {
   $numericExitCode = 0L
   if (-not [long]::TryParse([string]$ExitCode, [ref]$numericExitCode)) { return $false }
@@ -441,11 +460,19 @@ Push-Location $appRoot
 try {
   & $python -B -c 'import waitress, whitenoise'
   if ($LASTEXITCODE -ne 0) { throw 'Enterprise Waitress or WhiteNoise runtime dependency is missing.' }
-  # Storage validation still runs here; defer full Django checks to default-group preparation below.
-  & $python -B manage.py prepare_enterprise_intake --skip-checks
-  if ($LASTEXITCODE -ne 0) { throw 'Enterprise private workbook storage initialization failed.' }
   $migrationExitCode = 0
-  Invoke-EnterpriseMigration ([ref]$migrationExitCode)
+  $migrationPhaseStarted = $false
+  $combinedIntakeMigration = Join-Path $appRoot 'enterprise_portal\management\commands\prepare_enterprise_intake_and_migrate.py'
+  if (Test-Path -LiteralPath $combinedIntakeMigration -PathType Leaf) {
+    Invoke-EnterpriseIntakeAndMigration ([ref]$migrationExitCode) ([ref]$migrationPhaseStarted)
+    if (-not $migrationPhaseStarted) { throw 'Enterprise private workbook storage initialization failed.' }
+  } else {
+    # Older app roots keep their original separate commands and failure behavior.
+    # Storage validation still runs here; defer full Django checks to group preparation.
+    & $python -B manage.py prepare_enterprise_intake --skip-checks
+    if ($LASTEXITCODE -ne 0) { throw 'Enterprise private workbook storage initialization failed.' }
+    Invoke-EnterpriseMigration ([ref]$migrationExitCode)
+  }
   if ($migrationExitCode -ne 0) {
     Resume-EnterpriseMigrationAfterFailure ([ref]$migrationExitCode)
   }

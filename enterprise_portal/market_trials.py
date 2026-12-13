@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import date
+from decimal import Decimal, InvalidOperation, localcontext
 from hashlib import sha256
 import json
 import re
@@ -14,12 +15,16 @@ from django.utils import timezone
 
 from .customer_evidence import CustomerEvidenceError, owned_customer_event_source
 from .models import BusinessQuoteDraft, BusinessQuoteRevision, OwnerMarketTrial, OwnerMarketTrialOutcome
+from .owner_sku_period import OwnerSkuCatalogError, normalize_period
 from .workbook_customer_sources import PRIVATE, customer_eligibility
-from workbench.models import CustomerEvent, IntakeCandidate, OwnerSku, OwnerSkuCostEntry, OwnerTradeRun, OwnerTradeSnapshot
+from workbench.models import (CustomerEvent, IntakeCandidate, OwnerSku, OwnerSkuCostEntry,
+                              OwnerSkuPeriodEstimate, OwnerTradeRun, OwnerTradeSnapshot)
 from .trade import client as trade_client, metrics as trade_metrics
+from workbench.sku.unit_cost import calculate_unit_cost
 
 _KEY = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 _COUNTRY = re.compile(r"^[A-Z]{2}$")
+_MOQ_QUANTITY = re.compile(r"(?:0|[1-9][0-9]{0,11})(?:\.[0-9]{1,6})?\Z")
 _STAGES = frozenset(OwnerMarketTrialOutcome.Stage.values)
 
 
@@ -57,7 +62,108 @@ def _digest(payload):
     return sha256(serialized.encode()).hexdigest()
 
 
-def _trial_basis(owner, sku, country):
+def _has_comparison_evidence(items):
+    return any((item.get("inquiry_buyers") or 0) > 0 for item in items) and all(
+        item.get("gross_margin") is not None and Decimal(item["gross_margin"]) > 0
+        and item.get("moq") is not None and item.get("inquiry_buyers") is not None
+        for item in items
+    )
+
+
+def _strict_pareto_winner(items):
+    """Return the unique positive-margin option that weakly dominates every peer."""
+    if len(items) < 2 or not _has_comparison_evidence(items):
+        return None
+    winners = [i for i, item in enumerate(items) if all(
+        Decimal(item["gross_margin"]) >= Decimal(other["gross_margin"])
+        and item["inquiry_buyers"] >= other["inquiry_buyers"]
+        and (Decimal(item["gross_margin"]) > Decimal(other["gross_margin"])
+             or item["inquiry_buyers"] > other["inquiry_buyers"])
+        for j, other in enumerate(items) if i != j)]
+    return winners[0] if len(winners) == 1 else None
+
+
+def _optional_trial_inputs(raw, country):
+    confirmed = str(raw.get("owner_moq_confirmed", "")).strip() == "yes"
+    quantity = _text(raw, "owner_moq_quantity", 40)
+    unit = _text(raw, "owner_moq_unit", 64)
+    if confirmed:
+        if not quantity or not unit or not _MOQ_QUANTITY.fullmatch(quantity):
+            raise MarketTrialError("老板确认的起订量须同时填写大于零的数量和单位。")
+        try:
+            if Decimal(quantity) <= 0:
+                raise MarketTrialError("老板确认的起订量须大于零。")
+        except InvalidOperation:
+            raise MarketTrialError("老板确认的起订量格式无效。") from None
+        moq = {"owner_confirmed": True, "quantity": quantity, "unit": unit}
+    elif quantity or unit:
+        raise MarketTrialError("填写起订量时须同时勾选老板已确认并填写数量和单位。")
+    else:
+        moq = None
+
+    month = _text(raw, "margin_period_month", 7)
+    if month:
+        try:
+            _market, month = normalize_period(country, month)
+        except OwnerSkuCatalogError as exc:
+            raise MarketTrialError("毛利估算月份无效，请选择支持的目标市场和 YYYY-MM 月份。") from exc
+    return moq, month
+
+
+def _trial_margin_snapshot(owner, sku, country, month):
+    estimate = OwnerSkuPeriodEstimate.objects.filter(
+        period__owner=owner, period__market=country, period__month=month,
+        sku=sku, sku__owner=owner, cost_entry__sku=sku,
+    ).select_related("period", "cost_entry").first()
+    if estimate is None:
+        return {"status": "missing_estimate", "market": country, "month": month,
+                "gross_margin": None, "gap": "所选月份没有此 SKU 的已保存销量估算。"}
+
+    entry = estimate.cost_entry
+    snapshot_source = {
+        "estimate_id": estimate.pk,
+        "estimate_created_at": estimate.created_at.isoformat(),
+        "cost_entry_id": entry.pk,
+        "cost_source": entry.source,
+        "cost_as_of": entry.created_at.isoformat(),
+    }
+    if (entry.price is None or entry.price <= 0 or not entry.price_currency
+            or entry.cost_cny is None or entry.freight_cny is None or entry.commission is None
+            or estimate.units is None or estimate.units <= 0
+            or estimate.fx_rate is None or estimate.fx_rate <= 0 or estimate.duty_rate is None):
+        return {"status": "incomplete_estimate", "market": country, "month": month,
+                "gross_margin": None, "source": snapshot_source,
+                "gap": "所选月份的已保存估算缺少正售价或明确的汇率、关税假设。"}
+
+    with localcontext() as decimal_context:
+        decimal_context.prec = 80
+        values = calculate_unit_cost(price=entry.price, cost_cny=entry.cost_cny,
+            freight_cny=entry.freight_cny, commission=entry.commission,
+            duty_rate=estimate.duty_rate, fx_rate=estimate.fx_rate,
+            export_rebate_basis_cny=entry.export_rebate_basis_cny,
+            export_rebate_rate=entry.export_rebate_rate)
+        revenue = values["price_cny"] * estimate.units
+        gross_profit = values["profit"] * estimate.units
+        if revenue <= 0:
+            return {"status": "nonpositive_revenue", "market": country, "month": month,
+                    "gross_margin": None, "source": snapshot_source,
+                    "gap": "所选月份的已保存估算没有正的人民币售价收入。"}
+        margin = gross_profit / revenue
+    snapshot_source.update({
+        "price": str(entry.price), "price_currency": entry.price_currency or None,
+        "units": str(estimate.units), "duty_rate": str(estimate.duty_rate),
+        "fx_rate": str(estimate.fx_rate),
+    })
+    return {
+        "status": "available", "market": country, "month": month,
+        "cost_entry_id": entry.pk,
+        "revenue_cny": str(revenue),
+        "gross_profit_cny": str(gross_profit),
+        "gross_margin": str(margin), "currency": "CNY", "source": snapshot_source,
+    }
+
+
+def _trial_basis(owner, sku, country, *, owner_moq=None, margin_period_month=""):
     """Capture only owner-scoped inputs that exist now; never fetch or infer demand."""
     cost = OwnerSkuCostEntry.objects.filter(sku=sku, sku__owner=owner).order_by("-created_at", "-id").first()
     raw_hs = str(cost.hs_code or "").strip() if cost else ""
@@ -88,7 +194,16 @@ def _trial_basis(owner, sku, country):
         basis["gaps"].append("缺少老板填写的售价")
     if not sku.name:
         basis["gaps"].append("缺少老板 SKU 名称")
-    basis["gaps"].append("无可验证的老板 SKU 与已审核商品版本绑定；起订量未知")
+    basis["gaps"].append("无可验证的老板 SKU 与已审核商品版本绑定")
+    if owner_moq is None:
+        basis["gaps"].append("老板未确认起订量")
+    else:
+        basis["owner_confirmed_moq"] = dict(owner_moq)
+    if margin_period_month:
+        margin_snapshot = _trial_margin_snapshot(owner, sku, country, margin_period_month)
+        basis["market_margin"] = margin_snapshot
+        if margin_snapshot["status"] != "available":
+            basis["gaps"].append(margin_snapshot["gap"])
     if not hs6:
         basis["trade"] = {"status": "missing_hs6", "hs6": None, "records": [], "as_of": None,
                            "latest_year": None, "context_only": True}
@@ -167,6 +282,7 @@ def create_trial(owner, raw):
     sku = OwnerSku.objects.filter(owner=owner, pk=sku_id).first()
     if sku is None:
         raise MarketTrialError("找不到当前账号拥有的 SKU。")
+    owner_moq, margin_period_month = _optional_trial_inputs(raw, country)
     payload = {
         "sku_id": sku.pk,
         "country": country,
@@ -174,6 +290,10 @@ def create_trial(owner, raw):
         "window_start": start.isoformat(),
         "window_end": end.isoformat(),
     }
+    if owner_moq is not None:
+        payload["owner_confirmed_moq"] = owner_moq
+    if margin_period_month:
+        payload["margin_period_month"] = margin_period_month
     digest = _digest(payload)
     with transaction.atomic():
         prior = OwnerMarketTrial.objects.select_for_update().filter(owner=owner, request_key=key).first()
@@ -185,7 +305,8 @@ def create_trial(owner, raw):
             with transaction.atomic():
                 return OwnerMarketTrial.objects.create(owner=owner, sku=sku, country=country, cohort=cohort,
                     window_start=start, window_end=end, request_key=key, payload_digest=digest,
-                    basis=_trial_basis(owner, sku, country))
+                    basis=_trial_basis(owner, sku, country, owner_moq=owner_moq,
+                                       margin_period_month=margin_period_month))
         except IntegrityError:
             prior = OwnerMarketTrial.objects.filter(owner=owner, request_key=key).first()
             if prior and prior.payload_digest == digest:
@@ -373,7 +494,8 @@ def trial_rows(owner, *, include_customer_events=True):
     if not include_customer_events:
         outcomes = outcomes.filter(customer_event__isnull=True)
     rows = list(OwnerMarketTrial.objects.filter(owner=owner, sku__owner=owner).select_related("sku")
-        .prefetch_related(Prefetch("outcomes", queryset=outcomes.select_related("customer_event__customer")))
+        .prefetch_related(Prefetch("outcomes", queryset=outcomes.select_related("customer_event__customer",
+                                                                              "customer_event__alias")))
         .order_by("-created_at", "id")[:50])
     for row in rows:
         row.outcome_request_key = new_request_key()
@@ -408,29 +530,99 @@ def trial_rows(owner, *, include_customer_events=True):
             "valid_until": (revision.snapshot or {}).get("valid_until"),
             "candidate_label": origin.get("candidate_label", ""),
             "window_eligible": (trial.window_start <= timezone.localdate(draft_created_at) <= trial.window_end)})
-    rows_by_key = {}
-    for row in rows:
-        if row.basis is None:
-            continue
-        trade = row.basis.get("trade") or {}
-        if trade.get("hs6") and row.basis.get("cost"):
-            group = (row.country, row.cohort, row.window_start, row.window_end)
-            rows_by_key.setdefault(group, []).append(row)
     for row in rows:
         row.market_quote_drafts = quotes_by_trial[row.pk]
         row.basis_status = "unknown" if row.basis is None else "captured"
-        trade = (row.basis or {}).get("trade") or {}
-        group = (row.country, row.cohort, row.window_start, row.window_end)
-        peers = rows_by_key.get(group, []) if trade.get("hs6") and row.basis.get("cost") else []
         row.market_trial_comparison = []
-        if len(peers) > 1:
-            row.market_trial_comparison = [{"sku": (peer.basis.get("sku") or {}).get("code", peer.sku.sku),
-                "cost": (peer.basis.get("cost") or {}).get("cost_cny"),
-                "price": (peer.basis.get("cost") or {}).get("price"),
-                "price_currency": (peer.basis.get("cost") or {}).get("price_currency"),
-                "hs6": (peer.basis.get("trade") or {}).get("hs6"),
-                "latest_year": (peer.basis.get("trade") or {}).get("latest_year"),
-                "import_value": ((peer.basis.get("trade") or {}).get("market_metric") or {}).get("import_value"),
-                "coverage_complete": ((peer.basis.get("trade") or {}).get("market_metric") or {}).get("coverage_complete")}
-                for peer in peers]
+        row.market_trial_recommendation = "比较只使用同市场、同分组、同时间窗且各 SKU 最新的老板记录；贸易数据仅作背景。"
+
+    # Revalidate only the exact private candidate ids already immutably linked to
+    # inquiry outcomes. This is a single batched access check; narratives are unused.
+    inquiry_counts = {row.pk: None for row in rows}
+    if include_customer_events:
+        candidate_ids = set()
+        for row in rows:
+            for outcome in row.market_outcomes:
+                ref = outcome.source_reference or {}
+                if outcome.provenance == "customer_event_link" and outcome.stage == OwnerMarketTrialOutcome.Stage.INQUIRY:
+                    candidate_id = (ref.get("candidate_id") if ref.get("schema") == "owner-market-trial-customer-event.v1" else None)
+                    if candidate_id:
+                        candidate_ids.add(candidate_id)
+        eligible_ids = set(IntakeCandidate.objects.filter(
+            customer_eligibility(owner.pk), pk__in=candidate_ids, candidate_type=PRIVATE,
+        ).values_list("pk", flat=True)) if candidate_ids else set()
+        for row in rows:
+            customer_ids = set()
+            for outcome in row.market_outcomes:
+                event = outcome.customer_event
+                ref = outcome.source_reference or {}
+                if (outcome.provenance != "customer_event_link"
+                        or outcome.stage != OwnerMarketTrialOutcome.Stage.INQUIRY
+                        or event is None or event.event_type != CustomerEvent.Kind.INQUIRY
+                        or event.source_candidate_id not in eligible_ids
+                        or event.alias.decision != "confirmed" or event.alias.customer_id != event.customer_id
+                        or ref.get("schema") != "owner-market-trial-customer-event.v1"
+                        or ref.get("event_id") != event.pk or ref.get("customer_id") != event.customer_id
+                        or ref.get("candidate_id") != event.source_candidate_id
+                        or not row.window_start <= event.occurred_on <= row.window_end):
+                    continue
+                customer_ids.add(event.customer_id)
+            inquiry_counts[row.pk] = len(customer_ids)
+
+    groups = {}
+    for row in rows:  # already newest-first
+        if not row.sku.active:
+            continue
+        key = (row.country, row.cohort, row.window_start, row.window_end)
+        by_sku = groups.setdefault(key, {})
+        by_sku.setdefault(row.sku_id, row)
+    for peers_by_sku in groups.values():
+        peers = sorted(peers_by_sku.values(), key=lambda peer: peer.sku.sku)
+        if len(peers) < 2:
+            continue
+        def safe_basis(peer):
+            return peer.basis if isinstance(peer.basis, dict) else {}
+
+        months = {((safe_basis(peer).get("market_margin") or {}).get("month")) for peer in peers}
+        same_month = len(months) == 1 and None not in months
+        displays = []
+        for peer in peers:
+            basis = safe_basis(peer)
+            margin = basis.get("market_margin") or {}
+            moq = basis.get("owner_confirmed_moq")
+            trade = basis.get("trade") or {}
+            metric = trade.get("market_metric") or {}
+            years = metric.get("years") or []
+            complete = set(trade.get("complete_world_years") or [])
+            growth = None
+            if (trade.get("status") == "available" and len(years) >= 2
+                    and years[-1] == years[-2] + 1 and years[-1] in complete and years[-2] in complete):
+                growth = metric.get("growth")
+            item = {"sku": (basis.get("sku") or {}).get("code", peer.sku.sku),
+                "margin_month": margin.get("month"),
+                "gross_margin": margin.get("gross_margin") if margin.get("status") == "available" else None,
+                "gross_margin_percent": (str(Decimal(margin["gross_margin"]) * 100)
+                    if margin.get("status") == "available" and margin.get("gross_margin") is not None else None),
+                "moq": f"{moq['quantity']} {moq['unit']}" if moq else None,
+                "inquiry_buyers": inquiry_counts[peer.pk], "trade_growth": growth,
+                "trade_growth_percent": str(Decimal(str(growth)) * 100) if growth is not None else None,
+                "hs6": trade.get("hs6") if growth is not None else None,
+                "cost_cny": (basis.get("cost") or {}).get("cost_cny"),
+                "price": (basis.get("cost") or {}).get("price"),
+                "price_currency": (basis.get("cost") or {}).get("price_currency"),
+                "trade_year": trade.get("latest_year"),
+                "import_value": metric.get("import_value"),
+                "trade_coverage_complete": metric.get("coverage_complete")}
+            displays.append(item)
+        recommendation = "当前资料不足以作出可比较的选品优先建议。"
+        winner = _strict_pareto_winner(displays) if same_month else None
+        if winner is not None:
+            recommendation = (f"{displays[winner]['sku']} 在同月毛利率和已关联核验询盘买家数比较中领先。"
+                              "当前老板 SKU 尚缺关联的已审核商品版本，优先试单待确认。")
+        elif same_month and _has_comparison_evidence(displays):
+            metrics = {(Decimal(item["gross_margin"]), item["inquiry_buyers"]) for item in displays}
+            recommendation = ("同组指标相同，没有可支持的优先顺序。" if len(metrics) == 1
+                              else "同组指标存在持平或取舍，没有 SKU 严格优于所有其他项。")
+        peers[0].market_trial_comparison = displays
+        peers[0].market_trial_recommendation = recommendation
     return rows

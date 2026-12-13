@@ -144,12 +144,12 @@ if (new URLSearchParams(location.search).get('startup') === '1') {
     showConnection()
   })
 }
-async function perform(operation) {
+async function perform(operation, pendingMessage = '正在验证…') {
   if (busy) return
   busy = true
   for (const item of document.querySelectorAll('button:not(#save-deepseek-key, #remove-deepseek-key)')) item.disabled = true
   input.disabled = true
-  status.textContent = '正在验证…'
+  status.textContent = pendingMessage
   try { return await operation() } catch (error) { status.textContent = error?.message || '操作失败，请重试。' }
   finally { input.disabled = emailStep; busy = false; for (const item of document.querySelectorAll('button:not(#save-deepseek-key, #remove-deepseek-key)')) item.disabled = false; button.disabled = !emailStep && !confirmed }
 }
@@ -204,6 +204,9 @@ confirmButton.addEventListener('click', () => perform(async () => {
 }))
 form.addEventListener('submit', async event => {
   event.preventDefault()
+  const pendingMessage = emailStep
+    ? '正在验证邮箱验证码…'
+    : '正在验证账号，可能需要发送邮箱验证码…'
   await perform(async () => {
     if (emailStep) {
       const value = code.value; code.value = ''
@@ -218,7 +221,7 @@ form.addEventListener('submit', async event => {
         if (result?.step === 'email_code') { setStep(true); status.textContent = '请输入账号绑定邮箱收到的验证码。'; code.focus() }
       } finally { credentials.password = '' }
     }
-  })
+  }, pendingMessage)
 })
 document.querySelector('#change-server').addEventListener('click', () => {
   showConnection(true)
@@ -247,7 +250,7 @@ for (const [id, reason] of [['switch-account', 'switch'], ['sign-out', 'logout']
 document.querySelector('#resend-code').addEventListener('click', () => perform(async () => {
   await window.tradeloomEnterprise.resendCode()
   status.textContent = '验证码已重新发送，旧验证码已失效。'
-}))
+}, '正在重新发送邮箱验证码…'))
 document.querySelector('#restart-login').addEventListener('click', () => perform(async () => {
   await window.tradeloomEnterprise.restartLogin()
   resetCompany(); setStep(false); status.textContent = ''; input.focus()

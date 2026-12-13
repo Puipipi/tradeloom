@@ -114,6 +114,84 @@ class OwnerSkuCatalogRouteTests(EmailVerifiedTestCase):
         old_product.refresh_from_db()
         self.assertEqual((Product.objects.count(), old_product.sku, old_product.name, old_product.task_id), before)
 
+    def test_csv_price_currency_header_reconciles_after_row_parse_only_for_present_amounts(self):
+        route = reverse("enterprise-workbench-products")
+        client, csrf = self.verified_client(self.owner)
+
+        def import_csv(text):
+            return client.post(route, {
+                "csrfmiddlewaretoken": csrf,
+                "owner_sku_action": "import",
+                "sku_import_key": uuid4().hex,
+                "sku_csv": self.csv_upload(text.encode("utf-8-sig")),
+            })
+
+        # The blank-SKU row contains conflicting values and spans physical lines.
+        # It stays skipped; the real row error reports its physical CSV line.
+        conflict = import_csv(
+            "sku,售价USD,price_currency,name\n"
+            ',17,EUR,"ignored\ncontinued"\n'
+            "CONFLICT-FORWARD,17,EUR,Conflict\n"
+        )
+        self.assertEqual(conflict.status_code, 400)
+        self.assertContains(conflict, "CSV 第 4 行", status_code=400)
+        self.assertContains(conflict, "售价列币种表头冲突", status_code=400)
+        self.assertFalse(OwnerSku.objects.filter(owner=self.owner).exists())
+        self.assertFalse(OwnerSkuImport.objects.filter(owner=self.owner).exists())
+
+        reverse_conflict = import_csv(
+            "sku,price_currency,售价USD\n"
+            "CONFLICT-REVERSE,EUR,17\n"
+        )
+        self.assertEqual(reverse_conflict.status_code, 400)
+        self.assertContains(reverse_conflict, "CSV 第 2 行", status_code=400)
+        self.assertFalse(OwnerSku.objects.filter(owner=self.owner).exists())
+
+        reverse_order = import_csv(
+            "sku,price_currency,售价USD\n"
+            "INFER-REVERSE,,17\n"
+            "ZERO-REVERSE,USD,0\n"
+            "NO-AMOUNT,EUR,\n"
+        )
+        self.assertEqual(reverse_order.status_code, 200, reverse_order.content[:500])
+        expected = {
+            "INFER-REVERSE": (Decimal("17"), "USD"),
+            "ZERO-REVERSE": (Decimal("0"), "USD"),
+            "NO-AMOUNT": (None, "EUR"),
+        }
+        for sku_code, (price, currency) in expected.items():
+            sku = OwnerSku.objects.get(owner=self.owner, sku=sku_code)
+            latest = sku.cost_entries.get()
+            self.assertEqual(latest.price, price)
+            self.assertEqual(latest.price_currency, currency)
+
+        forward_order = import_csv(
+            "sku,售价USD,price_currency\n"
+            "INFER-FORWARD,17,\n"
+        )
+        self.assertEqual(forward_order.status_code, 200, forward_order.content[:500])
+        inferred = OwnerSku.objects.get(owner=self.owner, sku="INFER-FORWARD").cost_entries.get()
+        self.assertEqual((inferred.price, inferred.price_currency), (Decimal("17"), "USD"))
+
+        legacy = import_csv(
+            "sku,price,price_currency\n"
+            "LEGACY-EUR,17,EUR\n"
+            "BLANK-PRICE-EUR,25,EUR\n"
+        )
+        self.assertEqual(legacy.status_code, 200, legacy.content[:500])
+        legacy_entry = OwnerSku.objects.get(owner=self.owner, sku="LEGACY-EUR").cost_entries.get()
+        self.assertEqual((legacy_entry.price, legacy_entry.price_currency), (Decimal("17"), "EUR"))
+
+        blank_price = import_csv(
+            "sku,售价USD,price_currency\n"
+            "BLANK-PRICE-EUR,,\n"
+        )
+        self.assertEqual(blank_price.status_code, 200, blank_price.content[:500])
+        blank_latest = OwnerSku.objects.get(owner=self.owner, sku="BLANK-PRICE-EUR").cost_entries.order_by(
+            "-created_at", "-id").first()
+        self.assertEqual(blank_latest.price, Decimal("25"))
+        self.assertEqual(blank_latest.price_currency, "EUR")
+
     def test_manual_edit_appends_cost_snapshot_and_blank_never_overwrites_zero_or_value(self):
         route = reverse("enterprise-workbench-products")
         client, csrf = self.verified_client(self.owner)

@@ -49,7 +49,8 @@ from .owner_sku_catalog import (
     save_owner_sku,
 )
 from .owner_sku_period import (PERIOD_FIELDS, PERIOD_MARKETS, list_period_months, normalize_period,
-                               period_context, save_period_estimate, save_period_expenses)
+                               cross_market_sku_advice, period_context, save_period_estimate,
+                               save_period_expenses)
 from .market_trials import (
     MarketTrialError,
     create_trial,
@@ -692,8 +693,9 @@ def products_pane(request):
                     or any(len(request.POST.getlist(key)) != 1 for key in request.POST)):
                 raise MarketTrialError("市场试验表单无效，请刷新产品资料页后重试。")
             if action == "market_trial_create":
-                allowed = common | {"sku_id", "country", "cohort", "window_start", "window_end"}
-                if set(request.POST) != allowed:
+                required = common | {"sku_id", "country", "cohort", "window_start", "window_end"}
+                optional = {"owner_moq_confirmed", "owner_moq_quantity", "owner_moq_unit", "margin_period_month"}
+                if not required.issubset(request.POST) or set(request.POST) - required - optional:
                     raise MarketTrialError("市场试验表单内容无效，请刷新产品资料页后重试。")
                 create_trial(request.user, request.POST)
                 return _read_business(request, "products", embedded=True, market_trial_success="市场试验已保存。")
@@ -847,10 +849,18 @@ def _read_business(request, kind, *, embedded, import_error="", sku_error="", sk
         owner_sku_request = QueryDict("", mutable=True)
         product_request = QueryDict("", mutable=True)
         period_request = QueryDict("", mutable=True)
+        owner_sku_advice_requested = False
         owner_sku_keys = {"owner_sku_q", "owner_sku_active", "owner_sku_page"}
         period_keys = {"period_market", "period_month"}
+        advice_key = "owner_sku_market_advice"
         if embedded:
+            advice_values = request.GET.getlist(advice_key)
+            if advice_values and advice_values != ["1"]:
+                return JsonResponse({"detail": "跨市场选品建议参数无效。"}, status=400)
+            owner_sku_advice_requested = bool(advice_values)
             for key, values in request.GET.lists():
+                if key == advice_key:
+                    continue
                 target = (owner_sku_request if key in owner_sku_keys else
                           period_request if key in period_keys else product_request)
                 for value in values:
@@ -911,8 +921,10 @@ def _read_business(request, kind, *, embedded, import_error="", sku_error="", sk
             owner_sku_query_values.update(period_query_values)
             owner_sku_period = None
             period_error = owner_sku_period_error
+            period_is_valid = False
             try:
                 normalize_period(period_market or "US", period_month)
+                period_is_valid = True
                 if period_market:
                     owner_sku_period = period_context(request.user, period_market, period_month)
             except OwnerSkuCatalogError as exc:
@@ -928,6 +940,13 @@ def _read_business(request, kind, *, embedded, import_error="", sku_error="", sk
                     "known_expense_total": None, "net_upper_bound_cny": None, "net_estimate_cny": None,
                     "missing_expenses": [], "has_estimates": False, "has_expense": False,
                     "markets": PERIOD_MARKETS, "months": list_period_months(request.user, period_market)}
+            owner_sku_advice = None
+            if owner_sku_advice_requested and period_is_valid and period_market:
+                owner_sku_advice = cross_market_sku_advice(request.user, period_market, period_month)
+            owner_sku_advice_url = ""
+            if period_market and period_is_valid:
+                owner_sku_advice_url = reverse("enterprise-workbench-products") + "?" + urlencode({
+                    **owner_sku_query_values, "owner_sku_market_advice": "1"})
             estimate_map = {row["sku"].pk: row for row in owner_sku_period["estimates"]}
             for row in owner_sku_rows_page:
                 row["period_estimate"] = estimate_map.get(row["sku"].pk)
@@ -989,6 +1008,9 @@ def _read_business(request, kind, *, embedded, import_error="", sku_error="", sk
                                                   for item in owner_sku_period["expense_rows"]},
                 "owner_sku_period_error": period_error,
                 "owner_sku_period_success": owner_sku_period_success,
+                "owner_sku_advice_requested": owner_sku_advice_requested,
+                "owner_sku_advice": owner_sku_advice,
+                "owner_sku_advice_url": owner_sku_advice_url,
                 "owner_sku_fx_reference": owner_sku_fx_reference,
                 "owner_sku_fx_reference_sku_id": owner_sku_fx_reference_sku_id,
                 "owner_sku_fx_reference_error": owner_sku_fx_reference_error,

@@ -4,14 +4,11 @@
       <label for="{{ filter_id }}">筛选权限名称、可执行动作或数据范围</label>
       <input id="{{ filter_id }}" type="search" data-permission-filter autocomplete="off" aria-describedby="{{ filter_id }}-help {{ filter_id }}-count">
     </div>
-    <div class="permission-filter-field">
-      <label for="{{ filter_id }}-category">按权限类别筛选</label>
-      <select id="{{ filter_id }}-category" data-permission-category-filter aria-describedby="{{ filter_id }}-help {{ filter_id }}-count">
-        <option value="">全部类别</option>
-        {% for section in sections %}<option value="{{ filter_id }}-category-{{ forloop.counter }}">{{ section.label }}</option>{% endfor %}
-      </select>
+    <div class="permission-category-controls" role="group" aria-label="按权限类别筛选" aria-describedby="{{ filter_id }}-help {{ filter_id }}-count">
+      <button type="button" class="permission-category-button" data-permission-category-button data-category-id="" aria-pressed="true">全部类别</button>
+      {% for section in sections %}<button type="button" class="permission-category-button" data-permission-category-button data-category-id="{{ filter_id }}-category-{{ forloop.counter }}" aria-pressed="false">{{ section.label }}</button>{% endfor %}
     </div>
-    <p id="{{ filter_id }}-help" class="muted">仅筛选当前权限表；清空搜索并选择“全部类别”可恢复完整清单。</p>
+    <p id="{{ filter_id }}-help" class="muted">类别按钮与搜索可同时使用。选择“全部类别”查看完整清单；清空搜索可恢复全部权限（当前类别内）。</p>
     <p id="{{ filter_id }}-count" class="permission-count" role="status" aria-live="polite" data-permission-count>{{ rows|length }} 项权限</p>
   </div>
   {% for section in sections %}<section class="permission-category" data-permission-category data-category-id="{{ filter_id }}-category-{{ forloop.counter }}" aria-labelledby="{{ filter_id }}-category-{{ forloop.counter }}">
@@ -27,5 +24,5 @@
       </tr>{% empty %}<tr><td colspan="5">暂无可展示的权限。请联系账号管理员核对授权。</td></tr>{% endfor %}</tbody>
     </table></div>
   </section>{% endfor %}
-  <p class="permission-empty" data-permission-empty hidden>没有符合此筛选条件的权限。清空搜索即可查看完整清单。</p>
+  <p class="permission-empty" data-permission-empty hidden>没有符合当前类别和搜索条件的权限。请调整类别或清空搜索以恢复项目。</p>
 </div>

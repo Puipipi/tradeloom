@@ -191,6 +191,26 @@ test('PowerShell startup stages are opt-in and align with install, database, app
   assert.match(start, /if \(\$EmitStartupStages -and \(\$EnableHttps -or \$DisableHttps -or \$VerifyExternalHttps -or \$RecoveryInvocation\)\)/)
 })
 
+test('GUI start reuses only a healthy owned loopback HTTP installation with child preconditions present', () => {
+  const fs = require('node:fs')
+  const path = require('node:path')
+  const repo = path.resolve(__dirname, '../../..')
+  const backend = fs.readFileSync(path.join(repo, 'scripts/ServerGuiBackend.ps1'), 'utf8')
+  const guard = backend.slice(backend.indexOf('function Test-WarmLocalHttpReuse'), backend.indexOf('function Read-NativeAccountScope'))
+  assert.match(guard, /\$Action -cne 'start'.*\$management/)
+  assert.match(guard, /\$State\.running -and \$State\.healthy -and \$State\.database_running/)
+  assert.match(backend, /web_process_kind=\$owned/)
+  assert.match(guard, /\$State\.web_process_kind -cne 'waitress'/)
+  assert.match(guard, /Get-EnterpriseHttpsEnabled -Configuration \$State\.config/)
+  assert.match(guard, /\$webListeners\.Count -ne 1[\s\S]*?LocalAddress -ne '127\.0\.0\.1'[\s\S]*?OwningProcess/)
+  assert.match(guard, /service-secrets\.json/)
+  assert.match(guard, /ConvertFrom-Json/)
+  assert.match(guard, /pg_ctl\.exe/)
+  assert.match(guard, /Join-Path \$DataRoot 'logs'\) -PathType Container/)
+  assert.match(backend, /\$warmLocalHttpReuseReady = -not \$freshInstallReady -and \(Test-WarmLocalHttpReuse \$state \$root\)/)
+  assert.match(backend, /if \(-not \(\$freshInstallReady -or \$warmLocalHttpReuseReady\)\)/)
+})
+
 test('Local Owner reads PowerShell UTF-8 BOM config while keeping malformed config fail-closed', async t => {
   const fs = require('node:fs/promises')
   const { join } = require('node:path')

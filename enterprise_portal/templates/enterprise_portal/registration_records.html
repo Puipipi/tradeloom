@@ -6,9 +6,17 @@
         {% if can_view_business %}<label>关联业务批次
           <select name="task_id"><option value="">不关联</option>{% for task in tasks %}<option value="{{ task.id }}">{{ task.title }}（{{ task.id }}）</option>{% endfor %}</select>
         </label>{% endif %}
-        <label>工厂范围
-          <select name="factory_group"><option value="">仅本人和老板可见</option>{% for group in factory_groups %}<option value="{{ group.id }}">{{ group.name }}</option>{% endfor %}</select>
-        </label>
+        {% if not can_view_business and factory_groups|length == 1 %}
+          <fieldset class="entry-factory-choice">
+            <legend>工厂范围</legend>
+            <label><input type="radio" name="factory_group" value="" checked>仅本人和老板可见</label>
+            {% for group in factory_groups %}<label><input type="radio" name="factory_group" value="{{ group.id }}">{{ group.name }}</label>{% endfor %}
+          </fieldset>
+        {% else %}
+          <label>工厂范围
+            <select name="factory_group"><option value="">仅本人和老板可见</option>{% for group in factory_groups %}<option value="{{ group.id }}">{{ group.name }}</option>{% endfor %}</select>
+          </label>
+        {% endif %}
         <label class="entry-body">登记内容 <input name="body" maxlength="500" required></label>
         <button class="{% if enterprise_business_pane %}button {% endif %}primary" type="submit">保存登记</button>
       </form>

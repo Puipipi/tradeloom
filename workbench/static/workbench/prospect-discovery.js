@@ -3,12 +3,30 @@
   if (!form) return;
 
   const status = form.querySelector("[data-prospect-pending]");
+  let updateAction = () => {};
+  const action = form.querySelector("[data-prospect-action]");
+  if (action) {
+    const fields = ["mode", "product", "market", "usage", "url"]
+      .map(name => form.elements.namedItem(name))
+      .filter(Boolean);
+    const initialValues = fields.map(field => field.value);
+    const continuationAvailable = action.dataset.continuationAvailable === "true";
+    updateAction = () => {
+      const sameSearch = fields.every((field, index) => field.value === initialValues[index]);
+      action.textContent = continuationAvailable && sameSearch
+        ? action.dataset.continuationLabel
+        : action.dataset.initialLabel;
+    };
+    form.addEventListener("input", updateAction);
+    form.addEventListener("change", updateAction);
+  }
   let pending = false;
 
   const reset = () => {
     pending = false;
     status.textContent = "";
     status.setAttribute("style", "margin:0; min-height:0");
+    updateAction();
   };
 
   form.addEventListener("submit", event => {

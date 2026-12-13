@@ -102,6 +102,23 @@ test('staged panel header and narrow menu share the targeted refresh action', t 
   assert.deepEqual(calls, ['clear:doc', 'render:doc'])
 })
 
+test('assistant popout reports its own loading and unavailable state', () => {
+  const source = readFileSync(path.join(__dirname, '../enterprise-dsh/panel-renderers.js'), 'utf8')
+  assert.match(source, /panel\.assistantPopout \? assistantLoading : '正在打开企业工作区…'/)
+  assert.match(source, /panel\.assistantPopout \? assistantUnavailable : '企业工作区暂不可用。请刷新面板。'/)
+  assert.match(source, /panel\.assistantPopout \? assistantLoading : '正在打开企业工作区…'\s*\n\s*schedule\(\)/)
+  assert.match(source, /panel\.hostPanelId === 'preview'\s*\n\s*\? '从已登记的交付版本选择「安全预览」。'/)
+})
+
+test('native business pane hides only its matching mounted pending copy', () => {
+  const source = readFileSync(path.join(__dirname, '../enterprise-dsh/panel-renderers.js'), 'utf8')
+  assert.match(source, /let nextEnterpriseSurfaceGeneration = 0/)
+  assert.match(source, /enterprise\.placePanel\(panel\.surfaceId, bounds, generation\)/)
+  assert.match(source, /enterprise\.onPanelReady\(\(id, readyGeneration\) => \{\s*if \(id === panel\.surfaceId && readyGeneration === generation && content\.isConnected\) status\.hidden = true/)
+  assert.match(source, /enterprise\.onPanelUnavailable\(\(id, failedGeneration\) => \{\s*if \(id !== panel\.surfaceId \|\| failedGeneration !== generation\) return\s*unavailable = true\s*status\.hidden = false/)
+  assert.match(source, /const suppressPendingCopy = !panel\.assistantPopout && !panel\.workflowPopout\s*&& panel\.type !== 'canvas' && panel\.hostPanelId !== 'preview'/)
+})
+
 test('staged Workbench uses the original Stage 6.17 metrics at each saved scale', t => {
   const { stageRenderer } = require('../enterprise-dsh/stage-renderer.cjs')
   const destination = mkdtempSync(path.join(tmpdir(), 'tl-enterprise-metrics-test-'))
@@ -425,16 +442,30 @@ test('Server scene switches park only a bounded hidden view and reload it before
   const local = { senderFrame: mainFrame }
   const tick = () => new Promise(resolve => setImmediate(resolve))
   const activate = id => ipc.emit('enterprise-dsh:active-local-scene', local, id)
-  const place = id => ipc.emit('enterprise-dsh:place', local, [id, [0, 0, 600, 600]])
+  const generations = new Map()
+  const ready = []
+  win.webContents.on('enterprise-dsh:panel-ready', (id, generation) => ready.push([id, generation]))
+  const place = id => {
+    const generation = (generations.get(id) || 0) + 1
+    generations.set(id, generation)
+    ipc.emit('enterprise-dsh:place', local, [id, [0, 0, 600, 600], generation])
+    return generation
+  }
+  const remove = (id, reason, generation = generations.get(id)) =>
+    ipc.emit('enterprise-dsh:remove', local, id, reason, generation)
 
   activate('console')
-  place('console')
+  assert.equal(place('console'), 1)
   await tick()
   const [consoleView] = win.views
   assert.equal(consoleView.webContents.getURL(), 'https://example.test/enterprise/console/')
+  assert.ok(ready.some(([id, generation]) => id === 'console' && generation === 1))
+  ipc.emit('enterprise-dsh:place', local, ['console', [0, 0, 600, 600], 1])
+  assert.equal(ready.filter(([id, generation]) => id === 'console' && generation === 1).length, 1,
+    'repeated placement does not resend readiness for the same renderer generation')
 
   activate('groups')
-  ipc.emit('enterprise-dsh:remove', local, 'console', 'scene-change')
+  remove('console', 'scene-change')
   await tick()
   assert.equal(consoleView.webContents.getURL(), 'about:blank', 'park clears the previous page state')
   assert.equal(consoleView.webContents.isDestroyed(), false)
@@ -444,12 +475,15 @@ test('Server scene switches park only a bounded hidden view and reload it before
   assert.ok(groupsView)
 
   activate('console')
-  ipc.emit('enterprise-dsh:remove', local, 'groups', 'scene-change')
-  place('console')
+  remove('groups', 'scene-change')
+  const consoleGeneration = place('console')
   await tick()
   assert.ok(win.views.includes(consoleView), 'the existing view container is reused')
   assert.equal(consoleView.webContents.getURL(), 'https://example.test/enterprise/console/')
   assert.equal(consoleView.webContents.loadCount, 3, 'return loads a fresh page after the blank park')
+  assert.ok(ready.some(([id, generation]) => id === 'console' && generation === consoleGeneration))
+  remove('console', 'discard', 1)
+  assert.equal(consoleView.webContents.isDestroyed(), false, 'a stale removal cannot discard the remounted generation')
 
   activate('groups')
   place('groups')
@@ -457,7 +491,7 @@ test('Server scene switches park only a bounded hidden view and reload it before
   assert.ok(win.views.includes(groupsView), 'the parked group view reloads after fresh authorization')
   activate('console')
   groupsView.webContents.failNextBlank = true
-  ipc.emit('enterprise-dsh:remove', local, 'groups', 'scene-change')
+  remove('groups', 'scene-change')
   place('console')
   await tick()
   activate('groups')
@@ -468,12 +502,12 @@ test('Server scene switches park only a bounded hidden view and reload it before
   assert.equal(groupsView.webContents.isDestroyed(), true)
   assert.equal(replacementGroupsView.webContents.getURL(), 'https://example.test/enterprise/console/panes/groups/')
 
-  ipc.emit('enterprise-dsh:remove', local, 'console', 'discard')
+  remove('console', 'discard')
   assert.equal(consoleView.webContents.isDestroyed(), true, 'explicit disposal destroys the cached view')
 
   policy = { ...policy, ui_revision: 'changed' }
   activate('console')
-  ipc.emit('enterprise-dsh:remove', local, 'groups', 'scene-change')
+  remove('groups', 'scene-change')
   place('console')
   activate('groups')
   place('groups')
@@ -979,12 +1013,14 @@ test('the isolated host themes fixed panes and opens authenticated previews in t
   const load = Module._load
   const menuRequests = []
   const aboutRequests = []
+  let matchingWorkArea = { x: 0, y: 0, width: 1200, height: 800 }
+  let matchingBounds
   let quits = 0
   t.mock.method(Module, '_load', function (id, parent, isMain) {
     if (id === 'electron' && (parent?.filename.endsWith('enterprise-dsh' + path.sep + 'host.cjs')
         || parent?.filename.endsWith('enterprise-dsh' + path.sep + 'legacy-layout-import.cjs'))) {
       return {
-        screen: { getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1200, height: 800 } }) },
+        screen: { getDisplayMatching: bounds => { matchingBounds = bounds; return { workArea: matchingWorkArea } } },
         Menu: { buildFromTemplate: items => ({ popup: options => menuRequests.push({ items, options }) }) },
         dialog: { async showMessageBox(window, options) { aboutRequests.push({ window, options }) } },
         app: { getVersion: () => '0.1.0', quit: () => quits++ },
@@ -1447,12 +1483,19 @@ test('the isolated host themes fixed panes and opens authenticated previews in t
     const erpNext = ipc.handlers.get('enterprise-dsh:open-erpnext-status')
     assert.equal(ipc.handlers.get('enterprise-dsh:scenes')(event).erpnextStatus, true)
     assert.equal(await erpNext({ senderFrame: canvas.webContents.mainFrame }), false)
+    win.bounds = { x: 2615, y: 50, width: 1440, height: 920 }
+    matchingWorkArea = { x: 2560, y: -40, width: 1920, height: 1080 }
     const priorWindows = windows.length
     assert.deepEqual(await Promise.all([erpNext(event), erpNext(event)]), [true, true])
     assert.equal(windows.length, priorWindows + 1)
     const erpNextWindow = windows.at(-1)
     const expectedErpNext = 'https://example.test/enterprise/workbench/panes/erpnext-status/'
     assert.equal(erpNextWindow.webContents.getURL(), expectedErpNext)
+    assert.deepEqual(matchingBounds, win.bounds)
+    assert.deepEqual(
+      (({ x, y, width, height, minWidth, minHeight }) => ({ x, y, width, height, minWidth, minHeight }))(erpNextWindow.options),
+      { x: 2995, y: 290, width: 680, height: 440, minWidth: 420, minHeight: 280 },
+    )
     assert.equal(erpNextWindow.options.webPreferences.session, session)
     assert.equal(erpNextWindow.options.webPreferences.preload, undefined)
     assert.equal(erpNextWindow.focused, true)
@@ -1465,6 +1508,15 @@ test('the isolated host themes fixed panes and opens authenticated previews in t
       })
       assert.equal(blocked, prevented)
     }
+    erpNextWindow.destroy()
+    win.bounds = { x: -1600, y: -80, width: 800, height: 600 }
+    matchingWorkArea = { x: -800, y: -100, width: 380, height: 240 }
+    assert.equal(await erpNext(event), true)
+    const smallErpNextWindow = windows.at(-1)
+    assert.deepEqual(
+      (({ x, y, width, height, minWidth, minHeight }) => ({ x, y, width, height, minWidth, minHeight }))(smallErpNextWindow.options),
+      { x: -800, y: -100, width: 380, height: 240, minWidth: 380, minHeight: 240 },
+    )
     assert.equal(await ipc.handlers.get('enterprise-dsh:detach')(event, 'center'), true)
     const detachedOverview = windows.at(-1)
     const detachedFrame = { senderFrame: detachedOverview.webContents.mainFrame }

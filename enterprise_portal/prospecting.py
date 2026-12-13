@@ -7,7 +7,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods
 
 from workbench.models import ProspectSearch
-from workbench.prospecting.views import SearchForm
+from workbench.prospecting.views import SearchForm, has_available_continuation
 from workbench.prospecting import service, sites
 
 from .email_login import is_verified_enterprise_session
@@ -82,6 +82,7 @@ def discovery(request):
     ).get_page(history_page)
     context = {
         "form": form, "selected": selected, "history": history,
+        "can_continue": not form.is_bound and has_available_continuation(selected),
         "business_embed": True, "enterprise_business_pane": True,
     }
     if selected:

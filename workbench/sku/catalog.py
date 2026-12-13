@@ -91,6 +91,12 @@ def parse_csv(text: str) -> tuple[list[dict], int]:
         mapped_headers = [header for header in headers if header is not None]
         if len(mapped_headers) != len(set(mapped_headers)):
             raise CatalogError("CSV 中同一个字段不能出现多个表头。")
+        price_header_currency = None
+        for column, key in zip(rows.fieldnames, headers):
+            header = str(column or "").strip().upper()
+            if key == "price" and header.startswith("售价") and header[-3:] in {"USD", "EUR", "CNY"}:
+                price_header_currency = header[-3:]
+                break
         for raw in rows:
             if None in raw:
                 raise CatalogError(f"CSV 第 {rows.line_num} 行列数不一致。")
@@ -99,10 +105,15 @@ def parse_csv(text: str) -> tuple[list[dict], int]:
                 key = mapping.get(str(column or "").strip().lstrip("\ufeff"))
                 if key:
                     record[key] = value
-                    header = str(column or "").strip().upper()
-                    if key == "price" and header.startswith("售价") and header[-3:] in {"USD", "EUR", "CNY"}:
-                        record["price_currency"] = header[-3:]
             if clean_sku(record.get("sku")):
+                price = record.get("price")
+                explicit_currency = str(record.get("price_currency") or "").strip()
+                if price_header_currency and price is not None and str(price).strip():
+                    if explicit_currency and re.fullmatch(r"[A-Za-z]{3}", explicit_currency):
+                        if explicit_currency.upper() != price_header_currency:
+                            raise CatalogError(f"CSV 第 {rows.line_num} 行显式币种与售价列币种表头冲突。")
+                    elif not explicit_currency:
+                        record["price_currency"] = price_header_currency
                 records.append(record)
             else:
                 skipped += 1

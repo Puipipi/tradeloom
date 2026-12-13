@@ -154,7 +154,7 @@ function Get-OwnedState([switch]$AllowUnhealthy, [switch]$AllowStaleWebPid, [swi
   $databaseOnly = $AllowStoppedDatabase -and $owned -eq 'waitress' -and -not $databaseRunning
   if (-not $healthy -and -not $AllowUnhealthy -and -not $databaseOnly) { throw '本安装的服务进程存在，但健康检查失败；未停止或重启服务。' }
   if (-not $databaseRunning -and -not $AllowUnhealthy -and -not $databaseOnly) { throw '本安装数据库未运行；未执行管理员操作。' }
-  $state = @{ installed=$true; running=$true; database_running=$databaseRunning; healthy=($healthy -and $databaseRunning); config=$config; python=$python; server_process=$process }
+  $state = @{ installed=$true; running=$true; database_running=$databaseRunning; healthy=($healthy -and $databaseRunning); config=$config; python=$python; server_process=$process; web_process_kind=$owned }
   if ($IncludeConsoleTarget) {
     $state.console_target = $consoleTarget
     if ($localConsoleTarget) { $state.local_console_target = $localConsoleTarget }
@@ -288,6 +288,32 @@ function Invoke-StandardServerStart($Config, [string]$DataRoot, [switch]$Recover
   if ($childExitCode -eq 79 -and -not $RecoverDatabaseOnly) { return 'windows-login-recovery-enable-failed' }
   if ($childExitCode -ne 0) { throw "本机服务启动失败（启动进程退出代码 $childExitCode）。请检查本机日志后重试。" }
 }
+function Test-WarmLocalHttpReuse($State, [string]$DataRoot) {
+  # The normal start child also validates the install and performs HTTPS recovery
+  # side effects. Reuse only when its local-HTTP fast path is provably applicable.
+  if ($Action -cne 'start' -or $operation -cne 'start' -or $management -or
+      -not ($State.running -and $State.healthy -and $State.database_running) -or
+      $State.web_process_kind -cne 'waitress' -or
+      (Get-EnterpriseHttpsEnabled -Configuration $State.config)) { return $false }
+  try {
+    $httpPort = [int]$State.config.http_port
+    $webListeners = @(Get-NetTCPConnection -LocalPort $httpPort -State Listen -ErrorAction Stop)
+    if ($webListeners.Count -ne 1 -or $webListeners[0].LocalAddress -ne '127.0.0.1' -or
+        $webListeners[0].OwningProcess -ne [int]$State.server_process.ProcessId) { return $false }
+    $secretsFile = Join-Path $DataRoot 'secrets\service-secrets.json'
+    if (-not (Test-Path -LiteralPath $secretsFile -PathType Leaf)) { return $false }
+    # Match the child start's JSON parse precondition without exposing secret values.
+    $null = Get-Content -LiteralPath $secretsFile -Raw | ConvertFrom-Json
+    $python = Join-Path $State.config.runtime_root 'python\python.exe'
+    $pgCtl = Join-Path $State.config.runtime_root 'postgresql\bin\pg_ctl.exe'
+    $required = @($python, $pgCtl, (Join-Path $State.config.app_root 'manage.py'), [string]$State.config.postgres_data)
+    foreach ($path in $required) { if (-not (Test-Path -LiteralPath $path)) { return $false } }
+    if (-not (Test-Path -LiteralPath (Join-Path $DataRoot 'logs') -PathType Container)) { return $false }
+    $powershell = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $startScript = Join-Path $PSScriptRoot 'Start-EnterpriseServer.ps1'
+    return (Test-Path -LiteralPath $powershell -PathType Leaf) -and (Test-Path -LiteralPath $startScript -PathType Leaf)
+  } catch { return $false }
+}
 function Read-NativeAccountScope($InputPayload) {
   if ($InputPayload.origin -isnot [string] -or $InputPayload.sessionKey -isnot [string] -or
       $InputPayload.sessionKey -cnotmatch '^[a-z0-9]{32}$' -or $InputPayload.identity -isnot [string]) { return @{} }
@@ -362,8 +388,13 @@ function Read-NativeAccountScope($InputPayload) {
 }
 try {
   if ($management -and $operation -in @('stop','restart')) {
-    $confirmation = [Console]::ReadLine() | ConvertFrom-Json
-    if (@($confirmation.PSObject.Properties).Count -ne 1 -or $confirmation.confirmed -isnot [bool] -or -not $confirmation.confirmed) { throw '停止或重启需要在管理助手中明确确认；服务未变更。' }
+    $confirmationRequired = '停止或重启需要在管理助手中明确确认；服务未变更。'
+    $confirmationLine = [Console]::ReadLine()
+    if ([string]::IsNullOrWhiteSpace($confirmationLine)) { throw $confirmationRequired }
+    try { $confirmation = ConvertFrom-Json -InputObject $confirmationLine -ErrorAction Stop }
+    catch { throw $confirmationRequired }
+    if ($confirmation -isnot [pscustomobject] -or @($confirmation.PSObject.Properties).Count -ne 1 -or
+        $confirmation.confirmed -isnot [bool] -or -not $confirmation.confirmed) { throw $confirmationRequired }
   }
   if ($operation -in @('start','stop','restart','activate-https')) {
     $sha = [Security.Cryptography.SHA256]::Create()
@@ -392,7 +423,7 @@ try {
     $scope | ConvertTo-Json -Compress
     exit 0
   }
-  $state = Get-OwnedState -AllowUnhealthy:$management -AllowStaleWebPid:($operation -in @('status','status-console-target','start')) -AllowStoppedDatabase:($operation -eq 'start') -BatchListeners:($operation -in @('status','status-console-target')) -IncludeConsoleTarget:($operation -eq 'status-console-target')
+  $state = Get-OwnedState -AllowUnhealthy:$management -AllowStaleWebPid:($operation -in @('status','status-console-target','start')) -AllowStoppedDatabase:($operation -eq 'start') -BatchListeners:($operation -in @('status','status-console-target') -or $Action -eq 'start') -IncludeConsoleTarget:($operation -eq 'status-console-target')
   if ($backup) {
     if (-not ($state.running -and $state.healthy)) { throw 'The owned server is not healthy.' }
     $payload = [Console]::ReadLine()
@@ -472,7 +503,8 @@ try {
     # A fresh install already starts the service; skip only after full ownership and health readback.
     $freshInstallReady = $freshInstallCompleted -and $operation -eq 'start' -and
       $state.installed -and $state.running -and $state.healthy -and $state.database_running
-    if (-not $freshInstallReady) {
+    $warmLocalHttpReuseReady = -not $freshInstallReady -and (Test-WarmLocalHttpReuse $state $root)
+    if (-not ($freshInstallReady -or $warmLocalHttpReuseReady)) {
       $databaseOnly = $operation -eq 'start' -and $state.running -and -not $state.database_running
       $startConfig = $state.config
       if ($null -eq $startConfig) { $startConfig = Read-OwnedConfiguration }
@@ -481,7 +513,7 @@ try {
         @{ok=$false; reason='windows-login-recovery-enable-failed'; message='公网连接已配置，但 Windows 登录时自动恢复任务未能启用。请在此重试。'} | ConvertTo-Json -Compress
         exit 1
       }
-      $state = Get-OwnedState
+      $state = Get-OwnedState -BatchListeners:($Action -eq 'start')
     }
   }
   if ($operation -in @('company-read','company-save')) {

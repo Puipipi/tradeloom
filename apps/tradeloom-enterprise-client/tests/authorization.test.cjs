@@ -21,7 +21,9 @@ async function harness(edition, argv = [], openEnterpriseWorkbench, savedConfig,
     unset: (origin, companyId, scope) => keys.delete(mapKey(origin, companyId, scope)),
   }
   const secretsSent = []; const partitions = []; const restored = []
-  let requestFence, schemes, providerOptions, accountOptions
+  let requestFence, schemes, providerOptions, accountOptions, overviewNavigationGate
+  const navigationStarts = []
+  let workArea = { x: 0, y: 0, width: 1920, height: 1080 }
   let failAccountInitialization = false
   let config = savedConfig && JSON.stringify(savedConfig); let confirmation = 0, signOutError, otpError, logoutGate
   const signedOutOrigins = []
@@ -40,13 +42,24 @@ async function harness(edition, argv = [], openEnterpriseWorkbench, savedConfig,
   } }
   let closed = 0; let retryDelays = 0
   class Window extends EventEmitter {
-    constructor() { super(); this.url = ''; this.webContents = new EventEmitter(); this.webContents.session = ses; this.webContents.getURL = () => this.url; this.webContents.mainFrame = {}; this.webContents.setWindowOpenHandler = () => {}; this.webContents.reload = () => {}; windows.push(this) }
+    constructor(options = {}) { super(); this.options = options; this.bounds = { x: options.x ?? 0, y: options.y ?? 0, width: options.width ?? 500, height: options.height ?? 600 }; this.url = ''; this.webContents = new EventEmitter(); this.webContents.session = ses; this.webContents.getURL = () => this.url; this.webContents.mainFrame = {}; this.webContents.setWindowOpenHandler = () => {}; this.webContents.reload = () => {}; windows.push(this) }
     loadFile(file, options) { fileLoads.push({ file, options }); this.url = require('node:url').pathToFileURL(file).href + (options?.query ? '?' + new URLSearchParams(options.query) : ''); this.emit('ready-to-show'); return Promise.resolve() }
-    loadURL(url) { this.url = url; this.webContents.emit('did-finish-load'); return Promise.resolve() }
+    loadURL(url) {
+      this.url = url
+      navigationStarts.push(url)
+      const finish = () => this.webContents.emit('did-finish-load')
+      if (url.endsWith('/enterprise/workbench/panes/overview/') && overviewNavigationGate) {
+        return overviewNavigationGate.then(finish)
+      }
+      finish()
+      return Promise.resolve()
+    }
     isDestroyed() { return Boolean(this.destroyed) }
     isVisible() { return true }
+    getBounds() { return { ...this.bounds } }
+    setBounds(bounds) { this.bounds = { ...bounds }; this.emit('move'); this.emit('resize') }
     isMinimized() { return false }
-    show() { this.shown = (this.shown || 0) + 1 }
+    show() { this.shown = (this.shown || 0) + 1; this.emit('show') }
     focus() {}
     destroy() { if (!this.destroyed) { this.destroyed = true; closed++; this.emit('closed') } }
     close() {
@@ -59,6 +72,7 @@ async function harness(edition, argv = [], openEnterpriseWorkbench, savedConfig,
   const electron = {
     app: Object.assign(new EventEmitter(), { commandLine: { appendSwitch(name, value) { commandLineSwitches.push([name, value]) } }, setName() {}, getPath: name => paths[name] || 'C:/synthetic', setPath(name, value) { assert.equal(ready, false); paths[name] = value }, whenReady: () => { ready = true; return Promise.resolve() } }),
     safeStorage: {}, BrowserWindow: Window, WebContentsView: openEnterpriseWorkbench ? class View {} : undefined, ipcMain: { handle(name, fn) { handlers[name] = fn } }, session: { fromPartition: name => { partitions.push(name); return ses } },
+    screen: { getDisplayMatching: () => ({ workArea }) },
     net: { async fetch(url, options) {
       assert.match(url, /\/api\/connection-info\/$/)
       assert.equal(options.credentials, 'omit'); assert.equal(options.redirect, 'error'); assert.equal(options.method, 'GET')
@@ -132,9 +146,10 @@ async function harness(edition, argv = [], openEnterpriseWorkbench, savedConfig,
   await flush()
   const settings = windows[0]
   if (settings) settings.webContents.mainFrame.url = settings.url
+  const settingsHistory = () => windows.filter(win => win.url?.includes('/index.html'))
   const event = settings && { sender: settings.webContents, senderFrame: settings.webContents.mainFrame }
   const item = label => menu[0].submenu.find(x => x.label === label)
-  return { paths, createdDirectories: () => createdDirectories, commandLineSwitches: () => commandLineSwitches, legacyWorkerArgs: () => legacyWorkerArgs, item, schemes, providerOptions: () => providerOptions, accountOptions: () => accountOptions, retryDelays: () => retryDelays, fileLoads: () => fileLoads,
+  return { paths, createdDirectories: () => createdDirectories, commandLineSwitches: () => commandLineSwitches, legacyWorkerArgs: () => legacyWorkerArgs, item, schemes, providerOptions: () => providerOptions, accountOptions: () => accountOptions, retryDelays: () => retryDelays, fileLoads: () => fileLoads, settingsHistory, setWorkArea: value => { workArea = value },
     setOwnerScope(value) { ownerScope = value },
     failAccountInitialization() { failAccountInitialization = true },
     filterHeaders: details => new Promise(resolve => requestFence(details, resolve)), tick: async () => { timers.at(-1)(); await flush() }, focus: async () => { windows.at(-1).emit('focus'); await flush() }, window: () => windows.at(-1), stats: () => ({ fetches, maxActive, menuBuilds }), setGate: value => { gate = value }, opened: () => opened, setPolicy: value => {
@@ -145,6 +160,9 @@ async function harness(edition, argv = [], openEnterpriseWorkbench, savedConfig,
       ...value,
     }
   }, closed: () => closed, settings,
+    liveWindows: () => windows.filter(window => !window.isDestroyed()),
+    setOverviewNavigationGate: value => { overviewNavigationGate = value },
+    navigationStarts: () => [...navigationStarts],
   confirm: () => { confirmation = 1 }, failSignOut: error => { signOutError = error }, failOtp: error => { otpError = error }, signedOutOrigins,
   setPolicyResponses: value => { policyResponses = [...value] },
   setLogoutGate: value => { logoutGate = value },
@@ -454,6 +472,49 @@ test('OTP opens the packaged shared shell with the verified origin and Electron 
   assert.equal(shellOptions.openPersonalConnection(), false)
 })
 
+test('native Personal shell entry does not wait for the hidden overview navigation', async () => {
+  let nativeEntryCount = 0
+  let shellOptions
+  const shell = new EventEmitter()
+  const h = await harness('owner', [], async options => { nativeEntryCount++; shellOptions = options; return shell })
+  h.setPolicy({ role: 'owner', capabilities: {}, workbench: { personal: ['records'] } })
+  let releaseOverview
+  h.setOverviewNavigationGate(new Promise(resolve => { releaseOverview = resolve }))
+  const connecting = h.connect()
+  await flushRecovery()
+  const entriesBeforeOverviewRelease = nativeEntryCount
+  releaseOverview()
+  await connecting
+  assert.equal(entriesBeforeOverviewRelease, 1)
+  assert.equal(h.navigationStarts().some(url => url.endsWith('/enterprise/workbench/panes/overview/')), false)
+  assert.equal(shellOptions.origin, 'https://example.invalid')
+  assert.equal(shellOptions.session, h.window().webContents.session)
+})
+
+test('failed native shell entry preserves the delayed authenticated portal overview fallback', async () => {
+  let nativeEntryCount = 0
+  const h = await harness('owner', [], async () => { nativeEntryCount++; return null })
+  h.setPolicy({ role: 'owner', capabilities: {}, workbench: { personal: ['records'] } })
+  let releaseOverview
+  h.setOverviewNavigationGate(new Promise(resolve => { releaseOverview = resolve }))
+  const connecting = h.connect()
+  await flushRecovery()
+  assert.equal(nativeEntryCount, 1)
+  assert.equal(h.navigationStarts().some(url => url.endsWith('/enterprise/workbench/panes/overview/')), true)
+  assert.equal(h.window().shown, undefined)
+  releaseOverview()
+  await connecting
+  assert.equal(h.window().shown, 1)
+})
+
+test('Personal portal overview remains the normal entry when the DSH host is unavailable', async () => {
+  const h = await harness('owner')
+  h.setPolicy({ role: 'owner', capabilities: {}, workbench: { personal: ['records'] } })
+  await h.connect()
+  assert.equal(h.navigationStarts().some(url => url.endsWith('/enterprise/workbench/panes/overview/')), true)
+  assert.equal(h.window().shown, 1)
+})
+
 test('chooses the separate Stage 6.17 account profile and keeps the legacy assistant independent', async () => {
   for (const [edition, legacy] of [['owner', true], ['owner', false], ['factory', true]]) {
     let shellOptions
@@ -728,9 +789,14 @@ test('persistent Cloudflare 530 fails closed after one bounded authorization ret
   await flushRecovery()
   assert.equal(f.opens.length, 1)
   assert.equal(previous.shell.isDestroyed(), true)
+  assert.equal(previous.parent.isDestroyed(), true)
   assert.equal(previous.parent.shown, undefined)
   assert.equal(h.settings.isDestroyed(), false)
   assert.equal(h.settings.shown, initialSettingsShows + 1)
+  const config = h.handlers['enterprise:get-config'](h.event)
+  assert.equal(config.connected, false)
+  assert.equal(config.serverOrigin, 'https://example.invalid')
+  assert.deepEqual(h.clears(), [0, 0])
   assert.equal(h.retryDelays(), 1)
 })
 test('persistent company discovery failure exhausts one retry and exposes only local connection settings', async () => {
@@ -739,17 +805,30 @@ test('persistent company discovery failure exhausts one retry and exposes only l
   h.setPolicy({ role: 'owner', capabilities: {}, workbench: { personal: ['records'] } })
   await h.connect()
   const [previous] = f.opens
-  const initialSettingsShows = h.settings.shown || 0
+  h.settings.destroy()
+  h.setWorkArea({ x: -1600, y: -100, width: 380, height: 240 })
+  previous.shell.setBounds({ x: -1900, y: -50, width: 900, height: 600 })
   h.setCompanyResponses([{ status: 502 }, { status: 504 }, { status: 200 }])
   f.close()
   await flushRecovery()
   assert.equal(previous.shell.isDestroyed(), true)
   assert.equal(f.opens.length, 1)
+  assert.equal(previous.parent.isDestroyed(), true)
   assert.equal(previous.parent.shown, undefined)
-  assert.equal(h.settings.isDestroyed(), false)
-  assert.equal(h.settings.shown, initialSettingsShows + 1)
+  const replacementSettings = h.settingsHistory().at(-1)
+  assert.ok(replacementSettings)
+  assert.notEqual(replacementSettings, h.settings)
+  assert.equal(replacementSettings.isDestroyed(), false)
+  assert.equal(replacementSettings.shown, 1)
+  assert.deepEqual(
+    (({ x, y, width, height, minWidth, minHeight }) => ({ x, y, width, height, minWidth, minHeight }))(replacementSettings.options),
+    { x: -1600, y: -100, width: 380, height: 240, minWidth: 380, minHeight: 240 },
+  )
+  assert.deepEqual(h.clears(), [0, 0])
   assert.equal(h.companyResponsesRemaining(), 1)
   assert.equal(h.retryDelays(), 1)
+  replacementSettings.close()
+  assert.deepEqual(h.liveWindows(), [])
 })
 
 test('denied, redirected, and signed-out policy do not rebuild a closed personal shell', async () => {
@@ -758,6 +837,10 @@ test('denied, redirected, and signed-out policy do not rebuild a closed personal
     const h = await harness(undefined, [], f.open)
     h.setPolicy({ role: 'owner', capabilities: {} })
     await h.connect()
+    const [previous] = f.opens
+    h.settings.destroy()
+    h.setWorkArea({ x: 2560, y: -40, width: 1920, height: 1080 })
+    previous.shell.setBounds({ x: 2615, y: 50, width: 1440, height: 920 })
     h.setPolicy(policy)
     f.close()
     await flush()
@@ -766,6 +849,15 @@ test('denied, redirected, and signed-out policy do not rebuild a closed personal
     const signedOut = policy.status === 401 || policy.status === 302
     assert.equal(f.opens[0].parent.isDestroyed(), signedOut)
     assert.equal(f.opens[0].parent.shown, signedOut ? undefined : 1)
+    if (signedOut) {
+      const replacementSettings = h.settingsHistory().at(-1)
+      assert.ok(replacementSettings)
+      assert.notEqual(replacementSettings, h.settings)
+      assert.deepEqual(
+        (({ x, y, width, height, minWidth, minHeight }) => ({ x, y, width, height, minWidth, minHeight }))(replacementSettings.options),
+        { x: 3085, y: 210, width: 500, height: 600, minWidth: 430, minHeight: 560 },
+      )
+    }
   }
 })
 

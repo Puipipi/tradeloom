@@ -143,6 +143,38 @@
       <h3>询盘 · {{ inquiry.occurred_on|date:"Y-m-d" }}</h3>
       <p>工作簿快照 <code>{{ inquiry.snapshot_id }}</code> · 来源 SHA-256 <code>{{ inquiry.source_sha256 }}</code></p>
       <p>来源行：{% for ref in inquiry.row_refs %}工作表索引 {{ ref.sheet_index }} / {{ ref.coordinate }}{% if not forloop.last %}，{% endif %}{% endfor %}</p>
+      <details>
+        <summary>手动分析本次询盘摘录（不保存）</summary>
+        <p>请只粘贴与本次询盘和所选主题有关的摘录。每条发言单独一行，并使用填写的买方或卖方标签加冒号，例如“买方：……”。最多 12000 字、200 行；摘录只用于本次预览，不会保存。</p>
+        <form class="identity-operation-form" method="post" action="{% url 'enterprise-workbench-customer-detail' customer.id %}">
+          {% csrf_token %}
+          <input type="hidden" name="operation" value="preview_owner_inquiry_assessment">
+          <input type="hidden" name="event_id" value="{{ inquiry.id }}">
+          <div class="field"><label for="inquiry-buyer-label-{{ inquiry.id }}">摘录中的买方标签</label><input id="inquiry-buyer-label-{{ inquiry.id }}" name="buyer_label" maxlength="60" required placeholder="例如：买方或客户姓名"></div>
+          <div class="field"><label for="inquiry-seller-label-{{ inquiry.id }}">摘录中的卖方标签</label><input id="inquiry-seller-label-{{ inquiry.id }}" name="seller_label" maxlength="60" required placeholder="例如：卖方或销售姓名"></div>
+          <div class="field"><label for="inquiry-topic-{{ inquiry.id }}">本次主题（在相关发言中出现）</label><input id="inquiry-topic-{{ inquiry.id }}" name="topic" maxlength="120" required placeholder="例如：SKU-123 或商品名称"></div>
+          <div class="field"><label for="inquiry-excerpt-{{ inquiry.id }}">本次对话摘录</label><textarea id="inquiry-excerpt-{{ inquiry.id }}" name="excerpt_text" maxlength="12000" rows="8" required></textarea></div>
+          <button class="button secondary" type="submit">仅预览三项评估与建议</button>
+        </form>
+      </details>
+      {% if inquiry_assessment_preview and inquiry_assessment_preview.event_id == inquiry.id|stringformat:"s" %}
+      <section class="panel" data-testid="owner-inquiry-assessment-preview" aria-label="本次询盘分析预览">
+        <h4>本次询盘分析预览 · {{ inquiry_assessment_preview.topic }}</h4>
+        <p>{{ inquiry_assessment_preview.review_note }}</p>
+        <h5>买方项目需求 · {{ inquiry_assessment_preview.axes.project.status_label }}</h5>
+        <ul>{% for finding in inquiry_assessment_preview.axes.project.findings %}<li>{{ finding.label }} · 摘录第 {{ finding.citation.line }} 行：“{{ finding.citation.quote }}”</li>{% empty %}<li>摘录中没有可引用的买方需求。</li>{% endfor %}</ul>
+        {% if inquiry_assessment_preview.axes.project.unknowns %}<p>仍待确认：{{ inquiry_assessment_preview.axes.project.unknowns|join:"、" }}</p>{% endif %}
+        <h5>卖方条件与适配 · {{ inquiry_assessment_preview.axes.fit.status_label }}</h5>
+        <ul>{% for finding in inquiry_assessment_preview.axes.fit.findings %}<li>{{ finding.label }} · 摘录第 {{ finding.citation.line }} 行：“{{ finding.citation.quote }}”</li>{% empty %}<li>摘录中没有可引用的卖方条件。</li>{% endfor %}</ul>
+        {% if inquiry_assessment_preview.axes.fit.unknowns %}<p>仍待确认：{{ inquiry_assessment_preview.axes.fit.unknowns|join:"、" }}</p>{% endif %}
+        <h5>双方进度 · {{ inquiry_assessment_preview.axes.progress.status_label }}</h5>
+        <ul>{% for finding in inquiry_assessment_preview.axes.progress.findings %}<li>{{ finding.label }} · 摘录第 {{ finding.citation.line }} 行：“{{ finding.citation.quote }}”</li>{% empty %}<li>摘录中没有可确认的双方进度。</li>{% endfor %}</ul>
+        {% if inquiry_assessment_preview.axes.progress.unknowns %}<p>仍待确认：{{ inquiry_assessment_preview.axes.progress.unknowns|join:"、" }}</p>{% endif %}
+        <h5>建议下一步：{{ inquiry_assessment_preview.action.label }}</h5>
+        <p>{{ inquiry_assessment_preview.action.reason }} {{ inquiry_assessment_preview.action.next_step }}</p>
+        {% if inquiry_assessment_preview.action.citations %}<ul aria-label="建议依据">{% for citation in inquiry_assessment_preview.action.citations %}<li>摘录第 {{ citation.line }} 行：“{{ citation.quote }}”</li>{% endfor %}</ul>{% endif %}
+      </section>
+      {% endif %}
       <form class="identity-operation-form" method="post" action="{% url 'enterprise-workbench-customer-detail' customer.id %}">
         {% csrf_token %}
         <input type="hidden" name="operation" value="save_customer_review">

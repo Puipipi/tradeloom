@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict')
 const { EventEmitter } = require('node:events')
 const { readFileSync } = require('node:fs')
+const Module = require('node:module')
 const { mkdtemp, mkdir, rm } = require('node:fs/promises')
 const { tmpdir } = require('node:os')
 const path = require('node:path')
@@ -30,7 +31,19 @@ test('workflow ticket reads use only the owned pane selection and reject session
 })
 
 test('a Personal canvas without AI mounts its scoped folder bridge only for the current saved frame', async t => {
-  const { openEnterpriseWorkbench } = require('../enterprise-dsh/host.cjs')
+  const originalLoad = Module._load
+  let openEnterpriseWorkbench
+  Module._load = function (request, parent, isMain) {
+    if (request === 'electron' && parent?.filename === require.resolve('../enterprise-dsh/legacy-layout-import.cjs')) {
+      return { app: {} }
+    }
+    return originalLoad.call(this, request, parent, isMain)
+  }
+  try {
+    ({ openEnterpriseWorkbench } = require('../enterprise-dsh/host.cjs'))
+  } finally {
+    Module._load = originalLoad
+  }
   const base = 'https://company.fixture.test'
   const route = '/enterprise/workbench/panes/workflow-canvas/'
   const id = '00000000-0000-0000-0000-000000000001'

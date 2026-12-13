@@ -33,15 +33,42 @@ const status = Object.assign(target(), {
   setAttribute(name, value) { statusAttributes.set(name, value); },
   removeAttribute(name) { statusAttributes.delete(name); },
 });
-const button = { disabled: false };
-const field = { value: "ribbon gift box" };
+const button = {
+  disabled: false,
+  textContent: "继续下一批",
+  dataset: {
+    continuationAvailable: "true",
+    initialLabel: "查找公开网页",
+    continuationLabel: "继续下一批",
+  },
+};
+const fields = {
+  mode: { value: "retailer" },
+  product: { value: "ribbon gift box" },
+  market: { value: "UK" },
+  usage: { value: "" },
+  url: { value: "" },
+};
 const form = Object.assign(target(), {
-  querySelector() { return status; },
+  elements: { namedItem(name) { return fields[name] || null; } },
+  querySelector(selector) {
+    if (selector === "[data-prospect-pending]") return status;
+    if (selector === "[data-prospect-action]") return button;
+    return null;
+  },
 });
+const field = fields.product;
 const window = target();
 const document = { querySelector(selector) { return selector === "[data-prospect-search-form]" ? form : null; } };
 
 vm.runInNewContext(source, { document, window, Array });
+assert.equal(button.textContent, "继续下一批", "an available same-query continuation is labeled clearly");
+field.value = "gift bows";
+form.fire("input");
+assert.equal(button.textContent, "查找公开网页", "edited search criteria switch back to the initial action");
+field.value = "ribbon gift box";
+form.fire("change");
+assert.equal(button.textContent, "继续下一批", "restoring the criteria restores the continuation action");
 
 let prevented = false;
 form.fire("submit", { preventDefault() { prevented = true; } });
@@ -61,5 +88,6 @@ window.fire("pageshow");
 assert.equal(statusAttributes.has("hidden"), false);
 assert.equal(status.textContent, "");
 assert.equal(statusAttributes.get("style"), "margin:0; min-height:0");
+assert.equal(button.textContent, "继续下一批", "pageshow recomputes the action label after BFCache restore");
 assert.equal(button.disabled, false);
 assert.equal(field.value, "ribbon gift box");
