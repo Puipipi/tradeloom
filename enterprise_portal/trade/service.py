@@ -63,7 +63,7 @@ def _validate_selection(owner, sku_ids: object, *, max_count: int = MAX_SKUS) ->
 def _latest_records(owner, hs6_list: list[str]) -> list[dict]:
     if not hs6_list:
         return []
-    rows = OwnerTradeSnapshot.objects.filter(owner=owner, hs6__in=hs6_list).order_by().annotate(
+    rows = OwnerTradeSnapshot.objects.filter(owner=owner, hs6__in=hs6_list, flow="M").order_by().annotate(
         position=Window(
             expression=RowNumber(),
             partition_by=[F("hs6"), F("reporter_code"), F("partner_code"), F("flow"), F("period")],
@@ -83,6 +83,11 @@ def _recent_runs(owner) -> list[dict]:
         "empty": run.empty or [], "status": run.status,
         "created_at": run.created_at.isoformat() if run.created_at else "",
     } for run in OwnerTradeRun.objects.filter(owner=owner)[:5]]
+
+
+def saved_market_matrix(owner, hs6_codes: list[str]) -> list[dict]:
+    """Summarize the owner's saved import snapshots without a provider request."""
+    return metrics.matrix(_latest_records(owner, hs6_codes), hs6_codes)
 
 
 def _latest_attempts(owner, hs6_list: list[str]) -> dict[tuple[str, str], dict]:
@@ -118,8 +123,7 @@ def state(owner, sku_ids: list[str] | None = None) -> dict:
             skus, invalid, codes = _validate_selection(owner, sku_ids, max_count=200)
     else:
         skus, invalid, codes = _validate_selection(owner, sku_ids)
-    records = _latest_records(owner, codes)
-    matrix_rows = metrics.matrix(records, codes)
+    matrix_rows = saved_market_matrix(owner, codes)
     attempts = _latest_attempts(owner, codes)
     advice_rows = advice.build_advice(skus, matrix_rows)
     coverage = metrics.coverage([{"hs6": code} for code in codes], matrix_rows)

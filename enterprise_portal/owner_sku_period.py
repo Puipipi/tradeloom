@@ -10,6 +10,9 @@ from workbench.models import OwnerSku, OwnerSkuCostEntry, OwnerSkuPeriod, OwnerS
 from workbench.sku.catalog import CatalogError, parse_decimal
 from workbench.sku.unit_cost import calculate_unit_cost
 from .owner_sku_catalog import OwnerSkuCatalogError
+from .trade.client import normalize_hs6
+from .trade.metrics import DEMAND_FLOOR_USD, money_text
+from .trade.service import saved_market_matrix
 
 PERIOD_MARKETS = (("US", "美国"), ("EU", "欧盟五国"), ("GB", "英国"), ("JP", "日本"),
                   ("AU", "澳大利亚"), ("HK", "中国香港"))
@@ -165,6 +168,21 @@ def period_context(owner, market, month):
             "markets": PERIOD_MARKETS, "months": list_period_months(owner, market)}
 
 
+def _include_saved_demand(owner, comparisons):
+    codes = sorted({item["best"]["hs6"] for item in comparisons if item["best"] and item["best"]["hs6"]})
+    by_code = {row["hs6"]: row["markets"] for row in saved_market_matrix(owner, codes)} if codes else {}
+    for item in comparisons:
+        best = item["best"]
+        evidence = by_code.get(best["hs6"], {}).get(best["market"]) if best else None
+        item["best_demand"] = evidence
+        item["demand_below_floor"] = bool(
+            evidence and evidence["coverage_complete"] and evidence["import_value"] is not None
+            and evidence["import_value"] < DEMAND_FLOOR_USD
+        )
+        if item["demand_below_floor"]:
+            item["recommend_switch"] = False
+
+
 def cross_market_sku_advice(owner, market, month):
     """Compare saved, calculable monthly SKU scenarios without writing or fetching data."""
     market, month = normalize_period(market, month)
@@ -186,7 +204,8 @@ def cross_market_sku_advice(owner, market, month):
             missing.append("售价币种")
         if estimate.duty_rate is None or estimate.fx_rate is None:
             missing.append("关税率或汇率")
-        scenario = {"market": estimate.period.market, "units": estimate.units, "calculable": False}
+        scenario = {"market": estimate.period.market, "units": estimate.units,
+                    "hs6": normalize_hs6(entry.hs_code), "calculable": False}
         if not missing:
             try:
                 values = _unit_cost(price=entry.price, cost_cny=entry.cost_cny,
@@ -244,4 +263,7 @@ def cross_market_sku_advice(owner, market, month):
         not row["recommend_switch"],
         -(row["delta_cny"] if row["delta_cny"] is not None else Decimal("0")),
         row["sku"].sku.casefold(), row["sku"].pk))
-    return {"market": market, "month": month, "comparisons": comparisons[:8]}
+    comparisons = comparisons[:8]
+    _include_saved_demand(owner, comparisons)
+    return {"market": market, "month": month, "comparisons": comparisons,
+            "demand_floor_text": money_text(DEMAND_FLOOR_USD)}
