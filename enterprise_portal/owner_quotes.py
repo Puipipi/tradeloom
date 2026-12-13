@@ -51,7 +51,7 @@ def _amount(value, label, *, positive=False, max_scale=8):
     return amount
 
 
-def _digest(value):
+def quote_snapshot_digest(value):
     return sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
@@ -140,7 +140,7 @@ def create_quote(owner, raw, request_key, *, origin=None, supplier_basis=None):
         snapshot["origin"] = origin
     if supplier_basis is not None:
         snapshot["supplier_basis"] = supplier_basis
-    digest = _digest(snapshot)
+    digest = quote_snapshot_digest(snapshot)
     prior = BusinessQuoteDraft.objects.filter(owner=owner, create_request_key=key).first()
     if prior:
         if prior.create_payload_digest != digest:
@@ -185,10 +185,10 @@ def revise_quote(owner, draft_id, raw, expected_revision, request_key, *, manual
                 raise OwnerQuoteError("此版本使用供应商回复核价。修订成本或条件前，请明确切换到手工价格依据。", status=409)
             snapshot["pricing_basis"] = {
                 "type": "manual_after_supplier.v1",
-                "prior_supplier_basis_sha256": _digest(current.snapshot["supplier_basis"]),
+                "prior_supplier_basis_sha256": quote_snapshot_digest(current.snapshot["supplier_basis"]),
                 "reason": "owner_explicitly_switched_to_manual_basis",
             }
-        digest = _digest(snapshot)
+        digest = quote_snapshot_digest(snapshot)
         if prior:
             if prior.payload_digest != digest:
                 raise OwnerQuoteError("同一表单编号不能提交不同报价，请刷新后重试。", status=409)

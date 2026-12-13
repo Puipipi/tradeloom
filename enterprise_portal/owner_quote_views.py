@@ -21,7 +21,7 @@ from .models import BusinessQuoteDraft, OwnerCustomerEvidenceReview, OwnerMarket
 from .customer_evidence import (
     CustomerEvidenceError, owner_inquiry_quote_seed, verify_owner_inquiry_quote_source,
 )
-from .owner_quotes import OwnerQuoteError, create_quote, revise_quote
+from .owner_quotes import OwnerQuoteError, create_quote, quote_snapshot_digest, revise_quote
 from .owner_quote_erp import (
     OwnerQuoteErpError,
     create_or_reconcile_owner_quote_draft,
@@ -68,6 +68,7 @@ def _market_source_snapshot(owner, trial, search, candidate):
         "candidate_id": candidate.pk,
         "candidate_label": candidate.name,
         "candidate_evidence_present": True,
+        "candidate_evidence_digest": quote_snapshot_digest(candidate.evidence),
     }
 
 
@@ -79,10 +80,10 @@ def _verified_market_source(owner, token):
     if not isinstance(source, dict) or source.get("owner_id") != str(owner.pk):
         raise OwnerQuoteError("市场来源不属于当前账号，请重新选择来源。")
     trial = OwnerMarketTrial.objects.filter(owner=owner, pk=source.get("trial_id"), sku__owner=owner).select_related("sku").first()
-    search = ProspectSearch.objects.filter(pk=source.get("search_id"), owner_key=str(owner.pk)).first()
+    search = ProspectSearch.objects.select_for_update().filter(pk=source.get("search_id"), owner_key=str(owner.pk)).first()
     if trial is None or search is None or search.criteria != source.get("search_criteria"):
         raise OwnerQuoteError("市场或搜索来源已变化，请重新选择来源。")
-    candidate = ProspectCompany.objects.filter(pk=source.get("candidate_id"), search=search).first()
+    candidate = ProspectCompany.objects.select_for_update().filter(pk=source.get("candidate_id"), search=search).first()
     if candidate is None or not isinstance(candidate.evidence, list) or not candidate.evidence:
         raise OwnerQuoteError("所选潜在客户已没有可用来源依据，请重新选择。")
     current = _market_source_snapshot(owner, trial, search, candidate)
@@ -375,10 +376,11 @@ def owner_quote_drafts(request):
                             request.user, payload, request.POST["request_key"], origin=origin,
                         )
                 else:
-                    origin = _market_source_for_create(request.user, token, request.POST["request_key"])
-                    draft, revision, _ = create_quote(
-                        request.user, payload, request.POST["request_key"], origin=origin,
-                    )
+                    with transaction.atomic():
+                        origin = _market_source_for_create(request.user, token, request.POST["request_key"])
+                        draft, revision, _ = create_quote(
+                            request.user, payload, request.POST["request_key"], origin=origin,
+                        )
         else:
             draft, revision, _ = revise_quote(request.user, request.POST["draft_id"], payload,
                                                request.POST["expected_revision"], request.POST["request_key"],
