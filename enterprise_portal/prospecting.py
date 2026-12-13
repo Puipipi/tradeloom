@@ -1,17 +1,19 @@
 """Owner-scoped Enterprise entry to evidence-backed public prospecting."""
 from django.core.paginator import Paginator
-from django.http import HttpResponseBadRequest, JsonResponse
-from django.shortcuts import render
+from django.http import HttpResponseBadRequest, HttpResponseForbidden, JsonResponse
+from django.shortcuts import get_object_or_404, render
 from django.urls import reverse
 from django.views.decorators.cache import never_cache
-from django.views.decorators.http import require_http_methods
+from django.views.decorators.csrf import csrf_protect
+from django.views.decorators.http import require_http_methods, require_POST
 
 from workbench.models import ProspectSearch
 from workbench.prospecting.views import SearchForm, has_available_continuation
 from workbench.prospecting import service, sites
 
 from .email_login import is_verified_enterprise_session
-from .policy import capability_policy
+from .models import OwnerMarketTrial
+from .policy import capability_policy, is_enterprise_owner
 
 
 def _denial(request):
@@ -32,6 +34,28 @@ def _page(values, name):
     if not raw.isascii() or not raw.isdecimal() or int(raw) < 1 or int(raw) > 1_000_000:
         raise ValueError
     return int(raw)
+
+
+@never_cache
+@require_POST
+@csrf_protect
+def market_trial_search(request, trial_id):
+    denied = _denial(request)
+    if denied:
+        return denied
+    if not is_enterprise_owner(request.user):
+        return HttpResponseForbidden("只有老板可以为自己的市场试验创建潜客搜索。")
+    if request.GET or set(request.POST) - {"csrfmiddlewaretoken", "mode"} or len(request.POST.getlist("mode")) != 1:
+        return HttpResponseBadRequest("搜索条件无效。")
+    trial = get_object_or_404(OwnerMarketTrial.objects.select_related("sku"),
+                              pk=trial_id, owner=request.user, sku__owner=request.user)
+    sku_snapshot = (trial.basis or {}).get("sku") or {}
+    product = sku_snapshot.get("name") or trial.sku.name or trial.sku.sku
+    form = SearchForm({"mode": request.POST["mode"], "product": product[:100], "market": trial.country})
+    if not form.is_valid():
+        return HttpResponseBadRequest("搜索条件无效。")
+    search = service.start(**form.cleaned_data, owner=request.user, market_trial=trial)
+    return _private_redirect(request, search.criteria)
 
 
 @never_cache
@@ -72,6 +96,12 @@ def discovery(request):
         service.retry(selected.pk, owner=request.user)
         service.advance(selected.pk, owner=request.user)
         return _private_redirect(request, selected.criteria)
+    if selected and selected.market_trial_id and request.method == "POST":
+        if (set(request.POST) - {"csrfmiddlewaretoken", "action"}
+                or request.POST.getlist("action") != ["continue_trial"]):
+            return HttpResponseBadRequest("试验搜索条件无效。")
+        service.advance(selected.pk, owner=request.user)
+        return _private_redirect(request, selected.criteria)
     if request.method == "POST" and form.is_valid():
         selected = service.start(**form.cleaned_data, owner=request.user)
         service.advance(selected.pk, owner=request.user)
@@ -86,6 +116,8 @@ def discovery(request):
         "business_embed": True, "enterprise_business_pane": True,
     }
     if selected:
+        context["can_quote_market_prospect"] = (selected.market_trial_id is not None
+                                                and capability_policy(request.user)["quotation_data"])
         if "网站要求浏览器验证" in selected.site.get("status", ""):
             context["recheck_pass"] = selected.passes.order_by("-pk").values_list("pk", flat=True).first()
         context["operator_facts"] = sites.operator_facts(selected.site)

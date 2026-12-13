@@ -1488,6 +1488,8 @@ class MaterialItem(models.Model):
 class ProspectSearch(models.Model):
     site = models.JSONField(default=dict)
     owner_key = models.CharField(max_length=64, null=True, blank=True)
+    market_trial = models.ForeignKey("enterprise_portal.OwnerMarketTrial", on_delete=models.PROTECT,
+                                     related_name="prospect_searches", null=True, blank=True)
     criteria = models.CharField(max_length=64)
     mode = models.CharField(max_length=16)
     product = models.CharField(max_length=100)

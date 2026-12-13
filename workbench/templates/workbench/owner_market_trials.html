@@ -74,6 +74,13 @@
       <h4>与此试验来源绑定的报价草稿</h4>
       {% if trial.market_quote_drafts %}<ul>{% for quote in trial.market_quote_drafts %}<li><a href="{% url 'enterprise-owner-quote-drafts' %}?draft={{ quote.draft_id }}&amp;revision={{ quote.revision }}">报价已准备</a>（草稿，未证明已发送或成交） · {{ quote.candidate_label }} · {{ quote.customer_label }} · 第 {{ quote.revision }} 版 · 初次创建 {{ quote.draft_created_at|date:"Y-m-d" }}{% if not quote.window_eligible %} · 初次创建日期在试验窗口外，不计入窗口结果{% endif %}</li>{% endfor %}</ul>
       {% else %}<p>尚无可核验关联的报价草稿。</p>{% endif %}
+      {% if caps.customer_insights %}
+      <form method="post" action="{% url 'enterprise-owner-market-trial-prospecting' trial.pk %}" aria-label="为此试验寻找潜在客户">
+        {% csrf_token %}
+        <button class="button secondary" type="submit" name="mode" value="retailer">找零售商</button>
+        <button class="button secondary" type="submit" name="mode" value="intermediary">找中间人</button>
+      </form>
+      {% endif %}
       <p><a class="button secondary" href="{% url 'enterprise-owner-quote-market-start' trial.pk %}">选择已保存潜在客户并预填报价</a></p>
       <h4>试验进展</h4>
       {% if trial.market_outcomes %}

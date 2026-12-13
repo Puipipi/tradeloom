@@ -13,9 +13,13 @@ DIRECTORIES = {"rep", "brand", "gca", "directory"}
 
 
 @transaction.atomic
-def start(mode, product, market, usage="", url="", notes="", *, owner=None):
+def start(mode, product, market, usage="", url="", notes="", *, owner=None, market_trial=None):
     owner_key = str(owner.pk) if owner is not None else None
     key, words, country = routes.criteria(mode, product, market)
+    if market_trial is not None:
+        if owner is None or market_trial.owner_id != owner.pk or usage:
+            raise ValueError("Market trial searches require the trial owner and a product search.")
+        key = pages.digest(f"market-trial:{market_trial.pk}:{mode}")
     frontier = routes.seed(mode, country)
     site = {}
     if usage in {"direct", "reference"}:
@@ -33,7 +37,8 @@ def start(mode, product, market, usage="", url="", notes="", *, owner=None):
     search, _ = ProspectSearch.objects.select_for_update().get_or_create(
         criteria=key,
         owner_key=owner_key,
-        defaults={"mode": mode, "product": product, "market": market, "frontier": frontier, "site": site},
+        defaults={"mode": mode, "product": product, "market": market, "frontier": frontier, "site": site,
+                  "market_trial": market_trial},
     )
     if usage == "direct" and notes and notes not in search.site["notes"]:
         search.site["notes"].append(notes)
