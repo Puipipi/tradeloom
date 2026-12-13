@@ -15,7 +15,7 @@ const releaseDigests = Object.freeze({
   },
 })
 const bundles = ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', '@tradeloom/dsh-business-shell']
-const memoryBundleFiles = ['package.json', 'cordis.patch.yml', 'index.mjs']
+const profileBundleFiles = ['package.json', 'cordis.patch.yml', 'index.mjs']
 const homeMarker = 'tradeloom-dsh-apphome-v1\n'
 const profiles = new Set()
 
@@ -147,30 +147,30 @@ async function seedProfile({ resources, home, project, shellPin, signal }) {
   }
 }
 
-async function installMemoryBundle(project, signal, bundleDirectory) {
+async function installProfileBundle(project, signal, bundleDirectory) {
   const bundleName = '@tradeloom/dsh-' + bundleDirectory
   const manifest = path.join(project, 'package.json')
   const current = await readOrdinaryFile(manifest)
   const declaration = JSON.parse(current)
   const active = declaration.dsh.profile.bundles
   const nameCount = active.filter(name => name === bundleName).length
-  if (nameCount > 1) throw new Error('Duplicate native DSH account memory bundle')
+  if (nameCount > 1) throw new Error('Duplicate native DSH profile bundle')
 
   const scope = path.join(project, 'node_modules', '@tradeloom')
   const destination = path.join(scope, 'dsh-' + bundleDirectory)
   const source = path.join(__dirname, bundleDirectory)
-  const contents = await Promise.all(memoryBundleFiles.map(file => readFile(path.join(source, file), { signal })))
+  const contents = await Promise.all(profileBundleFiles.map(file => readFile(path.join(source, file), { signal })))
   async function verifyBundle() {
     await verifyDirectory(destination)
     const files = await readdir(destination)
-    if (files.length !== memoryBundleFiles.length || !memoryBundleFiles.every(file => files.includes(file))) {
-      throw new Error('Unexpected native DSH account memory bundle contents')
+    if (files.length !== profileBundleFiles.length || !profileBundleFiles.every(file => files.includes(file))) {
+      throw new Error('Unexpected native DSH profile bundle contents')
     }
-    for (const [index, file] of memoryBundleFiles.entries()) {
+    for (const [index, file] of profileBundleFiles.entries()) {
       const filename = path.join(destination, file)
       if (!(await lstat(filename)).isFile() || await realpath(filename) !== filename
         || !(await readFile(filename, { signal })).equals(contents[index])) {
-        throw new Error('Unexpected native DSH account memory bundle contents')
+        throw new Error('Unexpected native DSH profile bundle contents')
       }
     }
   }
@@ -180,11 +180,11 @@ async function installMemoryBundle(project, signal, bundleDirectory) {
     return null
   })
   if (!existing) {
-    if (nameCount) throw new Error('Existing native DSH account memory declaration has no bundle')
+    if (nameCount) throw new Error('Existing native DSH profile declaration has no bundle')
     const pending = path.join(scope, '.' + bundleDirectory + '-' + randomUUID())
     await mkdir(pending)
     try {
-      for (const [index, file] of memoryBundleFiles.entries()) {
+      for (const [index, file] of profileBundleFiles.entries()) {
         await writeFile(path.join(pending, file), contents[index], { flag: 'wx', signal })
       }
       signal.throwIfAborted()
@@ -204,7 +204,7 @@ async function installMemoryBundle(project, signal, bundleDirectory) {
   try {
     await writeFile(pending, JSON.stringify(declaration, null, 2) + '\n', { flag: 'wx', signal })
     if (await readOrdinaryFile(manifest) !== current) {
-      throw new Error('Native DSH profile changed while installing account memory bundle')
+      throw new Error('Native DSH profile changed while installing its bundle')
     }
     signal.throwIfAborted()
     await rename(pending, manifest)
@@ -219,7 +219,7 @@ async function installMemoryBundle(project, signal, bundleDirectory) {
  * release manifest, including executable sidecars and libraries.
  * profileRoot is a pre-provisioned Enterprise-owned data directory.
  */
-async function prepareNativeHost(runtime, profileRoot, signal, { account = false, roleMemory = false } = {}) {
+async function prepareNativeHost(runtime, profileRoot, signal, { account = false, roleMemory = false, stockTools = false } = {}) {
   const { root, carrier, verifyCompanionAssets, release = 'legacy' } = runtime
   if (!Object.hasOwn(releaseDigests, release)) throw new Error('Unapproved native DSH release')
   const digests = releaseDigests[release]
@@ -256,10 +256,12 @@ async function prepareNativeHost(runtime, profileRoot, signal, { account = false
     await seedProfile({ resources, home, project, shellPin: digests.shell, signal })
     const accountMemory = account === true && release === 'stage6.17'
     let sceneMemory = false
-    if (accountMemory) await installMemoryBundle(project, signal, 'account-memory-prompt')
+    const accountStock = account && stockTools
+    if (accountMemory) await installProfileBundle(project, signal, 'account-memory-prompt')
+    if (accountStock) await installProfileBundle(project, signal, 'stock-tools')
     if (!account && roleMemory === true && release === 'legacy') {
       try {
-        await installMemoryBundle(project, signal, 'scene-handoff-prompt')
+        await installProfileBundle(project, signal, 'scene-handoff-prompt')
         sceneMemory = true
       } catch (error) {
         signal.throwIfAborted()
@@ -275,7 +277,7 @@ async function prepareNativeHost(runtime, profileRoot, signal, { account = false
     const entry = path.join(dsh, 'node_modules', '@deepseek-ai', 'dsh-desktop-host', 'lib', 'index.js')
     return {
       carrier, argv: ['--expose-internals', entry, dsh, project, primaryRuntime],
-      project, home, temp, roaming, local, accountMemory, sceneMemory,
+      project, home, temp, roaming, local, accountMemory, sceneMemory, accountStock,
       releaseProfile: () => profiles.delete(home),
     }
   } catch (error) {

@@ -165,7 +165,7 @@ function send(child, message) {
  * bound to the same Enterprise workbench generation.
  */
 async function startNativeHost({ runtime, profileRoot, authorizeRequest, authorizeGuest, signal,
-  account = false, accountSettings = false, readDeepSeekKey, verifyAccountPluginAuthority, resolveRoleHandoff }) {
+  account = false, accountSettings = false, readDeepSeekKey, verifyAccountPluginAuthority, resolveRoleHandoff, readStock }) {
   if (typeof authorizeRequest !== 'function' || !(signal instanceof AbortSignal)
       || (authorizeGuest !== undefined && typeof authorizeGuest !== 'function')) {
     throw new TypeError('Native DSH requires an owned lifecycle and request authority')
@@ -174,7 +174,7 @@ async function startNativeHost({ runtime, profileRoot, authorizeRequest, authori
   const startup = AbortSignal.any([signal, lifetime.signal, AbortSignal.timeout(30000)])
   startup.throwIfAborted()
   const prepared = await prepareNativeHost(runtime, profileRoot, startup, {
-    account, roleMemory: typeof resolveRoleHandoff === 'function',
+    account, roleMemory: typeof resolveRoleHandoff === 'function', stockTools: typeof readStock === 'function',
   })
   let child
   try {
@@ -187,6 +187,7 @@ async function startNativeHost({ runtime, profileRoot, authorizeRequest, authori
         ...(account ? { DSH_TELEMETRY_DISABLED: '1', DSH_PRODUCT_ANALYTICS_OTLP_URL: 'http://127.0.0.1:1/' } : {}),
         ...(prepared.accountMemory ? { TRADELOOM_ACCOUNT_MEMORY_PROMPT: '1' } : {}),
         ...(prepared.sceneMemory ? { TRADELOOM_SCENE_HANDOFF_PROMPT: '1' } : {}),
+        ...(prepared.accountStock ? { TRADELOOM_ACCOUNT_STOCK_TOOLS: '1' } : {}),
       },
       windowsHide: true,
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
@@ -246,6 +247,20 @@ async function startNativeHost({ runtime, profileRoot, authorizeRequest, authori
     })
   }
 
+  let stockPending = false
+  async function replyToStockRead(message) {
+    if (!exactKeys(message, ['type', 'requestId', 'query'])
+        || typeof message.requestId !== 'string' || !/^[a-f0-9-]{36}$/u.test(message.requestId)) return
+    const reply = data => send(child, { type: 'tradeloom-stock-result', requestId: message.requestId, data })
+    if (stockPending) { reply(null); return }
+    stockPending = true
+    const requestSignal = AbortSignal.any([lifetime.signal, signal, AbortSignal.timeout(15000)])
+    let data = null
+    try { data = await readStock(message.query, requestSignal) } catch { /* Never forward upstream errors. */ }
+    finally { stockPending = false }
+    if (!lifetime.signal.aborted && !signal.aborted) reply(requestSignal.aborted ? null : data)
+  }
+
   child.on('message', message => {
     if (message?.type === 'shutdown-complete') {
       if (lifetime.signal.aborted) shutdownAcknowledged = true
@@ -257,6 +272,7 @@ async function startNativeHost({ runtime, profileRoot, authorizeRequest, authori
     if (message?.type === 'fatal') revoke()
     if (message?.type === 'scene-memory-origin-grant') grants.accept(message)
     if (prepared.sceneMemory && message?.type === 'tradeloom-scene-handoff') void replyToHandoff(message)
+    if (prepared.accountStock && message?.type === 'tradeloom-stock-read') void replyToStockRead(message)
     if (message?.type === 'native-import-confirmation'
         && Number.isSafeInteger(message.requestId) && message.requestId > 0) {
       send(child, { type: 'native-import-confirmation-response', requestId: message.requestId, allowed: false })

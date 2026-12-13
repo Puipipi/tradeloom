@@ -4,6 +4,8 @@ const path = require('node:path')
 const { createOriginalRuntime } = require('./original-runtime-manifest.cjs')
 const { startNativeHost } = require('./native-host.cjs')
 const { provisionProfile, readScope } = require('./assistant-provider.cjs')
+const { boundedBytes } = require('./native-host-origin-grant.cjs')
+const { exactKeys } = require('./panel-theme.cjs')
 
 function createAccountProvider({ origin, session, profileBase, ownsSession, scopeHeaders = {},
   readAccountScope = signal => readScope(session, origin, scopeHeaders, signal),
@@ -61,9 +63,40 @@ function createAccountProvider({ origin, session, profileBase, ownsSession, scop
         return sameScope(await getScope()) ? key : undefined
       } catch { return undefined }
     }
+    async function readStock(input, requestSignal) {
+      const query = new URLSearchParams({ doctype: 'Stock Entry' })
+      let endpoint
+      if (exactKeys(input, ['kind', 'offset']) && input.kind === 'list'
+          && Number.isSafeInteger(input.offset) && input.offset >= 0) {
+        endpoint = 'records'
+        query.set('offset', String(input.offset))
+        query.set('limit', '20')
+      } else if (exactKeys(input, ['kind', 'name']) && input.kind === 'detail'
+          && typeof input.name === 'string' && input.name.trim() && input.name.length <= 256) {
+        endpoint = 'record'
+        query.set('name', input.name)
+      } else return null
+
+      const verify = async () => !requestSignal.aborted && current()
+        && await authorize() && sameScope(await scopeFor(requestSignal))
+      if (!await verify()) return null
+      const target = origin + '/enterprise/business/api/erpnext/' + endpoint + '?' + query
+      const response = await session.fetch(target, {
+        method: 'GET', redirect: 'error', cache: 'no-store', credentials: 'include', signal: requestSignal,
+      })
+      if (!response.ok || response.redirected || (response.url && response.url !== target)
+          || !response.headers.get('content-type')?.startsWith('application/json')) return null
+      const bytes = await boundedBytes(response)
+      if (!bytes) return null
+      const data = JSON.parse(bytes.toString('utf8'))
+      if (data?.doctype !== 'Stock Entry' || (endpoint === 'records' && !Array.isArray(data.records))
+          || (endpoint === 'record' && (data.data?.name !== input.name || data.external_ref?.name !== input.name))) return null
+      return await verify() ? JSON.stringify(data) : null
+    }
     const transport = await launchHost({
       runtime, profileRoot, signal, account: true, accountSettings: mode === 'personal',
       verifyAccountPluginAuthority: mode === 'personal' ? async () => sameScope(await getScope()) : undefined,
+      readStock: mode === 'personal' && session?.fetch ? readStock : undefined,
       readDeepSeekKey: mode === 'personal' && readLocalDeepSeekKey ? resolveLocalDeepSeekKey : undefined,
       authorizeRequest: request => current() && authorizeRequest(request) === true,
       authorizeGuest: (operation, event) => current() && authorizeGuest(operation, event) === true,

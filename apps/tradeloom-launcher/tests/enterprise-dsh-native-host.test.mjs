@@ -39,6 +39,7 @@ childProcess.spawn = (executable, args, options) => {
 runtime.prepareNativeHost = async () => ({
   carrier: 'fixture.exe', argv: ['--expose-internals', 'fixture-entry'],
   sceneMemory: Boolean(fixture.resolveRoleHandoff && !fixture.account),
+  accountStock: Boolean(fixture.readStock && fixture.account),
   home: 'fixture-home', project: 'fixture-project', temp: 'fixture-temp',
   roaming: 'fixture-roaming', local: 'fixture-local',
   releaseProfile: () => { fixture.released = true },
@@ -64,6 +65,7 @@ function setup(t, overrides = {}) {
     runtime: {}, profileRoot: 'fixture-profile', signal: owner.signal, account: fixture.account === true,
     accountSettings: fixture.accountSettings === true, readDeepSeekKey: fixture.readDeepSeekKey,
     resolveRoleHandoff: fixture.resolveRoleHandoff,
+    readStock: fixture.readStock,
     verifyAccountPluginAuthority: fixture.noPluginAuthority ? undefined : async () => fixture.scopeAllowed !== false,
     authorizeRequest: request => fixture.allowed && (fixture.allowRequest?.(request) ?? true),
     authorizeGuest: (operation, context) => context.guest === 'authorized'
@@ -78,6 +80,33 @@ function setup(t, overrides = {}) {
   })
   return { owner, pending }
 }
+
+test('account stock queries use only the correlated native Host channel and stop with its owner', async t => {
+  const seen = []
+  const { owner, pending } = setup(t, { account: true, async readStock(query, signal) {
+    seen.push(query)
+    if (query.offset === 20) {
+      await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
+    }
+    return JSON.stringify({ doctype: 'Stock Entry', records: [] })
+  } })
+  await pending
+  assert.equal(fixture.command.options.env.TRADELOOM_ACCOUNT_STOCK_TOOLS, '1')
+  const message = { type: 'tradeloom-stock-read', requestId: '12345678-1234-1234-1234-123456789012' }
+  fixture.child.emit('message', { ...message, query: { kind: 'list', offset: 10 }, extra: true })
+  fixture.child.emit('message', { ...message, query: { kind: 'list', offset: 0 } })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(seen, [{ kind: 'list', offset: 0 }])
+  const replies = () => fixture.sent.filter(entry => entry.type === 'tradeloom-stock-result')
+  assert.deepEqual(replies(), [{
+    type: 'tradeloom-stock-result', requestId: message.requestId, data: '{"doctype":"Stock Entry","records":[]}',
+  }])
+  fixture.child.emit('message', { ...message, query: { kind: 'list', offset: 20 } })
+  owner.abort()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(seen.length, 2)
+  assert.equal(replies().length, 1)
+})
 
 test('owned Host authentication and forward isolate credentials and block invalid callers', async t => {
   const { pending } = setup(t)

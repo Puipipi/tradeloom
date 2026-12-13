@@ -1,0 +1,3 @@
+- insert:
+    - id: tradeloom-stock-tools
+      name: '@tradeloom/dsh-stock-tools'
