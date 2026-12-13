@@ -1,6 +1,10 @@
 from django.urls import path
 
 from . import portable_canvas, source_fields, views, workbooks
+from . import owner_dns_monitor_views
+from . import owner_mailbox_monitor_views
+from . import owner_sitemap_monitor_views
+from . import owner_sitemap_delivery_views
 
 urlpatterns = [
     path("workbench/panes/sources/", workbooks.workbook_list, {"embedded": True}, name="enterprise-workbench-sources"),
@@ -15,6 +19,44 @@ urlpatterns = [
     path("workbooks/<uuid:import_id>/download/", workbooks.workbook_download, name="enterprise-workbook-download"),
     path("capabilities/", views.capabilities, name="enterprise-capabilities"),
     path("workbench/assistant-scope/", views.assistant_scope, name="enterprise-assistant-scope"),
+    path("workbench/assistant/dns-monitors/", owner_dns_monitor_views.monitors, name="enterprise-owner-dns-monitors"),
+    path("workbench/assistant/dns-monitors/register/", owner_dns_monitor_views.register_monitor,
+         name="enterprise-owner-dns-monitor-register"),
+    path("workbench/assistant/dns-monitors/<str:monitor_id>/check/", owner_dns_monitor_views.check_monitor,
+         name="enterprise-owner-dns-monitor-check"),
+    path("workbench/assistant/dns-monitors/<str:monitor_id>/rebind/", owner_dns_monitor_views.rebind_monitor,
+         name="enterprise-owner-dns-monitor-rebind"),
+    path("workbench/assistant/sitemap-monitors/", owner_sitemap_monitor_views.monitors,
+         name="enterprise-owner-sitemap-monitors"),
+    path("workbench/assistant/sitemap-monitors/register/", owner_sitemap_monitor_views.register_monitor,
+         name="enterprise-owner-sitemap-monitor-register"),
+    path("workbench/assistant/sitemap-monitors/<str:monitor_id>/check/", owner_sitemap_monitor_views.check_monitor,
+         name="enterprise-owner-sitemap-monitor-check"),
+    path("workbench/assistant/sitemap-monitors/<str:monitor_id>/automatic-checks/",
+         owner_sitemap_monitor_views.automatic_checks, name="enterprise-owner-sitemap-monitor-automatic-checks"),
+    path("workbench/assistant/sitemap-monitors/<str:monitor_id>/rebind/", owner_sitemap_monitor_views.rebind_monitor,
+         name="enterprise-owner-sitemap-monitor-rebind"),
+    path("workbench/assistant/sitemap-events/<str:event_id>/review/", owner_sitemap_monitor_views.review_change,
+         name="enterprise-owner-sitemap-event-review"),
+    path("workbench/assistant/sitemap-events/<str:event_id>/accept/",
+         owner_sitemap_monitor_views.accept_change_task, name="enterprise-owner-sitemap-event-accept"),
+    path("workbench/assistant/sitemap-review-tasks/<str:task_id>/complete/",
+         owner_sitemap_monitor_views.complete_change_task, name="enterprise-owner-sitemap-task-complete"),
+    path("workbench/assistant/sitemap-deliveries/", owner_sitemap_delivery_views.inbox,
+         name="enterprise-owner-sitemap-deliveries"),
+    path("workbench/assistant/sitemap-deliveries/<str:task_id>/claim/",
+         owner_sitemap_delivery_views.claim, name="enterprise-owner-sitemap-delivery-claim"),
+    path("workbench/assistant/sitemap-deliveries/<str:task_id>/receipt/",
+         owner_sitemap_delivery_views.receipt, name="enterprise-owner-sitemap-delivery-receipt"),
+    path("workbench/assistant/mailbox-monitor/", owner_mailbox_monitor_views.status,
+         name="enterprise-owner-mailbox-monitor-status"),
+    path("workbench/assistant/mailbox-monitor/bind/", owner_mailbox_monitor_views.bind,
+         name="enterprise-owner-mailbox-monitor-bind"),
+    path("workbench/assistant/mailbox-monitor/<str:monitor_id>/check/", owner_mailbox_monitor_views.check_monitor,
+         name="enterprise-owner-mailbox-monitor-check"),
+    path("workbench/assistant/mailbox-monitor/<str:monitor_id>/disconnect/",
+         owner_mailbox_monitor_views.disconnect_monitor,
+         name="enterprise-owner-mailbox-monitor-disconnect"),
     path("portable-canvas/", portable_canvas.canvas_list, name="enterprise-portable-canvas"),
     path("portable-canvas/<uuid:canvas_id>/export/", portable_canvas.canvas_export, name="enterprise-portable-canvas-export"),
     path("portable-canvas/<uuid:canvas_id>/", portable_canvas.canvas_detail, name="enterprise-portable-canvas-detail"),

@@ -372,3 +372,72 @@ class EnterpriseSourceFieldTests(EmailVerifiedTestCase):
         self.assertEqual(self.client.get(fields).status_code, 503)
         self.assertEqual(self.client.post(fields, {"action": "candidate", "revision": "1"}).status_code, 503)
         self.assertFalse(WorkbookProductionCandidate.objects.exists())
+
+    def test_commercial_source_reviewer_semantics_and_procurement_customer_guard(self):
+        self.owner.user_permissions.add(*Permission.objects.filter(
+            content_type__app_label="workbench",
+            codename__in=("add_customerevent", "add_customeralias", "change_customeralias"),
+        ))
+        path = self.upload(name="商业来源核对.xlsx")
+        url = path + "?tab=fields&type=commercial_source"
+        page = self.client.get(url)
+        self.assertContains(page, 'data-testid="intake-commercial-semantics"')
+
+        # 1. Default omitted/unknown preserves legacy mapping body and unknown semantics
+        form_v1 = self.mapping_form(candidate_type="commercial_source", party_text="1:A1", unit_price="1:B1")
+        self.assertRedirects(self.client.post(url, form_v1), path + "?tab=fields&mapping=1&type=commercial_source")
+        m1 = WorkbookFieldMapping.objects.get(revision=1)
+        self.assertNotIn("semantics", m1.mapping)
+        self.assertEqual(self.client.post(url, {"action": "candidate", "revision": "1"}).status_code, 302)
+        c1 = WorkbookPlanSourceCandidate.objects.get(mapping=m1)
+        self.assertEqual(c1.typed_payload["semantics"]["commercial_role"], "unknown")
+        self.assertEqual(c1.typed_payload["semantics"]["price_nature"], "unknown")
+        unknown_role_page = self.client.get(url + "&mapping=1")
+        self.assertNotContains(unknown_role_page, 'data-testid="workbook-send-customer"')
+        self.assertContains(unknown_role_page, 'data-testid="workbook-customer-role-required"')
+
+        # 2. Invalid semantics values and semantics on non-commercial types are rejected
+        bad_sem = {**self.mapping_form(1, candidate_type="commercial_source", party_text="1:A1"), "commercial_role": "bogus"}
+        self.assertEqual(self.client.post(url, bad_sem).status_code, 400)
+        non_commercial = {**self.mapping_form(source_order_reference="1:A1"), "commercial_role": "procurement"}
+        self.assertEqual(self.client.post(path + "?tab=fields", non_commercial).status_code, 400)
+
+        # 3. Reviewer confirms procurement + purchase_cost -> persisted, displayed, and blocked from customer handoff
+        form_v2 = {
+            **self.mapping_form(1, candidate_type="commercial_source", party_text="1:A1", unit_price="1:B1"),
+            "commercial_role": "procurement",
+            "price_nature": "purchase_cost",
+        }
+        v2_url = path + "?tab=fields&mapping=2&type=commercial_source"
+        self.assertRedirects(self.client.post(url, form_v2), v2_url)
+        self.assertRedirects(self.client.post(v2_url, {"action": "candidate", "revision": "2"}), v2_url)
+        c2 = WorkbookPlanSourceCandidate.objects.get(mapping__revision=2)
+        self.assertEqual(c2.typed_payload["semantics"]["commercial_role"], "procurement")
+        self.assertEqual(c2.typed_payload["semantics"]["price_nature"], "purchase_cost")
+        rendered_v2 = self.client.get(v2_url)
+        self.assertContains(rendered_v2, "单据角色：采购单据（供应商侧） · 价格性质：采购入库价")
+        self.assertNotContains(rendered_v2, 'data-testid="workbook-send-customer"')
+        denied_send = self.client.post(v2_url, {"action": "send_customer", "revision": "2", "confirm_customer": "yes"})
+        self.assertContains(denied_send, "已确认属于采购单据（供应商侧），不能送往客户候选。", status_code=422)
+        self.assertFalse(WorkbookCustomerCandidate.objects.exists())
+
+        # 4. Reviewer confirms sales_or_pricing + reference_price -> persisted and eligible for customer handoff
+        form_v3 = {
+            **self.mapping_form(2, candidate_type="commercial_source", party_text="1:A1", unit_price="1:B1"),
+            "commercial_role": "sales_or_pricing",
+            "price_nature": "reference_price",
+        }
+        v3_url = path + "?tab=fields&mapping=3&type=commercial_source"
+        self.assertRedirects(self.client.post(url, form_v3), v3_url)
+        self.assertRedirects(self.client.post(v3_url, {"action": "candidate", "revision": "3"}), v3_url)
+        c3 = WorkbookPlanSourceCandidate.objects.get(mapping__revision=3)
+        self.assertEqual(c3.typed_payload["semantics"]["commercial_role"], "sales_or_pricing")
+        self.assertEqual(c3.typed_payload["semantics"]["price_nature"], "reference_price")
+        rendered_v3 = self.client.get(v3_url)
+        self.assertContains(rendered_v3, "单据角色：销售/报价参考（客户侧） · 价格性质：参考售价")
+        self.assertContains(rendered_v3, 'data-testid="workbook-send-customer"')
+        self.assertRedirects(
+            self.client.post(v3_url, {"action": "send_customer", "revision": "3", "confirm_customer": "yes"}),
+            v3_url,
+        )
+        self.assertEqual(WorkbookCustomerCandidate.objects.get().source_id, c3.pk)

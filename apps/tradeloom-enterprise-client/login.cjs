@@ -1,7 +1,7 @@
 const { normalizeServerOrigin, enterpriseUrl } = require('./security.cjs')
 
 async function sessionPolicy(ses, origin) {
-  const url = `${origin}/enterprise/capabilities/`
+  const url = `${origin}/enterprise/capabilities/?ui=1`
   const response = await ses.fetch(url, { redirect: 'error', cache: 'no-store', credentials: 'include', signal: AbortSignal.timeout(15000) })
   if (!response.ok || response.redirected || (response.url && response.url !== url)) return null
   const policy = await response.json()
@@ -41,12 +41,22 @@ const serverMessages = new Set([
   '验证码不正确，请重试；连续错误 5 次后需要重新登录。', '账号状态已变化，请重新登录。',
 ])
 
+const cooldownMessage = /^验证码仍在发送冷却中，请 (?:[1-9]|[1-5]\d|60) 秒后再试。$/u
+
+function isKnownServerMessage(message) {
+  return typeof message === 'string' &&
+    (serverMessages.has(message) || message.match(cooldownMessage)?.[0] === message)
+}
+
 async function submitLogin(ses, rawOrigin, fields, post = postForm) {
   const origin = normalizeServerOrigin(rawOrigin)
   const loginUrl = `${origin}/accounts/login/?next=/enterprise/`
   try {
     const signal = AbortSignal.timeout(20000)
     const page = await ses.fetch(loginUrl, { redirect: 'error', cache: 'no-store', credentials: 'include', signal })
+    if (page.headers?.get?.('cf-mitigated') === 'challenge') {
+      throw new Error('登录入口被 Cloudflare 网页验证拦截，请联系公司管理员检查公网连接。')
+    }
     if (!page.ok || page.redirected || (page.url && page.url !== loginUrl)) throw new Error('登录入口不可用。')
     const html = await page.text()
     if (!html.includes('<title>织贸企业服务登录</title>') || !/class=["'][^"']*\bportal-login\b/.test(html)) throw new Error('服务器未提供织贸企业服务登录入口。')
@@ -61,7 +71,7 @@ async function submitLogin(ses, rawOrigin, fields, post = postForm) {
     if (response.status === 400) {
       let data
       try { data = JSON.parse(await response.text()) } catch {}
-      throw new Error(serverMessages.has(data?.error) ? data.error : '登录未完成，请检查账号、绑定邮箱、验证码或发送频率。')
+      throw new Error(isKnownServerMessage(data?.error) ? data.error : '登录未完成，请检查账号、绑定邮箱、验证码或发送频率。')
     }
     if (response.status === 403) throw new Error('登录安全校验失败，请重试。')
     if (fields.action !== 'verify') {
@@ -76,7 +86,7 @@ async function submitLogin(ses, rawOrigin, fields, post = postForm) {
     return origin
   } catch (error) {
     // Never forward transport diagnostics that might contain submitted data.
-    if (serverMessages.has(error.message) || /^(登录未完成|登录安全校验|服务器返回|登录会话|登录入口|服务器未提供)/.test(error.message)) throw error
+    if (isKnownServerMessage(error.message) || /^(登录未完成|登录安全校验|服务器返回|登录会话|登录入口|服务器未提供)/.test(error.message)) throw error
     throw new Error('无法安全连接服务器，请检查地址、网络和 HTTPS 证书。')
   }
 }

@@ -40,6 +40,7 @@ ERRORS = {
     "requirement_exists": "该候选已经按另一用途建立要求，原用途保留。",
     "already_confirmed": "此版本已确认。",
     "requirement_lines_blocked": "物料明细仍有阻断问题，请核对后再确认。",
+    "requirement_lines_need_confirmation": "物料明细含待确认提示，请逐项核对并明确确认后再继续。",
     "unresolved_requirement": "仍有待确认字段，请补齐可定位的依据后再确认。",
     "invalid_requirement_evidence": "修改依据或行范围无效，请核对后重试。",
     "requirement_source_value_mismatch": "填写内容与该候选唯一有效的原始单元格值不一致。",
@@ -171,15 +172,30 @@ def _revise(draft, previous, fields, selections, operation):
     ), "已保存为新版本。"
 
 
-def _confirm(draft, current, follow_pair, operation):
+def _confirm(draft, current, follow_pair, operation, confirm_line_prompts=False):
     if current.status == STATUS.CONFIRMED:
         raise MappingError("already_confirmed")
-    if current.unresolved_fields:
-        raise MappingError("unresolved_requirement")
     from .material_plans import current_materials, material_summary
     material_revision = current_materials(draft)
-    if material_summary(material_revision)["blocked"]:
+    summary = material_summary(material_revision)
+    if summary["blocked"]:
         raise MappingError("requirement_lines_blocked")
+    if summary["confirm_prompts"] and not confirm_line_prompts:
+        raise MappingError("requirement_lines_need_confirmation")
+    delegated_fields = {}
+    lines = material_revision.lines if material_revision else []
+    if lines and all(isinstance(row.get("unit"), str) and row["unit"].strip()
+                     and isinstance(row.get("source", {}).get("unit"), dict) for row in lines):
+        if current.fields.get("unit") is None or "unit" in current.unresolved_fields:
+            delegated_fields["unit"] = {
+                "state": "delegated_to_lines", "material_revision": material_revision.pk,
+                "line_count": len(lines),
+            }
+    unresolved = set(current.unresolved_fields) - set(delegated_fields)
+    if current.fields.get("unit") is None and "unit" not in delegated_fields:
+        unresolved.add("unit")
+    if unresolved:
+        raise MappingError("unresolved_requirement")
     pair = None
     if follow_pair:
         pair = {key: current.fields[key] for key in ("unit", "pack_unit")}
@@ -187,7 +203,8 @@ def _confirm(draft, current, follow_pair, operation):
             raise MappingError("invalid_requirement")
     return draft.revisions.create(
         revision=current.revision + 1, fields=current.fields, unresolved_fields={}, evidence=current.evidence,
-        confirmed_unit_pair=pair, status=STATUS.CONFIRMED, operation_hash=operation, material_revision=material_revision,
+        confirmed_unit_pair=pair, delegated_fields=delegated_fields, status=STATUS.CONFIRMED,
+        operation_hash=operation, material_revision=material_revision,
     ), "此版本已确认（本地）。"
 
 
@@ -204,6 +221,10 @@ def _post(request, candidate, caps):
     expected = forms[action]
     if action == "confirm" and "unit_pair" in posted:
         expected |= {"unit_pair"}
+    if action == "confirm" and "confirm_line_prompts" in posted:
+        expected |= {"confirm_line_prompts"}
+        if data.get("confirm_line_prompts") != "1":
+            raise ValueError
     if posted != expected or any(len(data.getlist(key)) != 1 for key in data):
         raise ValueError
     if (action == "note" and (set(request.FILES) != {"statement"} or len(request.FILES.getlist("statement")) != 1)
@@ -231,7 +252,9 @@ def _post(request, candidate, caps):
         if data.get("unit_pair", "") not in {"", "1"}:
             raise ValueError
         follow_pair = data.get("unit_pair") == "1"
-        operation = fingerprint({"action": action, "version": revision, "unit_pair": follow_pair})
+        confirm_line_prompts = data.get("confirm_line_prompts") == "1"
+        operation = fingerprint({"action": action, "version": revision, "unit_pair": follow_pair,
+                                 "confirm_line_prompts": confirm_line_prompts})
     replay = draft.revisions.filter(revision=revision + 1, operation_hash=operation).first()
     if replay is not None:
         return replay.revision, "该操作已保存。"
@@ -240,7 +263,7 @@ def _post(request, candidate, caps):
     if action == "save":
         result, message = _revise(draft, previous, fields, selections, operation)
     else:
-        result, message = _confirm(draft, previous, follow_pair, operation)
+        result, message = _confirm(draft, previous, follow_pair, operation, confirm_line_prompts)
     return result.revision, message
 
 
@@ -293,12 +316,24 @@ def _detail_context(record, candidate, view_version, note_id, line):
     material_revision = revision.material_revision if revision.status == STATUS.CONFIRMED else (
         current_materials(draft) if revision.pk == current.pk else None
     )
+    material_lines = material_revision.lines if material_revision else []
+    unit_can_delegate = bool(material_lines) and all(
+        isinstance(row.get("unit"), str) and row["unit"].strip()
+        and isinstance(row.get("source", {}).get("unit"), dict) for row in material_lines
+    )
+    confirm_unresolved = set(revision.unresolved_fields)
+    if unit_can_delegate:
+        confirm_unresolved.discard("unit")
+    if revision.fields.get("unit") is None and not unit_can_delegate:
+        confirm_unresolved.add("unit")
     return {
         "draft": draft, "kind_label": KINDS[draft.record_kind], "revision": revision,
         "current": current, "is_current": revision.pk == current.pk, "history": history,
         "notes": notes, "note": note, "note_lines": note_lines, "note_line": line,
         "groups": groups, "arithmetic": source_arithmetic_check(revision.fields), "packaging": packaging_check(revision),
         "has_pair": bool(revision.fields["unit"] and revision.fields["pack_unit"]),
+        "delegated_fields": revision.delegated_fields,
+        "confirm_unresolved": bool(confirm_unresolved),
         "material_summary": material_summary(material_revision),
     }
 
@@ -339,7 +374,8 @@ def requirements_page(request, import_id):
         except MappingError as exc:
             error = ERRORS.get(exc.code, "生产要求操作无效。")
             status = 409 if exc.code in {
-                "stale_requirement", "requirement_exists", "already_confirmed", "unresolved_requirement", "requirement_lines_blocked",
+                "stale_requirement", "requirement_exists", "already_confirmed", "unresolved_requirement",
+                "requirement_lines_blocked", "requirement_lines_need_confirmation",
             } else 422
         except ValidationError as exc:
             error, status = exc.messages[0], 422

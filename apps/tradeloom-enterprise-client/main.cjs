@@ -1,11 +1,24 @@
 const { net, app, BrowserWindow, WebContentsView, ipcMain, session, Menu, dialog, shell, protocol, safeStorage } = require('electron')
 const fs = require('node:fs')
 const path = require('node:path')
+const os = require('node:os')
 const { createHash, randomUUID } = require('node:crypto')
 const { pathToFileURL } = require('node:url')
-const { CompanyMismatchError, parseCompanyAddress, checkCompany, PERSONAL_OVERVIEW_PATH, isPersonalNavigation, enterpriseUrl, isSameOriginRequest, workbenchSurfaces, availableWorkbenchSurfaces } = require('./security.cjs')
+const { COMPANY_CHECK_FALLBACK, CompanyCheckError, CompanyDiscoveryUnavailableError, CompanyMismatchError, parseCompanyAddress, checkCompany, PERSONAL_OVERVIEW_PATH, isPersonalNavigation, enterpriseUrl, isSameOriginRequest, workbenchSurfaces, availableWorkbenchSurfaces } = require('./security.cjs')
 const { createLocalProviderStore } = require('./local-provider-store.cjs')
 const { signIn, signOut, verifyCode, resendCode, sessionPolicy } = require('./login.cjs')
+const { startupPresentation } = require('./startup-presentation.cjs')
+const presentation = startupPresentation(process.argv, () => require('electron').screen)
+if (presentation) {
+  app.on('browser-window-focus', () => presentation.setInteractive(true))
+  app.on('browser-window-blur', () => presentation.setInteractive(false))
+}
+
+function showClientWindow(win, focus = false) {
+  if (presentation) return presentation.show(win, focus)
+  win.show()
+  if (focus) win.focus()
+}
 
 app.setName('TradeLoom Enterprise Client')
 protocol.registerSchemesAsPrivileged([{
@@ -16,29 +29,82 @@ const SETTINGS_PARTITION = 'persist:tradeloom-enterprise-settings'
 const PRODUCT_PARTITION = 'persist:tradeloom-enterprise-web'
 const SMOKE_STANDALONE = process.argv.includes('--smoke-standalone')
 const SMOKE_ENTERPRISE = process.argv.includes('--smoke-enterprise')
-// The edition is a build-time local constant, never a server role assertion.
+const LEGACY_LAYOUT_READER = process.argv.includes('--tradeloom-legacy-layout-reader')
+let LEGACY_LAYOUT_WORKER_ARGS = null
+if (LEGACY_LAYOUT_READER) {
+  const rootArgument = process.argv.find(value => value.startsWith('--tradeloom-legacy-layout-root='))?.slice('--tradeloom-legacy-layout-root='.length)
+  const tempBase = path.resolve(os.tmpdir())
+  const tempRoot = typeof rootArgument === 'string' && path.isAbsolute(rootArgument) ? path.resolve(rootArgument) : ''
+  const samePath = (left, right) => path.resolve(left).replace(/[\\/]+$/u, '').toLowerCase() === path.resolve(right).replace(/[\\/]+$/u, '').toLowerCase()
+  const safeDirectory = value => {
+    const stat = fs.lstatSync(value)
+    return stat.isDirectory() && !stat.isSymbolicLink() && samePath(fs.realpathSync.native(value), value)
+  }
+  if (!tempRoot || !samePath(path.dirname(tempRoot), tempBase)
+      || !path.basename(tempRoot).startsWith('tradeloom-layout-import-')
+      || !safeDirectory(tempRoot)) throw new Error('Invalid internal layout worker root')
+  const profileDir = path.join(tempRoot, 'profile')
+  const userDataDir = path.join(tempRoot, 'reader-user-data')
+  const localStorageDir = path.join(profileDir, 'Local Storage')
+  const levelDbDir = path.join(localStorageDir, 'leveldb')
+  const outputPath = path.join(tempRoot, 'result.json')
+  if (JSON.stringify(fs.readdirSync(tempRoot).sort()) !== JSON.stringify(['profile', 'reader-user-data'])
+      || !safeDirectory(profileDir) || !safeDirectory(userDataDir)
+      || JSON.stringify(fs.readdirSync(profileDir).sort()) !== JSON.stringify(['Local Storage'])
+      || !safeDirectory(localStorageDir) || JSON.stringify(fs.readdirSync(localStorageDir).sort()) !== JSON.stringify(['leveldb'])
+      || !safeDirectory(levelDbDir) || fs.readdirSync(userDataDir).length !== 0
+      || fs.existsSync(outputPath)) throw new Error('Invalid internal layout worker files')
+  const names = fs.readdirSync(levelDbDir)
+  const allowedLevelDbName = /^(?:CURRENT|LOCK|LOG(?:\.old)?|MANIFEST-\d+|OPTIONS-\d+|\d+\.(?:ldb|log))$/u
+  if (names.length < 2 || names.some(name => !allowedLevelDbName.test(name)
+      || !fs.lstatSync(path.join(levelDbDir, name)).isFile()
+      || fs.lstatSync(path.join(levelDbDir, name)).isSymbolicLink())
+      || !names.includes('CURRENT') || !names.some(name => /^MANIFEST-\d+$/u.test(name))) {
+    throw new Error('Invalid internal layout snapshot')
+  }
+  LEGACY_LAYOUT_WORKER_ARGS = { profileDir, userDataDir, outputPath }
+  app.commandLine.appendSwitch('user-data-dir', userDataDir)
+  app.setPath('userData', userDataDir)
+  app.setPath('sessionData', userDataDir)
+}
 let edition = 'generic'
-try {
-  const marker = JSON.parse(fs.readFileSync(path.join(__dirname, 'edition.json'), 'utf8'))
-  if (!['owner', 'factory'].includes(marker.edition)) throw new Error('Invalid client edition')
-  edition = marker.edition
-} catch (error) { if (error.code !== 'ENOENT') throw error }
+if (!LEGACY_LAYOUT_READER) {
+  try {
+    const marker = JSON.parse(fs.readFileSync(path.join(__dirname, 'edition.json'), 'utf8'))
+    if (!['owner', 'factory'].includes(marker.edition)) throw new Error('Invalid client edition')
+    edition = marker.edition
+  } catch (error) { if (error.code !== 'ENOENT') throw error }
+}
 const qaRootArgument = process.argv.find(value => value.startsWith('--enterprise-qa-root='))
 const qaRoot = (SMOKE_STANDALONE || SMOKE_ENTERPRISE) && qaRootArgument ? qaRootArgument.slice('--enterprise-qa-root='.length) : null
 if (qaRoot !== null && !path.isAbsolute(qaRoot)) throw new Error('QA root must be absolute')
-if (edition !== 'generic') {
+const userDataDirArguments = process.argv.filter(value => value.startsWith('--user-data-dir='))
+if (!LEGACY_LAYOUT_READER && !SMOKE_STANDALONE && !SMOKE_ENTERPRISE && edition === 'generic' && userDataDirArguments.length) {
+  if (userDataDirArguments.length !== 1) throw new Error('User data directory must be a single absolute local path')
+  const requestedProfile = userDataDirArguments[0].slice('--user-data-dir='.length)
+  const isLocalAbsolute = process.platform === 'win32'
+    ? path.win32.isAbsolute(requestedProfile) && /^[a-z]:[\\/]/iu.test(requestedProfile)
+    : path.isAbsolute(requestedProfile)
+  if (!isLocalAbsolute) throw new Error('User data directory must be an absolute local path')
+  const profile = process.platform === 'win32' ? path.win32.resolve(requestedProfile) : path.resolve(requestedProfile)
+  fs.mkdirSync(profile, { recursive: true })
+  app.setPath('userData', profile)
+  app.setPath('sessionData', profile)
+}
+if (!LEGACY_LAYOUT_READER && edition !== 'generic') {
   const base = qaRoot || ((SMOKE_STANDALONE || SMOKE_ENTERPRISE) ? path.join(app.getPath('temp'), 'TradeLoomEnterpriseSmoke', String(process.pid)) : app.getPath('appData'))
   const profile = path.join(base, 'TradeLoom', `Enterprise-${edition}`)
   fs.mkdirSync(profile, { recursive: true })
   app.setPath('userData', profile)
   app.setPath('sessionData', profile)
-} else if (SMOKE_STANDALONE || SMOKE_ENTERPRISE) {
+} else if (!LEGACY_LAYOUT_READER && (SMOKE_STANDALONE || SMOKE_ENTERPRISE)) {
   const profile = qaRoot ? path.join(qaRoot, 'TradeLoom Enterprise Client') : path.join(app.getPath('temp'), 'TradeLoomEnterpriseSmoke', String(process.pid))
   fs.mkdirSync(profile, { recursive: true })
   app.setPath('userData', profile)
   app.setPath('sessionData', profile)
 }
 let productWindow = null
+const workbenchBoundsByProduct = new WeakMap()
 let connectedOrigin = ''
 let connectedCompanyId = ''
 let authorizationEpoch = 0
@@ -53,9 +119,32 @@ const providerSettingsScopes = new WeakMap()
 let policyRequest = null
 let installedMenuState = ''
 const assistantScopeHeader = 'x-tradeloom-desktop-scope-request'
+
+function rememberWorkbenchBounds(win, owner) {
+  if (!owner) return
+  const update = () => {
+    if (win.isDestroyed?.() || win.isVisible?.() === false) return
+    const bounds = win.getBounds?.()
+    if ([bounds?.x, bounds?.y, bounds?.width, bounds?.height].every(Number.isFinite)
+        && bounds.width > 0 && bounds.height > 0) {
+      workbenchBoundsByProduct.set(owner, { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height })
+    }
+  }
+  const onBoundsChange = () => update()
+  update()
+  win.on?.('move', onBoundsChange)
+  win.on?.('resize', onBoundsChange)
+  win.on?.('show', onBoundsChange)
+  win.once?.('closed', () => {
+    win.removeListener?.('move', onBoundsChange)
+    win.removeListener?.('resize', onBoundsChange)
+    win.removeListener?.('show', onBoundsChange)
+  })
+}
 const assistantScopeProof = randomUUID()
 
 const signedOut = Symbol('signed-out')
+const transientPolicyUnavailable = Symbol('transient-policy-unavailable')
 
 function policyContext() {
   const win = productWindow
@@ -71,25 +160,34 @@ function currentContext(context) {
     && context.url === context.win.webContents.getURL()
 }
 
-async function currentPolicy() {
+async function currentPolicyResult() {
   const context = policyContext()
   if (!context) return null
   if (policyRequest) {
     const existing = policyRequest
+    const sameContext = existing.context.win === context.win && existing.context.epoch === context.epoch && existing.context.url === context.url
+    if (!sameContext) {
+      // A replacement policy must not wait for an obsolete navigation's timeout.
+      existing.controller.abort()
+    }
     const result = await existing.promise
     if (!currentContext(context)) return null
-    if (existing.context.win === context.win && existing.context.epoch === context.epoch && existing.context.url === context.url) return result
-    return currentPolicy()
+    if (sameContext) return result
+    return currentPolicyResult()
   }
-  const request = { context }
+  const controller = new AbortController()
+  const request = { context, controller }
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8000)])
   request.promise = (async () => {
     try {
       const url = `${context.origin}/enterprise/capabilities/?ui=1`
-      const response = await context.win.webContents.session.fetch(url, { redirect: 'manual', cache: 'no-store', credentials: 'include', signal: AbortSignal.timeout(8000) })
+      const response = await context.win.webContents.session.fetch(url, { redirect: 'manual', cache: 'no-store', credentials: 'include', signal })
       if (response.status === 401 || response.type === 'opaqueredirect' || response.status === 302) {
         return currentContext(context) ? signedOut : null
       }
-      if (!response.ok || response.redirected || (response.url && response.url !== url)) return null
+      if (response.redirected || (response.url && response.url !== url)) return null
+      if ([502, 503, 504, 530].includes(response.status)) return currentContext(context) ? transientPolicyUnavailable : null
+      if (!response.ok) return null
       const policy = await response.json()
       if (!currentContext(context)) return null
       return policy.authentication?.email_verified === true ? policy : signedOut
@@ -98,6 +196,11 @@ async function currentPolicy() {
   })()
   policyRequest = request
   return request.promise
+}
+
+async function currentPolicy() {
+  const result = await currentPolicyResult()
+  return result === transientPolicyUnavailable ? null : result
 }
 
 function permits(policy, capability) {
@@ -116,7 +219,9 @@ function returnToSignIn(context) {
   const existing = settingsWindow
   const settings = localSettingsWindow()
   context.win.destroy()
-  if (existing === settings && !pendingSignIns.has(settings.webContents)) settings.webContents.reload()
+  if (existing === settings && !pendingSignIns.has(settings.webContents)) {
+    void settings.loadFile(path.join(__dirname, 'index.html')).catch(() => {})
+  }
 }
 
 function restrictedSurface(url) {
@@ -124,7 +229,7 @@ function restrictedSurface(url) {
   return workbenchSurfaces.find(([, , route]) => pathname.startsWith(route))
 }
 
-async function refreshLocalMenu() {
+async function refreshLocalMenu({ navigateOverview = true } = {}) {
   const context = policyContext()
   const policy = await currentPolicy()
   if (!currentContext(context)) return
@@ -137,7 +242,7 @@ async function refreshLocalMenu() {
   const active = restrictedSurface(context.url)
   const home = enterpriseUrl(context.origin)
   if (active && !surfaces.includes(active)) await context.win.loadURL(home).catch(() => {})
-  if (!SMOKE_ENTERPRISE && context.url === home && surfaces.some(([id]) => id === 'records')) {
+  if (navigateOverview && !SMOKE_ENTERPRISE && context.url === home && surfaces.some(([id]) => id === 'records')) {
     await context.win.loadURL(context.origin + PERSONAL_OVERVIEW_PATH).catch(() => {})
   }
 }
@@ -212,10 +317,32 @@ function saveConfig({ serverOrigin, companyId }) {
   return serverOrigin
 }
 
-function localSettingsWindow(show = true) {
+function localSettingsWindow(show = true, startup = false) {
   if (settingsWindow && !settingsWindow.isDestroyed()) {
     if (show) requestSettingsPresentation()
     return settingsWindow
+  }
+  const presentationOptions = presentation?.options(500, 600, 430, 560) ?? {}
+  const savedWorkbenchBounds = productWindow && !productWindow.isDestroyed()
+    ? workbenchBoundsByProduct.get(productWindow) : undefined
+  const ownerBounds = savedWorkbenchBounds ?? (productWindow && !productWindow.isDestroyed() && productWindow.isVisible()
+    ? productWindow.getBounds() : null)
+  let savedDisplayPosition = {}
+  if (!Number.isFinite(presentationOptions.x) || !Number.isFinite(presentationOptions.y)) {
+    const workArea = ownerBounds && require('electron').screen?.getDisplayMatching?.(ownerBounds)?.workArea
+    if (workArea) {
+      const width = Math.min(presentationOptions.width ?? 500, workArea.width)
+      const height = Math.min(presentationOptions.height ?? 600, workArea.height)
+      const place = (value, origin, extent, size) => Math.round(Math.max(origin, Math.min(value, origin + extent - size)))
+      savedDisplayPosition = {
+        x: place(ownerBounds.x + (ownerBounds.width - width) / 2, workArea.x, workArea.width, width),
+        y: place(ownerBounds.y + (ownerBounds.height - height) / 2, workArea.y, workArea.height, height),
+        width,
+        height,
+        minWidth: Math.min(presentationOptions.minWidth ?? 430, width),
+        minHeight: Math.min(presentationOptions.minHeight ?? 560, height),
+      }
+    }
   }
   const win = new BrowserWindow({
     width: 500,
@@ -223,12 +350,16 @@ function localSettingsWindow(show = true) {
     show: false,
     minWidth: 430,
     minHeight: 560,
+    ...savedDisplayPosition,
+    ...presentationOptions,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
       session: session.fromPartition(SETTINGS_PARTITION),
+      // Keep the sign-in renderer responsive while this window is hidden or backgrounded.
+      backgroundThrottling: false,
     },
   })
   settingsWindow = win
@@ -256,7 +387,7 @@ function localSettingsWindow(show = true) {
         win.destroy()
       }
       const close = () => { if (current()) win.destroy() }
-      void dialog.showMessageBox({
+      const prompt = () => { if (current()) void dialog.showMessageBox({
         type: 'error',
         title: '无法打开织贸登录',
         message: '登录页面未能加载。',
@@ -264,13 +395,16 @@ function localSettingsWindow(show = true) {
         buttons: ['重试', '关闭'],
         defaultId: 0,
         cancelId: 1,
-      }).then(({ response }) => { if (response === 0) retry(); else close() }, close)
+      }).then(({ response }) => { if (response === 0) retry(); else close() }, close) }
+      if (presentation?.inactive) {
+        win.once('focus', prompt)
+        presentation.show(win)
+      } else prompt()
       return
     }
     if (!loaded || !painted) return
     clearTimeout(deadline)
-    win.show()
-    win.focus()
+    showClientWindow(win, true)
   }
   requestSettingsPresentation = () => {
     if (!requested) {
@@ -293,7 +427,7 @@ function localSettingsWindow(show = true) {
   win.webContents.on('will-navigate', (event, target) => {
     if (target !== pathToFileURL(path.join(__dirname, 'index.html')).href) event.preventDefault()
   })
-  const loading = win.loadFile(path.join(__dirname, 'index.html'))
+  const loading = win.loadFile(path.join(__dirname, 'index.html'), startup ? { query: { startup: '1' } } : undefined)
   if (SMOKE_STANDALONE) {
     void loading.then(() => { console.log('standalone-settings-loaded'); app.exit(0) }, () => {
       console.error('standalone-settings-load-failed')
@@ -338,15 +472,15 @@ async function restoreSharedWorkbench(context, productSession) {
   for (let attempt = 0; attempt < 2 && sameConnection(); attempt++) {
     const active = policyContext()
     if (!active) break
-    if (await restoreWorkbenchForContext(active, productSession)) return
+    if (await restoreWorkbenchForContext(active, productSession, attempt === 0)) return
   }
   if (sameConnection()) {
-    installLocalMenu(false)
     localSettingsWindow()
+    closeProductWindow(context.win)
   }
 }
 
-async function restoreWorkbenchForContext(context, productSession) {
+async function restoreWorkbenchForContext(context, productSession, allowDiscoveryRetry) {
   try {
     await checkCompany(net.fetch, context.origin, connectedCompanyId)
   } catch (error) {
@@ -356,15 +490,25 @@ async function restoreWorkbenchForContext(context, productSession) {
       closeProductWindow(context.win)
       if (!settings.isDestroyed() && !pendingSignIns.has(settings.webContents)) settings.webContents.reload()
       await clearCompanySession(productSession).catch(() => {})
+    } else if (error instanceof CompanyDiscoveryUnavailableError) {
+      if (allowDiscoveryRetry) {
+        await new Promise(resolve => setTimeout(resolve, 120))
+      }
+      // Let restoreSharedWorkbench make at most one retry with a fresh context.
+      return false
     } else {
-      installLocalMenu(false)
       localSettingsWindow()
+      closeProductWindow(context.win)
     }
     return true
   }
   if (!currentContext(context)) return false
-  const policy = await currentPolicy()
+  const policy = await currentPolicyResult()
   if (!currentContext(context)) return false
+  if (policy === transientPolicyUnavailable) {
+    if (allowDiscoveryRetry) await new Promise(resolve => setTimeout(resolve, 120))
+    return false
+  }
   if (policy === signedOut) {
     returnToSignIn(context)
     return true
@@ -377,7 +521,7 @@ async function restoreWorkbenchForContext(context, productSession) {
   const fallback = policyContext()
   if (!currentContext(context) && !(fallback?.win === context.win && fallback.origin === context.origin
       && fallback.url === enterpriseUrl(context.origin))) return false
-  context.win.show()
+  showClientWindow(context.win)
   return true
 }
 
@@ -468,6 +612,7 @@ async function openSharedWorkbench(parent, origin, productSession, restoreContex
       }
     }
     const shellWindow = await openEnterpriseWorkbench({ BrowserWindow, WebContentsView, parent, origin,
+      startupPresentation: presentation?.secondarySurface || presentation,
       canShow: restoreContext ? () => currentContext(restoreContext) : undefined,
       localFilePlatform: { dialog, shell },
       session: productSession, mode: 'personal', nativeAssistant, nativeAccount,
@@ -484,6 +629,7 @@ async function openSharedWorkbench(parent, origin, productSession, restoreContex
       shellWindow.close()
       return false
     }
+    rememberWorkbenchBounds(shellWindow, parent)
     shellWindow.once('closed', async () => {
       if (parent !== productWindow || parent.isDestroyed()) return
       const context = policyContext()
@@ -499,7 +645,9 @@ async function openSharedWorkbench(parent, origin, productSession, restoreContex
     return true
   } catch {
     if (restoreContext && !currentContext(restoreContext)) return false
-    dialog.showErrorBox('无法打开织贸工作台', '当前连接可继续使用企业门户。请检查工作台程序是否完整。')
+    const report = () => dialog.showErrorBox('无法打开织贸工作台', '当前连接可继续使用企业门户。请检查工作台程序是否完整。')
+    if (presentation?.inactive) parent.once('focus', report)
+    else report()
     return false
   }
 }
@@ -513,6 +661,7 @@ async function connect(company, settingsWindow) {
     height: 850,
     minWidth: 900,
     minHeight: 600,
+    ...presentation?.options(1280, 850, 900, 600),
     show: false,
     webPreferences: {
       contextIsolation: true,
@@ -550,16 +699,21 @@ async function connect(company, settingsWindow) {
   try {
     await candidate.loadURL(targetUrl)
     if (candidate.webContents.getURL() !== targetUrl) throw new Error('登录会话已失效，请重新登录。')
+    if (settingsWindow?.isDestroyed()) throw new Error('登录窗口已关闭。')
     saveConfig(company)
     authorizationEpoch += 1
     connectedOrigin = serverOrigin
     connectedCompanyId = companyId
     productWindow = candidate
     if (previous && !previous.isDestroyed()) previous.destroy()
-    await refreshLocalMenu()
+    const nativeWorkbenchAvailable = !SMOKE_ENTERPRISE && Boolean(WebContentsView) && Boolean(enterpriseModule('host.cjs'))
+    await refreshLocalMenu({ navigateOverview: !nativeWorkbenchAvailable })
     if (!SMOKE_ENTERPRISE && !candidate.isDestroyed()) {
-      const opened = await openSharedWorkbench(candidate, serverOrigin, ses)
-      if (!opened && candidate === productWindow && !candidate.isDestroyed()) candidate.show()
+      const opened = nativeWorkbenchAvailable && await openSharedWorkbench(candidate, serverOrigin, ses)
+      if (!opened && candidate === productWindow && !candidate.isDestroyed()) {
+        if (nativeWorkbenchAvailable) await refreshLocalMenu()
+        if (candidate === productWindow && !candidate.isDestroyed()) showClientWindow(candidate)
+      }
     }
     if (settingsWindow && !settingsWindow.isDestroyed()) setTimeout(() => {
       if (candidate === productWindow && !settingsWindow.isDestroyed()) settingsWindow.close()
@@ -684,19 +838,22 @@ ipcMain.handle('enterprise:sign-out', async (event, reason) => {
 })
 ipcMain.handle('enterprise:check-company', async (event, raw) => {
   requireSettingsSender(event)
-  if (pendingSignIns.has(event.sender)) throw new Error('正在登录，请稍候。')
+  if (pendingSignIns.has(event.sender)) return { ok: false, message: '正在登录，请稍候。' }
   emailChallenges.delete(event.sender)
   const state = {}
   companyChecks.set(event.sender, state)
-  const { serverOrigin, companyId } = parseCompanyAddress(raw)
-  const saved = readConfig()
-  const pinned = saved.companyBindings.get(serverOrigin)
-  if (pinned && companyId && pinned !== companyId) throw new Error('地址中的公司标识与已确认的信息不一致。')
-  const activeWindow = serverOrigin === connectedOrigin ? productWindow : null
-  const activeCompany = activeWindow ? connectedCompanyId : ''
-  let company
+  let activeWindow
+  let activeCompany
   try {
-    company = await checkCompany(net.fetch, serverOrigin, activeCompany || pinned || companyId)
+    const { serverOrigin, companyId } = parseCompanyAddress(raw)
+    const pinned = readConfig().companyBindings.get(serverOrigin)
+    if (pinned && companyId && pinned !== companyId) return { ok: false, message: '地址中的公司标识与已确认的信息不一致。' }
+    activeWindow = serverOrigin === connectedOrigin ? productWindow : null
+    activeCompany = activeWindow ? connectedCompanyId : ''
+    const company = await checkCompany(net.fetch, serverOrigin, activeCompany || pinned || companyId)
+    if (companyChecks.get(event.sender) !== state) return { ok: false, message: '连接地址已更改，请重新检查。' }
+    state.company = company
+    return company
   } catch (error) {
     if (error instanceof CompanyMismatchError && activeCompany && activeWindow === productWindow
         && connectedCompanyId === activeCompany && !activeWindow.isDestroyed()) {
@@ -704,11 +861,8 @@ ipcMain.handle('enterprise:check-company', async (event, raw) => {
       closeProductWindow(activeWindow)
       await clearCompanySession(ses)
     }
-    throw error
+    return { ok: false, message: error instanceof CompanyCheckError ? error.message : COMPANY_CHECK_FALLBACK }
   }
-  if (companyChecks.get(event.sender) !== state) throw new Error('连接地址已更改，请重新检查。')
-  state.company = company
-  return company
 })
 
 function matchesCompanyAddress(company, address) {
@@ -774,18 +928,31 @@ ipcMain.handle('enterprise:restart-login', event => {
 })
 
 app.whenReady().then(async () => {
+  if (LEGACY_LAYOUT_READER) {
+    await require('./enterprise-dsh/legacy-layout-reader.cjs').runLegacyLayoutReader(LEGACY_LAYOUT_WORKER_ARGS)
+    return
+  }
   installLocalMenu()
   const { serverOrigin, companyId } = readConfig()
+  const startupWindow = companyId && serverOrigin && !SMOKE_STANDALONE && !SMOKE_ENTERPRISE
+    ? localSettingsWindow(true, true)
+    : null
   if (companyId && serverOrigin && !SMOKE_STANDALONE) {
     try {
       const company = await checkCompany(net.fetch, serverOrigin, companyId)
       if (await sessionPolicy(serverSession(serverOrigin, companyId), serverOrigin)) {
-        await connect(company)
+        if (startupWindow?.isDestroyed()) return
+        await connect(company, startupWindow)
         return
       }
     } catch { /* A connection that cannot be revalidated requires sign-in. */ }
   }
-  localSettingsWindow(!SMOKE_STANDALONE && !SMOKE_ENTERPRISE)
+  if (startupWindow?.isDestroyed()) return
+  if (startupWindow && !startupWindow.isDestroyed()) {
+    await startupWindow.loadFile(path.join(__dirname, 'index.html')).catch(() => {})
+  } else {
+    localSettingsWindow(!SMOKE_STANDALONE && !SMOKE_ENTERPRISE)
+  }
 })
 
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit() })

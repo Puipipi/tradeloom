@@ -7,13 +7,14 @@ from django.http import HttpResponse, JsonResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.views.decorators.cache import never_cache
-from django.views.decorators.http import require_GET
+from django.views.decorators.csrf import csrf_protect
+from django.views.decorators.http import require_GET, require_http_methods
 
 from workbench import orders_api
-from workbench.erpnext.api import connection_status
 
 from .email_login import is_verified_enterprise_session
 from .policy import capability_policy, is_enterprise_owner
+from . import owner_po_drafts
 
 
 @require_GET
@@ -54,7 +55,8 @@ def order_api(request):
     return response
 
 
-@require_GET
+@require_http_methods(["GET", "POST"])
+@csrf_protect
 @never_cache
 def erpnext_status(request):
     if not is_verified_enterprise_session(request):
@@ -65,6 +67,6 @@ def erpnext_status(request):
         return HttpResponse(status=403)
     if request.GET:
         return HttpResponse(status=400)
-    # The status page has no reason to receive the site address or adapter diagnostics.
-    state = connection_status()["status"]
-    return render(request, "enterprise_portal/erpnext_status.html", {"state": state})
+    if request.method == "POST":
+        return owner_po_drafts.status_post(request)
+    return owner_po_drafts.status_get(request)

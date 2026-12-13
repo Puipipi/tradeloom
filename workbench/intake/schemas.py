@@ -7,6 +7,8 @@ import re
 
 SCHEMA_VERSION = 1
 _SHA256 = re.compile(r"[a-f0-9]{64}\Z")
+COMMERCIAL_ROLES = ("unknown", "procurement", "sales_or_pricing")
+PRICE_NATURES = ("unknown", "purchase_cost", "reference_price", "sales_price")
 
 # Field names and value types are deliberately finite. Business semantics that
 # have not been confirmed remain unknown in the candidate envelope.
@@ -57,7 +59,8 @@ class MappingError(ValueError):
 
 
 def validate_mapping_shape(payload: object) -> tuple[str, dict]:
-    if not isinstance(payload, dict) or set(payload) != {"schema_version", "candidate_type", "source_sha256", "expected_revision", "fields"}:
+    required = {"schema_version", "candidate_type", "source_sha256", "expected_revision", "fields"}
+    if not isinstance(payload, dict) or not required <= set(payload) or not set(payload) <= (required | {"semantics"}):
         raise MappingError("invalid_mapping")
     if type(payload["schema_version"]) is not int or payload["schema_version"] != SCHEMA_VERSION:
         raise MappingError("unsupported_schema")
@@ -67,6 +70,16 @@ def validate_mapping_shape(payload: object) -> tuple[str, dict]:
     schema = FIELD_SCHEMAS.get(candidate_type)
     if schema is None:
         raise MappingError("unsupported_candidate_type")
+    if "semantics" in payload:
+        semantics = payload["semantics"]
+        if (
+            candidate_type != "commercial_source"
+            or not isinstance(semantics, dict)
+            or set(semantics) != {"commercial_role", "price_nature"}
+            or semantics.get("commercial_role") not in COMMERCIAL_ROLES
+            or semantics.get("price_nature") not in PRICE_NATURES
+        ):
+            raise MappingError("invalid_semantics")
     expected = payload["expected_revision"]
     if type(expected) is not int or expected < 0:
         raise MappingError("invalid_revision")

@@ -274,9 +274,9 @@ test('real Dockview snapshot survives the client HTTP save and server restore co
     const recommendation = api.toJSON()
     t.diagnostic(JSON.stringify({ initialGrid: recommendation.grid }))
     assert.equal(recommendation.grid.orientation, 'VERTICAL')
-    assertSplitPercentages(recommendation.grid.root.data, [60, 40])
+    assertSplitPercentages(recommendation.grid.root.data, [65, 35], 0.35)
     assertSplitPercentages(recommendation.grid.root.data[0].data, [75, 25])
-    assertSplitPercentages(recommendation.grid.root.data[1].data, [40, 60])
+    assertSplitPercentages(recommendation.grid.root.data[1].data, [25, 75])
     assert.deepEqual(walkLeaves(recommendation.grid.root).map(leaf => leaf.views), [
       ['business-main'], ['files'], ['preview'], ['native-chat'],
     ])
@@ -753,8 +753,8 @@ test('real Dockview snapshot survives the client HTTP save and server restore co
     await act(async () => { api.fromJSON(custom); await settle() })
     const customApplied = api.toJSON()
     assertSplitPercentages(customApplied.grid.root.data, [63, 37])
-    assert.ok(Math.abs(customApplied.grid.root.data[0].size / customTotal * 100 - 60) > 2,
-      'the custom 63/37 tree is observably different from the default 60/40 recommendation')
+    assert.ok(Math.abs(customApplied.grid.root.data[0].size / customTotal * 100 - 65) > 1.5,
+      'the custom 63/37 tree is observably different from the default 65/35 recommendation')
     assertSizesNear(customApplied.grid.root.data.map(child => child.size), expectedCustomSizes, 2)
 
     const filesClose = host.querySelector('.tl-dock-scene.is-active [data-tab-panel-id="files"] .dv-default-tab-action')
@@ -801,8 +801,8 @@ test('real Dockview snapshot survives the client HTTP save and server restore co
     assertSplitPercentages(restored.grid.root.data, [63, 37])
     assertSizesNear(restored.grid.root.data.map(child => child.size), expectedCustomSizes, 2,
       'normalized server state restored through Dockview retains the custom ratio within 2px')
-    assert.ok(Math.abs(restored.grid.root.data[0].size / expectedCustomSizes.reduce((sum, size) => sum + size, 0) * 100 - 60) > 2,
-      'restoration did not silently reset the custom layout to the default 60/40 recommendation')
+    assert.ok(Math.abs(restored.grid.root.data[0].size / expectedCustomSizes.reduce((sum, size) => sum + size, 0) * 100 - 65) > 1.5,
+      'restoration did not silently reset the custom layout to the default 65/35 recommendation')
 
     const priorPutCount = putBodies.length
     nextPutResponse = {
@@ -849,7 +849,7 @@ test('real Dockview snapshot survives the client HTTP save and server restore co
     assert.deepEqual(walkLeaves(recommendedGrid.root).map(leaf => leaf.views), [
       ['business-main'], ['files'], ['preview'], ['native-chat'],
     ])
-    assertSplitPercentages(recommendedGrid.root.data, [60, 40])
+    assertSplitPercentages(recommendedGrid.root.data, [65, 35], 0.35)
     assertSplitPercentages(recommendedGrid.root.data[1].data, [50, 50])
     const currentScene = () => host.querySelector('.tl-dock-scene.is-active')
     const workflowFrame = id => currentScene().querySelector(`iframe[data-tradeloom-panel-id="${id}"]`)
@@ -970,6 +970,26 @@ test('real Dockview snapshot survives the client HTTP save and server restore co
       await settle(60)
     })
     const planTab = host.querySelector('.tl-dock-scene.is-active [data-tab-panel-id="business-plan"]')
+    const workflowBeforeContextMenu = canvas()
+    const workflowMenuContent = workflowBeforeContextMenu?.textContent
+    const workflowMenuWriteCount = putBodies.length
+    assert.ok(workflowBeforeContextMenu)
+    assert.ok(workflowMenuContent.includes(savedWorkflow.nodes[0].title), 'the loaded workflow document is rendered before opening the tab menu')
+    await act(async () => {
+      planTab.dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+      await settle()
+    })
+    assert.ok(dom.window.document.querySelector('.dv-context-menu'), 'right-click opens the real Dockview tab context menu')
+    assert.equal(canvas(), workflowBeforeContextMenu, 'opening the tab context menu keeps the workflow canvas mounted')
+    assert.equal(canvas().textContent, workflowMenuContent, 'the loaded workflow content remains rendered while the menu is open')
+    assert.equal(putBodies.length, workflowMenuWriteCount, 'opening the tab context menu does not persist or reset the layout')
+    await act(async () => {
+      dom.window.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      await settle()
+    })
+    assert.equal(dom.window.document.querySelector('.dv-context-menu'), null, 'Escape dismisses the menu without selecting a layout action')
+    assert.equal(canvas(), workflowBeforeContextMenu, 'dismissing the menu keeps the same workflow canvas mounted')
+    assert.equal(canvas().textContent, workflowMenuContent, 'the workflow document remains rendered after dismissing the menu')
     await act(async () => {
       planTab.dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
       await settle()

@@ -1819,6 +1819,142 @@ function showRegisteredTools() {
   }).catch(() => { if (current()) body.replaceChildren(el('div', 'modal-note', '工具目录暂不可用。')) })
 }
 
+function legacyLayoutRecord(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+function legacyLayoutWeights(value, maximum) {
+  return Array.isArray(value) && value.length > 0 && value.length <= maximum
+    && value.every(weight => Number.isFinite(weight) && weight > 0 && weight <= 100)
+}
+
+function mergeLegacyLayout(payload) {
+  const closedKey = 'uiClosedPanels:v1'
+  const tracksKey = 'uiGridTrackWeights:v1'
+  const splitKey = 'uiPanelSplitTree:v2'
+  const sceneData = data
+  if (!legacyLayoutRecord(payload) || Object.keys(payload).sort().join('|') !== closedKey + '|' + tracksKey
+      || !legacyLayoutRecord(payload[closedKey])
+      || payload[tracksKey]?.version !== 1 || !legacyLayoutRecord(payload[tracksKey]?.scenes)
+      || !Array.isArray(sceneData?.scenes)) return { ok: false, reason: 'invalid' }
+
+  const scenes = new Map()
+  for (const scene of sceneData.scenes) {
+    if (!scene || typeof scene.id !== 'string' || !Array.isArray(scene.panels)
+        || !Number.isInteger(scene.cols) || !Number.isInteger(scene.rows)) return { ok: false, reason: 'invalid' }
+    const panels = new Set()
+    for (const panel of scene.panels) {
+      if (!panel || typeof panel.id !== 'string') return { ok: false, reason: 'invalid' }
+      panels.add(panel.id)
+    }
+    scenes.set(scene.id, panels)
+  }
+
+  const closedRaw = localStorage.getItem(closedKey)
+  const tracksRaw = localStorage.getItem(tracksKey)
+  const splitRaw = localStorage.getItem(splitKey)
+  let currentClosed = Object.create(null)
+  let currentTracks = { version: 1, scenes: Object.create(null) }
+  let currentSplits = Object.create(null)
+  try {
+    if (closedRaw !== null) {
+      const parsed = JSON.parse(closedRaw)
+      if (!legacyLayoutRecord(parsed)) return { ok: false, reason: 'invalid' }
+      currentClosed = Object.assign(Object.create(null), parsed)
+      if (Object.values(currentClosed).some(value => !Array.isArray(value) || value.some(id => typeof id !== 'string'))) {
+        return { ok: false, reason: 'invalid' }
+      }
+    }
+    if (tracksRaw !== null) {
+      const parsed = JSON.parse(tracksRaw)
+      if (parsed?.version !== 1 || !legacyLayoutRecord(parsed.scenes)) return { ok: false, reason: 'invalid' }
+      currentTracks = Object.assign(Object.create(null), parsed)
+      currentTracks.scenes = Object.assign(Object.create(null), parsed.scenes)
+      for (const [sceneId, value] of Object.entries(currentTracks.scenes)) {
+        const scene = sceneData.scenes.find(item => item.id === sceneId)
+        if (!legacyLayoutRecord(value)
+            || (scene && (!legacyLayoutWeights(value.columns, scene.cols)
+              || !legacyLayoutWeights(value.rows, scene.rows)))) return { ok: false, reason: 'invalid' }
+      }
+    }
+    if (splitRaw !== null) {
+      const parsed = JSON.parse(splitRaw)
+      if (parsed?.version !== 2 || !legacyLayoutRecord(parsed.scenes)) return { ok: false, reason: 'invalid' }
+      currentSplits = parsed.scenes
+    }
+  } catch { return { ok: false, reason: 'invalid' } }
+
+  const nextClosed = Object.assign(Object.create(null), currentClosed)
+  const nextTracks = Object.assign(Object.create(null), currentTracks)
+  nextTracks.scenes = Object.assign(Object.create(null), currentTracks.scenes)
+  let closedScenes = 0
+  let gridScenes = 0
+  for (const [sceneId, imported] of Object.entries(payload[closedKey])) {
+    const allowedPanels = scenes.get(sceneId)
+    if (!allowedPanels || !Array.isArray(imported) || Object.prototype.hasOwnProperty.call(currentSplits, sceneId)
+        || Object.prototype.hasOwnProperty.call(currentClosed, sceneId)) continue
+    const panels = [...new Set(imported.filter(id => typeof id === 'string' && allowedPanels.has(id)))]
+    if (imported.length > 0 && panels.length === 0) continue
+    nextClosed[sceneId] = panels
+    closedScenes++
+  }
+  for (const [sceneId, imported] of Object.entries(payload[tracksKey].scenes)) {
+    const scene = sceneData.scenes.find(value => value.id === sceneId)
+    if (!scene || !legacyLayoutRecord(imported) || Object.prototype.hasOwnProperty.call(currentSplits, sceneId)
+        || Object.prototype.hasOwnProperty.call(currentTracks.scenes, sceneId)
+        || !legacyLayoutWeights(imported.columns, scene.cols) || !legacyLayoutWeights(imported.rows, scene.rows)) continue
+    nextTracks.scenes[sceneId] = { columns: [...imported.columns], rows: [...imported.rows] }
+    gridScenes++
+  }
+  if (closedScenes + gridScenes === 0) return { ok: true, closedScenes: 0, gridScenes: 0 }
+
+  const oldClosed = closedRaw
+  const oldTracks = tracksRaw
+  let closedWritten = false
+  try {
+    if (closedScenes) { localStorage.setItem(closedKey, JSON.stringify(nextClosed)); closedWritten = true }
+    if (gridScenes) localStorage.setItem(tracksKey, JSON.stringify(nextTracks))
+  } catch {
+    if (closedWritten) {
+      try { if (oldClosed === null) localStorage.removeItem(closedKey); else localStorage.setItem(closedKey, oldClosed) } catch {}
+    }
+    if (gridScenes) {
+      try { if (oldTracks === null) localStorage.removeItem(tracksKey); else localStorage.setItem(tracksKey, oldTracks) } catch {}
+    }
+    return { ok: false, reason: 'storage' }
+  }
+  return { ok: true, closedScenes, gridScenes }
+}
+
+function importLegacyLayout(fromLauncher = false) {
+  const bridge = window.enterpriseWorkbench
+  const body = $('#modal-body')
+  const pending = el('div', 'modal-note', '正在读取旧版布局…')
+  const current = () => $('#modal-mask').style.display !== 'none' && $('#modal-title').textContent === '工作台工具'
+    && body.contains(pending)
+  body.replaceChildren(pending)
+  const read = fromLauncher ? bridge.readLegacyLayoutFromLauncher : bridge.readLegacyLayout
+  if (typeof read !== 'function') {
+    body.replaceChildren(el('div', 'modal-note', '旧版布局读取入口暂不可用。'))
+    return
+  }
+  void read().then(result => {
+    if (!current()) return
+    if (result?.reason === 'cancelled') { showTools(); return }
+    if (!result?.ok) {
+      const message = result?.reason === 'source_busy' ? '旧版布局数据正在变化或使用中，请关闭旧版工作台后重试。'
+        : ['no_source', 'invalid_source'].includes(result?.reason) ? '未找到有效的旧版布局来源；请选取随旧版安装提供的 program\\launcher.json。'
+          : '旧版布局暂时无法读取；当前布局未更改。'
+      body.replaceChildren(el('div', 'modal-note', message)); return
+    }
+    const merged = mergeLegacyLayout(result.value)
+    if (!merged.ok) { body.replaceChildren(el('div', 'modal-note', '当前布局偏好格式无法安全合并；现有偏好保持不变。')); return }
+    if (!merged.closedScenes && !merged.gridScenes) { body.replaceChildren(el('div', 'modal-note', '没有可导入的旧版布局；现有偏好保持不变。')); return }
+    body.replaceChildren(el('div', 'modal-note', '已导入旧版布局（关闭面板 ' + merged.closedScenes + ' 个场景，网格大小 ' + merged.gridScenes
+      + ' 个场景）。关闭并重新打开工作台后应用；当前布局和草稿未刷新。'))
+  }).catch(() => { if (current()) body.replaceChildren(el('div', 'modal-note', '旧版布局暂时无法读取；当前布局未更改。')) })
+}
+
 function showTools() {
   toolModalBack = null
   const native = window.businessBridge?.isDesktop?.() === true
@@ -1833,21 +1969,54 @@ function showTools() {
   ]
   openModal('工作台工具', body => {
     const list = el('div', 'preview-action-list')
-    for (const [name, description, activate] of entries) {
+    const current = () => $('#modal-mask').style.display !== 'none'
+      && $('#modal-title').textContent === '工作台工具' && body.contains(list)
+    const addEntry = (name, description, activate, buttonLabel = '打开') => {
       const row = el('div', 'mdl-row preview-action-row', el('div', 'mdl-badge', '•'),
         el('div', null, el('div', 'mdl-name', name), el('div', 'mdl-desc', description)))
-      const button = make('button', 'preview-action-open', '打开')
+      const button = make('button', 'preview-action-open', buttonLabel)
       button.type = 'button'
-      button.setAttribute('aria-label', `打开${name}`)
+      button.setAttribute('aria-label', buttonLabel === '导入' ? name : `打开${name}`)
       if (name === '应用 / 编辑' && native) button.dataset.nativeAction = 'application-edit'
       button.addEventListener('click', () => {
+        if (name === '导入旧版布局') { toolModalBack = showTools; activate(); return }
         toolModalBack = showTools
         activate()
       })
       row.append(button)
       list.append(row)
     }
+    const addLegacyEntry = defaultAvailable => {
+      if (!current() || typeof window.enterpriseWorkbench?.readLegacyLayoutFromLauncher !== 'function') return
+      const row = el('div', 'mdl-row preview-action-row', el('div', 'mdl-badge', '•'),
+        el('div', null, el('div', 'mdl-name', '导入旧版布局'),
+          el('div', 'mdl-desc', '保留当前布局；可读默认旧版数据或选择便携安装中的 program\\launcher.json。')))
+      const actions = el('div', 'mdl-right')
+      const addAction = (label, accessibleName, activate) => {
+        const button = make('button', 'preview-action-open', label)
+        button.type = 'button'
+        button.setAttribute('aria-label', accessibleName)
+        button.addEventListener('click', () => {
+          toolModalBack = showTools
+          activate()
+        })
+        actions.append(button)
+      }
+      addAction('选择旧版配置', '选择旧版 Stage 6.17 launcher.json', () => importLegacyLayout(true))
+      if (defaultAvailable) addAction('导入默认', '导入默认位置的旧版布局', () => importLegacyLayout(false))
+      row.append(actions)
+      list.append(row)
+    }
+    for (const [name, description, activate] of entries) addEntry(name, description, activate)
     body.append(list)
+    if (typeof window.enterpriseWorkbench?.legacyLayoutImportEligible === 'function') {
+      void window.enterpriseWorkbench.legacyLayoutImportEligible().then(eligible => {
+        if (!current() || eligible !== true) return
+        return window.enterpriseWorkbench.legacyLayoutAvailable().then(available => {
+          if (current()) addLegacyEntry(available === true)
+        })
+      }).catch(() => {})
+    }
   })
 }
 

@@ -4,6 +4,7 @@ import _winapi
 import ctypes
 from ctypes import wintypes
 from datetime import datetime, timezone
+import hashlib
 import hmac
 import json
 import msvcrt
@@ -330,12 +331,72 @@ class TrialCleanupError(OSError):
     pass
 
 
+class TrialRestoreFailure(Exception):
+    """Safe restore diagnostics limited to a stage and exception type."""
+    def __init__(self, stage, error_type, path_diagnostics=None):
+        self.stage = stage
+        self.error_type = error_type
+        self.path_diagnostics = path_diagnostics or {}
+
+
+@contextmanager
+def private_initdb_share_stage(anchor, share):
+    helper = Path(__file__).with_name("PrivatePostgresShareStage.ps1")
+    plain_path(helper, stat.S_ISREG)
+    powershell = Path(os.environ["SYSTEMROOT"]) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    plain_path(powershell, stat.S_ISREG)
+    env = tools_environment()
+    base = [str(powershell), "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned",
+            "-File", str(helper)]
+    created = subprocess.run(
+        [*base, "-Operation", "Create", "-AnchorPath", str(anchor), "-SharePath", str(share)],
+        env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        timeout=30, check=False, creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    if created.returncode:
+        raise OSError("Private PostgreSQL share staging failed")
+    direct = False
+    try:
+        result = json.loads(created.stdout.decode("ascii"))
+        stage = result["path"]
+        staged_share = result["share"]
+        if set(result) != {"ok", "path", "share"} or result["ok"] is not True:
+            raise OSError("Private PostgreSQL share staging identity failed")
+        if stage is None:
+            if (not re.fullmatch(r"[A-Za-z]:\\[\x20-\x7e]+", staged_share)
+                    or not os.path.samefile(staged_share, share)):
+                raise OSError("Direct PostgreSQL share identity failed")
+            direct = True
+        elif (not re.fullmatch(r"[A-Za-z]:\\[\x20-\x7e]+", stage)
+                or not re.fullmatch(r"tradeloom-initdb-[0-9a-f]{32}", Path(stage).name)
+                or staged_share != str(Path(stage) / "share") or not Path(stage).name.startswith("tradeloom-initdb-")):
+            raise OSError("Private PostgreSQL share staging identity failed")
+        if not direct:
+            plain_path(Path(stage), stat.S_ISDIR)
+            plain_path(Path(staged_share), stat.S_ISDIR)
+    except Exception as error:
+        raise OSError("Private PostgreSQL share staging returned invalid metadata") from error
+    if direct:
+        yield Path(staged_share)
+        return
+    try:
+        yield Path(staged_share)
+    finally:
+        removed = subprocess.run(
+            [*base, "-Operation", "Remove", "-StagePath", stage],
+            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=30, check=False, creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        if removed.returncode or Path(stage).exists():
+            raise TrialCleanupError("Private PostgreSQL share staging cleanup could not be confirmed")
+
+
 def trial_restore(scratch, config, company_id, archive_name):
     binary = Path(config["runtime_root"]) / "postgresql" / "bin"
-    initdb, ctl, postgres, psql, restore = (
-        binary / (name + ".exe") for name in ("initdb", "pg_ctl", "postgres", "psql", "pg_restore")
+    initdb, ctl, postgres, psql, restore, controldata = (
+        binary / (name + ".exe") for name in ("initdb", "pg_ctl", "postgres", "psql", "pg_restore", "pg_controldata")
     )
-    for executable in (initdb, ctl, postgres, psql, restore):
+    for executable in (initdb, ctl, postgres, psql, restore, controldata):
         plain_path(executable, stat.S_ISREG)
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
@@ -349,36 +410,123 @@ def trial_restore(scratch, config, company_id, archive_name):
     password_file.write_text(password + "\n", encoding="ascii")
     job = TrialJob()
     started = False
+    phase = "initdb"
+    path_diagnostics = {"data_directory_decoder": "not_run", "data_directory_relative": False,
+                       "utf8_samefile": False, "windows_acp_samefile": False}
     try:
-        try:
-            job.run(initdb, ["-D", "cluster", "-U", "trial_restore", "--auth=scram-sha-256",
-                             "--pwfile=trial-password", "--no-locale", "--encoding=UTF8"],
-                    scratch, env, 25)
-        finally:
-            password_file.unlink(missing_ok=True)
+        with private_initdb_share_stage(scratch, binary.parent / "share") as staged_share:
+            try:
+                job.run(initdb, ["-D", "cluster", "-U", "trial_restore", "--auth=scram-sha-256",
+                                 "--pwfile=trial-password", "--no-locale", "--encoding=UTF8", "-L", staged_share],
+                        scratch, env, 25)
+            finally:
+                password_file.unlink(missing_ok=True)
+        phase = "postgres-start"
         job.run(ctl, ["-D", "cluster", "-l", "postgres.log",
                       "-o", f"-h 127.0.0.1 -p {port}", "-w", "-t", "15", "start"], scratch, env, 20)
         started = True
         client = ["--host=127.0.0.1", f"--port={port}", "--username=trial_restore", "--no-password"]
         client_env = {**env, "PGPASSWORD": password, "PGCONNECT_TIMEOUT": "3", "PGCLIENTENCODING": "UTF8"}
 
-        def query(database, sql):
+        def query_bytes(database, sql):
             output = tool(psql, [*client, f"--dbname={database}", "-XAtq", "-v", "ON_ERROR_STOP=1", "-c", sql],
                           client_env, TOOL_TIMEOUT, capture=True).stdout
-            return output.rstrip(b"\r\n").decode("utf-8")
+            return output.rstrip(b"\r\n")
+
+        def query(database, sql):
+            return query_bytes(database, sql).decode("utf-8")
 
         # Check the authenticated server before issuing any writes over the connection.
-        if not os.path.samefile(query("postgres", "SHOW data_directory"), scratch / "cluster"):
-            raise OSError("Unexpected trial database server")
+        phase = "data-directory-identity"
+        reported = query_bytes("postgres", "SHOW data_directory")
+        acp = ctypes.windll.kernel32.GetACP()
+        decoded = []
+        other_existing_path = False
+        path_matched = False
+        for decoder, encoding in (("utf-8", "utf-8"), ("windows-acp", f"cp{acp}")):
+            try:
+                value = reported.decode(encoding)
+            except UnicodeDecodeError:
+                continue
+            candidate = Path(value)
+            relative = not candidate.is_absolute()
+            if relative:
+                candidate = scratch / candidate
+            try:
+                os.stat(candidate)
+            except FileNotFoundError:
+                decoded.append((decoder, relative, False))
+                continue
+            matches = os.path.samefile(candidate, scratch / "cluster")
+            decoded.append((decoder, relative, matches))
+            if matches:
+                path_diagnostics = {
+                    "data_directory_decoder": decoder,
+                    "data_directory_relative": relative,
+                    "utf8_samefile": any(item[0] == "utf-8" and item[2] for item in decoded),
+                    "windows_acp_samefile": any(item[0] == "windows-acp" and item[2] for item in decoded),
+                }
+                path_matched = True
+                break
+            other_existing_path = True
+        if not path_matched and other_existing_path:
+            raise ValueError("Reported trial data directory resolved to a different path")
+        # If PostgreSQL displayed an unresolvable path encoding, prove the same
+        # private cluster by matching the exact local postmaster.pid bytes remotely.
+        pid_path = scratch / "cluster" / "postmaster.pid"
+        pid_info = plain_path(pid_path, stat.S_ISREG)
+        if pid_info.st_nlink != 1 or pid_info.st_size > 4096:
+            raise OSError("Unexpected trial postmaster identity file")
+        pid_bytes = pid_path.read_bytes()
+        pid_lines = pid_bytes.splitlines()
+        if (len(pid_lines) < 4 or not pid_lines[0].isdigit()
+                or pid_lines[3] != str(port).encode("ascii")):
+            raise ValueError("Trial postmaster identity file does not match the selected port")
+        local_pid_digest = hashlib.sha256(pid_bytes).hexdigest()
+        remote_pid_digest = query(
+            "postgres", "SELECT encode(sha256(pg_read_binary_file('postmaster.pid')), 'hex')"
+        )
+        if (not re.fullmatch(r"[0-9a-f]{64}", remote_pid_digest)
+                or not hmac.compare_digest(local_pid_digest, remote_pid_digest)
+                or pid_path.read_bytes() != pid_bytes):
+            raise ValueError("Trial postmaster identity file did not match the authenticated server")
+        if not path_matched:
+            path_diagnostics = {
+                "data_directory_decoder": "pid-and-control-identity",
+                "data_directory_relative": any(item[1] for item in decoded),
+                "utf8_samefile": any(item[0] == "utf-8" and item[2] for item in decoded),
+                "windows_acp_samefile": any(item[0] == "windows-acp" and item[2] for item in decoded),
+            }
+        phase = "postgres-system-identity"
+        control_env = {**env, "LC_ALL": "C"}
+        control = tool(controldata, ["-D", str(scratch / "cluster")], control_env,
+                       TOOL_TIMEOUT, capture=True).stdout
+        expected_id = re.search(rb"Database system identifier:\s*([0-9]+)", control)
+        if not expected_id or query("postgres", "SELECT system_identifier FROM pg_control_system()") != expected_id.group(1).decode("ascii"):
+            raise OSError("Unexpected trial database system identity")
+        phase = "create-trial-database"
         query("postgres", "CREATE DATABASE tradeloom_trial TEMPLATE template0")
         if query("tradeloom_trial", "SELECT to_regclass('public.django_migrations') IS NULL") != "t":
             raise ValueError("Trial database is not empty")
+        phase = "restore-archive"
         tool(restore, [*client, "--dbname=tradeloom_trial", "--single-transaction", "--exit-on-error",
                        "--no-owner", "--no-privileges", scratch / archive_name], client_env, 120)
+        phase = "restored-company-identity"
         if query("tradeloom_trial", "SELECT company_id FROM public.enterprise_portal_companyidentity WHERE id=1") != company_id:
             raise ValueError("Restored company differs")
+        phase = "restored-table-checks"
         for table in ("auth_user", "auth_group", "django_migrations", "enterprise_portal_enterpriseentry", "workbench_task"):
             query("tradeloom_trial", f"SELECT EXISTS (SELECT 1 FROM public.{table})")
+    except TrialCleanupError:
+        raise
+    except Exception as error:
+        allowed_stages = {"initdb", "postgres-start", "data-directory-identity", "postgres-system-identity", "create-trial-database",
+                          "restore-archive", "restored-company-identity", "restored-table-checks"}
+        allowed_types = {"OSError", "UnicodeDecodeError", "ValueError", "TimeoutError", "RuntimeError",
+                         "FileNotFoundError", "PermissionError", "CalledProcessError"}
+        stage = phase if phase in allowed_stages else "other"
+        error_type = type(error).__name__
+        raise TrialRestoreFailure(stage, error_type if error_type in allowed_types else "other", path_diagnostics) from error
     finally:
         try:
             if started:
@@ -388,6 +536,7 @@ def trial_restore(scratch, config, company_id, archive_name):
                 job.close()
             except OSError as error:
                 raise TrialCleanupError("Trial shutdown could not be confirmed") from error
+    return path_diagnostics
 
 
 def verify_latest(directory, config, secrets):
@@ -413,14 +562,18 @@ def verify_latest(directory, config, secrets):
                 digest = archive_digest(source, archive["name"], secrets, copy_to=destination)
             if not hmac.compare_digest(digest, signature):
                 return {"ok": False, "code": "unverified"}
-            trial_restore(scratch, config, company_id, archive["name"])
+            restore_diagnostics = trial_restore(scratch, config, company_id, archive["name"])
+        except TrialRestoreFailure as error:
+            return {"ok": False, "code": "failed", "trial_restore_stage": error.stage,
+                    "trial_restore_exception": error.error_type, **error.path_diagnostics}
         except TrialCleanupError:
             cleanup_confirmed = False
             raise
         finally:
             if cleanup_confirmed:
                 shutil.rmtree(scratch)
-        return {"ok": True, "directory": str(directory), "latest": {**archive, "verifiable": True}, "verified": True}
+        return {"ok": True, "directory": str(directory), "latest": {**archive, "verifiable": True},
+                "verified": True, **restore_diagnostics}
 
 
 def handle(root, config, secrets, action, source=None):

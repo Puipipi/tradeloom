@@ -1,0 +1,99 @@
+<section class="panel" id="owner-market-trials" data-testid="owner-market-trials">
+  <div class="panel-heading">
+    <div>
+      <h2>我的市场试验</h2>
+      <p>仅当前老板账号可见。试验按本人 SKU、国家/地区和时间窗保存；进展是老板填写的记录，不代表已核验的客户事件或统计漏斗。</p>
+    </div>
+  </div>
+  {% if owner_market_trial_error %}<p class="form-error" role="alert">{{ owner_market_trial_error }}</p>{% endif %}
+  {% if owner_market_trial_success %}<p class="form-success" role="status">{{ owner_market_trial_success }}</p>{% endif %}
+  <form method="post" action="{{ product_pane_url }}" class="filter-form market-trial-create-form" data-testid="market-trial-create">
+    {% csrf_token %}
+    <input type="hidden" name="owner_sku_action" value="market_trial_create">
+    <input type="hidden" name="request_key" value="{{ owner_market_trial_request_key }}">
+    <fieldset class="market-trial-form-group">
+      <legend>试验范围</legend>
+      <div class="market-trial-field-grid">
+        <label>我的 SKU
+          <select name="sku_id" required>
+            <option value="">请选择</option>
+            {% for row in owner_sku_trial_choices %}<option value="{{ row.sku.pk }}">{{ row.sku.sku }} · {{ row.sku.name }}</option>{% endfor %}
+          </select>
+        </label>
+        <label>国家/地区代码 <input name="country" required maxlength="2" pattern="[A-Za-z]{2}" placeholder="US"></label>
+        <label>本地分组备注 <input name="cohort" maxlength="120" placeholder="可留空"></label>
+        <div class="market-trial-date-pair">
+          <label>试验开始 <input type="date" name="window_start" required></label>
+          <label>试验结束 <input type="date" name="window_end" required></label>
+        </div>
+      </div>
+    </fieldset>
+    <fieldset class="market-trial-form-group">
+      <legend>比较依据（可选）</legend>
+      <div class="market-trial-field-grid">
+        <label>毛利比较月份（可选） <input type="month" name="margin_period_month"></label>
+        <div class="market-trial-moq-group">
+          <label class="market-trial-checkbox"><input type="checkbox" name="owner_moq_confirmed" value="yes"><span>老板已确认起订量</span></label>
+          <label>起订量（可选） <input name="owner_moq_quantity" inputmode="decimal" placeholder="仅填写已确认数量"></label>
+          <label>起订量单位（可选） <input name="owner_moq_unit" maxlength="64" placeholder="仅填写已确认单位"></label>
+        </div>
+      </div>
+    </fieldset>
+    <div class="market-trial-form-actions">
+      <button class="button primary" type="submit"{% if not owner_sku_trial_choices %} disabled{% endif %}>保存市场试验</button>
+    </div>
+  </form>
+  {% if owner_market_trial_rows %}
+  <div class="page-stack">
+    {% for trial in owner_market_trial_rows %}
+    <article class="panel" id="market-trial-{{ trial.pk }}" data-testid="market-trial-{{ trial.pk }}">
+      <h3>{% if trial.basis %}{{ trial.basis.sku.code }}{% else %}{{ trial.sku.sku }}{% endif %} · {{ trial.country }}{% if trial.cohort %} · {{ trial.cohort }}{% endif %}</h3>
+      <p class="timezone-note">时间窗：{{ trial.window_start|date:"Y-m-d" }} 至 {{ trial.window_end|date:"Y-m-d" }} · 保存于 {{ trial.created_at|date:"Y-m-d H:i" }}</p>
+      {% if trial.basis_status == 'unknown' %}<p class="muted-text">历史记录没有保存创建时依据，当前依据未知；不会用现有资料补算。</p>
+      {% else %}
+      <section aria-label="创建时市场试验依据">
+        <h4>创建时保存的依据</h4>
+        {% if trial.basis.cost %}<p>本人 SKU 成本记录：CNY {{ trial.basis.cost.cost_cny|default_if_none:"未知" }} · 已录售价 {{ trial.basis.cost.price|default_if_none:"未知" }} {{ trial.basis.cost.price_currency|default:"" }} · 记录于 {{ trial.basis.cost.as_of }}</p>{% else %}<p>本人 SKU 成本依据缺失。</p>{% endif %}
+        <p>已审核商品版本与本人 SKU 的可信绑定不可用。{% if trial.basis.owner_confirmed_moq %}老板确认起订量：{{ trial.basis.owner_confirmed_moq.quantity }} {{ trial.basis.owner_confirmed_moq.unit }}。{% else %}起订量未知。{% endif %}</p>
+        {% if trial.basis.market_margin %}<p>保存时目标市场毛利估算（{{ trial.basis.market_margin.month }}）：{% if trial.basis.market_margin.status == 'available' %}毛利率 {{ trial.basis.market_margin.gross_margin }} · CNY 收入 {{ trial.basis.market_margin.revenue_cny }} · 估算毛利 {{ trial.basis.market_margin.gross_profit_cny }}。{% else %}不可比较：{{ trial.basis.market_margin.gap }}{% endif %}</p>{% endif %}
+        {% if trial.basis.trade.status == 'available' or trial.basis.trade.status == 'stale' %}
+          <p>HS6 {{ trial.basis.trade.hs6 }} 分类背景 · 最近年度 {{ trial.basis.trade.latest_year|default:"未知" }} · 获取于 {{ trial.basis.trade.as_of }} · {% if trial.basis.trade.status == 'stale' %}数据较旧{% else %}已保存{% endif %}{% if trial.basis.trade.market_metric.coverage_complete %}，该年覆盖完整{% else %}，该年覆盖不完整{% endif %}。此数据不代表本 SKU 需求、销量或买家意向。</p>
+        {% elif trial.basis.trade.status == 'missing' %}<p>HS6 {{ trial.basis.trade.hs6 }} 暂无匹配的已保存贸易数据，需求未知。</p>
+        {% elif trial.basis.trade.status == 'missing_hs6' %}<p>成本依据缺少有效 HS6，贸易分类背景缺失。</p>
+        {% elif trial.basis.trade.status == 'value_missing' %}<p>存在匹配的查询记录，但没有可用的目标市场世界合计进口额，数值未知。</p>
+        {% else %}<p>目标市场没有匹配的贸易分类背景。</p>{% endif %}
+        {% if trial.basis.gaps %}<ul>{% for gap in trial.basis.gaps %}<li>{{ gap }}</li>{% endfor %}</ul>{% endif %}
+        {% if trial.market_trial_comparison %}<section aria-label="同组市场试验比较"><h4>同组 SKU 比较</h4><p>{{ trial.market_trial_recommendation }}</p><ul>{% for peer in trial.market_trial_comparison %}<li>{{ peer.sku }} · {% if peer.margin_month %}{{ peer.margin_month }} 毛利率 {% if peer.gross_margin_percent is not None %}{{ peer.gross_margin_percent|floatformat:2 }}%{% else %}缺失{% endif %}{% else %}毛利月份未选择{% endif %} · 起订量 {{ peer.moq|default:"未确认" }} · 已关联核验的询盘买家 {% if peer.inquiry_buyers is None %}不可用{% else %}{{ peer.inquiry_buyers }}{% endif %} · 原始依据 CNY 成本 {{ peer.cost_cny|default_if_none:"未知" }}，售价 {{ peer.price|default_if_none:"未知" }} {{ peer.price_currency|default:"" }}{% if peer.trade_year %} · HS6 {{ peer.hs6|default:"未知" }} {{ peer.trade_year }} 年{% if peer.trade_coverage_complete %}完整覆盖市场进口额{% else %}已覆盖报告方进口额之和{% endif %} {{ peer.import_value|default_if_none:"未知" }}{% endif %}{% if peer.trade_growth_percent is not None %} · 分类背景同比 {{ peer.trade_growth_percent }}%{% endif %}</li>{% endfor %}</ul></section>{% endif %}
+      </section>
+      {% endif %}
+      <h4>与此试验来源绑定的报价草稿</h4>
+      {% if trial.market_quote_drafts %}<ul>{% for quote in trial.market_quote_drafts %}<li><a href="{% url 'enterprise-owner-quote-drafts' %}?draft={{ quote.draft_id }}&amp;revision={{ quote.revision }}">报价已准备</a>（草稿，未证明已发送或成交） · {{ quote.candidate_label }} · {{ quote.customer_label }} · 第 {{ quote.revision }} 版 · 初次创建 {{ quote.draft_created_at|date:"Y-m-d" }}{% if not quote.window_eligible %} · 初次创建日期在试验窗口外，不计入窗口结果{% endif %}</li>{% endfor %}</ul>
+      {% else %}<p>尚无可核验关联的报价草稿。</p>{% endif %}
+      <p><a class="button secondary" href="{% url 'enterprise-owner-quote-market-start' trial.pk %}">选择已保存潜在客户并预填报价</a></p>
+      <h4>试验进展</h4>
+      {% if trial.market_outcomes %}
+      <ol>
+        {% for outcome in trial.market_outcomes %}
+        <li>{{ outcome.get_stage_display }} · {{ outcome.occurred_on|date:"Y-m-d" }} · {{ outcome.source_note }} {% if outcome.customer_event_id %}<span class="muted-text">（关联已核验的 {{ outcome.customer_event.customer.display_name }}；关联理由由老板填写，不代表已证明此试验产生该事件）</span>{% else %}<span class="muted-text">（老板填写；未关联核验客户事件）</span>{% endif %}</li>
+        {% endfor %}
+      </ol>
+      {% else %}<p>尚无进展记录。</p>{% endif %}
+      {% if owner_market_trial_event_access %}<p><a class="button secondary" href="{% url 'enterprise-owner-market-trial-events' trial.pk %}">关联已有核验客户事件</a></p>{% endif %}
+      <h4>老板填写的试验进展</h4>
+      <form method="post" action="{{ product_pane_url }}" class="filter-form" data-testid="market-trial-outcome">
+        {% csrf_token %}
+        <input type="hidden" name="owner_sku_action" value="market_trial_outcome">
+        <input type="hidden" name="request_key" value="{{ trial.outcome_request_key }}">
+        <input type="hidden" name="trial_id" value="{{ trial.pk }}">
+        <label>进展
+          <select name="stage" required>{% for stage in owner_market_trial_stages %}<option value="{{ stage.value }}">{{ stage.label }}</option>{% endfor %}</select>
+        </label>
+        <label>发生日期 <input type="date" name="occurred_on" min="{{ trial.window_start|date:'Y-m-d' }}" max="{{ trial.window_end|date:'Y-m-d' }}" required></label>
+        <label>来源备注（老板填写） <input name="source_note" maxlength="500" required></label>
+        <button class="button secondary" type="submit">追加进展</button>
+      </form>
+    </article>
+    {% endfor %}
+  </div>
+  {% else %}<p>还没有市场试验记录。</p>{% endif %}
+</section>

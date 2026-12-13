@@ -6,7 +6,7 @@ const fs = require('node:fs/promises')
 const os = require('node:os')
 const path = require('node:path')
 const { cloudflarePublishLock } = require('../cloudflare-connector.cjs')
-const { validatePublish, prepareCloudflare, PublishError } = require('../cloudflare-publish.cjs')
+const { validatePublish, prepareCloudflare, resolveCloudflareTarget, PublishError } = require('../cloudflare-publish.cjs')
 
 const account = 'a'.repeat(32)
 const zone = 'b'.repeat(32)
@@ -56,8 +56,9 @@ async function fixture(t) {
       }
       if (pathname === '/zones') {
         if (state.zoneError) throw new Error(state.zoneError)
-        assert.equal(resource.searchParams.get('name'), input.zone)
-        return result([{ id: zone, status: 'active', name: input.zone, account: { id: account } }])
+        const name = resource.searchParams.get('name')
+        if (name) assert.equal(name, input.zone)
+        return result([{ id: zone, status: 'active', name: name || input.zone, account: { id: account } }])
       }
       if (pathname === dnsBase && options.method === 'GET') {
         assert.equal(resource.searchParams.get('name.exact'), hostname)
@@ -108,6 +109,35 @@ test('limits publishing to an exact first-level subdomain in the selected active
     'workbench.example.test:8443', 'https://workbench.example.test', '*.example.test', 'workbench.example.test/path']) {
     assert.throws(() => validatePublish({ ...input, hostname: invalid }))
   }
+})
+
+test('resolves a bare hostname or exact HTTPS origin against its one authorized active zone', async t => {
+  const { dependencies, state } = await fixture(t)
+  const resolved = await resolveCloudflareTarget(dependencies, { hostname, token: input.token })
+  assert.deepEqual(resolved, { hostname, zone: input.zone, target })
+  const httpsResolved = await resolveCloudflareTarget(dependencies, { hostname: target + '/', token: input.token })
+  assert.deepEqual(httpsResolved, resolved)
+  for (const invalid of [target + '/path', target + ':443', 'https://user@' + hostname,
+    target + '?next=other', target + '#section', 'https://' + hostname + ':8443']) {
+    await assert.rejects(resolveCloudflareTarget(dependencies, { hostname: invalid, token: input.token }), PublishError)
+  }
+  const defaulted = await resolveCloudflareTarget(dependencies, { hostname: '', token: input.token })
+  assert.deepEqual(defaulted, { hostname: 'workbench.' + input.zone, zone: input.zone, target: 'https://workbench.' + input.zone })
+  state.zoneError = 'synthetic provider outage'
+  await assert.rejects(resolveCloudflareTarget(dependencies, { hostname: '', token: input.token }), PublishError)
+})
+
+test('rejects an occupied exact DNS name during read-only target resolution', async t => {
+  const { dependencies, state, calls, changes } = await fixture(t)
+  state.records = [{ type: 'CNAME', content: tunnelId + '.cfargotunnel.com', proxied: true, name: hostname, id: recordId }]
+  await assert.rejects(resolveCloudflareTarget(dependencies, { hostname, token: input.token }), error => {
+    assert.ok(error instanceof PublishError)
+    assert.match(error.message, /此域名已有 DNS 记录.*新公司请选择尚未使用的域名/u)
+    return true
+  })
+  assert.deepEqual(calls, ['GET /zones', 'GET ' + accountVerify, 'GET /user/tokens/verify', 'GET ' + dnsBase])
+  assert.equal(changes.length, 0)
+  await assert.rejects(fs.readFile(path.join(dependencies.dataRoot, 'cloudflare-publish.json'), 'utf8'), { code: 'ENOENT' })
 })
 
 test('pins account to the live zone and reads back owned tunnel, config and DNS before staging', async t => {

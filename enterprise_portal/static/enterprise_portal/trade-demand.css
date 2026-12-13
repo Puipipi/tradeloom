@@ -1,0 +1,31 @@
+.trade-demand { margin-top: calc(16px * var(--wb-ui-scale)); }
+.trade-demand-controls { display: grid; gap: calc(12px * var(--wb-ui-scale)); }
+.trade-demand fieldset { min-width: 0; margin: 0; padding: calc(10px * var(--wb-ui-scale)); border: 1px solid var(--line); border-radius: 8px; }
+.trade-demand legend { padding: 0 calc(5px * var(--wb-ui-scale)); color: var(--ink); font-weight: 600; }
+.trade-sku-choices, .trade-market-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 6px; }
+.trade-choice { display: flex; align-items: flex-start; gap: 8px; min-width: 0; padding: 7px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
+.trade-choice input { margin-top: 3px; }
+.trade-choice span { min-width: 0; overflow-wrap: anywhere; }
+.trade-choice small { display: block; color: var(--muted); }
+.trade-query-actions { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
+.trade-query-actions label { display: grid; gap: 4px; }
+.trade-demand-status, .trade-demand-coverage { padding: 8px 10px; border-radius: 6px; background: var(--surface-soft); }
+.trade-demand-status[data-state="error"] { color: var(--danger, #9a2c2c); }
+.trade-demand-status[data-state="working"] { color: var(--accent, #1c5878); }
+.trade-demand-matrix-wrap { max-width: 100%; overflow-x: auto; }
+.trade-demand-matrix { width: 100%; min-width: 940px; border-collapse: collapse; }
+.trade-demand-matrix caption { padding: 6px; color: var(--muted); text-align: left; }
+.trade-demand-matrix th, .trade-demand-matrix td { padding: 8px; border: 1px solid var(--line); vertical-align: top; text-align: left; }
+.trade-demand-matrix th { background: var(--surface-soft); }
+.trade-demand-matrix small { display: block; color: var(--muted); }
+.trade-demand-advice { margin-top: 14px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; }
+.trade-demand-advice ul, .trade-run-history ul { margin: 6px 0; padding-left: 20px; }
+.trade-demand-advice li, .trade-run-history li { margin: 5px 0; }
+.trade-demand-invalid { color: var(--muted); }
+.trade-demand-invalid ul { margin: 6px 0; padding-left: 20px; }
+html[data-business-iframe="true"][data-business-browser-mode] .trade-demand-controls { gap: calc(8px * var(--wb-ui-scale)); }
+html[data-business-iframe="true"][data-business-browser-mode] .trade-demand-matrix { min-width: 820px; font-size: 0.92em; }
+@media (max-width: 700px) {
+  .trade-query-actions { align-items: stretch; }
+  .trade-query-actions label, .trade-query-actions button { width: 100%; }
+}

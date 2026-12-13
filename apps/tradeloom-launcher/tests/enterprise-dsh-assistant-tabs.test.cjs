@@ -27,6 +27,59 @@ class Element {
   }
 }
 
+test('staged Personal registrar overview omits the assistant from clean and saved layouts', t => {
+  const destination = mkdtempSync(path.join(tmpdir(), 'tl-registrar-stage-'))
+  t.after(() => rmSync(destination, { recursive: true, force: true }))
+  stageRenderer(destination)
+  const read = name => readFileSync(path.join(destination, 'replica-ui', name), 'utf8')
+  const source = read('renderer.js')
+  const context = { window: {} }
+  runInNewContext(read('scenes-data.js'), context)
+  const templates = context.window.__SCENES__.scenes
+  const project = source.slice(source.indexOf('const visibleConfiguredScenes'), source.indexOf('function applyTrustedSceneConfiguration'))
+  const start = source.indexOf('      data.scenes = visibleConfiguredScenes(config).map(projectTrustedScene)')
+  const staged = source.slice(start, source.indexOf('\n    } else {', start))
+  const policy = { ui_revision: 'test', configuration_conflict: false, authentication: { email_verified: true },
+    workbench: { personal: ['records', 'products'] } }
+  function overview(role, nativeRuntime = true) {
+    const projection = projectWorkbench({ ...policy, role }, 'personal')
+    const routes = new Set(projection.routes.keys())
+    const assistantSeats = nativeRuntime ? [...projection.assistantSeats.values()] : []
+    const data = {}
+    runInNewContext(project + staged, { configurationTemplates: templates, routes, assistantSeats, data,
+      localFileScenes: new Set(), config: { scenes: projection.scenes, registrar: projection.registrar } })
+    return data.scenes.find(scene => scene.id === 'center')
+  }
+
+  const owner = overview('owner')
+  const assistant = owner.panels.find(panel => panel.id === 'center-chat')
+  assert.equal(assistant.enterpriseType, 'enterprise-assistant-tabs')
+  assert.equal(assistant.closedByDefault, true)
+  assert.equal(assistant.optionalAssistants[0].id, 'center/assistant-product')
+  assert.equal(overview('owner', false).panels.find(panel => panel.id === 'center-chat').enterpriseType, 'enterprise-unavailable')
+  assert.equal(overview('member').panels.find(panel => panel.id === 'center-chat').enterpriseType, 'enterprise-unavailable')
+
+  const registrar = overview('registrar')
+  assert.deepEqual(Array.from(registrar.panels, panel => [panel.id, panel.col, panel.row, panel.w, panel.h]), [
+    ['overview', 1, 1, 3, 4], ['files', 4, 1, 1, 2], ['preview', 4, 3, 1, 2],
+  ])
+  const interactions = read('panel-interactions.js')
+  const readFunction = (name, next, scope) => runInNewContext('(' + interactions.slice(
+    interactions.indexOf('function ' + name), interactions.indexOf('function ' + next)).trim() + ')', scope)
+  const grid = { querySelector(query) {
+    const id = query.split('"')[1]
+    return registrar.panels.find(panel => panel.id === id)
+  } }
+  const restoreEntries = readFunction('restoreEntries', 'layoutPresetEntries', { closedPanelIdsFor: () => ['center-chat'] })
+  assert.equal(restoreEntries('center', grid).length, 0, 'a stored closed chat cannot return via Restore Panel')
+  const validPreset = readFunction('validPresetGeometry', 'componentGeometry', {})
+  const info = { columns: registrar.cols, rows: registrar.rows,
+    panels: Array.from(registrar.panels, panel => ({ dataset: { panelId: panel.id } })) }
+  const geometry = scene => Array.from(scene.panels, ({ id, col, row, w, h }) => ({ id, col, row, w, h }))
+  assert.equal(validPreset(info, geometry(owner)), false, 'a legacy four-panel preset safely falls back')
+  assert.equal(validPreset(info, geometry(registrar)), true, 'a registrar-only preset remains compatible')
+})
+
 test('staged Original assistant menu mounts and switches granted role tabs, including missing legacy seats', t => {
   const destination = mkdtempSync(path.join(tmpdir(), 'tl-assistant-tabs-stage-'))
   t.after(() => rmSync(destination, { recursive: true, force: true }))

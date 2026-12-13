@@ -1,13 +1,20 @@
-# Windows 双端快速入门
+# Windows 安装与使用快速入门
 
-使用当前交付的同一版本 Server 和 Personal ZIP，文件名、启动入口与升级条件以包内说明为准。历史双端预发布包见 [`v6.18.0-rc.1` 发布页](https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.1)。原稳定版完整工作台见 [Stage 6.17 发布页](https://github.com/Puipipi/tradeloom/releases/tag/stage6.17-windows-x64)及[原桌面部署说明](windows-desktop-deployment.md)。
+本指南介绍两种 Windows 部署选择：一台电脑可单独运行 Local Owner；多台电脑分工可运行 Server + Personal。仅在已获得相应程序包后按包内说明操作；文件名、启动入口和升级条件以包内 README 为准。历史双端预发布包见 [`v6.18.0-rc.1` 发布页](https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.1)。原稳定版完整工作台见 [Stage 6.17 发布页](https://github.com/Puipipi/tradeloom/releases/tag/stage6.17-windows-x64)及[原桌面部署说明](windows-desktop-deployment.md)。
 
-| 资产 | 安装位置与用途 |
+| 方案 | 安装位置与用途 |
 |---|---|
-| Server ZIP | 在服务器电脑解压，运行企业台账服务 |
-| Personal ZIP | 在个人电脑完整解压，运行企业连接客户端，登录后直接进入企业工作台 |
+| Local Owner | 在一台电脑运行独立的老板工作台 |
+| Server + Personal | Server 在服务电脑运行企业台账服务；Personal 在员工电脑运行企业连接客户端，登录后进入企业工作台 |
 
-完整解压 ZIP，保留原目录结构。如需核对下载是否完整，可用支持 SHA-256 的校验工具计算 ZIP 文件的校验值，并与同版本 `SHA256SUMS.txt` 中同名文件的值比较。
+完整解压所选程序包并保留原目录结构。如需核对下载是否完整，可用支持 SHA-256 的校验工具计算压缩包的校验值，并与同版本 `SHA256SUMS.txt` 中同名文件的值比较。
+
+## 单机方案：Local Owner
+
+1. 将完整 Local Owner 包解压到新的程序文件夹，以日常使用的 Windows 账号双击 `Start-LocalOwner.vbs`。首次启动会准备本机数据库和服务；按界面配置 SMTP，并验证首位管理员邮箱、创建管理员。
+2. 以后以同一 Windows 账号从同一入口启动并登录。程序会复用该账号的 Local Owner 数据、配置和登录资料；不要改用其他 Server 安装的数据目录。
+3. 关闭工作台后服务可能仍在后台运行。需要停止服务时，在当前 Local Owner 程序包中运行 `Stop-LocalOwnerServer.ps1`。
+4. 升级前先关闭工作台并停止服务。更新入口、数据保留和失败恢复步骤见随包的 [Local Owner 使用说明](../README-Windows-LocalOwner.txt)，包括 `Update-LocalOwnerServer.ps1` 的使用方法。
 
 ## 1. 安装企业台账服务
 
@@ -17,7 +24,7 @@
 
 ## 2. 配置公司和业务角色
 
-首次登录后，在服务端打开「工作台工具 → 个人端连接地址」，在「公司名称」里填写可识别的正式名称并点击「保存公司名称」，公司连接仍绑定稳定的公司标识。
+首次登录后，在服务器电脑的本机工作台打开「公网发布」页面，在「公司名称」里填写可识别的正式名称并点击「保存公司名称」，公司连接仍绑定稳定的公司标识。本说明对应的 DSH 版本可从窗口顶部「公网发布」按钮或「设置 → 公网发布」打开。较早版本可从「工作台工具 → 个人端连接地址」进入。
 
 首位管理员在服务端工作台的「用户与用户组」区域点击「管理账号」，在工作台内新增或编辑用户。点击「管理用户组」可管理角色分组。建号并设置分组后，管理员在「登录安全」的「内部账号绑定邮箱」中为新人填写邮箱并发起验证，用该邮箱收到的 8 位验证码完成绑定。绑定后，新人用账号、密码和常规的 6 位邮箱登录验证码进入工作台。日常业务账号不需要 staff 或超级管理员权限。
 
@@ -35,21 +42,23 @@
 ### 通过 Cloudflare 发布 HTTPS
 
 1. 维护人员在 Cloudflare 的目标账户选择已启用区域，并确定一个未使用的一级子域名，例如在 `example.com` 区域使用 `workbench.example.com`。创建账户或用户 API 令牌，权限为该区域的 **Zone Read**、**DNS Write** 和该账户的 **Cloudflare Tunnel Write**。Cloudflare 可能显示其等效权限名 **Cloudflare One Connector: cloudflared Write**。
-2. 在安装 Windows 服务的电脑，以已验证邮箱的超级管理员登录本机工作台，打开「工作台工具 → 个人端连接地址 → 通过 Cloudflare 发布」，输入区域、一级子域名和令牌，点击「发布并验证 HTTPS」并确认。该安装会创建专用远程管理隧道和对应的代理 CNAME，然后短暂重启服务。Windows 服务包内置固定版本的官方连接器。日常启停和重启请使用该安装的启动和维护入口。API 令牌只用于当前发布请求。连接器使用限当前 Windows 用户访问的本机令牌文件。
+2. 在安装 Windows 服务的电脑，以已验证邮箱的超级管理员登录本机 HTTP 工作台。本说明对应的 DSH 版本可从窗口顶部「公网发布」按钮或「设置 → 公网发布」打开。较早版本可从「工作台工具 → 个人端连接地址 → 通过 Cloudflare 发布」进入。在「Cloudflare 一键发布」中填写获准使用且未被占用的工作台域名（例如 `workbench.example.com` 或 `https://workbench.example.com`）和 API 令牌，点击「发布并验证 HTTPS」，并在确认窗口继续。域名应是目标启用区域下的子域名，令牌须具备目标账户的 Cloudflare Tunnel Write，以及目标区域的 Zone Read 和 DNS Write。只使用获准的子域名，保留 apex 域名、其他 DNS 记录和现有防护配置。若令牌可读到唯一一个启用区域，域名才可留空，程序会选用该区域的 `workbench` 子域名；多个区域或无法确认时，程序会要求填写域名。该安装会创建本安装专用隧道、连接器和目标 DNS，并核验公网 HTTPS 与公司身份。发布过程中服务会短暂重启。Windows 服务包内置固定版本的官方连接器。日常启停和重启请使用该安装的启动和维护入口。API 令牌只用于当前发布请求。连接器使用限当前 Windows 用户访问的本机令牌文件。
 3. 从另一设备使用受信 HTTPS 访问新地址。确认 `/api/health` 返回 PostgreSQL 健康状态和 `/api/connection-info/` 显示预期的 CompanyID。服务端经新地址登录后，复制公司连接，在个人端核对服务器和公司，再按原流程完成邮箱验证。重新启动本安装，复测相同地址和 CompanyID。
 4. 启用失败时先看本机是否恢复原连接，再核对记录、边缘证书、连接器和 Cloudflare 挑战。Cloudflare 保护继续生效。遇到挑战或证书未就绪时，保持原域名重试，发布流程会核对并复用本安装已创建的资源。若现有 DNS 记录冲突，联系域名维护人员核对。请在验收中记录外部 TLS、CompanyID、管理员与个人端登录、重启、旧连接和原有防护状态。
 
 Cloudflare 官方资料见 [Cloudflare Tunnel 快速开始](https://developers.cloudflare.com/tunnel/get-started/)、[创建隧道 API](https://developers.cloudflare.com/api/resources/zero_trust/subresources/tunnels/subresources/cloudflared/methods/create/)、[HTTP 请求头](https://developers.cloudflare.com/fundamentals/reference/http-headers/)和 [Windows 连接器发布页](https://github.com/cloudflare/cloudflared/releases/tag/2026.11.2)。
 
+完成发布后，以同一安装通过启用的 HTTPS 地址重新登录，在「公网发布」页面点击「验证并复用已发布连接」或「复制公司连接」，把包含公司标识的完整链接发给个人端用户。工作台会通过当前 HTTPS 地址核对服务和公司身份。此操作无须再次输入令牌。
+
 自托管交付流程参照 [Bitwarden 组织自托管](https://bitwarden.com/help/self-host-an-organization/)、[个人客户端连接自托管环境](https://bitwarden.com/help/change-client-environment/)和 [组织成员角色](https://bitwarden.com/help/user-types-access-control/)。织贸使用自身的服务地址、公司标识和角色。
 
 ### 启用已配置的 HTTPS 反向代理
 
-已验证邮箱的超级管理员在服务器电脑登录工作台，打开「工作台工具 → 个人端连接地址」，填入维护人员提供的 HTTPS 地址，再点击「验证并启用 HTTPS」。服务会短暂重启。核验通过后，工作台打开新地址的登录页。需要更换或关闭已启用的地址时，请由维护人员操作。见[企业服务部署说明](enterprise-service.md#启用受信任-https-反向代理)。
+已验证邮箱的超级管理员在服务器电脑打开本机 HTTP 工作台的「公网发布」页面，填写维护人员提供的 HTTPS 地址，再点击「验证并启用 HTTPS」。本说明对应的 DSH 版本可从窗口顶部「公网发布」按钮或「设置 → 公网发布」打开。较早版本可从「工作台工具 → 个人端连接地址」进入。服务会短暂重启。核验通过后，工作台打开新地址的登录页。需要更换或关闭已启用的地址时，请由维护人员操作。见[企业服务部署说明](enterprise-service.md#启用受信任-https-反向代理)。
 
 ## 4. 发送公司连接并从个人电脑登录
 
-1. 管理员通过已启用的 HTTPS 地址登录工作台，打开「工作台工具 → 个人端连接地址」，点击「复制公司连接」，把包含公司标识的整条 HTTPS 链接发给员工。
+1. 管理员通过已启用的 HTTPS 地址登录工作台，打开「公网发布」页面，点击「验证并复用已发布连接」或「复制公司连接」，把包含公司标识的整条 HTTPS 链接发给员工。较早版本可从「工作台工具 → 个人端连接地址」进入。
 2. 员工在个人电脑完整解压 Personal ZIP，双击 `TradeLoom 企业服务器客户端.exe`，粘贴管理员发来的整条 HTTPS 公司链接，再点击「检查连接」。
 3. 核对显示的公司名称和服务器地址是否与管理员提供的信息一致。如有不符，请停止并联系管理员。核对无误后，点击「确认连接」，输入织贸账号和密码，再填写绑定邮箱收到的 6 位登录验证码，即可进入企业工作台。
 

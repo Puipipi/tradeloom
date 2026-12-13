@@ -1,6 +1,7 @@
 const { appendFileSync, copyFileSync, cpSync, mkdirSync, readFileSync, writeFileSync } = require('node:fs')
 const path = require('node:path')
 const { paletteKeys } = require('./panel-theme.cjs')
+const { customerSceneTemplate } = require('./projection.cjs')
 
 const original = path.join(__dirname, '../stage5-source06/asar/renderer/source-shell')
 
@@ -17,6 +18,13 @@ function replace(source, search, replacement) {
   return source.replace(search, replacement)
 }
 
+function replaceBetween(source, start, end, replacement) {
+  const startAt = source.indexOf(start)
+  const endAt = startAt < 0 ? -1 : source.indexOf(end, startAt + start.length)
+  if (startAt < 0 || endAt < 0) throw new Error('Enterprise renderer source changed: ' + start + ' … ' + end)
+  return source.slice(0, startAt) + replacement + source.slice(endAt)
+}
+
 function stageRenderer(destination) {
   mkdirSync(destination, { recursive: true })
   cpSync(path.join(original, 'replica-ui'), path.join(destination, 'replica-ui'), { recursive: true })
@@ -31,7 +39,7 @@ function stageRenderer(destination) {
   <script src="replica-ui/assistant-tabs.js"></script>
   <script src="replica-ui/local-files-ui.js"></script>
   <script src="replica-ui/renderer.js">`)
-  entry = replace(entry, '<div class="titlebar-drag">', '<div class="titlebar-drag"><button class="tb-btn" id="enterprise-return-workbench" type="button" hidden>返回工作台</button>')
+  entry = replace(entry, '<div class="titlebar-drag">', '<div class="titlebar-drag"><button class="tb-btn" id="enterprise-return-workbench" type="button" hidden>返回工作台</button><button class="tb-btn" id="enterprise-publication-entry" type="button" hidden>公网发布</button>')
   writeFileSync(path.join(destination, 'source-entry.html'), entry)
   const styleFile = path.join(destination, 'replica-ui/style.css')
   let style = readFileSync(styleFile, 'utf8')
@@ -42,7 +50,7 @@ function stageRenderer(destination) {
     `--ui-panel-header-height:${panelHeader}; --ui-control-size:${control};`)
   writeFileSync(styleFile, style)
   appendFileSync(styleFile, `
-#enterprise-return-workbench[hidden], body.enterprise-account-visible #ui-sidebar-toggle,
+#enterprise-return-workbench[hidden], #enterprise-publication-entry[hidden], body.enterprise-account-visible #ui-sidebar-toggle,
 body.enterprise-account-visible .titlebar-drag .brand, body.enterprise-account-visible .titlebar-ai,
 body.enterprise-account-visible #titlebar-action-controls > :not(#btn-theme),
 body.enterprise-account-visible #btn-toolbar-overflow {
@@ -52,7 +60,15 @@ body.enterprise-account-visible #btn-toolbar-overflow {
 .enterprise-backup p { margin:0; overflow-wrap:anywhere; }
 .enterprise-backup .tb-btn { width:max-content; padding:0 10px; }
 .enterprise-backup-content { flex:1; min-height:0; }
-#enterprise-return-workbench { -webkit-app-region:no-drag; width:auto; padding:0 10px; white-space:nowrap; }
+#enterprise-return-workbench, #enterprise-publication-entry { -webkit-app-region:no-drag; width:auto; padding:0 10px; white-space:nowrap; }
+@media (min-width:1150px) {
+  body.enterprise-server #scenario-tabs .tab.tab-collapsed {
+    width:var(--tab-w,auto); padding-left:10px; padding-right:10px; gap:7px; justify-content:flex-start;
+  }
+  body.enterprise-server #scenario-tabs .tab.tab-collapsed .tab-label {
+    max-width:var(--label-w,none); opacity:1; transform:none;
+  }
+}
 `)
 
   const interactionsFile = path.join(destination, 'replica-ui/panel-interactions.js')
@@ -61,10 +77,22 @@ body.enterprise-account-visible #btn-toolbar-overflow {
     'const openChooser = window.enterpriseWorkbench ? window.enterpriseAssistantTabs.open : window.businessBridge?.openAssistantTabChooser')
   interactions = replace(interactions, "if (panel?.classList.contains('panel-chat')) entries.unshift", `if (panel?.classList.contains('panel-chat')
         && (!window.enterpriseWorkbench || window.enterpriseAssistantTabs.has(panel))) entries.unshift`)
+  interactions = replace(interactions, "  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true })\n  else start()\n})()", `  window.sourcePanelLayoutValidation = Object.freeze({ validSplitTree, treeTopology, isValidLayoutPreset })
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true })
+  else start()
+})()`)
   writeFileSync(interactionsFile, interactions)
 
   const file = path.join(destination, 'replica-ui/renderer.js')
   let source = readFileSync(file, 'utf8').replaceAll('\r\n', '\n')
+  source = replace(source, "  products: 'm10 2.5 7 4v7l-7 4-7-4v-7l7-4ZM3 6.5l7 4 7-4M10 10.5v7',", `  products: 'm10 2.5 7 4v7l-7 4-7-4v-7l7-4ZM3 6.5l7 4 7-4M10 10.5v7',
+  customers: 'M13 6.5a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM3.5 17c.7-3.1 3.1-4.8 6.5-4.8s5.8 1.7 6.5 4.8',`)
+  source = replace(source, 'function clearScene() {', 'function clearScene(reason) {')
+  source = replace(source, 'cleanup?.() } catch { /* ignore */ }', 'cleanup?.(reason) } catch { /* ignore */ }')
+  source = replace(source, `  currentTab = scene.id
+  clearScene()`, `  const sceneChanged = currentTab !== scene.id
+  currentTab = scene.id
+  clearScene(window.enterpriseWorkbench && sceneChanged ? 'scene-change' : 'discard')`)
   source = replace(source, `  const presets = {
     0.9: ['12px', '12px', '10.5px', '34px', '43px', '30px', '28px', '4px', '4px', '24px', '17px', '243px'],
     1: ['13px', '13px', '11.5px', '36px', '46px', '32px', '31px', '4px', '4px', '25px', '18px', '270px'],
@@ -120,8 +148,8 @@ function currentThemeMode() {
   }
 }`)
   source = replace(source, '  document.documentElement.dataset.theme = resolved', `  document.documentElement.dataset.theme = resolved
-  publishEnterprisePaneTheme(resolved, readUiScale())`)
-  source = replace(source, 'function applyUiScale(value) {', `function publishEnterprisePaneTheme(colorScheme, scale) {
+  publishEnterprisePaneTheme(resolved, readUiScale(), mode)`)
+  source = replace(source, 'function applyUiScale(value) {', `function publishEnterprisePaneTheme(colorScheme, scale, preference) {
   if (!window.enterpriseWorkbench || !['light', 'dark'].includes(colorScheme)) return
   const style = getComputedStyle(document.documentElement)
   const canvas = document.createElement('canvas')
@@ -139,12 +167,12 @@ function currentThemeMode() {
     if (alpha !== 255) return
     palette[key] = '#' + [red, green, blue].map(channel => channel.toString(16).padStart(2, '0')).join('')
   }
-  window.enterpriseWorkbench.setPanelTheme({ colorScheme, palette, scale })
+  window.enterpriseWorkbench.setPanelTheme({ colorScheme, palette, scale, preference })
 }
 
 function applyUiScale(value) {`)
   source = replace(source, '  try { localStorage.setItem(UI_SCALE_KEY, String(scale)) }', `
-  publishEnterprisePaneTheme(document.documentElement.dataset.theme, scale)
+  publishEnterprisePaneTheme(document.documentElement.dataset.theme, scale, currentThemeMode())
   try { localStorage.setItem(UI_SCALE_KEY, String(scale)) }`)
   source = replace(source, '  currentTab = scene.id', `  currentTab = scene.id
   window.enterpriseWorkbench?.activateLocalScene(scene.id)`)
@@ -166,8 +194,11 @@ let enterpriseErpNextStatus = false
 let enterprisePluginNavigation = false
 let enterpriseWorkbenchMemory = false
 let enterpriseApplicationMenus = false
+let enterpriseLocalOwnerEdition = false
 let enterpriseSourceEditor
 function initSidebarOverlay() {
+  const publicationEntry = document.getElementById('enterprise-publication-entry')
+  publicationEntry?.addEventListener('click', openEnterpriseConnection)
   if (enterpriseNativeAccount) {
     const bridge = window.enterpriseWorkbench
     const toggle = document.getElementById('ui-sidebar-toggle')
@@ -213,17 +244,26 @@ function initSidebarOverlay() {
   source = replace(source, 'const native = () => window.businessBridge?.isDesktop?.() === true\n  const winAction = action => window.businessBridge?.windowAction?.(action)', `const native = () => Boolean(window.enterpriseWorkbench) || window.businessBridge?.isDesktop?.() === true
   const winAction = action => (window.enterpriseWorkbench || window.businessBridge)?.windowAction?.(action)`)
   source = replace(source, 'function showAppearanceSettings() {', `function enterpriseConnectionLabel() {
-  return enterpriseServerConnection ? '个人端连接地址' : '服务器与账号'
+  return enterpriseServerConnection ? '公网发布' : '服务器与账号'
 }
 
 function openEnterpriseConnection() {
   closeModal()
-  const unavailable = () => setStatus(enterpriseServerConnection ? '暂时无法打开个人端连接地址，请确认以本机管理员登录。' : '暂时无法打开服务器与账号。', true)
+  const unavailable = () => setStatus(enterpriseServerConnection ? '暂时无法打开公网发布，请确认以本机管理员登录。' : '暂时无法打开服务器与账号。', true)
   const openConnection = enterpriseServerConnection
     ? window.enterpriseWorkbench.openServerConnection : window.enterpriseWorkbench.openPersonalConnection
   void openConnection().then(opened => {
     if (!opened) unavailable()
   }, unavailable)
+}
+
+function switchLocalOwnerEdition() {
+  const target = enterpriseServerConnection ? 'personal' : 'server'
+  const label = target === 'personal' ? '老板工作台' : '服务器管理'
+  closeModal()
+  void window.enterpriseWorkbench.switchLocalOwnerEdition(target).then(opened => {
+    if (!opened) setStatus('暂时无法切换到' + label + '，请确认本机老板账号仍有管理权限。', true)
+  }, () => setStatus('暂时无法切换到' + label + '。', true))
 }
 
 function showAppearanceSettings(includeConnection = false, notice = '') {`)
@@ -237,7 +277,10 @@ function showAppearanceSettings(includeConnection = false, notice = '') {`)
     }`)
   source = replace(source, "    ['界面大小与动效', '调整字号、组件尺寸与界面动效。', showAppearanceSettings],", `    ['界面大小与动效', '调整字号、组件尺寸与界面动效。', showAppearanceSettings],
     ...((enterprisePersonalConnection || enterpriseServerConnection) ? [
-      [enterpriseConnectionLabel(), enterpriseServerConnection ? '查看和配置个人端连接地址。' : '管理服务器连接和登录账号。', openEnterpriseConnection],
+      [enterpriseConnectionLabel(), enterpriseServerConnection ? '配置公网发布方式并管理个人端公司连接。' : '管理服务器连接和登录账号。', openEnterpriseConnection],
+    ] : []),
+    ...(enterpriseLocalOwnerEdition ? [
+      [enterpriseServerConnection ? '老板工作台' : '服务器管理', '在同一已验证的本机老板会话中切换工作台。', switchLocalOwnerEdition],
     ] : []),
     ...(enterpriseWorkbenchMemory ? [
       ['工作台记忆', '查看当前场景交接、项目记忆和共享事项。', openEnterpriseMemory],
@@ -249,7 +292,7 @@ function showAppearanceSettings(includeConnection = false, notice = '') {`)
       ['应用 / 编辑', '打开桌面应用和编辑菜单。', showAppsEditor],
     ] : []),
     ...(enterpriseErpNextStatus ? [
-      ['ERPNext 服务', '检查服务端 ERPNext 连接状态。', openEnterpriseErpNextStatus],
+      ['ERPNext 服务', '检查连接状态并管理采购订单草稿。', openEnterpriseErpNextStatus],
     ] : []),`)
   source = replace(source, 'function showAppsEditor() {', `function showAppsEditor() {
   if (enterpriseApplicationMenus) {
@@ -312,18 +355,211 @@ async function showSettings() {
     showAppearanceSettings(includeConnection, 'DSH 原生设置暂不可用。')
     return
   }`)
+  source = replaceBetween(source, 'function mergeLegacyLayout(payload) {', 'function importLegacyLayout(fromLauncher = false) {', `function mergeLegacyLayout(payload) {
+  const closedKey = 'uiClosedPanels:v1', tracksKey = 'uiGridTrackWeights:v1'
+  const splitKey = 'uiPanelSplitTree:v2', presetsKey = 'uiSceneLayoutPresets:v1', tabsKey = 'uiScenePanelTabs:v1'
+  const basicKeys = [closedKey, tracksKey].sort().join('|')
+  const fullKeys = [closedKey, tracksKey, splitKey, presetsKey, tabsKey].sort().join('|')
+  const keys = payload && typeof payload === 'object' && !Array.isArray(payload) ? Object.keys(payload).sort().join('|') : ''
+  const hasLayoutPayload = keys === fullKeys
+  const sceneData = data
+  const record = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+  const weights = (value, max) => Array.isArray(value) && value.length > 0 && value.length <= max
+    && value.every(weight => Number.isFinite(weight) && weight > 0 && weight <= 100)
+  if (!record(payload) || (keys !== basicKeys && !hasLayoutPayload) || !record(payload[closedKey])
+      || payload[tracksKey]?.version !== 1 || !record(payload[tracksKey]?.scenes) || !Array.isArray(sceneData?.scenes)) return { ok: false, reason: 'invalid' }
+  if (hasLayoutPayload && (payload[splitKey]?.version !== 2 || !record(payload[splitKey].scenes)
+      || !record(payload[presetsKey]) || !record(payload[tabsKey]))) return { ok: false, reason: 'invalid' }
+  const scenes = new Map()
+  for (const scene of sceneData.scenes) {
+    if (!scene || typeof scene.id !== 'string' || !Array.isArray(scene.panels)
+        || !Number.isInteger(scene.cols) || !Number.isInteger(scene.rows)) return { ok: false, reason: 'invalid' }
+    const panels = new Map()
+    for (const panel of scene.panels) {
+      if (!panel || typeof panel.id !== 'string' || panels.has(panel.id)) return { ok: false, reason: 'invalid' }
+      panels.set(panel.id, panel)
+    }
+    scenes.set(scene.id, { ...scene, panelMap: panels })
+  }
+  const closedRaw = localStorage.getItem(closedKey), tracksRaw = localStorage.getItem(tracksKey)
+  const splitRaw = localStorage.getItem(splitKey), presetsRaw = localStorage.getItem(presetsKey), tabsRaw = localStorage.getItem(tabsKey)
+  let currentClosed = Object.create(null), currentTracks = { version: 1, scenes: Object.create(null) }
+  let currentSplits = Object.create(null), currentPresets = Object.create(null), currentTabs = Object.create(null)
+  try {
+    if (closedRaw !== null) {
+      const parsed = JSON.parse(closedRaw)
+      if (!record(parsed) || Object.values(parsed).some(value => !Array.isArray(value) || value.some(id => typeof id !== 'string'))) return { ok: false, reason: 'invalid' }
+      currentClosed = Object.assign(Object.create(null), parsed)
+    }
+    if (tracksRaw !== null) {
+      const parsed = JSON.parse(tracksRaw)
+      if (parsed?.version !== 1 || !record(parsed.scenes)) return { ok: false, reason: 'invalid' }
+      currentTracks = Object.assign(Object.create(null), parsed)
+      currentTracks.scenes = Object.assign(Object.create(null), parsed.scenes)
+      for (const [sceneId, value] of Object.entries(currentTracks.scenes)) {
+        const scene = scenes.get(sceneId)
+        if (!record(value) || (scene && (!weights(value.columns, scene.cols) || !weights(value.rows, scene.rows)))) return { ok: false, reason: 'invalid' }
+      }
+    }
+    if (splitRaw !== null) {
+      const parsed = JSON.parse(splitRaw)
+      if (parsed?.version !== 2 || !record(parsed.scenes)) return { ok: false, reason: 'invalid' }
+      currentSplits = Object.assign(Object.create(null), parsed.scenes)
+    }
+    if (presetsRaw !== null) {
+      const parsed = JSON.parse(presetsRaw)
+      if (!record(parsed)) return { ok: false, reason: 'invalid' }
+      currentPresets = Object.assign(Object.create(null), parsed)
+    }
+    if (tabsRaw !== null) {
+      const parsed = JSON.parse(tabsRaw)
+      if (!record(parsed)) return { ok: false, reason: 'invalid' }
+      currentTabs = Object.assign(Object.create(null), parsed)
+    }
+  } catch { return { ok: false, reason: 'invalid' } }
+  const nextClosed = Object.assign(Object.create(null), currentClosed)
+  const nextTracks = Object.assign(Object.create(null), currentTracks)
+  nextTracks.scenes = Object.assign(Object.create(null), currentTracks.scenes)
+  const nextSplits = Object.assign(Object.create(null), currentSplits)
+  const nextPresets = Object.assign(Object.create(null), currentPresets)
+  const nextTabs = Object.assign(Object.create(null), currentTabs)
+  let closedScenes = 0, gridScenes = 0, splitScenes = 0, presetScenes = 0, tabScenes = 0
+  const validation = window.sourcePanelLayoutValidation
+  const geometryValid = (scene, geometry) => Array.isArray(geometry) && geometry.length === scene.panels.length
+    && new Set(geometry.map(item => item?.id)).size === geometry.length
+    && scene.panels.every(panel => geometry.some(item => item?.id === panel.id
+      && ['col', 'row', 'w', 'h'].every(key => Number.isSafeInteger(item[key]) && item[key] > 0)
+      && item.col + item.w - 1 <= scene.cols && item.row + item.h - 1 <= scene.rows))
+  const cleanTree = node => node?.kind === 'leaf' ? { kind: 'leaf', id: node.id } : ({
+    kind: 'split', axis: node.axis, boundary: node.boundary, ratio: node.ratio, path: node.path,
+    first: cleanTree(node.first), second: cleanTree(node.second),
+  })
+  const cleanGroups = groups => groups.map(group => ({ slot: group.slot, tabs: [...group.tabs], active: group.active }))
+  const visibleSlotsFor = (sceneId, scene) => {
+    const ids = [...scene.panelMap.keys()]
+    const sourceGroups = payload[tabsKey][sceneId]
+    const groups = window.sourcePanelTabs?.normalize(sourceGroups, ids)
+      ? sourceGroups : ids.map(id => ({ slot: id, tabs: [id], active: id }))
+    const sourceClosed = payload[closedKey][sceneId]
+    const closed = Array.isArray(sourceClosed) ? sourceClosed.filter(id => typeof id === 'string' && scene.panelMap.has(id)) : []
+    const visible = new Set()
+    for (const group of groups) {
+      const available = group.tabs.filter(id => !closed.includes(id))
+      const active = available.includes(group.active) ? group.active : available[0]
+      if (active) visible.add(group.slot)
+    }
+    return [...visible]
+  }
+  for (const [sceneId, imported] of Object.entries(payload[closedKey])) {
+    const scene = scenes.get(sceneId)
+    if (!scene || !Array.isArray(imported) || Object.prototype.hasOwnProperty.call(currentSplits, sceneId)
+        || Object.prototype.hasOwnProperty.call(currentClosed, sceneId)) continue
+    const panels = [...new Set(imported.filter(id => typeof id === 'string' && scene.panelMap.has(id)))]
+    if (imported.length > 0 && panels.length === 0) continue
+    nextClosed[sceneId] = panels
+    closedScenes++
+  }
+  for (const [sceneId, imported] of Object.entries(payload[tracksKey].scenes)) {
+    const scene = scenes.get(sceneId)
+    if (!scene || !record(imported) || Object.prototype.hasOwnProperty.call(currentSplits, sceneId)
+        || Object.prototype.hasOwnProperty.call(currentTracks.scenes, sceneId)
+        || !weights(imported.columns, scene.cols) || !weights(imported.rows, scene.rows)) continue
+    nextTracks.scenes[sceneId] = { columns: [...imported.columns], rows: [...imported.rows] }
+    gridScenes++
+  }
+  if (hasLayoutPayload) {
+    for (const [sceneId, imported] of Object.entries(payload[splitKey].scenes)) {
+      const scene = scenes.get(sceneId), ids = scene && [...scene.panelMap.keys()]
+      if (!scene || !record(imported) || Object.prototype.hasOwnProperty.call(currentSplits, sceneId)
+          || Object.prototype.hasOwnProperty.call(currentTracks.scenes, sceneId)
+          || Object.prototype.hasOwnProperty.call(currentClosed, sceneId)
+          || Object.prototype.hasOwnProperty.call(currentTabs, sceneId)
+          || !geometryValid(scene, imported.geometry)) continue
+      const visible = visibleSlotsFor(sceneId, scene)
+      const projectionValid = imported.projection === undefined || validation?.validSplitTree(imported.projection, visible)
+      const fullTree = validation?.validSplitTree(imported.tree, ids)
+        && typeof imported.topology === 'string' && imported.topology === validation.treeTopology(imported.tree)
+        && projectionValid
+      const presetProjection = imported.fromPreset === true && imported.tree === null && imported.topology === null && projectionValid
+      if (!fullTree && !presetProjection) continue
+      nextSplits[sceneId] = { tree: imported.tree && cleanTree(imported.tree), topology: imported.topology,
+        geometry: imported.geometry.map(({ id, col, row, w, h }) => ({ id, col, row, w, h })),
+        ...(imported.fromPreset === true ? { fromPreset: true } : {}),
+        ...(imported.configurationGeometryUpdated === true ? { configurationGeometryUpdated: true } : {}),
+        ...(imported.projection ? { projection: cleanTree(imported.projection) } : {}) }
+      splitScenes++
+    }
+    for (const [sceneId, imported] of Object.entries(payload[presetsKey])) {
+      const scene = scenes.get(sceneId), ids = scene && [...scene.panelMap.keys()]
+      if (!scene || !record(imported) || Object.prototype.hasOwnProperty.call(currentPresets, sceneId)) continue
+      const preset = { geometry: imported.geometry, tracks: imported.tracks, closedPanelIds: imported.closedPanelIds, tree: imported.tree }
+      if (imported.groups !== undefined) preset.groups = imported.groups
+      if (imported.projection !== undefined) preset.projection = imported.projection
+      const info = { panels: ids.map(id => ({ dataset: { panelId: id } })), columns: scene.cols, rows: scene.rows }
+      if (!validation?.isValidLayoutPreset(info, preset)) continue
+      nextPresets[sceneId] = { geometry: preset.geometry.map(({ id, col, row, w, h }) => ({ id, col, row, w, h })),
+        tracks: { columns: [...preset.tracks.columns], rows: [...preset.tracks.rows] },
+        closedPanelIds: [...preset.closedPanelIds], tree: preset.tree && cleanTree(preset.tree),
+        ...(preset.groups ? { groups: cleanGroups(preset.groups) } : {}),
+        ...(preset.projection ? { projection: cleanTree(preset.projection) } : {}) }
+      presetScenes++
+    }
+    for (const [sceneId, imported] of Object.entries(payload[tabsKey])) {
+      const scene = scenes.get(sceneId), ids = scene && [...scene.panelMap.keys()]
+      if (!scene || !Array.isArray(imported) || Object.prototype.hasOwnProperty.call(currentTabs, sceneId)
+          || Object.prototype.hasOwnProperty.call(currentSplits, sceneId)
+          || Object.prototype.hasOwnProperty.call(currentTracks.scenes, sceneId)
+          || Object.prototype.hasOwnProperty.call(currentClosed, sceneId)
+          || !window.sourcePanelTabs?.normalize(imported, ids)) continue
+      nextTabs[sceneId] = cleanGroups(imported)
+      tabScenes++
+    }
+  }
+  if (closedScenes + gridScenes + splitScenes + presetScenes + tabScenes === 0) {
+    return { ok: true, closedScenes: 0, gridScenes: 0, splitScenes: 0, presetScenes: 0, tabScenes: 0 }
+  }
+  const writes = []
+  if (closedScenes) writes.push([closedKey, closedRaw, JSON.stringify(nextClosed)])
+  if (gridScenes) writes.push([tracksKey, tracksRaw, JSON.stringify(nextTracks)])
+  if (splitScenes) writes.push([splitKey, splitRaw, JSON.stringify({ version: 2, scenes: nextSplits })])
+  if (presetScenes) writes.push([presetsKey, presetsRaw, JSON.stringify(nextPresets)])
+  if (tabScenes) writes.push([tabsKey, tabsRaw, JSON.stringify(nextTabs)])
+  const written = []
+  try {
+    for (const [key, previous, next] of writes) {
+      written.push([key, previous])
+      localStorage.setItem(key, next)
+    }
+  } catch {
+    for (const [key, previous] of written.reverse()) {
+      try { if (previous === null) localStorage.removeItem(key); else localStorage.setItem(key, previous) } catch {}
+    }
+    return { ok: false, reason: 'storage' }
+  }
+  return { ok: true, closedScenes, gridScenes, splitScenes, presetScenes, tabScenes }
+}
+
+`)
+  source = replace(source, "if (!merged.closedScenes && !merged.gridScenes) { body.replaceChildren(el('div', 'modal-note', '没有可导入的旧版布局；现有偏好保持不变。')); return }",
+    "if (!merged.closedScenes && !merged.gridScenes && !merged.splitScenes && !merged.presetScenes && !merged.tabScenes) { body.replaceChildren(el('div', 'modal-note', '没有可导入的旧版布局；现有偏好保持不变。')); return }")
+  source = replace(source, "body.replaceChildren(el('div', 'modal-note', '已导入旧版布局（关闭面板 ' + merged.closedScenes + ' 个场景，网格大小 ' + merged.gridScenes\n      + ' 个场景）。关闭并重新打开工作台后应用；当前布局和草稿未刷新。'))",
+    "body.replaceChildren(el('div', 'modal-note', '已导入旧版布局（关闭面板 ' + merged.closedScenes + ' 个场景，网格大小 ' + merged.gridScenes\n      + ' 个场景，分栏 ' + merged.splitScenes + ' 个场景，预设 ' + merged.presetScenes + ' 个场景，组件页签 ' + merged.tabScenes\n      + ' 个场景）。关闭并重新打开工作台后应用；当前布局和草稿未刷新。'))")
   source = replace(source, "  if (typeof window.app?.sourceConfig === 'function') {", `  if (window.enterpriseWorkbench) {
     const config = await window.enterpriseWorkbench.scenes()
+    if (config.mode === 'server') document.body.classList.add('enterprise-server')
     enterpriseNativeAccount = config.nativeAccount === true
     enterpriseAccountThemeManaged = config.accountTheme === true
     enterpriseAccountThemeOwner = config.accountThemeOwner === true
     enterpriseAccountTheme = config.initialAccountTheme
     enterprisePersonalConnection = config.personalConnection === true
     enterpriseServerConnection = config.serverConnection === true
+    const publicationEntry = document.getElementById('enterprise-publication-entry')
+    if (publicationEntry) publicationEntry.hidden = !enterpriseServerConnection
     enterpriseErpNextStatus = config.erpnextStatus === true
     enterprisePluginNavigation = config.pluginNavigation === true
     enterpriseWorkbenchMemory = config.workbenchMemory === true
     enterpriseApplicationMenus = config.applicationMenus === true
+    enterpriseLocalOwnerEdition = config.localOwnerEdition === true
     if (enterpriseApplicationMenus) {
       function trackLocalEditFocus(event) {
         const target = event.target
@@ -356,9 +592,20 @@ async function showSettings() {
           })),
         })
       }
+      const customers = config.scenes.find(scene => scene.id === 'customers')
+      if (customers && !configurationTemplates.some(scene => scene.id === customers.id)) {
+        configurationTemplates.push((${customerSceneTemplate.toString()})(customers))
+      }
       data.scenes = visibleConfiguredScenes(config).map(projectTrustedScene).map(scene => ({
         ...scene,
-        panels: scene.panels.map(panel => {
+        panels: scene.panels.filter(panel => !config.registrar || panel.type !== 'chat').map(panel => {
+          // The records-only overview fills the column vacated by the assistant.
+          if (config.registrar && scene.id === 'center' && panel.hostPanelId === 'business-main') {
+            panel = { ...panel, h: scene.rows }
+          }
+          if (config.registrar && scene.id === 'center' && panel.hostPanelId === 'preview') {
+            panel = { ...panel, col: scene.cols }
+          }
           const surfaceId = scene.id + '/' + panel.hostPanelId
           const fixedAssistant = assistantSeats.find(seat => seat.fixed && seat.id === surfaceId)
           if (fixedAssistant) return { ...panel, surfaceId, fixedAssistant, enterpriseType: 'enterprise-assistant-tabs',

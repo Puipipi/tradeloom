@@ -1,4 +1,5 @@
 """Password first, email second. Only a consumed challenge can mint a web session."""
+import math
 import secrets
 from datetime import timedelta
 from django import forms
@@ -52,7 +53,7 @@ def valid_user(challenge, user):
     return user.is_active and user.has_usable_password() and challenge.email == user.email.strip().lower() and constant_time_compare(challenge.credential_version, fingerprint(user))
 
 
-def start_challenge(user, previous_token=None):
+def start_challenge(user, previous_token=None, *, with_status=False):
     now = timezone.now()
     expected = fingerprint(user)
     with transaction.atomic():
@@ -65,10 +66,17 @@ def start_challenge(user, previous_token=None):
         except ValidationError:
             raise ValueError("账号尚未绑定有效邮箱，请联系服务器管理员在“登录安全”中补绑。") from None
         old = EmailLoginChallenge.objects.filter(user=user).first()
-        if previous_token is not None and (not old or old.token != previous_token or not valid_user(old, user) or old.expires_at <= now or old.attempts_left == 0 or not old.code_digest):
+        old_is_valid = bool(old and valid_user(old, user) and old.expires_at > now
+            and old.attempts_left > 0 and old.code_digest)
+        if previous_token is not None and (not old_is_valid or old.token != previous_token):
             raise ValueError("验证请求已失效，请重新输入账号密码。")
+        # A fresh, correct password after reopening the login page resumes an
+        # unconsumed challenge. Explicit resend still follows the cooldown.
+        if previous_token is None and old_is_valid:
+            return (old.token, False) if with_status else old.token
         if old and now - old.last_sent_at < timedelta(seconds=60):
-            raise ValueError("发送过于频繁，请 60 秒后重新操作。")
+            remaining = max(1, math.ceil((timedelta(seconds=60) - (now - old.last_sent_at)).total_seconds()))
+            raise ValueError(f"验证码仍在发送冷却中，请 {remaining} 秒后再试。")
         window = old.window_started_at if old and now - old.window_started_at < timedelta(hours=1) else now
         sends = old.sends_in_window if old and window == old.window_started_at else 0
         if sends >= 5:
@@ -84,7 +92,7 @@ def start_challenge(user, previous_token=None):
             "credential_version": fingerprint(user), "expires_at": now + timedelta(minutes=5),
             "last_sent_at": now, "window_started_at": window, "sends_in_window": sends + 1, "attempts_left": 5,
         })
-        return token
+        return (token, True) if with_status else token
 
 
 def consume(token, code):
@@ -125,6 +133,8 @@ def target(request):
 def sign_in(request):
     form = AuthenticationForm(request)
     error = ""
+    email_message = "输入此账号绑定邮箱收到的验证码；验证码 5 分钟内有效。未收到时可在发送间隔后重新发送。"
+    challenge_sent = False
     next_url = target(request)
     if request.method == "POST":
         action = request.POST.get("action", "password")
@@ -137,15 +147,19 @@ def sign_in(request):
                 if not form.is_valid():
                     raise ValueError("账号或密码不正确，或账号已停用。")
                 user = form.get_user()
-                token = start_challenge(user)
+                token, challenge_sent = start_challenge(user, with_status=True)
                 request.session[PENDING] = token
                 request.session["enterprise_email_next"] = next_url
+                email_message = ("验证码已发送至账号绑定邮箱，5 分钟内有效。" if challenge_sent else
+                    "该账号已有尚未使用且仍有效的邮箱验证码。请查收并输入；本次未重复发送。")
             elif action == "resend":
                 token = request.session.get(PENDING, "")
                 challenge = EmailLoginChallenge.objects.select_related("user").filter(token=token).first()
                 if not challenge:
                     raise ValueError("验证请求已失效，请重新输入账号密码。")
                 request.session[PENDING] = start_challenge(challenge.user, token)
+                challenge_sent = True
+                email_message = "已重新发送验证码至账号绑定邮箱，5 分钟内有效。"
             elif action == "restart":
                 request.session.pop(PENDING, None)
             else:
@@ -160,9 +174,11 @@ def sign_in(request):
         if request.headers.get("Accept") == "application/json":
             if error:
                 return JsonResponse({"error": error}, status=400)
-            return JsonResponse({"step": "email_code" if request.session.get(PENDING) else "password", "message": "验证码已发送至账号绑定邮箱，5 分钟内有效。"}, status=202)
+            message = (email_message if action in {"password", "resend"} else "已返回账号密码登录。")
+            return JsonResponse({"step": "email_code" if request.session.get(PENDING) else "password", "message": message}, status=202)
     return render(request, "enterprise_portal/login.html", {"form": form, "login_error": error,
-        "email_step": bool(request.session.get(PENDING)), "next": request.session.get("enterprise_email_next", next_url)})
+        "email_step": bool(request.session.get(PENDING)), "email_message": email_message,
+        "next": request.session.get("enterprise_email_next", next_url)})
 
 
 class EmailVerificationMiddleware:

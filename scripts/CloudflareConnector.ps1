@@ -1,6 +1,6 @@
 # Shared by the publisher and the existing installation start/stop lifecycle.
 param(
-  [Parameter(Mandatory=$true)][ValidateSet('check','prepare','start','stop','publish-lock')][string]$Action,
+  [Parameter(Mandatory=$true)][ValidateSet('check','prepare','start','recovery-start','stop','publish-lock')][string]$Action,
   [Parameter(Mandatory=$true)][string]$DataRoot,
   [string]$Target
 )
@@ -16,7 +16,9 @@ $bindingFile = Join-Path $private 'binding.json'
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
 
 function Assert-CloudflareBinary([string]$File) {
-  if (-not (Test-Path -LiteralPath $File -PathType Leaf) -or (Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash -cne $hash) {
+  $utilityModule = Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1'
+  Import-Module -Name $utilityModule -Scope Local -ErrorAction Stop
+  if (-not (Test-Path -LiteralPath $File -PathType Leaf) -or (Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash -cne $hash) {
     throw 'The pinned Cloudflare connector is missing or its digest does not match.'
   }
 }
@@ -36,7 +38,7 @@ function Initialize-PrivateDirectory {
   if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
     throw 'The Cloudflare credential directory must be private and local.'
   }
-  $acl = Get-Acl -LiteralPath $private
+  $acl = Microsoft.PowerShell.Security\Get-Acl -LiteralPath $private
   $rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
   if (-not $acl.AreAccessRulesProtected -or $acl.GetOwner([Security.Principal.SecurityIdentifier]) -ne $sid -or
       $rules.Count -ne 1 -or $rules[0].IdentityReference -ne $sid -or
@@ -44,10 +46,10 @@ function Initialize-PrivateDirectory {
       $rules[0].InheritanceFlags -ne [Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit') {
     throw 'The Cloudflare credential directory permissions are invalid.'
   }
-  foreach ($file in @($bindingFile, $tokenFile, $confFile, $binary)) {
+  foreach ($file in @($bindingFile, $tokenFile, $confFile, $binary, (Join-Path $private 'recovery-task.json'), (Join-Path $private 'recovery-stopped'), (Join-Path $private 'recovery-status.json'))) {
     if (-not (Test-Path -LiteralPath $file)) { continue }
     $item = Get-Item -LiteralPath $file -Force
-    $acl = Get-Acl -LiteralPath $file
+    $acl = Microsoft.PowerShell.Security\Get-Acl -LiteralPath $file
     $rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
     if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
         $acl.GetOwner([Security.Principal.SecurityIdentifier]) -ne $sid -or
@@ -112,11 +114,15 @@ function Test-OwnedConnectorReady($Owned) {
   } catch [Net.WebException] { return $false }
 }
 
+if ($Action -in @('start','recovery-start','stop') -and -not (Test-Path -LiteralPath $bindingFile)) { return }
+if ($Action -ne 'publish-lock') {
+  $securityModule = Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1'
+  Import-Module -Name $securityModule -Scope Local -ErrorAction Stop
+}
 if ($Action -eq 'check') {
   Assert-CloudflareBinary $packageBinary
   return
 }
-if ($Action -in @('start','stop') -and -not (Test-Path -LiteralPath $bindingFile)) { return }
 $identityHash = [Security.Cryptography.SHA256]::Create()
 try { $lockHash = [BitConverter]::ToString($identityHash.ComputeHash([Text.Encoding]::UTF8.GetBytes(($sid.Value + $root.ToLowerInvariant())))).Replace('-', '') }
 finally { $identityHash.Dispose() }
@@ -170,6 +176,9 @@ try {
     throw 'The private connector settings are incomplete.'
   }
   $owned = Get-OwnedConnector
+  if ($Action -eq 'recovery-start' -and $owned) {
+    return [pscustomobject]@{ Started=$false; ProcessRunning=$true; Ready=(Test-OwnedConnectorReady $owned) }
+  }
   if (-not $owned) {
     $listener = New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback, 0)
     try {
@@ -189,6 +198,10 @@ try {
     } finally {
       foreach ($saved in $savedEnv) { Set-Item -LiteralPath ('Env:' + $saved.Name) -Value $saved.Value }
     }
+  }
+  if ($Action -eq 'recovery-start') {
+    $recovered = Get-OwnedConnector
+    return [pscustomobject]@{ Started=[bool]$started; ProcessRunning=[bool]$recovered; Ready=(Test-OwnedConnectorReady $recovered) }
   }
   try {
     $deadline = [DateTime]::UtcNow.AddSeconds(30)

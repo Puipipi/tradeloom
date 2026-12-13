@@ -14,6 +14,17 @@ test('assistant uses a separate ephemeral partition and grants only its exact ma
   let policy = true
   let holdGrant
   const appURL = 'dsh-app://app/'
+  const themeEvents = []
+  const themeListeners = new Set()
+  const theme = (preference, colorScheme) => ({ preference, colorScheme,
+    palette: { panel: colorScheme === 'dark' ? '#17191c' : '#fafafa' },
+  })
+  let snapshot = theme('dark', 'dark')
+  function publishTheme(value) {
+    snapshot = value
+    for (const listener of themeListeners) listener()
+  }
+  const frame = () => ({ send: (...args) => themeEvents.push(args) })
   partition.protocol = {
     handle(scheme, handler) { assert.equal(scheme, 'dsh-app'); protocol = handler },
     unhandle(scheme) { assert.equal(scheme, 'dsh-app'); protocol = undefined },
@@ -26,7 +37,7 @@ test('assistant uses a separate ephemeral partition and grants only its exact ma
   partition.setPermissionCheckHandler = handler => assert.equal(handler(), false)
   class View {
     webContents = Object.assign(new EventEmitter(), {
-      id: 83, mainFrame: {}, ipc: { handle: (channel, handler) => handlers.set(channel, handler) },
+      id: 83, mainFrame: frame(), ipc: { handle: (channel, handler) => handlers.set(channel, handler) },
       isDestroyed() { return this.closed === true },
       setWindowOpenHandler(handler) { assert.deepEqual(handler(), { action: 'deny' }) },
       async loadURL(url) { this.mainFrame.url = url },
@@ -72,6 +83,13 @@ test('assistant uses a separate ephemeral partition and grants only its exact ma
     },
     binding: { sceneId: 'products', panelId: 'native-chat', roleId: 'product', generation: 2 },
     current: () => true, authorize: async () => policy, addView: value => { view = value },
+    assistantTheme: {
+      getSnapshot: () => snapshot,
+      subscribe(listener) {
+        themeListeners.add(listener)
+        return () => themeListeners.delete(listener)
+      },
+    },
     bounds: () => ({ width: 640, height: 300 }),
     mounted: () => { mounted++ },
     failed: () => { failed = true; lifetime.abort() },
@@ -83,11 +101,29 @@ test('assistant uses a separate ephemeral partition and grants only its exact ma
   assert.equal(descriptor.sessionId, 'synthetic-session')
   assert.equal(descriptor.roleId, 'product')
   assert.equal(mounted, 0)
+  const readTheme = owner => handlers.get('source-shell:themeSnapshot')(owner)
+  assert.deepEqual(await readTheme(event), theme('dark', 'dark'))
+  await assert.rejects(readTheme({ ...event, senderFrame: { url: appURL } }))
+  assert.equal(handlers.has('source-shell:themePublish'), false)
+  assert.equal(handlers.has('source-shell:themePreference'), false)
   await assert.rejects(invoke('native-surface-mounted', event, { ...descriptor, sessionId: 'foreign' }))
   await assert.rejects(invoke('native-surface-descriptor', { ...event, senderFrame: { url: appURL } }))
   await assert.rejects(invoke('boot', { ...event, sender: {} }))
   await invoke('native-surface-mounted', event, { ...descriptor })
   assert.equal(mounted, 1)
+  publishTheme(theme('light', 'light'))
+  publishTheme(theme('system', 'dark'))
+  assert.deepEqual(themeEvents, [
+    ['source-shell:theme-event', theme('light', 'light')],
+    ['source-shell:theme-event', theme('system', 'dark')],
+  ])
+  guest.mainFrame = frame()
+  publishTheme(theme('system', 'light'))
+  assert.equal(themeEvents.length, 2)
+  await guest.loadURL(appURL)
+  assert.deepEqual(await readTheme({ ...event, senderFrame: guest.mainFrame }), theme('system', 'light'))
+  await assert.rejects(readTheme(event))
+  guest.mainFrame = event.senderFrame
   assert.equal(await (await protocol(new Request(appURL + 'scoped'))).text(), 'scoped')
   assert.equal((await protocol(new Request('dsh-app://shell/scoped'))).status, 403)
   const requests = [
@@ -121,6 +157,8 @@ test('assistant uses a separate ephemeral partition and grants only its exact ma
   const pending = invoke('scene-memory-origin-grant', event, grantRequest)
   await new Promise(resolve => setImmediate(resolve))
   policy = false
+  publishTheme(theme('dark', 'dark'))
+  assert.equal(themeEvents.length, 2)
   holdGrant.resolve()
   await assert.rejects(pending)
   assert.equal(granted.authorizeRequest(api), false)
@@ -133,4 +171,5 @@ test('assistant uses a separate ephemeral partition and grants only its exact ma
   assert.equal(beforeRequest, null)
   assert.equal(beforeHeaders, null)
   assert.equal(guest.isDestroyed(), true)
+  assert.equal(themeListeners.size, 0)
 })

@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import uuid
 
+from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models, router, transaction
 from django.db.models import Q
+from django.db.models.functions import Lower
 
 
 def hex_uuid() -> str:
@@ -1030,6 +1032,7 @@ class ErpNextDraftOperationQuerySet(models.QuerySet):
     immutable_fields = frozenset({
         "instance_id", "idempotency_key", "action", "fingerprint",
         "payload_sha256", "request_payload", "expected_modified",
+        "owner", "owner_id",
         "workflow", "workflow_id", "target_operation", "target_operation_id",
         "doctype", "source",
     })
@@ -1071,6 +1074,10 @@ class ErpNextDraftOperation(models.Model):
     payload_sha256 = models.CharField(max_length=64)
     request_payload = models.JSONField()
     expected_modified = models.CharField(max_length=64, blank=True, default="")
+    owner = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT,
+        related_name="erpnext_draft_operations",
+    )
     workflow = models.ForeignKey(
         WorkflowTask, null=True, blank=True, on_delete=models.PROTECT,
         related_name="erpnext_draft_operations",
@@ -1099,11 +1106,17 @@ class ErpNextDraftOperation(models.Model):
         constraints = [
             models.UniqueConstraint(
                 fields=["instance_id", "idempotency_key"],
-                name="uniq_erp_draft_instance_key",
+                condition=models.Q(owner__isnull=True),
+                name="uniq_erp_draft_legacy_key",
+            ),
+            models.UniqueConstraint(
+                fields=["owner", "instance_id", "idempotency_key"],
+                condition=models.Q(owner__isnull=False),
+                name="uniq_erp_draft_owner_key",
             ),
             models.CheckConstraint(
-                condition=models.Q(doctype="Quotation"),
-                name="erp_draft_fixed_quotation",
+                condition=models.Q(doctype="Quotation") | models.Q(doctype="Purchase Order"),
+                name="erp_draft_doctype_allowlist",
             ),
         ]
 
@@ -1114,7 +1127,7 @@ class ErpNextDraftOperation(models.Model):
                 stored = type(self).objects.using(using).select_for_update().filter(pk=self.pk).values(
                     "instance_id", "idempotency_key", "action", "fingerprint",
                     "payload_sha256", "request_payload", "expected_modified",
-                    "workflow_id", "target_operation_id", "doctype", "source",
+                    "owner_id", "workflow_id", "target_operation_id", "doctype", "source",
                     "status", "receipt", "remote_name", "remote_modified", "result_ref",
                     "error_code", "updated_at",
                 ).first()
@@ -1144,6 +1157,7 @@ class ErpNextDraftOperation(models.Model):
                         "payload_sha256": self.payload_sha256,
                         "request_payload": self.request_payload,
                         "expected_modified": self.expected_modified,
+                        "owner_id": self.owner_id,
                         "workflow_id": self.workflow_id,
                         "target_operation_id": self.target_operation_id,
                         "doctype": self.doctype,
@@ -1165,6 +1179,28 @@ class ErpNextDraftOperation(models.Model):
 
     def delete(self, *args, **kwargs):
         raise ValidationError("ERPNext 草稿操作记录不可删除。")
+
+
+class OwnerQuoteErpDraftLink(models.Model):
+    """Binds one owner quote revision/tier to its single ERPNext operation."""
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+                              related_name="owner_quote_erp_draft_links")
+    revision = models.ForeignKey("enterprise_portal.BusinessQuoteRevision", on_delete=models.PROTECT,
+                                 related_name="erp_draft_links")
+    tier_key = models.CharField(max_length=64)
+    mapping = models.JSONField()
+    idempotency_key = models.CharField(max_length=200, unique=True)
+    operation = models.ForeignKey(ErpNextDraftOperation, null=True, blank=True, on_delete=models.PROTECT,
+                                  related_name="owner_quote_links")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["created_at", "id"]
+        constraints = [models.UniqueConstraint(fields=["owner", "revision", "tier_key"],
+                                                name="owner_quote_erp_revision_tier_uniq")]
 
 class NativeArtifactVersion(models.Model):
     """Immutable registered bytes with frozen native terminal provenance."""
@@ -1447,3 +1483,278 @@ class MaterialItem(models.Model):
 
     class Meta:
         ordering = ["item_code"]
+
+
+class ProspectSearch(models.Model):
+    site = models.JSONField(default=dict)
+    owner_key = models.CharField(max_length=64, null=True, blank=True)
+    criteria = models.CharField(max_length=64)
+    mode = models.CharField(max_length=16)
+    product = models.CharField(max_length=100)
+    market = models.CharField(max_length=80)
+    frontier = models.JSONField(default=list)
+    yields = models.JSONField(default=dict)
+    terms = models.JSONField(default=list)
+    term_origins = models.JSONField(default=dict)
+    visited = models.JSONField(default=list)
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["criteria"], condition=Q(owner_key__isnull=True), name="prospect_search_legacy_criteria",
+            ),
+            models.UniqueConstraint(
+                fields=["owner_key", "criteria"], condition=Q(owner_key__isnull=False),
+                name="prospect_search_owner_criteria",
+            ),
+        ]
+
+
+class ProspectPage(models.Model):
+    identity = models.CharField(max_length=64, unique=True)
+    url = models.TextField()
+    content = models.JSONField(default=dict)
+
+
+class ProspectCompany(models.Model):
+    search = models.ForeignKey(ProspectSearch, on_delete=models.CASCADE, related_name="companies")
+    identity = models.CharField(max_length=64)
+    name = models.CharField(max_length=250)
+    website = models.TextField(blank=True)
+    evidence = models.JSONField(default=list)
+    assessment = models.JSONField(default=dict)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["search","identity"], name="prospect_company_per_search")]
+
+
+class ProspectPass(models.Model):
+    search = models.ForeignKey(ProspectSearch, on_delete=models.CASCADE, related_name="passes")
+    created = models.DateTimeField(auto_now_add=True)
+    receipt = models.JSONField(default=dict)
+
+
+class ProductVariant(models.Model):
+    """Owner-scoped finished-product variant catalog for private workbook checks."""
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="product_variants")
+    variant_code = models.CharField(max_length=140)
+    name = models.CharField(max_length=200)
+    disabled = models.BooleanField(default=False)
+    source = models.CharField(max_length=64, default="manual")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["variant_code"]
+        constraints = [
+            models.UniqueConstraint(Lower("variant_code"), "owner", name="uniq_owner_product_variant_code"),
+        ]
+
+
+class VariantComponent(models.Model):
+    class Role(models.TextChoices):
+        MAIN = "main", "标配"
+        OPTIONAL = "optional", "选配"
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    variant = models.ForeignKey(ProductVariant, on_delete=models.CASCADE, related_name="components")
+    position = models.PositiveIntegerField()
+    item_ref = models.CharField(max_length=140)
+    quantity = models.CharField(max_length=40)
+    role = models.CharField(max_length=16, choices=Role.choices, default=Role.MAIN)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["variant_id", "position", "id"]
+        constraints = [
+            models.UniqueConstraint(fields=["variant", "position"], name="uniq_variant_component_position"),
+        ]
+
+
+class OwnerSku(models.Model):
+    """A private SKU record owned by one verified enterprise account."""
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="owner_skus")
+    sku = models.CharField(max_length=120)
+    name = models.CharField(max_length=300, blank=True, default="")
+    series = models.CharField(max_length=200, blank=True, default="")
+    sub_category = models.CharField(max_length=200, blank=True, default="")
+    size = models.CharField(max_length=120, blank=True, default="")
+    material = models.CharField(max_length=300, blank=True, default="")
+    active = models.BooleanField(default=True)
+    source = models.CharField(max_length=32, default="manual")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["sku", "id"]
+        constraints = [
+            models.UniqueConstraint(Lower("sku"), "owner", name="uniq_owner_sku_code"),
+        ]
+
+
+class OwnerSkuCostEntry(AppendOnlyModel):
+    """Append-only snapshots of explicitly supplied cost and price facts."""
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    sku = models.ForeignKey(OwnerSku, on_delete=models.CASCADE, related_name="cost_entries")
+    request_key = models.CharField(max_length=64)
+    payload_digest = models.CharField(max_length=64)
+    hs_code = models.CharField(max_length=40, blank=True, default="")
+    price = models.DecimalField(max_digits=18, decimal_places=6, null=True, blank=True)
+    price_currency = models.CharField(max_length=3, blank=True, default="")
+    cost_cny = models.DecimalField(max_digits=18, decimal_places=6, null=True, blank=True)
+    freight_cny = models.DecimalField(max_digits=18, decimal_places=6, null=True, blank=True)
+    units = models.DecimalField(max_digits=18, decimal_places=6, null=True, blank=True)
+    commission = models.DecimalField(max_digits=18, decimal_places=6, null=True, blank=True)
+    export_rebate_basis_cny = models.DecimalField(max_digits=18, decimal_places=6, null=True, blank=True)
+    export_rebate_rate = models.DecimalField(max_digits=18, decimal_places=6, null=True, blank=True)
+    source = models.CharField(max_length=32, default="manual")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        constraints = [
+            models.UniqueConstraint(fields=["sku", "request_key"], name="uniq_owner_sku_cost_request"),
+        ]
+
+
+class OwnerSkuPeriod(models.Model):
+    """One owner's actual expense inputs for a market and calendar month."""
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="owner_sku_periods")
+    market = models.CharField(max_length=2)
+    month = models.CharField(max_length=7)
+    ad_spend_cny = models.DecimalField(max_digits=18, decimal_places=6, null=True, blank=True)
+    returns_cny = models.DecimalField(max_digits=18, decimal_places=6, null=True, blank=True)
+    shop_fee_cny = models.DecimalField(max_digits=18, decimal_places=6, null=True, blank=True)
+    other_cny = models.DecimalField(max_digits=18, decimal_places=6, null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-month", "market"]
+        constraints = [
+            models.UniqueConstraint(fields=["owner", "market", "month"], name="uniq_owner_sku_period"),
+        ]
+
+
+class OwnerSkuPeriodEstimate(models.Model):
+    """A period estimate pins the exact immutable cost snapshot and explicit assumptions used."""
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    period = models.ForeignKey(OwnerSkuPeriod, on_delete=models.CASCADE, related_name="estimates")
+    sku = models.ForeignKey(OwnerSku, on_delete=models.PROTECT, related_name="period_estimates")
+    cost_entry = models.ForeignKey(OwnerSkuCostEntry, on_delete=models.PROTECT, related_name="period_estimates")
+    units = models.DecimalField(max_digits=18, decimal_places=6)
+    duty_rate = models.DecimalField(max_digits=18, decimal_places=6)
+    fx_rate = models.DecimalField(max_digits=18, decimal_places=6)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["sku__sku", "sku_id"]
+        constraints = [
+            models.UniqueConstraint(fields=["period", "sku"], name="uniq_owner_sku_period_estimate"),
+        ]
+
+
+class OwnerSkuImport(models.Model):
+    """Idempotency receipt for one owner-scoped CSV submission."""
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="owner_sku_imports")
+    request_key = models.CharField(max_length=64)
+    payload_digest = models.CharField(max_length=64)
+    added = models.PositiveIntegerField(default=0)
+    updated = models.PositiveIntegerField(default=0)
+    skipped = models.PositiveIntegerField(default=0)
+    cost_entries = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        constraints = [
+            models.UniqueConstraint(fields=["owner", "request_key"], name="uniq_owner_sku_import_request"),
+        ]
+
+
+class OwnerSkuMutation(models.Model):
+    """Idempotency receipt for one manual owner SKU create/edit submission."""
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="owner_sku_mutations")
+    sku = models.ForeignKey(OwnerSku, on_delete=models.CASCADE, related_name="mutations")
+    request_key = models.CharField(max_length=64)
+    payload_digest = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        constraints = [
+            models.UniqueConstraint(fields=["owner", "request_key"], name="uniq_owner_sku_mutation_request"),
+        ]
+
+
+class OwnerTradeRun(models.Model):
+    """One explicitly requested, owner-isolated public trade-data refresh."""
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="trade_runs")
+    markets = models.JSONField(default=list)
+    sku_ids = models.JSONField(default=list)
+    hs6_list = models.JSONField(default=list)
+    years = models.JSONField(default=list)
+    cursor = models.PositiveIntegerField(default=0)
+    requested = models.PositiveIntegerField(default=0)
+    fetched = models.PositiveIntegerField(default=0)
+    observations = models.PositiveIntegerField(default=0)
+    failed = models.JSONField(default=list, blank=True)
+    empty = models.JSONField(default=list, blank=True)
+    status = models.CharField(max_length=16, default="running")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        indexes = [models.Index(fields=["owner", "-created_at"], name="owner_trade_run_recent")]
+
+
+class OwnerTradeSnapshot(AppendOnlyModel):
+    """Immutable raw Comtrade observation tied to one owner and refresh run."""
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="trade_snapshots")
+    run = models.ForeignKey(OwnerTradeRun, on_delete=models.PROTECT, related_name="snapshots")
+    hs6 = models.CharField(max_length=6)
+    reporter_code = models.PositiveIntegerField()
+    reporter_name = models.CharField(max_length=80, blank=True, default="")
+    partner_code = models.PositiveIntegerField(default=0)
+    partner_name = models.CharField(max_length=80, blank=True, default="")
+    flow = models.CharField(max_length=2, default="M")
+    period = models.PositiveIntegerField()
+    primary_value = models.DecimalField(max_digits=26, decimal_places=2, null=True, blank=True)
+    net_wgt = models.DecimalField(max_digits=26, decimal_places=3, null=True, blank=True)
+    qty = models.DecimalField(max_digits=26, decimal_places=3, null=True, blank=True)
+    qty_unit = models.CharField(max_length=16, blank=True, default="")
+    source = models.CharField(max_length=32, default="UN Comtrade")
+    fetched_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["hs6", "period", "reporter_code", "partner_code"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["owner", "run", "hs6", "reporter_code", "partner_code", "flow", "period"],
+                name="owner_trd_run_obs_unique",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["owner", "hs6", "period"], name="owner_trade_hs_period"),
+            models.Index(fields=["owner", "period"], name="owner_trade_period"),
+        ]

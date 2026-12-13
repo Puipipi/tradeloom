@@ -4,9 +4,15 @@
   [int]$Port = 27417,
   [string]$ExternalHttpsUrl = '',
   [int]$PostgresPort = 56427,
-  [switch]$DeferAdministratorSetup
+  [switch]$DeferAdministratorSetup,
+  [switch]$EmitStartupStages
 )
 $ErrorActionPreference = 'Stop'
+function Write-InstallStartupStage([string]$Stage) {
+  if ($EmitStartupStages -and $Stage -in @('postgresql', 'application')) {
+    [Console]::Out.WriteLine("TL_SERVER_STAGE:$Stage")
+  }
+}
 . (Join-Path $PSScriptRoot 'EnterpriseServerHttps.ps1')
 
 function New-RandomHex([int]$Length) {
@@ -58,29 +64,141 @@ function Invoke-Checked([string]$Executable, [string[]]$Arguments, [string]$Fail
   if ($LASTEXITCODE -ne 0) { throw $Failure }
 }
 
-function New-PrivateInitdbStage {
-  $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
-  if ($tempRoot -notmatch '^[A-Za-z]:\\' -or $tempRoot -match '[^\x00-\x7f]' -or
-      [IO.DriveInfo]::new([IO.Path]::GetPathRoot($tempRoot)).DriveType -ne 'Fixed') { return }
-  for ($parent = [IO.DirectoryInfo]::new($tempRoot); $null -ne $parent; $parent = $parent.Parent) {
-    if (-not $parent.Exists -or ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return }
+function Test-PlainDirectoryTree([string]$Root) {
+  try {
+    $rootPath = [IO.Path]::GetFullPath($Root).TrimEnd('\')
+    if (-not [IO.Directory]::Exists($rootPath)) { return $false }
+    if (([IO.File]::GetAttributes($rootPath) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { return $false }
+
+    $pending = New-Object System.Collections.Stack
+    $pending.Push($rootPath)
+    while ($pending.Count -gt 0) {
+      $directory = $pending.Pop()
+      foreach ($entry in [IO.Directory]::GetFileSystemEntries($directory)) {
+        $attributes = [IO.File]::GetAttributes($entry)
+        if (($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { return $false }
+        if (($attributes -band [IO.FileAttributes]::Directory) -ne 0) { $pending.Push($entry) }
+      }
+    }
+    return $true
+  } catch {
+    return $false
+  }
+}
+
+function Write-InstallCopyTiming([string]$Stage, [string]$Strategy, [Diagnostics.Stopwatch]$Elapsed, [string]$Outcome) {
+  $timingPath = $env:TRADELOOM_INSTALL_TIMING_PATH
+  if (-not $timingPath) { return }
+  if ($Stage -notin @('python', 'python-packages', 'postgresql') -or $Strategy -notin @('Robocopy', 'Copy-Item') -or $Outcome -notin @('success', 'failure')) {
+    Write-Warning 'Could not write optional runtime copy timing for the stage.'
+    return
+  }
+  $line = '{0},{1},{2},{3}' -f $Stage, $Strategy, $Elapsed.ElapsedMilliseconds, $Outcome
+  try {
+    [IO.File]::AppendAllText($timingPath, $line + [Environment]::NewLine, [Text.Encoding]::UTF8)
+  } catch {
+    Write-Warning "Could not write optional runtime copy timing for stage '$Stage'."
+  }
+}
+
+function Copy-BundledRuntimeDirectory([string]$Source, [string]$Destination, [string]$RuntimeRoot,
+    [string]$BundleRoot, [string]$Entry, [ref]$Strategy) {
+  $copyMap = @{
+    'python' = @{ Destination = 'python'; Required = @('python.exe') }
+    'python-packages' = @{ Destination = 'python-packages'; Required = @('django\__init__.py', 'psycopg\__init__.py', 'waitress\__init__.py', 'whitenoise\__init__.py') }
+    'postgresql' = @{ Destination = 'postgresql'; Required = @('bin\initdb.exe', 'bin\pg_ctl.exe', 'bin\psql.exe') }
+  }
+  if (-not $copyMap.ContainsKey($Entry)) { return $false }
+  $map = $copyMap[$Entry]
+  try {
+    if (-not (Test-Path -LiteralPath $BundleRoot -PathType Container)) { return $false }
+    $bundleAttributes = [IO.File]::GetAttributes($BundleRoot)
+    if (($bundleAttributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { return $false }
+    $expectedSource = [IO.Path]::GetFullPath((Join-Path $BundleRoot $Entry))
+    $sourcePath = [IO.Path]::GetFullPath($Source)
+    if (-not $sourcePath.Equals($expectedSource, [StringComparison]::OrdinalIgnoreCase)) { return $false }
+
+    $runtimePath = [IO.Path]::GetFullPath($RuntimeRoot).TrimEnd('\')
+    $destinationPath = [IO.Path]::GetFullPath($Destination).TrimEnd('\')
+    $expectedDestination = [IO.Path]::Combine($runtimePath, $map.Destination)
+    if (-not $destinationPath.Equals($expectedDestination, [StringComparison]::OrdinalIgnoreCase)) { return $false }
+    $installRoot = [IO.Directory]::GetParent($runtimePath).FullName
+    if (-not [IO.Directory]::Exists($runtimePath)) { return $false }
+    $runtimeAttributes = [IO.File]::GetAttributes($runtimePath)
+    $installAttributes = [IO.File]::GetAttributes($installRoot)
+    if ((($runtimeAttributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) -or (($installAttributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) -or (Test-Path -LiteralPath $destinationPath)) { return $false }
+
+    # Use the measured parallel copy only for allowlisted official bundle trees; custom layouts keep Copy-Item behavior.
+    if (-not (Test-PlainDirectoryTree $sourcePath)) { return $false }
+    foreach ($requiredFile in $map.Required) {
+      if (-not (Test-Path -LiteralPath (Join-Path $sourcePath $requiredFile) -PathType Leaf)) { return $false }
+    }
+    $robocopy = Join-Path ([Environment]::SystemDirectory) 'robocopy.exe'
+    if (-not (Test-Path -LiteralPath $robocopy -PathType Leaf)) { return $false }
+  } catch {
+    return $false
   }
 
-  $stage = Join-Path $tempRoot ('tradeloom-initdb-' + [guid]::NewGuid().ToString('N'))
-  $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
-  $acl = New-Object Security.AccessControl.DirectorySecurity
-  $acl.SetOwner($sid)
-  $acl.SetAccessRuleProtection($true, $false)
-  $inherit = [Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit'
-  $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', $inherit, 'None', 'Allow'))
+  $arguments = '"{0}" "{1}" /E /COPY:DAT /DCOPY:DA /MT:8 /XJ /R:1 /W:1 /NFL /NDL /NJH /NJS /NP /NS /NC' -f $sourcePath, $destinationPath
+  $startInfo = New-Object Diagnostics.ProcessStartInfo
+  $startInfo.FileName = $robocopy
+  $startInfo.Arguments = $arguments
+  $startInfo.UseShellExecute = $false
+  $startInfo.CreateNoWindow = $true
+  $process = New-Object Diagnostics.Process
+  $process.StartInfo = $startInfo
   try {
-    if ($PSVersionTable.PSEdition -eq 'Desktop') {
-      [IO.Directory]::CreateDirectory($stage, $acl) | Out-Null
-    } else {
-      [IO.FileSystemAclExtensions]::Create([IO.DirectoryInfo]::new($stage), $acl)
+    $Strategy.Value = 'Robocopy'
+    if (-not $process.Start()) { throw 'Windows file copy could not start.' }
+    $process.WaitForExit()
+    $copyExitCode = $process.ExitCode
+  } finally {
+    $process.Dispose()
+  }
+
+  # Robocopy 0/1 are success; after dispatch, any other result must fail without a partial-copy fallback.
+  if ($copyExitCode -notin @(0, 1)) { throw "Bundled runtime copy failed (robocopy exit $copyExitCode)." }
+  if (-not [IO.Directory]::Exists($destinationPath)) {
+    throw 'Bundled runtime copy did not create its expected directory.'
+  }
+  $destinationAttributes = [IO.File]::GetAttributes($destinationPath)
+  if (($destinationAttributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Bundled runtime copy created a reparse point.' }
+  foreach ($requiredFile in $map.Required) {
+    if (-not (Test-Path -LiteralPath (Join-Path $destinationPath $requiredFile) -PathType Leaf)) {
+      throw "Bundled runtime copy is incomplete: $requiredFile is missing."
     }
-  } catch [UnauthorizedAccessException], [IO.IOException] { return }
-  return $stage
+  }
+  return $true
+}
+
+function Copy-InstallRuntimeDirectory([string]$Source, [string]$Destination, [string]$RuntimeRoot,
+    [string]$BundleRoot, [string]$Entry) {
+  $timer = [Diagnostics.Stopwatch]::StartNew()
+  $strategy = 'Copy-Item'
+  $outcome = 'failure'
+  try {
+    if (-not (Copy-BundledRuntimeDirectory $Source $Destination $RuntimeRoot $BundleRoot $Entry ([ref]$strategy))) {
+      Copy-Item -LiteralPath $Source -Destination $Destination -Recurse
+    }
+    $outcome = 'success'
+  } finally {
+    $timer.Stop()
+    Write-InstallCopyTiming $Entry $strategy $timer $outcome
+  }
+}
+
+function Assert-FirstInstallLoopbackPort([int]$Port, [string]$Service) {
+  # A port can be bound without appearing in the Windows Listen table.
+  $socket = [Net.Sockets.Socket]::new([Net.Sockets.AddressFamily]::InterNetwork,
+    [Net.Sockets.SocketType]::Stream, [Net.Sockets.ProtocolType]::Tcp)
+  try {
+    $socket.ExclusiveAddressUse = $true
+    $socket.Bind([Net.IPEndPoint]::new([Net.IPAddress]::Loopback, $Port))
+  } catch [Net.Sockets.SocketException] {
+    throw "$Service port $Port could not bind to 127.0.0.1 ($($_.Exception.SocketErrorCode)); no data folder or existing service was changed."
+  } finally {
+    $socket.Dispose()
+  }
 }
 
 if ($Port -lt 1024 -or $Port -gt 65535) { throw 'HTTP port must be between 1024 and 65535.' }
@@ -89,11 +207,13 @@ if ($PostgresPort -eq $Port) { throw 'PostgreSQL port must differ from the HTTP 
 if (Get-NetTCPConnection -State Listen -LocalPort $PostgresPort -ErrorAction SilentlyContinue) {
   throw "Private PostgreSQL port $PostgresPort is already in use; no data folder or existing service was changed."
 }
+Assert-FirstInstallLoopbackPort $PostgresPort 'Private PostgreSQL'
 $pgPort = $PostgresPort
 $httpsConfiguration = Get-EnterpriseHttpsConfiguration -ExternalHttpsUrl $ExternalHttpsUrl
 if (Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue) {
   throw "HTTP port $Port is already in use; no existing service was changed."
 }
+Assert-FirstInstallLoopbackPort $Port 'HTTP'
 
 $dataPath = [IO.Path]::GetFullPath($DataRoot)
 $configFile = Join-Path $dataPath 'server-config.json'
@@ -125,14 +245,15 @@ $runtimeRoot = Join-Path $dataPath 'runtime'
 $pythonRoot = Join-Path $runtimeRoot 'python'
 $packagesRoot = Join-Path $runtimeRoot 'python-packages'
 $postgresRoot = Join-Path $runtimeRoot 'postgresql'
+$bundledRuntimeRoot = Join-Path $PSScriptRoot '..\enterprise-runtime-bundle'
 New-Item -ItemType Directory -Force -Path $appRoot, $runtimeRoot | Out-Null
 foreach ($entry in @('config', 'workbench', 'enterprise_portal')) {
   Copy-Item -LiteralPath (Join-Path $appSource $entry) -Destination $appRoot -Recurse
 }
 Copy-Item -LiteralPath (Join-Path $appSource 'manage.py') -Destination $appRoot
-Copy-Item -LiteralPath $sourceRuntime.Python -Destination $pythonRoot -Recurse
-Copy-Item -LiteralPath $sourceRuntime.Packages -Destination $packagesRoot -Recurse
-Copy-Item -LiteralPath $sourceRuntime.Postgres -Destination $postgresRoot -Recurse
+Copy-InstallRuntimeDirectory $sourceRuntime.Python $pythonRoot $runtimeRoot $bundledRuntimeRoot 'python'
+Copy-InstallRuntimeDirectory $sourceRuntime.Packages $packagesRoot $runtimeRoot $bundledRuntimeRoot 'python-packages'
+Copy-InstallRuntimeDirectory $sourceRuntime.Postgres $postgresRoot $runtimeRoot $bundledRuntimeRoot 'postgresql'
 
 $pgData = Join-Path $dataPath 'postgres-data'
 $logRoot = Join-Path $dataPath 'logs'
@@ -161,35 +282,25 @@ $config = @{
 $config | Set-Content -LiteralPath $configFile -Encoding UTF8
 
 $pgBin = Join-Path $postgresRoot 'bin'
+Write-InstallStartupStage 'postgresql'
 $initdbArguments = @(
   '-D', $pgData, '-U', 'postgres', "--pwfile=$pgAdminPasswordFile",
   '--auth-local=scram-sha-256', '--auth-host=scram-sha-256', '--encoding=UTF8', '--no-locale'
 )
 $initdbStage = $null
+$initdbStageModule = Join-Path $PSScriptRoot 'PrivatePostgresShareStage.psm1'
+Import-Module -Name $initdbStageModule -Force -ErrorAction Stop
 try {
   if ($postgresRoot -match '[^\x00-\x7f]') {
     # PostgreSQL BUG #16926: bootstrap COPY reads sql_features.txt through the share path.
     $sourceShare = Join-Path $sourceRuntime.Postgres 'share'
-    if ($sourceShare -notmatch '[^\x00-\x7f]') {
-      $initdbArguments += '-L', $sourceShare
-    } else {
-      $initdbStage = New-PrivateInitdbStage
-      if ($initdbStage) {
-        $stagedShare = Join-Path $initdbStage 'share'
-        Copy-Item -LiteralPath $sourceShare -Destination $stagedShare -Recurse
-        $initdbArguments += '-L', $stagedShare
-      }
-    }
+    $shareStage = New-PrivatePostgresShareStage -AnchorPath $dataPath -SharePath $sourceShare
+    $initdbStage = $shareStage.Path
+    $initdbArguments += '-L', $shareStage.Share
   }
   Invoke-Checked (Join-Path $pgBin 'initdb.exe') $initdbArguments 'PostgreSQL initialization failed.'
 } finally {
-  if ($initdbStage) {
-    $stageItem = Get-Item -LiteralPath $initdbStage -Force
-    if ($stageItem.FullName -ne $initdbStage -or ($stageItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-      throw 'PostgreSQL initialization staging directory changed unexpectedly.'
-    }
-    Remove-Item -LiteralPath $initdbStage -Recurse -Force
-  }
+  if ($initdbStage) { Remove-PrivatePostgresShareStage -StagePath $initdbStage }
 }
 $configAppend = @"
 listen_addresses = '127.0.0.1'
@@ -227,6 +338,7 @@ try {
   ) 'Could not create the enterprise database.'
 } finally { Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue }
 
+Write-InstallStartupStage 'application'
 $env:PYTHONDONTWRITEBYTECODE = '1'
 $env:PYTHONPATH = $packagesRoot
 $env:DJANGO_SETTINGS_MODULE = 'config.enterprise_settings'
@@ -247,9 +359,6 @@ Push-Location $appRoot
 try {
   $python = Join-Path $pythonRoot 'python.exe'
   Invoke-Checked $python @('-B', 'manage.py', 'check') 'Django configuration check failed.'
-  Invoke-Checked $python @('-B', 'manage.py', 'migrate', '--noinput') 'Database migrations failed.'
-  Invoke-Checked $python @('-B', 'manage.py', 'configure_enterprise_groups') 'Default business groups setup failed.'
-
 } finally {
   Pop-Location
   Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue
@@ -268,7 +377,10 @@ $config = @{
 $config | Set-Content -LiteralPath $configFile -Encoding UTF8
 Protect-UserData $dataPath
 
-& (Join-Path $PSScriptRoot 'Start-EnterpriseServer.ps1') -DataRoot $dataPath
+# Start owns the migration, static collection, and group setup for first and later starts.
+$startArgs = @{ DataRoot = $dataPath }
+if ($EmitStartupStages) { $startArgs.EmitStartupStages = $true; $startArgs.StartupProgressPrepared = $true }
+& (Join-Path $PSScriptRoot 'Start-EnterpriseServer.ps1') @startArgs
 if (-not $DeferAdministratorSetup) {
   $env:TRADELOOM_ENTERPRISE_DATA_ROOT = $dataPath
   $env:TRADELOOM_OPERATIONS_VAULT_DIR = Join-Path $dataPath 'operations-vault'

@@ -10,8 +10,8 @@
 <body>
   <main>
     <header>
-      <h1>织贸企业服务器</h1>
-      <p>管理本机服务、验证码发信和管理员登录。</p>
+      <h1 id="setup-title">织贸企业服务器</h1>
+      <p id="setup-subtitle">管理本机服务、验证码发信和管理员登录。</p>
     </header>
     <p id="notice" role="status" aria-live="polite"></p>
     <section id="overview" aria-labelledby="overview-title">
@@ -23,8 +23,8 @@
       </dl>
       <p id="install-note" hidden>首次启动会准备本机服务和数据库。</p>
       <div class="actions">
-        <button id="start" class="primary" type="button" hidden>启动服务</button>
-        <button id="open-console" class="primary" type="button" hidden>打开登录</button>
+        <button id="start" class="primary" data-server-action="start" type="button" hidden>启动服务</button>
+        <button id="open-console" class="primary" data-server-action="open" type="button" hidden>打开登录</button>
       </div>
     </section>
     <section id="mail" aria-labelledby="smtp-title" hidden>
@@ -58,7 +58,7 @@
         <button id="smtp-back" type="button" hidden>返回管理员设置</button>
       </div>
       <form id="smtp-form" hidden>
-        <div class="fields">
+        <div class="fields smtp-fields">
           <label>SMTP 主机<input name="host" maxlength="253" autocomplete="off" placeholder="smtp.qiye.aliyun.com" required></label>
           <label>端口<input name="port" type="number" min="1" max="65535" value="465" required></label>
           <label>加密方式<select name="security"><option value="ssl">SSL/TLS</option><option value="starttls">STARTTLS</option></select></label>
@@ -67,7 +67,7 @@
           <label>SMTP 授权密码<input name="password" type="password" maxlength="4096" autocomplete="off" required></label>
         </div>
         <div class="actions smtp-actions">
-          <button class="primary" type="submit">保存发信配置</button>
+          <button class="primary" data-server-action="smtp" type="submit">保存发信配置</button>
           <button id="smtp-cancel" type="button" hidden>取消重置</button>
         </div>
       </form>
@@ -79,12 +79,12 @@
         <div class="fields">
           <label>管理员账号<input name="username" maxlength="150" autocomplete="off" required></label>
           <label>管理员邮箱<input name="email" type="email" maxlength="254" autocomplete="off" required></label>
-          <button id="send-admin-code" type="button">发送验证码</button>
+          <button id="send-admin-code" data-server-action="admin-code" type="button">发送验证码</button>
           <label>邮箱验证码<input name="code" inputmode="numeric" maxlength="8" pattern="[0-9]{8}" autocomplete="one-time-code" required></label>
           <label>管理员密码<input name="password" type="password" maxlength="4096" autocomplete="new-password" required></label>
           <label>确认密码<input name="password_confirm" type="password" maxlength="4096" autocomplete="new-password" required></label>
         </div>
-        <div class="actions"><button class="primary" type="submit">验证并创建管理员</button></div>
+        <div class="actions"><button class="primary" data-server-action="create" type="submit">验证并创建管理员</button></div>
       </form>
     </section>
     <section id="binding" aria-labelledby="binding-title" hidden>
@@ -95,19 +95,19 @@
           <label>管理员账号<input name="username" maxlength="150" autocomplete="off" required></label>
           <label>管理员邮箱<input name="email" type="email" maxlength="254" autocomplete="off"></label>
         </div>
-        <div class="actions"><button class="primary" type="submit">发送绑定码</button></div>
-        <div class="secondary-actions"><button id="resend-binding" type="button" hidden>重发原绑定码</button></div>
+        <div class="actions"><button class="primary" data-server-action="bind-email-start" type="submit">发送绑定码</button></div>
+        <div class="secondary-actions"><button id="resend-binding" data-server-action="bind-email-resend" type="button" hidden>重发原绑定码</button></div>
       </form>
       <form id="code-form">
         <label>邮箱绑定码<input name="code" inputmode="numeric" maxlength="8" pattern="[0-9]{8}" autocomplete="one-time-code" required></label>
-        <div class="actions"><button class="primary" type="submit">验证绑定码</button></div>
+        <div class="actions"><button class="primary" data-server-action="bind-email-verify" type="submit">验证绑定码</button></div>
       </form>
     </section>
     <footer>
       <p id="admin-status" hidden></p>
       <div class="secondary-actions">
         <button id="mail-tab" type="button" hidden>SMTP 已配置 · 查看或重置</button>
-        <button id="refresh" type="button">刷新状态</button>
+        <button id="refresh" data-server-action="status" type="button">刷新状态</button>
       </div>
     </footer>
   </main>

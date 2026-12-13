@@ -1,13 +1,14 @@
 const assert = require('node:assert/strict')
 const { EventEmitter } = require('node:events')
 const { readFileSync } = require('node:fs')
+const Module = require('node:module')
 const { mkdtemp, mkdir, rm } = require('node:fs/promises')
 const { tmpdir } = require('node:os')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 const { runInNewContext } = require('node:vm')
 const { test } = require('node:test')
-const { workflowTicketURL, workflowTicket, queueWorkflowTicket, previewWorkflowTicket } =
+const { workflowTicketURL, workflowTicket, queueWorkflowTicket, queueSitemapDelivery, previewWorkflowTicket } =
   require('../enterprise-dsh/workflow-start.cjs')
 
 test('workflow ticket reads use only the owned pane selection and reject session or prompt overrides', () => {
@@ -30,7 +31,19 @@ test('workflow ticket reads use only the owned pane selection and reject session
 })
 
 test('a Personal canvas without AI mounts its scoped folder bridge only for the current saved frame', async t => {
-  const { openEnterpriseWorkbench } = require('../enterprise-dsh/host.cjs')
+  const originalLoad = Module._load
+  let openEnterpriseWorkbench
+  Module._load = function (request, parent, isMain) {
+    if (request === 'electron' && parent?.filename === require.resolve('../enterprise-dsh/legacy-layout-import.cjs')) {
+      return { app: {} }
+    }
+    return originalLoad.call(this, request, parent, isMain)
+  }
+  try {
+    ({ openEnterpriseWorkbench } = require('../enterprise-dsh/host.cjs'))
+  } finally {
+    Module._load = originalLoad
+  }
   const base = 'https://company.fixture.test'
   const route = '/enterprise/workbench/panes/workflow-canvas/'
   const id = '00000000-0000-0000-0000-000000000001'
@@ -245,6 +258,51 @@ test('dispatch queues exact reviewed text to the trusted bound session with an e
     ...transport, async issueSceneMemoryOriginGrant() { current = false; return { token: 'revoked' } },
   } })
   assert.equal(forwardCount, 3)
+})
+
+test('owner sitemap queue uses an attempt-derived RPC id and distinguishes no-send from uncertain dispatch', async () => {
+  const attemptId = 'a'.repeat(32)
+  const text = '请草拟人工复核建议。'
+  let current = true, forwards = 0, grantCalls = 0, ack = 'accepted', forwardThrows = false
+  const transport = {
+    async issueSceneMemoryOriginGrant(event, request) {
+      grantCalls++
+      assert.equal(event.sender, 'product-assistant')
+      assert.equal(request.endpoint, 'session/prompt')
+      assert.equal(request.httpMethod, 'POST')
+      assert.ok(request.bodyBytes instanceof Uint8Array)
+      return { token: 'one-use' }
+    },
+    async forward(request) {
+      forwards++
+      const envelope = JSON.parse(Buffer.from(await request.arrayBuffer()).toString('utf8'))
+      assert.equal(request.url, 'dsh-app://app/api/session/prompt')
+      assert.equal(request.headers.get('x-tradeloom-origin-grant'), 'one-use')
+      assert.equal(envelope.rpcId, 'sitemap-' + attemptId)
+      assert.equal(envelope.payload.args.request.requestId, envelope.rpcId)
+      assert.equal(envelope.payload.args.request.sessionId, 'owner-product-session')
+      assert.deepEqual(envelope.payload.args.request.content, [{ type: 'text', text }])
+      if (forwardThrows) throw new Error('transport disconnected after call')
+      return Response.json({ type: 'server-response', rpcId: envelope.rpcId,
+        result: { ok: true, value: { accepted: ack === 'accepted' } } })
+    },
+  }
+  const args = { text, attemptId, sessionId: 'owner-product-session', transport,
+    frameEvent: { sender: 'product-assistant' }, isCurrent: () => current, signal: new AbortController().signal }
+  assert.equal(await queueSitemapDelivery({ ...args, transport: {
+    ...transport, async issueSceneMemoryOriginGrant() { throw new Error('grant rejected before transport') },
+  } }), 'not_sent')
+  assert.equal(forwards, 0)
+  assert.equal(await queueSitemapDelivery({ ...args, attemptId: [attemptId] }), 'not_sent')
+  assert.equal(await queueSitemapDelivery(args), 'queued')
+  ack = 'rejected'
+  assert.equal(await queueSitemapDelivery(args), 'unconfirmed')
+  forwardThrows = true
+  assert.equal(await queueSitemapDelivery(args), 'unconfirmed')
+  current = false
+  assert.equal(await queueSitemapDelivery(args), 'not_sent')
+  assert.equal(grantCalls, 3)
+  assert.equal(forwards, 3)
 })
 
 test('local scrollable preview gates the full ticket and confirmation to its exact trusted main frame', async () => {

@@ -1,27 +1,179 @@
+{% load static %}
 <!doctype html>
 <html lang="zh-Hans">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>ERPNext 服务 · 织贸工作台</title>
+  <link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}">
+  <link rel="stylesheet" href="{% static 'enterprise_portal/portal.css' %}">
   <style>
-    :root { color-scheme: light dark; }
-    body { margin: 0; background: Canvas; color: CanvasText; font: 1rem/1.6 system-ui, sans-serif; }
-    main { width: min(32rem, calc(100% - 3rem)); margin: 3rem auto; }
-    h1 { margin: 0; font-size: 1.35rem; }
-    a { display: inline-block; border: 1px solid; border-radius: .35rem; padding: .35rem .8rem; }
+    .erpnext-page { max-width: 760px; margin: 0 auto; }
+    .erpnext-page section { min-width: 0; }
+    .erpnext-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    .erpnext-field { display: grid; gap: 4px; min-width: 0; }
+    .erpnext-field input { box-sizing: border-box; width: 100%; min-width: 0; }
+    .erpnext-items { display: grid; gap: 12px; }
+    .erpnext-item { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; border: 1px solid var(--border); border-radius: 8px; padding: 12px; }
+    .erpnext-item [data-delete-fallback] { display: flex; align-items: center; gap: 8px; }
+    .erpnext-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
+    .erpnext-errors { color: var(--danger, #a12); }
+    .erpnext-message { padding: 12px; border: 1px solid var(--border); border-radius: 8px; }
+    .erpnext-operation { overflow-wrap: anywhere; }
+    .erpnext-operation details { margin-top: 10px; }
+    .erpnext-help { color: var(--dim); }
+    .erpnext-page [hidden] { display: none; }
+    .erpnext-stock-list, .erpnext-stock-items { display: grid; gap: 8px; padding: 0; list-style: none; }
+    .erpnext-stock-row, .erpnext-stock-detail { min-width: 0; border: 1px solid var(--border); border-radius: 8px; padding: 12px; }
+    .erpnext-stock-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px; }
+    .erpnext-stock-row p, .erpnext-stock-detail p { margin: 4px 0; }
+    .erpnext-stock-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; }
+    .erpnext-stock-fields div { min-width: 0; }
+    .erpnext-stock-fields dt { color: var(--dim); font-size: .9em; }
+    .erpnext-stock-fields dd { margin: 0; overflow-wrap: anywhere; }
+    .erpnext-stock-items { margin-top: 8px; }
+    .erpnext-stock-items li { border-top: 1px solid var(--border); padding-top: 8px; }
+    @media (max-width: 520px) {
+      .erpnext-form-grid, .erpnext-item, .erpnext-stock-fields { grid-template-columns: minmax(0, 1fr); }
+      .erpnext-stock-row { grid-template-columns: minmax(0, 1fr); }
+      .portal .portal-content { padding: 16px 12px; }
+      .portal section { padding: 16px 12px; }
+      .erpnext-actions > * { width: 100%; }
+    }
   </style>
 </head>
-<body>
-  <main>
-    <h1>ERPNext 服务</h1>
-    <p role="status" data-state="{{ state }}">
-      {% if state == "connected" %}ERPNext 已连接。
-      {% elif state == "not_configured" %}ERPNext 尚未配置，请联系服务端管理员。
-      {% elif state == "invalid_configuration" %}ERPNext 配置无效，请联系服务端管理员。
-      {% else %}ERPNext 暂时无法连接。{% endif %}
-    </p>
-    <a href="{% url 'enterprise-erpnext-status' %}">检查连接</a>
+<body class="portal business-page">
+  <a class="skip" href="#portal-content">跳到主要内容</a>
+  <header class="portal-header">
+    <div class="portal-heading"><h1>ERPNext 服务</h1></div>
+  </header>
+  <main id="portal-content" class="portal-content erpnext-page">
+    {% if state %}<section aria-labelledby="connection-heading">
+      <h2 id="connection-heading">连接状态</h2>
+      <p role="status" data-state="{{ state }}">
+        {% if state == "connected" %}ERPNext 已连接。
+        {% elif state == "not_configured" %}ERPNext 尚未配置，请联系服务端管理员。
+        {% elif state == "invalid_configuration" %}ERPNext 配置无效，请联系服务端管理员。
+        {% else %}ERPNext 暂时无法连接。{% endif %}
+      </p>
+      <a href="{% url 'enterprise-erpnext-status' %}">检查连接</a>
+    </section>{% endif %}
+
+    {% if message %}<p class="erpnext-message" role="status" aria-live="polite">{{ message }}</p>{% endif %}
+
+    {% if not editor %}
+    <section id="stock-entry-browser" aria-labelledby="stock-entry-title"
+             data-records-url="{% url 'enterprise-erpnext-records' %}"
+             data-record-url="{% url 'enterprise-erpnext-record' %}">
+      <h2 id="stock-entry-title">库存单据（Stock Entry）</h2>
+      <p>只读查看。选择读取后连接 ERPNext；不会创建或修改单据。</p>
+      <div class="erpnext-actions">
+        <button type="button" class="secondary" data-stock-entry-load>读取库存单据</button>
+        <button type="button" data-stock-entry-previous hidden>上一页</button>
+        <button type="button" data-stock-entry-next hidden>下一页</button>
+      </div>
+      <p role="status" aria-live="polite" data-stock-entry-status>点击“读取库存单据”后加载。</p>
+      <ul class="erpnext-stock-list" data-stock-entry-list aria-label="库存单据列表"></ul>
+      <section class="erpnext-stock-detail" data-stock-entry-detail aria-live="polite" hidden></section>
+    </section>
+    {% endif %}
+
+    {% if editor %}
+      <nav class="erpnext-actions" aria-label="草稿操作导航">
+        <a class="primary" href="{% url 'enterprise-erpnext-status' %}">新建采购草稿</a>
+        <a href="#recent-heading">最近草稿操作</a>
+      </nav>
+    {% else %}
+    {% if recent_operations %}
+      <nav class="erpnext-actions" aria-label="草稿操作导航">
+        <a href="#recent-heading">最近草稿操作</a>
+      </nav>
+    {% endif %}
+    <section id="create-heading" aria-labelledby="create-title">
+      <h2 id="create-title">采购订单草稿</h2>
+      <form method="post" action="{% url 'enterprise-erpnext-status' %}" novalidate>
+        {% csrf_token %}
+        <input type="hidden" name="action" value="create">
+        {{ create_form.idempotency_key }}{{ create_form.expected_modified }}
+        {% if create_error %}<p class="erpnext-errors" role="alert">{{ create_form.non_field_errors }}{{ create_items.non_form_errors }}</p>{% endif %}
+        <div class="erpnext-form-grid">
+          {% for field in create_form.visible_fields %}{% if field.name != "expected_modified" %}
+            <div class="erpnext-field">
+              <label for="{{ field.id_for_label }}">{{ field.label }}</label>
+              {{ field }}
+              {% if field.help_text %}<small class="erpnext-help">{{ field.help_text }}</small>{% endif %}
+              {% if field.errors %}<span class="erpnext-errors">{{ field.errors }}</span>{% endif %}
+            </div>
+          {% endif %}{% endfor %}
+        </div>
+        <h3>明细</h3>
+        {{ create_items.management_form }}
+        <div class="erpnext-items" data-item-list data-formset-prefix="create-items" data-max-forms="100">
+          {% for item in create_items.forms %}{% include "enterprise_portal/owner_po_item_fields.html" with item=item %}{% endfor %}
+        </div>
+        <div class="erpnext-actions">
+          <button type="button" data-add-item="create-items" class="secondary">添加明细</button>
+          <button type="submit" class="primary">创建草稿</button>
+        </div>
+      </form>
+    </section>
+    {% endif %}
+
+    {% if editor %}
+      <section aria-labelledby="edit-heading">
+        <h2 id="edit-heading">编辑已读取的采购订单草稿</h2>
+        <p>版本：{{ editor.form.expected_modified.value }}</p>
+        <form method="post" action="{% url 'enterprise-erpnext-status' %}">
+          {% csrf_token %}
+          <input type="hidden" name="action" value="update">
+          <input type="hidden" name="operation_id" value="{{ editor.operation.pk }}">
+          {{ editor.form.idempotency_key }}{{ editor.form.expected_modified }}
+          {{ editor.form.non_field_errors }}{{ editor.items.non_form_errors }}
+          <div class="erpnext-form-grid">
+            {% for field in editor.form.visible_fields %}{% if field.name != "expected_modified" %}
+              <div class="erpnext-field">
+                <label for="{{ field.id_for_label }}">{{ field.label }}</label>{{ field }}
+                {% if field.help_text %}<small class="erpnext-help">{{ field.help_text }}</small>{% endif %}
+                {% if field.errors %}<span class="erpnext-errors">{{ field.errors }}</span>{% endif %}
+              </div>
+            {% endif %}{% endfor %}
+          </div>
+          <h3>明细</h3>
+          {{ editor.items.management_form }}
+          <div class="erpnext-items" data-item-list data-formset-prefix="update-items-{{ editor.operation.pk }}" data-max-forms="100">
+            {% for row in editor.items.forms %}{% include "enterprise_portal/owner_po_item_fields.html" with item=row %}{% endfor %}
+          </div>
+          <div class="erpnext-actions">
+            <button type="button" data-add-item="update-items-{{ editor.operation.pk }}" class="secondary">添加明细</button>
+            <button type="submit" class="primary">保存草稿更改</button>
+          </div>
+        </form>
+      </section>
+    {% endif %}
+
+    <section id="recent-heading" aria-labelledby="recent-title">
+      <h2 id="recent-title">最近的草稿操作</h2>
+      {% if recent_operations %}
+        <ul>
+          {% for item in recent_operations %}
+            <li class="erpnext-operation">
+              <strong>{{ item.supplier|default:"采购订单" }}</strong>
+              {% if item.company %} · {{ item.company }}{% endif %}
+              <div>{{ item.status_text }}</div>
+              {% if item.operation.remote_name %}<div>ERPNext 编号：{{ item.operation.remote_name }}</div>{% endif %}
+              <small>操作编号：{{ item.operation.pk }} · {{ item.operation.created_at|date:"Y-m-d H:i" }}</small>
+              <form method="post" action="{% url 'enterprise-erpnext-status' %}" class="erpnext-actions">
+                {% csrf_token %}<input type="hidden" name="action" value="read">
+                <input type="hidden" name="operation_id" value="{{ item.operation.pk }}">
+                <button type="submit">读取并核对</button>
+              </form>
+            </li>
+          {% endfor %}
+        </ul>
+      {% else %}<p>还没有本账号的采购订单草稿操作。</p>{% endif %}
+    </section>
   </main>
+  <script src="{% static 'enterprise_portal/owner-po-drafts.js' %}" defer></script>
+  <script src="{% static 'enterprise_portal/stock-entry-readonly.js' %}" defer></script>
 </body>
 </html>

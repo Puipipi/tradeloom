@@ -7,13 +7,19 @@ from django.urls import include, path, reverse_lazy
 from django.views.generic import RedirectView
 
 from enterprise_portal import business_workflows, customer_insights, customer_operations, views, workflow_creation, workflow_handoff
-from enterprise_portal.business import batch_confirm, batch_csv, batch_detail, batch_product_edit, batch_product_photo, product_detail, products_pane
+from enterprise_portal.business import (batch_confirm, batch_csv, batch_detail, batch_product_edit,
+                                        batch_product_photo, owner_sku_fx_reference, product_detail,
+                                        owner_market_trial_events, products_pane)
 from enterprise_portal.business import read as business_read
 from enterprise_portal.company_identity import connection_info
 from enterprise_portal.connection_contract import CONNECTION_INFO_PATH
 from enterprise_portal.email_login import sign_in
 from enterprise_portal.orders import erpnext_status, order_api, order_search
+from enterprise_portal import erpnext_gateway
+from enterprise_portal import prospecting as enterprise_prospecting
+from enterprise_portal.owner_quote_views import owner_quote_drafts, owner_quote_market_start, owner_supplier_sourcing
 from enterprise_portal.delivery_versions import download_version, preview_version, version_list
+from enterprise_portal.trade import api as trade_api
 
 
 def admin_login(request, extra_context=None):
@@ -42,12 +48,33 @@ urlpatterns = [
     path("enterprise/business/batches/<str:batch_id>/export.csv", batch_csv, name="enterprise-batch-csv"),
     path("enterprise/business/customers/", business_read, {"kind": "customers"}, name="enterprise-customers"),
     path("enterprise/business/quotations/", business_read, {"kind": "quotations"}, name="enterprise-quotations"),
+    path("enterprise/business/quotation-drafts/", owner_quote_drafts, name="enterprise-owner-quote-drafts"),
+    path("enterprise/business/quotation-sourcing/", owner_supplier_sourcing, name="enterprise-owner-quote-sourcing"),
+    path("enterprise/business/quotation-sourcing/<uuid:sourcing_id>/", owner_supplier_sourcing,
+         name="enterprise-owner-quote-sourcing-detail"),
+    path("enterprise/business/quotation-drafts/from-trial/<str:trial_id>/", owner_quote_market_start,
+         name="enterprise-owner-quote-market-start"),
+    path("enterprise/business/market-trials/<str:trial_id>/customer-events/", owner_market_trial_events,
+         name="enterprise-owner-market-trial-events"),
     path("enterprise/business/orders/", order_search, name="enterprise-orders"),
     path("enterprise/business/api/orders", order_api, name="enterprise-orders-api"),
+    path("enterprise/business/api/erpnext/records", erpnext_gateway.records, name="enterprise-erpnext-records"),
+    path("enterprise/business/api/erpnext/record", erpnext_gateway.record, name="enterprise-erpnext-record"),
+    path("enterprise/business/api/erpnext/po-drafts", erpnext_gateway.po_drafts, name="enterprise-erpnext-po-drafts"),
+    path("enterprise/business/api/erpnext/po-drafts/<str:operation_id>", erpnext_gateway.po_draft_operation,
+         name="enterprise-erpnext-po-draft-operation"),
+    path("enterprise/business/prospecting/", enterprise_prospecting.discovery,
+         name="enterprise-prospect-discovery"),
     path("enterprise/workbench/panes/overview/", views.workbench_overview, name="enterprise-workbench-overview"),
     path("enterprise/workbench/panes/orders/", order_search, {"embedded": True}, name="enterprise-workbench-orders"),
     path("enterprise/workbench/panes/erpnext-status/", erpnext_status, name="enterprise-erpnext-status"),
     path("enterprise/workbench/panes/products/", products_pane, name="enterprise-workbench-products"),
+    path("enterprise/workbench/panes/products/fx-reference/", owner_sku_fx_reference,
+         name="enterprise-workbench-products-fx-reference"),
+    path("enterprise/workbench/panes/products/trade/state/", trade_api.state,
+         name="enterprise-workbench-products-trade-state"),
+    path("enterprise/workbench/panes/products/trade/sync/", trade_api.sync,
+         name="enterprise-workbench-products-trade-sync"),
     path("enterprise/workbench/panes/products/<str:product_id>/", product_detail,
          name="enterprise-workbench-product-detail"),
     path("enterprise/workbench/panes/customers/", customer_insights.directory, name="enterprise-workbench-customers"),

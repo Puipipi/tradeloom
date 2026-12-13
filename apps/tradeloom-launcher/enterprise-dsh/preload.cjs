@@ -14,11 +14,16 @@ contextBridge.exposeInMainWorld('enterpriseWorkbench', {
     return () => ipcRenderer.removeListener('enterprise-dsh:delivery-preview', receive)
   },
   scenes: () => ipcRenderer.invoke('enterprise-dsh:scenes'),
+  legacyLayoutImportEligible: () => ipcRenderer.invoke('enterprise-dsh:legacy-layout-import-eligible'),
+  legacyLayoutAvailable: () => ipcRenderer.invoke('enterprise-dsh:legacy-layout-available'),
+  readLegacyLayout: () => ipcRenderer.invoke('enterprise-dsh:read-legacy-layout'),
+  readLegacyLayoutFromLauncher: () => ipcRenderer.invoke('enterprise-dsh:read-legacy-layout-from-launcher'),
   openMemory: () => ipcRenderer.invoke('enterprise-dsh:workbench-memory'),
   openErpNextStatus: () => ipcRenderer.invoke('enterprise-dsh:open-erpnext-status'),
   databaseBackup: action => ipcRenderer.invoke('enterprise-dsh:database-backup', action),
   openServerConnection: () => ipcRenderer.invoke('enterprise-dsh:server-connection'),
   openPersonalConnection: () => ipcRenderer.invoke('enterprise-dsh:personal-connection'),
+  switchLocalOwnerEdition: mode => ipcRenderer.invoke('enterprise-dsh:local-owner-switch', mode),
   detachScene: id => ipcRenderer.invoke('enterprise-dsh:detach', id),
   workflowPlacement: action => ipcRenderer.invoke('enterprise-dsh:workflow-placement', action),
   refreshWorkflowPanel: () => ipcRenderer.invoke('enterprise-dsh:workflow-refresh'),
@@ -60,10 +65,15 @@ contextBridge.exposeInMainWorld('enterpriseWorkbench', {
   },
   windowAction: action => ipcRenderer.invoke('enterprise-dsh:window', action),
   setPanelTheme: theme => ipcRenderer.send('enterprise-dsh:theme', theme),
-  placePanel: (id, rect) => ipcRenderer.send('enterprise-dsh:place', [id, rect]),
-  removePanel: id => ipcRenderer.send('enterprise-dsh:remove', id),
+  placePanel: (id, rect, generation) => ipcRenderer.send('enterprise-dsh:place', [id, rect, generation]),
+  removePanel: (id, reason, generation) => ipcRenderer.send('enterprise-dsh:remove', id, reason, generation),
+  onPanelReady: handler => {
+    const receive = (_event, id, generation) => handler(id, generation)
+    ipcRenderer.on('enterprise-dsh:panel-ready', receive)
+    return () => ipcRenderer.removeListener('enterprise-dsh:panel-ready', receive)
+  },
   onPanelUnavailable: handler => {
-    const receive = (_event, id) => handler(id)
+    const receive = (_event, id, generation) => handler(id, generation)
     ipcRenderer.on('enterprise-dsh:panel-unavailable', receive)
     return () => ipcRenderer.removeListener('enterprise-dsh:panel-unavailable', receive)
   },

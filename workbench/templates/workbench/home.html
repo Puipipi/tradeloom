@@ -125,6 +125,15 @@
     </div>
     {% endif %}
   </section>
+  {% if enterprise_business_pane and caps.owner_tools and caps.quotation_data %}
+  <section class="panel" aria-labelledby="owner-quote-entry-title">
+    <div class="panel-heading">
+      <div><h2 id="owner-quote-entry-title">个人报价草稿</h2><p>按你填写的价格依据和有效期核算数量档位；保存后保留可复核的版本记录。</p></div>
+      <a class="button secondary" href="/enterprise/business/quotation-drafts/">创建或查看草稿</a>
+    </div>
+    <p class="count-note">客户称呼仅作为未关联的草稿文本，不会创建客户或同步 ERP。</p>
+  </section>
+  {% endif %}
   {% if enterprise_business_pane %}
     {% include "enterprise_portal/website_notice.html" %}
     {% include "enterprise_portal/registration_records.html" %}

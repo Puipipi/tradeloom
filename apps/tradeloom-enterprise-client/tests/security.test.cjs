@@ -1,6 +1,6 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { checkCompany, CompanyMismatchError, normalizeServerOrigin, enterpriseUrl, isSameOriginRequest } = require('../security.cjs')
+const { checkCompany, CompanyDiscoveryUnavailableError, CompanyMismatchError, normalizeServerOrigin, enterpriseUrl, isSameOriginRequest } = require('../security.cjs')
 
 test('requires HTTPS for enterprise hosts and allows explicit loopback HTTP for local development', () => {
   assert.equal(normalizeServerOrigin('https://trade.example.com/'), 'https://trade.example.com')
@@ -73,7 +73,7 @@ test('reports a missing Enterprise route without reading a 404 HTML body', async
     { ...html404, url: origin + '/wrong/' },
     { ...html404, redirected: true },
     { ...html404, status: 403 },
-    { ...html404, status: 503 },
+    { ...html404, status: 500 },
     { ...html404, headers: new Headers({ 'content-type': 'application/json' }) },
     { ...html404, status: 200, ok: true, json: () => assert.fail('HTML must not be parsed') },
     { ...foreignJson, status: 200, headers: new Headers({ 'content-type': 'application/json' }),
@@ -81,6 +81,19 @@ test('reports a missing Enterprise route without reading a 404 HTML body', async
     { ...foreignJson, redirected: true },
     { ...foreignJson, json: async () => ({ product: 'tradeloom-enterprise', protocol: 2 }) },
   ]) await assert.rejects(checkCompany(async () => response, origin), generic)
+})
+
+test('reports a direct temporary upstream failure before parsing the response body', async () => {
+  const origin = 'https://example.invalid'
+  const url = origin + '/api/connection-info/'
+  const message = '公司服务器暂时无法响应，请稍后重试。如果问题持续，请联系公司管理员检查服务状态。'
+  for (const status of [502, 503, 504]) {
+    const response = { status, url, ok: false, json: () => assert.fail('upstream error body must not be parsed') }
+    await assert.rejects(checkCompany(async () => response, origin), error =>
+      error instanceof CompanyDiscoveryUnavailableError && error.message === message)
+    await assert.rejects(checkCompany(async () => ({ ...response, redirected: true }), origin), /无法确认织贸企业服务/)
+    await assert.rejects(checkCompany(async () => ({ ...response, url: 'https://other.invalid/' }), origin), /无法确认织贸企业服务/)
+  }
 })
 
 test('reports a temporary public connection outage for a direct HTTP 530 without reading the body', async () => {

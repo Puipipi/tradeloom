@@ -5,7 +5,25 @@
 {% block content %}
 <div class="page-stack">
   {% if product_pane_url %}{% include "workbench/enterprise_product_navigation.html" with current="products" %}{% endif %}
-  <section class="panel">
+  {% if caps.batch_detail %}
+  <nav class="customer-context-nav" aria-label="产品资料分区">
+    <a class="customer-context-link" href="#existing-product-catalog">既有批次商品</a>
+    <a class="customer-context-link" href="#owner-sku-cost-ledger">我的 SKU 与成本账</a>
+    <a class="customer-context-link" href="#owner-sku-period">月度估算与选品</a>
+    {% if product_pane_url %}<a class="customer-context-link" href="#owner-trade-demand">市场需求</a>{% endif %}
+    {% if product_pane_url %}<a class="customer-context-link" href="#owner-market-trials">市场试验</a>{% endif %}
+  </nav>
+  {% if product_pane_url %}
+  <details class="technical-details" hidden data-owner-sitemap-deliveries>
+    <summary>站点变更复核（<span data-sitemap-delivery-count>0</span>）</summary>
+    <ul data-sitemap-delivery-list></ul>
+  </details>
+  <p class="inline-alert" role="status" hidden data-sitemap-delivery-status></p>
+  {% endif %}
+  {% include "workbench/owner_sku_catalog.html" %}
+  {% if product_pane_url %}{% include "workbench/owner_market_trials.html" %}{% endif %}
+  {% endif %}
+  <section class="panel" id="existing-product-catalog">
     <div class="panel-heading">
       <div>
         <h2>产品资料库</h2>
@@ -132,5 +150,9 @@
     {% endif %}
   </section>
 </div>
+{% if product_pane_url and caps.batch_detail %}
+<link rel="stylesheet" href="{{ '/static/enterprise_portal/trade-demand.css?v=rc24-trade1'|business_url }}">
+<script src="{{ '/static/enterprise_portal/trade-demand.js?v=rc24-trade1'|business_url }}" defer></script>
+{% endif %}
 {% endblock %}
 {% block scripts %}{% if product_pane_url %}{% include "enterprise_portal/live_permissions.html" %}{% endif %}{% endblock %}

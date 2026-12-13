@@ -4,14 +4,35 @@ param(
   [switch]$DisableHttps,
   [string]$ExternalHttpsUrl = '',
   [switch]$VerifyExternalHttps,
+  [switch]$RecoveryInvocation,
+  [switch]$RecoverDatabaseOnly,
+  [switch]$ManagedGuiRetryDiagnostic,
+  [switch]$EmitStartupStages,
+  [switch]$StartupProgressPrepared,
   [string]$ExpectedCompanyId,
-  [ref]$ExternalVerificationDiagnostic
+  [ref]$ExternalVerificationDiagnostic,
+  [ref]$PostCommitRecoveryDiagnostic
 )
 $ErrorActionPreference = 'Stop'
+if ($StartupProgressPrepared -and -not $EmitStartupStages) { throw 'Prepared startup progress requires progress reporting.' }
+function Write-StartStartupStage([string]$Stage) {
+  if ($EmitStartupStages -and $Stage -in @('postgresql', 'application', 'web-service')) {
+    [Console]::Out.WriteLine("TL_SERVER_STAGE:$Stage")
+  }
+}
+$script:ManagedGuiRetryDiagnosticExitCode = 79
 if ($null -ne $ExternalVerificationDiagnostic) { $ExternalVerificationDiagnostic.Value = $null }
+if ($null -ne $PostCommitRecoveryDiagnostic) { $PostCommitRecoveryDiagnostic.Value = $null }
 . (Join-Path $PSScriptRoot 'EnterpriseServerHttps.ps1')
 . (Join-Path $PSScriptRoot 'EnterpriseWebProcess.ps1')
 
+if ($RecoverDatabaseOnly -and ($EnableHttps -or $DisableHttps -or $VerifyExternalHttps)) { throw 'Database-only recovery cannot change HTTPS mode.' }
+if ($EmitStartupStages -and ($EnableHttps -or $DisableHttps -or $VerifyExternalHttps -or $RecoveryInvocation)) {
+  throw 'Startup progress is only available for a local start action.'
+}
+if ($ManagedGuiRetryDiagnostic -and ($EnableHttps -or $DisableHttps -or $VerifyExternalHttps -or $RecoveryInvocation -or $RecoverDatabaseOnly)) {
+  throw 'Managed GUI retry diagnostics are only valid for ordinary server startup.'
+}
 if ($EnableHttps -and $DisableHttps) { throw 'Choose either -EnableHttps or -DisableHttps.' }
 if ($ExternalHttpsUrl -and -not $EnableHttps) { throw 'Pass -ExternalHttpsUrl only together with -EnableHttps.' }
 if ($VerifyExternalHttps -and -not $EnableHttps) { throw 'External verification requires -EnableHttps.' }
@@ -25,7 +46,7 @@ $secretsFile = Join-Path $root 'secrets\service-secrets.json'
 if (-not (Test-Path -LiteralPath $configFile) -or -not (Test-Path -LiteralPath $secretsFile)) {
   throw 'Enterprise server is not installed. Run Install-EnterpriseServer.ps1 first.'
 }
-$originalConfiguration = Get-Content -LiteralPath $configFile -Raw
+$originalConfiguration = Get-Content -LiteralPath $configFile -Raw -Encoding UTF8
 $config = $originalConfiguration | ConvertFrom-Json
 $secrets = Get-Content -LiteralPath $secretsFile -Raw | ConvertFrom-Json
 $pidFile = Join-Path $root 'django.pid'
@@ -77,6 +98,9 @@ if ($httpsSettingsChanged) {
 }
 
 $httpsEnabled = $nextHttpsEnabled
+if ($httpsEnabled -and -not $RecoveryInvocation -and -not $RecoverDatabaseOnly) {
+  & (Join-Path $PSScriptRoot 'EnterpriseServerRecovery.ps1') -Action prepare-start -DataRoot $root
+}
 
 $python = Join-Path $config.runtime_root 'python\python.exe'
 $pgBin = Join-Path $config.runtime_root 'postgresql\bin'
@@ -112,61 +136,370 @@ $env:TRADELOOM_DB_PASSWORD = [string]$secrets.database_password
 $env:TRADELOOM_DB_HOST = '127.0.0.1'
 $env:TRADELOOM_DB_PORT = "$pgPort"
 
+function Ensure-EnterprisePostgres {
+  $pgStatus = & $pgCtl -D $pgData status 2>$null
+  $statusCode = $LASTEXITCODE
+  if ($RecoverDatabaseOnly) {
+    if ($statusCode -ne 3 -or (Test-Path -LiteralPath (Join-Path $pgData 'postmaster.pid')) -or
+        (Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object LocalPort -eq $pgPort)) {
+      throw 'Cannot establish an isolated stopped database; no process was launched.'
+    }
+  }
+  if ($statusCode -ne 0) {
+    if (Get-NetTCPConnection -State Listen -LocalPort $pgPort -ErrorAction SilentlyContinue) {
+      throw "PostgreSQL port $pgPort is already used by another process; no existing service was changed."
+    }
+    $pgCtlArgs = "-D `"$pgData`" -l `"$(Join-Path $logRoot 'postgresql.log')`" -o `"-h 127.0.0.1 -p $pgPort`" -w -t 10 start"
+    $pgStart = Start-Process -FilePath $pgCtl -ArgumentList $pgCtlArgs -PassThru -WindowStyle Hidden `
+      -RedirectStandardOutput (Join-Path $logRoot 'pgctl-start.log') `
+      -RedirectStandardError (Join-Path $logRoot 'pgctl-start-error.log')
+    $null = $pgStart.Handle # Retain the process handle so PS5.1 preserves ExitCode.
+    if (-not $pgStart.WaitForExit(15000)) { throw 'The enterprise PostgreSQL startup timed out.' }
+    if ($pgStart.ExitCode -ne 0) { throw 'The enterprise PostgreSQL instance did not become ready.' }
+  }
+  & $pgCtl -D $pgData status 2>$null | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw 'The private PostgreSQL process is not running; no migration was attempted.' }
+  $ownedPgPid = 0
+  $postmasterFile = Join-Path $pgData 'postmaster.pid'
+  if (-not (Test-Path -LiteralPath $postmasterFile) -or -not [int]::TryParse((Get-Content -LiteralPath $postmasterFile -TotalCount 1), [ref]$ownedPgPid)) { throw 'Cannot verify the private PostgreSQL PID; no migration was attempted.' }
+  $pgListeners = @(Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $pgPort -State Listen -ErrorAction SilentlyContinue)
+  if ($ownedPgPid -le 0 -or $pgListeners.Count -ne 1 -or $pgListeners[0].OwningProcess -ne $ownedPgPid) { throw 'PostgreSQL listener ownership does not match this installation; no migration was attempted.' }
+  if ($RecoverDatabaseOnly) {
+    $pg = Get-CimInstance Win32_Process -Filter "ProcessId=$ownedPgPid" -ErrorAction Stop
+    if (-not $pg -or $pg.ExecutablePath -ine (Join-Path $pgBin 'postgres.exe')) { throw 'Cannot confirm the recovered PostgreSQL executable.' }
+    $owner = Invoke-CimMethod -InputObject $pg -MethodName GetOwnerSid -ErrorAction Stop
+    $allPgListeners = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object LocalPort -eq $pgPort)
+    if ($owner.ReturnValue -ne 0 -or $owner.Sid -ne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value -or
+        $allPgListeners.Count -ne 1 -or $allPgListeners[0].LocalAddress -ne '127.0.0.1' -or $allPgListeners[0].OwningProcess -ne $ownedPgPid) {
+      throw 'Cannot confirm the recovered private PostgreSQL listener.'
+    }
+  }
+}
+
+function Repair-InterruptedEnterpriseBootstrap {
+  # This is deliberately a migration-failure recovery only. Never repair a
+  # database that already exists: its schema and credentials belong to it.
+  $expectedPaths = @(
+    @('install_root', $root),
+    @('app_root', (Join-Path $root 'app')),
+    @('runtime_root', (Join-Path $root 'runtime')),
+    @('postgres_data', (Join-Path $root 'postgres-data'))
+  )
+  foreach ($pair in $expectedPaths) {
+    if ([IO.Path]::GetFullPath([string]$config.($pair[0])).TrimEnd('\') -ine [IO.Path]::GetFullPath([string]$pair[1]).TrimEnd('\')) {
+      throw 'Interrupted database bootstrap recovery requires the standard installation paths.'
+    }
+  }
+  if ([string]$secrets.database_user -cne 'tradeloom_enterprise' -or [string]$secrets.database_name -cne 'tradeloom_enterprise') {
+    throw 'Interrupted database bootstrap recovery requires the expected application database identity.'
+  }
+
+  $adminPasswordFile = Join-Path $root 'secrets\postgres-admin-password.txt'
+  $secretDirectory = Join-Path $root 'secrets'
+  if (-not (Test-Path -LiteralPath $adminPasswordFile -PathType Leaf) -or
+      ((Get-Item -LiteralPath $secretDirectory -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+      ((Get-Item -LiteralPath $adminPasswordFile -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+      ((Get-Item -LiteralPath $secretsFile -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+    throw 'Interrupted database bootstrap recovery requires the protected local PostgreSQL administrator credential.'
+  }
+  $identitySid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  $secretAcl = Get-Acl -LiteralPath $secretDirectory -ErrorAction Stop
+  if (-not $secretAcl.AreAccessRulesProtected -or $secretAcl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $identitySid) {
+    throw 'The local secret directory owner or ACL is not protected; recovery was not attempted.'
+  }
+  $secretRules = @($secretAcl.GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier]))
+  if ($secretRules.Count -ne 1 -or $secretRules[0].IdentityReference.Value -ne $identitySid -or
+      $secretRules[0].AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or
+      ($secretRules[0].FileSystemRights -band [Security.AccessControl.FileSystemRights]::FullControl) -ne [Security.AccessControl.FileSystemRights]::FullControl) {
+    throw 'The local secret directory ACL is not limited to the current installation account; recovery was not attempted.'
+  }
+  foreach ($secretFile in @($adminPasswordFile, $secretsFile)) {
+    $fileAcl = Get-Acl -LiteralPath $secretFile -ErrorAction Stop
+    $inheritedFileRules = @($fileAcl.GetAccessRules($false, $true, [Security.Principal.SecurityIdentifier]))
+    $explicitFileRules = @($fileAcl.GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier]))
+    if ($fileAcl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $identitySid -or
+        $fileAcl.AreAccessRulesProtected -or $explicitFileRules.Count -ne 0 -or $inheritedFileRules.Count -ne 1 -or
+        $inheritedFileRules[0].IdentityReference.Value -ne $identitySid -or
+        $inheritedFileRules[0].AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or
+        ($inheritedFileRules[0].FileSystemRights -band [Security.AccessControl.FileSystemRights]::FullControl) -ne [Security.AccessControl.FileSystemRights]::FullControl) {
+      throw 'A local bootstrap credential file has an unexpected owner or ACL; recovery was not attempted.'
+    }
+  }
+
+  $postmasterFile = Join-Path $pgData 'postmaster.pid'
+  $serverPid = 0
+  if (-not [int]::TryParse((Get-Content -LiteralPath $postmasterFile -TotalCount 1), [ref]$serverPid) -or $serverPid -le 0) {
+    throw 'Cannot verify the local PostgreSQL owner; interrupted bootstrap recovery was not attempted.'
+  }
+  $postmasterLines = @(Get-Content -LiteralPath $postmasterFile -TotalCount 2)
+  if ($postmasterLines.Count -lt 2 -or [IO.Path]::GetFullPath([string]$postmasterLines[1]).TrimEnd('\') -ine [IO.Path]::GetFullPath($pgData).TrimEnd('\')) {
+    throw 'The PostgreSQL process data directory does not match this installation; recovery was not attempted.'
+  }
+  $serverProcess = Get-CimInstance Win32_Process -Filter "ProcessId=$serverPid" -ErrorAction Stop
+  $owner = if ($serverProcess) { Invoke-CimMethod -InputObject $serverProcess -MethodName GetOwnerSid -ErrorAction Stop }
+  $listeners = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object LocalPort -eq $pgPort)
+  if (-not $serverProcess -or $serverProcess.ExecutablePath -ine (Join-Path $pgBin 'postgres.exe') -or
+      $owner.ReturnValue -ne 0 -or $owner.Sid -ne $identitySid -or $listeners.Count -ne 1 -or
+      $listeners[0].LocalAddress -ne '127.0.0.1' -or $listeners[0].OwningProcess -ne $serverPid) {
+    throw 'The PostgreSQL listener is not the owned local installation; interrupted bootstrap recovery was not attempted.'
+  }
+
+  $lockPath = Join-Path $root 'logs\bootstrap-recovery.lock'
+  $lock = $null
+  try { $lock = [IO.File]::Open($lockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) }
+  catch { throw 'Another database bootstrap recovery is active; no database change was made.' }
+  try {
+    $psql = Join-Path $pgBin 'psql.exe'
+    $savedEnvironment = @{}
+    foreach ($name in @('PGPASSWORD', 'PGCONNECT_TIMEOUT', 'PGOPTIONS', 'TRADELOOM_BOOTSTRAP_DB_PASSWORD')) { $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
+    $env:PGPASSWORD = [string](Get-Content -LiteralPath $adminPasswordFile -Raw -Encoding ASCII).Trim()
+    $env:PGCONNECT_TIMEOUT = '5'
+    $env:PGOPTIONS = '-c statement_timeout=5000'
+    $env:TRADELOOM_BOOTSTRAP_DB_PASSWORD = [string]$secrets.database_password
+    try {
+      $state = @(& $psql -X -w -q -A -t -h 127.0.0.1 -p "$pgPort" -U postgres -d postgres -c "SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname='tradeloom_enterprise') THEN 't' ELSE 'f' END || '|' || CASE WHEN EXISTS (SELECT 1 FROM pg_database WHERE datname='tradeloom_enterprise') THEN 't' ELSE 'f' END" 2>$null)
+      if ($LASTEXITCODE -ne 0 -or $state.Count -ne 1) { throw 'Protected local PostgreSQL credentials could not verify the interrupted bootstrap state.' }
+      $stateText = ([string]$state[0]).Trim()
+      if ($stateText -eq 't|t' -or $stateText -eq 'f|t') { return $false }
+      if ($stateText -eq 'f|f') {
+        $roleSql = @("\getenv bootstrap_password TRADELOOM_BOOTSTRAP_DB_PASSWORD", "CREATE ROLE tradeloom_enterprise LOGIN PASSWORD :'bootstrap_password';") -join "`n"
+        $roleSql | & $psql -X -w -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$pgPort" -U postgres -d postgres 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'The private PostgreSQL role could not be created; no existing role was changed.' }
+        $stateText = 't|f'
+      }
+      if ($stateText -eq 't|f') {
+        $env:PGPASSWORD = [string]$secrets.database_password
+        $roleCheck = @(& $psql -X -w -q -A -t -h 127.0.0.1 -p "$pgPort" -U tradeloom_enterprise -d postgres -c 'SELECT current_user' 2>$null)
+        if ($LASTEXITCODE -ne 0 -or $roleCheck.Count -ne 1 -or ([string]$roleCheck[0]).Trim() -cne 'tradeloom_enterprise') {
+          throw 'The existing application role did not authenticate with the saved application credential; no database change was made.'
+        }
+        $env:PGPASSWORD = [string](Get-Content -LiteralPath $adminPasswordFile -Raw -Encoding ASCII).Trim()
+        & $psql -X -w -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$pgPort" -U postgres -d postgres -c 'CREATE DATABASE tradeloom_enterprise OWNER tradeloom_enterprise' 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'The missing private application database could not be created; no existing database was changed.' }
+        return $true
+      }
+      throw 'The private PostgreSQL state did not match a supported interrupted-bootstrap state; no database change was made.'
+    } finally {
+      foreach ($name in $savedEnvironment.Keys) {
+        if ($null -eq $savedEnvironment[$name]) { Remove-Item "Env:$name" -ErrorAction SilentlyContinue }
+        else { [Environment]::SetEnvironmentVariable($name, [string]$savedEnvironment[$name], 'Process') }
+      }
+    }
+  } finally { if ($lock) { $lock.Dispose() } }
+}
+
+function Invoke-EnterpriseMigration([ref]$ExitCode) {
+  $previousErrorActionPreference = $ErrorActionPreference
+  try {
+    # Windows PowerShell 5.1 promotes native stderr to terminating errors
+    # under Stop. Capture it locally so the process exit code remains reliable
+    # and traceback text cannot escape through the GUI backend's redirection.
+    $ErrorActionPreference = 'Continue'
+    $nativeOutput = @(& $python -B manage.py migrate --noinput 2>&1)
+    $ExitCode.Value = $LASTEXITCODE
+    foreach ($item in $nativeOutput) {
+      if ($item -isnot [Management.Automation.ErrorRecord]) { Write-Output $item }
+    }
+  } finally {
+    $ErrorActionPreference = $previousErrorActionPreference
+  }
+}
+
+function Invoke-EnterpriseIntakeAndMigration([ref]$ExitCode, [ref]$MigrationPhaseStarted) {
+  $marker = 'TL_ENTERPRISE_STARTUP_PHASE:MIGRATION'
+  $previousErrorActionPreference = $ErrorActionPreference
+  try {
+    # Capture native stderr locally so PS5.1 preserves the process exit code and
+    # startup errors remain fixed, sanitized messages at the caller boundary.
+    $ErrorActionPreference = 'Continue'
+    $nativeOutput = @(& $python -B manage.py prepare_enterprise_intake_and_migrate 2>&1)
+    $ExitCode.Value = $LASTEXITCODE
+    $markers = @($nativeOutput | Where-Object { $_ -isnot [Management.Automation.ErrorRecord] -and [string]$_ -ceq $marker })
+    $MigrationPhaseStarted.Value = $markers.Count -eq 1
+    foreach ($item in $nativeOutput) {
+      if ($item -isnot [Management.Automation.ErrorRecord] -and [string]$item -cne $marker) { Write-Output $item }
+    }
+  } finally {
+    $ErrorActionPreference = $previousErrorActionPreference
+  }
+}
+
+function Test-NativeAccessViolationExitCode([object]$ExitCode) {
+  $numericExitCode = 0L
+  if (-not [long]::TryParse([string]$ExitCode, [ref]$numericExitCode)) { return $false }
+  return $numericExitCode -eq -1073741819L -or $numericExitCode -eq 3221225477L
+}
+
+function Write-MigrationResumeOutcome([string]$Outcome) {
+  try {
+    $outcomePath = Join-Path $logRoot 'migration-resume.status'
+    if ((Test-Path -LiteralPath $outcomePath) -and
+        ((Get-Item -LiteralPath $outcomePath -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { return }
+    $status = [ordered]@{
+      schema = 1
+      event = 'native_migration_resume'
+      outcome = $Outcome
+      observedAtUtc = [DateTime]::UtcNow.ToString('o')
+    }
+    [IO.File]::WriteAllText($outcomePath, ($status | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
+  } catch {
+    # This diagnostic is best effort and must never prevent local recovery.
+  }
+}
+
+function Resume-EnterpriseMigrationAfterFailure([ref]$ExitCode) {
+  if (Test-NativeAccessViolationExitCode $ExitCode.Value) {
+    # Reuse this private DB: Django skips committed migrations and PostgreSQL rolls back the interrupted transaction.
+    $retryExitCode = 0
+    Invoke-EnterpriseMigration ([ref]$retryExitCode)
+    $ExitCode.Value = $retryExitCode
+    $outcome = if ($retryExitCode -eq 0) { 'retry_succeeded' } else { 'retry_failed' }
+    Write-MigrationResumeOutcome $outcome
+    if ($retryExitCode -ne 0) { throw 'Enterprise database migration failed after resuming the interrupted local migration.' }
+    return
+  }
+
+  if (Repair-InterruptedEnterpriseBootstrap) {
+    Invoke-EnterpriseMigration $ExitCode
+    if ($ExitCode.Value -ne 0) { throw 'Enterprise database migration failed after resuming the interrupted local bootstrap.' }
+  } else {
+    throw 'Enterprise database migration failed.'
+  }
+}
+
+function Assert-RecoveryWeb($ExpectedProcess) {
+  $currentPid = (Get-Content -LiteralPath $pidFile -Raw).Trim()
+  if ($currentPid -cne [string]$ExpectedProcess.ProcessId) { throw 'The saved web PID changed.' }
+  $current = Get-CimInstance Win32_Process -Filter "ProcessId=$currentPid" -ErrorAction Stop
+  if (-not $current -or $current.CreationDate -ne $ExpectedProcess.CreationDate -or
+      (Get-EnterpriseWebProcessKind $current $python $appRoot $httpPort) -ne 'waitress') { throw 'Cannot confirm the existing Waitress identity.' }
+  $owner = Invoke-CimMethod -InputObject $current -MethodName GetOwnerSid -ErrorAction Stop
+  $listeners = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object LocalPort -eq $httpPort)
+  if ($owner.ReturnValue -ne 0 -or $owner.Sid -ne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value -or
+      $listeners.Count -ne 1 -or $listeners[0].LocalAddress -ne '127.0.0.1' -or $listeners[0].OwningProcess -ne $current.ProcessId) {
+    throw 'Cannot confirm the existing loopback web listener and owner.'
+  }
+}
+
+function Enable-EnterpriseServerRecovery {
+  try {
+    & (Join-Path $PSScriptRoot 'EnterpriseServerRecovery.ps1') -Action enable -DataRoot $root
+  } catch {
+    if ($ExpectedCompanyId -and $VerifyExternalHttps -and $null -ne $PostCommitRecoveryDiagnostic) {
+      $PostCommitRecoveryDiagnostic.Value = 'windows-login-recovery-enable-failed'
+    }
+    if ($ManagedGuiRetryDiagnostic) {
+      # Exit 79 is reserved for a supervised ordinary GUI start; child output is intentionally discarded.
+      exit $script:ManagedGuiRetryDiagnosticExitCode
+    }
+    throw
+  }
+}
+
+if ($RecoverDatabaseOnly) {
+  if ([string]$config.http_port -notmatch '^[0-9]{4,5}$' -or [string]$config.postgres_port -notmatch '^[0-9]{4,5}$' -or
+      $httpPort -lt 1024 -or $httpPort -gt 65535 -or $pgPort -lt 1024 -or $pgPort -gt 65535 -or $pgPort -eq $httpPort) {
+    throw 'Database-only recovery requires distinct installation ports between 1024 and 65535.'
+  }
+  foreach ($pair in @(@('install_root',$root), @('app_root',(Join-Path $root 'app')), @('runtime_root',(Join-Path $root 'runtime')), @('postgres_data',(Join-Path $root 'postgres-data')))) {
+    if ([IO.Path]::GetFullPath([string]$config.($pair[0])).TrimEnd('\') -ine $pair[1].TrimEnd('\')) { throw 'Unexpected recovery configuration path.' }
+  }
+  $savedPid = 0
+  if (-not [int]::TryParse((Get-Content -LiteralPath $pidFile -Raw).Trim(), [ref]$savedPid) -or $savedPid -le 0) { throw 'Missing recovery web PID.' }
+  $existing = Get-CimInstance Win32_Process -Filter "ProcessId=$savedPid" -ErrorAction Stop
+  if (-not $existing) { throw 'The web service is no longer running.' }
+  Assert-RecoveryWeb $existing
+  if (-not $StartupProgressPrepared) { Write-StartStartupStage 'postgresql' }
+  Ensure-EnterprisePostgres
+  Assert-RecoveryWeb $existing
+  if (-not (Test-EnterpriseServerHealthMode -Port $httpPort -HttpsEnabled $httpsEnabled -PublicAuthority $httpsConfiguration.Authority)) {
+    throw 'The existing web service did not recover in its configured HTTP/HTTPS mode.'
+  }
+  if ($httpsEnabled -and -not $RecoveryInvocation) {
+    & (Join-Path $PSScriptRoot 'EnterpriseServerRecovery.ps1') -Action prepare-start -DataRoot $root
+    & (Join-Path $PSScriptRoot 'CloudflareConnector.ps1') -Action start -DataRoot $root -Target $httpsConfiguration.Origin | Out-Null
+    & (Join-Path $PSScriptRoot 'EnterpriseServerRecovery.ps1') -Action enable -DataRoot $root
+  }
+  return
+}
+
 if (Test-Path -LiteralPath $pidFile) {
+  $marker = Get-Item -LiteralPath $pidFile -Force
   $savedPid = 0
   if ([int]::TryParse((Get-Content -LiteralPath $pidFile -Raw).Trim(), [ref]$savedPid)) {
     $existing = Get-CimInstance Win32_Process -Filter "ProcessId=$savedPid" -ErrorAction SilentlyContinue
     if ($existing) {
       $kind = Get-EnterpriseWebProcessKind $existing $python $appRoot $httpPort
-      if (-not $kind) { throw 'Saved server PID belongs to another process; it was left untouched.' }
+      if (-not $kind -and -not (Test-EnterpriseStaleWebPid $existing $marker $savedPid $root $config)) {
+        throw 'Saved server PID belongs to another process; it was left untouched.'
+      }
       if ($kind -eq 'legacy') { throw 'Stop the previous enterprise web service before starting the updated Waitress service.' }
-      if (Test-EnterpriseServerHealthMode -Port $httpPort -HttpsEnabled $httpsEnabled -PublicAuthority $httpsConfiguration.Authority) {
+      if ($kind -and (Test-EnterpriseServerHealthMode -Port $httpPort -HttpsEnabled $httpsEnabled -PublicAuthority $httpsConfiguration.Authority)) {
         if ($httpsEnabled) {
-          & (Join-Path $PSScriptRoot 'CloudflareConnector.ps1') -Action start -DataRoot $root -Target $httpsConfiguration.Origin | Out-Null
+          $connectorAction = if ($RecoveryInvocation) { 'recovery-start' } else { 'start' }
+          & (Join-Path $PSScriptRoot 'CloudflareConnector.ps1') -Action $connectorAction -DataRoot $root -Target $httpsConfiguration.Origin | Out-Null
+        }
+        if ($httpsEnabled -and -not $RecoveryInvocation) {
+          Enable-EnterpriseServerRecovery
         }
         if ($httpsEnabled) { Write-Host "Enterprise server is already running for HTTPS origin $($httpsConfiguration.Origin)" }
         else { Write-Host "Enterprise server is already running at http://127.0.0.1:$httpPort/enterprise/" }
         return
       }
-      throw 'The owned server process is unhealthy or running with a different HTTP/HTTPS mode; stop it before changing modes.'
+      if ($kind) { throw 'The owned server process is unhealthy or running with a different HTTP/HTTPS mode; stop it before changing modes.' }
     }
   }
   Remove-Item -LiteralPath $pidFile -Force
 }
 
-$pgStatus = & $pgCtl -D $pgData status 2>$null
-if ($LASTEXITCODE -ne 0) {
-  if (Get-NetTCPConnection -State Listen -LocalPort $pgPort -ErrorAction SilentlyContinue) {
-    throw "PostgreSQL port $pgPort is already used by another process; no existing service was changed."
-  }
-  $pgCtlArgs = "-D `"$pgData`" -l `"$(Join-Path $logRoot 'postgresql.log')`" -o `"-h 127.0.0.1 -p $pgPort`" -w -t 10 start"
-  $pgStart = Start-Process -FilePath $pgCtl -ArgumentList $pgCtlArgs -PassThru -WindowStyle Hidden `
-    -RedirectStandardOutput (Join-Path $logRoot 'pgctl-start.log') `
-    -RedirectStandardError (Join-Path $logRoot 'pgctl-start-error.log')
-  $null = $pgStart.Handle # Retain the process handle so PS5.1 preserves ExitCode.
-  if (-not $pgStart.WaitForExit(15000)) { throw 'The enterprise PostgreSQL startup timed out.' }
-  if ($pgStart.ExitCode -ne 0) { throw 'The enterprise PostgreSQL instance did not become ready.' }
-}
-& $pgCtl -D $pgData status 2>$null | Out-Null
-if ($LASTEXITCODE -ne 0) { throw 'The private PostgreSQL process is not running; no migration was attempted.' }
-$ownedPgPid = 0
-$postmasterFile = Join-Path $pgData 'postmaster.pid'
-if (-not (Test-Path -LiteralPath $postmasterFile) -or -not [int]::TryParse((Get-Content -LiteralPath $postmasterFile -TotalCount 1), [ref]$ownedPgPid)) { throw 'Cannot verify the private PostgreSQL PID; no migration was attempted.' }
-$pgListeners = @(Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $pgPort -State Listen -ErrorAction SilentlyContinue)
-if ($ownedPgPid -le 0 -or $pgListeners.Count -ne 1 -or $pgListeners[0].OwningProcess -ne $ownedPgPid) { throw 'PostgreSQL listener ownership does not match this installation; no migration was attempted.' }
+if (-not $StartupProgressPrepared) { Write-StartStartupStage 'postgresql' }
+Ensure-EnterprisePostgres
 
+if (-not $StartupProgressPrepared) { Write-StartStartupStage 'application' }
 Push-Location $appRoot
 try {
   & $python -B -c 'import waitress, whitenoise'
   if ($LASTEXITCODE -ne 0) { throw 'Enterprise Waitress or WhiteNoise runtime dependency is missing.' }
-  & $python -B manage.py prepare_enterprise_intake
-  if ($LASTEXITCODE -ne 0) { throw 'Enterprise private workbook storage initialization failed.' }
-  & $python -B manage.py migrate --noinput
-  if ($LASTEXITCODE -ne 0) { throw 'Enterprise database migration failed.' }
-  & $python -B manage.py collectstatic --noinput
-  if ($LASTEXITCODE -ne 0) { throw 'Enterprise static asset collection failed.' }
-  & $python -B manage.py configure_enterprise_groups
-  if ($LASTEXITCODE -ne 0) { throw 'Enterprise group setup failed.' }
+  $migrationExitCode = 0
+  $migrationPhaseStarted = $false
+  $combinedIntakeMigration = Join-Path $appRoot 'enterprise_portal\management\commands\prepare_enterprise_intake_and_migrate.py'
+  if (Test-Path -LiteralPath $combinedIntakeMigration -PathType Leaf) {
+    Invoke-EnterpriseIntakeAndMigration ([ref]$migrationExitCode) ([ref]$migrationPhaseStarted)
+    if (-not $migrationPhaseStarted) { throw 'Enterprise private workbook storage initialization failed.' }
+  } else {
+    # Older app roots keep their original separate commands and failure behavior.
+    # Storage validation still runs here; defer full Django checks to group preparation.
+    & $python -B manage.py prepare_enterprise_intake --skip-checks
+    if ($LASTEXITCODE -ne 0) { throw 'Enterprise private workbook storage initialization failed.' }
+    Invoke-EnterpriseMigration ([ref]$migrationExitCode)
+  }
+  if ($migrationExitCode -ne 0) {
+    Resume-EnterpriseMigrationAfterFailure ([ref]$migrationExitCode)
+  }
+  $combinedStartupCommand = Join-Path $appRoot 'enterprise_portal\management\commands\prepare_enterprise_assets_and_groups.py'
+  if (Test-Path -LiteralPath $combinedStartupCommand -PathType Leaf) {
+    $previousErrorActionPreference = $ErrorActionPreference
+    try {
+      # Capture PS5.1 native stderr locally so `$LASTEXITCODE` remains reliable
+      # and raw command errors do not escape into GUI status output.
+      $ErrorActionPreference = 'Continue'
+      $startupOutput = @(& $python -B manage.py prepare_enterprise_assets_and_groups 2>&1)
+      $startupExitCode = $LASTEXITCODE
+      foreach ($item in $startupOutput) {
+        if ($item -isnot [Management.Automation.ErrorRecord]) { Write-Output $item }
+      }
+    } finally { $ErrorActionPreference = $previousErrorActionPreference }
+    if ($startupExitCode -eq 31) { throw 'Enterprise static asset collection failed.' }
+    if ($startupExitCode -eq 32) { throw 'Enterprise group setup failed.' }
+    if ($startupExitCode -ne 0) { throw 'Enterprise static asset collection or group setup failed.' }
+  } else {
+    # A launcher-only package update may reuse an older app_root. Keep its
+    # original commands until the application files are upgraded together.
+    & $python -B manage.py collectstatic --noinput
+    if ($LASTEXITCODE -ne 0) { throw 'Enterprise static asset collection failed.' }
+    & $python -B manage.py configure_enterprise_groups
+    if ($LASTEXITCODE -ne 0) { throw 'Enterprise group setup failed.' }
+  }
 } finally { Pop-Location }
 
 $manageScript = '"' + (Join-Path $appRoot 'manage.py') + '"'
@@ -187,6 +520,7 @@ try {
   try {
     $env:TRADELOOM_HTTPS_ACTIVATION_KEY = $activationKey
     $env:TRADELOOM_HTTPS_ACTIVATION_DEADLINE = if ($activationKey) { [string][DateTimeOffset]::UtcNow.AddMinutes(2).ToUnixTimeSeconds() }
+    Write-StartStartupStage 'web-service'
     $server = Start-Process -FilePath $python -ArgumentList $arguments -WorkingDirectory $appRoot -WindowStyle Hidden -PassThru `
       -RedirectStandardOutput (Join-Path $logRoot 'django-server.log') `
       -RedirectStandardError (Join-Path $logRoot 'django-server-error.log')
@@ -207,7 +541,8 @@ try {
   }
   if (-not $healthy) { throw 'The enterprise web service did not become healthy in the configured HTTP/HTTPS mode; inspect the private logs folder.' }
   if ($httpsEnabled) {
-    $managedCloudflare = & (Join-Path $PSScriptRoot 'CloudflareConnector.ps1') -Action start -DataRoot $root -Target $httpsConfiguration.Origin
+    $connectorAction = if ($RecoveryInvocation) { 'recovery-start' } else { 'start' }
+    $managedCloudflare = & (Join-Path $PSScriptRoot 'CloudflareConnector.ps1') -Action $connectorAction -DataRoot $root -Target $httpsConfiguration.Origin
   }
   if ($ExpectedCompanyId -and -not $managedCloudflare) { throw 'The expected Cloudflare connector is not ready for this origin.' }
   if ($VerifyExternalHttps -and $managedCloudflare -and -not $ExpectedCompanyId) {
@@ -241,7 +576,7 @@ try {
         $listeners[0].OwningProcess -ne $server.Id) {
       throw 'The tested HTTP listener does not belong to this startup; the saved connection settings were left unchanged.'
     }
-    if ((Get-Content -LiteralPath $configFile -Raw) -cne $originalConfiguration) {
+    if ((Get-Content -LiteralPath $configFile -Raw -Encoding UTF8) -cne $originalConfiguration) {
       throw 'Server configuration changed during startup; the saved connection settings were left unchanged.'
     }
     $pendingConfiguration = "$configFile." + [guid]::NewGuid().ToString('N') + '.tmp'
@@ -272,6 +607,9 @@ try {
     }
   }
   throw
+}
+if ($httpsEnabled -and -not $RecoveryInvocation) {
+  Enable-EnterpriseServerRecovery
 }
 if ($httpsEnabled) {
   Write-Host "Enterprise server is ready for HTTPS reverse proxy at http://127.0.0.1:$httpPort/ (PID $($server.Id))."

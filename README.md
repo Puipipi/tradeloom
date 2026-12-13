@@ -2,7 +2,17 @@
 
 English / [简体中文](README_cn.md)
 
-[Windows two-role quick start / 双端入门（6.18 prerelease）](docs/windows-two-role-quickstart.md): enterprise ledger server, role-based login, and the separate personal workbench. The stable desktop download remains below.
+## ICT Competition Windows preview
+
+[Download v6.18.0-rc.24](https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.24) · [Three-edition quick start](Windows-Quickstart-zh-CN.md)
+
+| Edition | Use it for | Entry point |
+| --- | --- | --- |
+| Server | Host the enterprise database and workbench. Start with the loopback address for a local evaluation. | `Start-ServerGui.vbs` |
+| Personal | Connect an owner or registrar to an existing Server. | `TradeLoom 企业服务器客户端.exe` |
+| LocalOwner | Run the service and owner's workbench together on one Windows PC. | `Start-LocalOwner.vbs` |
+
+The competition preview uses a Windows loopback setup. See the release notes for the public login and external integration checks still pending.
 
 ## Windows Electron desktop app
 

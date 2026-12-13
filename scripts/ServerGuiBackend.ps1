@@ -1,18 +1,23 @@
 ﻿param(
-  [ValidateSet('status','start','create','open','mail','manage-status','manage-start','manage-stop','manage-restart','manage-activate-https','company-read','company-save','native-account-scope','backup-status','backup-start','backup-verify')][string]$Action = 'status',
+  [ValidateSet('status','status-console-target','start','create','open','mail','manage-status','manage-start','manage-stop','manage-restart','manage-activate-https','company-read','company-save','native-account-scope','backup-status','backup-start','backup-verify')][string]$Action = 'status',
   [string]$DataRoot = (Join-Path $env:LOCALAPPDATA 'TradeLoomEnterpriseServer'),
   [string]$RuntimeSource = '',
   [int]$Port = 27417,
-  [int]$PostgresPort = 56427
+  [int]$PostgresPort = 56427,
+  [switch]$EmitStartupStages
 )
 $operation = $Action
 $ErrorActionPreference = 'Stop'
+if ($EmitStartupStages -and $Action -cne 'start') { throw 'Startup progress is only available for the start action.' }
 $management = $operation.StartsWith('manage-')
 $backup = $operation -in @('backup-status','backup-start','backup-verify')
 if ($management) { $operation = $operation.Substring(7) }
 $ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
 [Console]::InputEncoding = New-Object Text.UTF8Encoding($false)
+function Write-ServerStartupStage([string]$Stage) {
+  if ($EmitStartupStages -and $Stage -ceq 'runtime-files') { [Console]::Out.WriteLine("TL_SERVER_STAGE:$Stage") }
+}
 . (Join-Path $PSScriptRoot 'EnterpriseServerHttps.ps1')
 . (Join-Path $PSScriptRoot 'EnterpriseWebProcess.ps1')
 $root = [IO.Path]::GetFullPath($DataRoot)
@@ -20,6 +25,7 @@ if ($backup -and $root.Length -gt 3) { $root = $root.TrimEnd('\') }
 $configFile = Join-Path $root 'server-config.json'
 $startupMutex = $null
 $startupLock = $false
+$freshInstallCompleted = $false
 
 function Assert-ProcessOwner($Process) {
   $owner = Invoke-CimMethod -InputObject $Process -MethodName GetOwnerSid -ErrorAction Stop
@@ -35,8 +41,10 @@ function Get-NativeAccountConnections {
     }
   }
 }
-function Assert-DatabaseOwner($Config) {
-  $pgListeners = @(Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort ([int]$Config.postgres_port) -State Listen -ErrorAction SilentlyContinue)
+function Assert-DatabaseOwner($Config, [object[]]$PgListeners = $null, [switch]$UseListenerSnapshot) {
+  $pgListeners = if ($UseListenerSnapshot) { @($PgListeners) } else {
+    @(Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort ([int]$Config.postgres_port) -State Listen -ErrorAction SilentlyContinue)
+  }
   $pgPidFile = Join-Path $Config.postgres_data 'postmaster.pid'
   $pgPid = 0
   if (Test-Path -LiteralPath $pgPidFile) { $null = [int]::TryParse((Get-Content -LiteralPath $pgPidFile -TotalCount 1), [ref]$pgPid) }
@@ -87,40 +95,71 @@ function Assert-PrivateBackupPath {
   }
 }
 function Read-OwnedConfiguration {
-  $config = Get-Content -LiteralPath $configFile -Raw | ConvertFrom-Json
+  $config = Get-Content -LiteralPath $configFile -Raw -Encoding UTF8 | ConvertFrom-Json
   if ([IO.Path]::GetFullPath([string]$config.install_root).TrimEnd('\') -ine $root.TrimEnd('\')) { throw '配置归属与数据目录不符；未修改现有安装。' }
   foreach ($pair in @(@('app_root','app'), @('runtime_root','runtime'), @('postgres_data','postgres-data'))) {
     if ([IO.Path]::GetFullPath([string]$config.($pair[0])).TrimEnd('\') -ine (Join-Path $root $pair[1]).TrimEnd('\')) { throw '配置中的应用、运行库或数据库目录归属不符；未操作现有安装。' }
   }
   return $config
 }
-function Get-OwnedState([switch]$AllowUnhealthy) {
+function Get-OwnedState([switch]$AllowUnhealthy, [switch]$AllowStaleWebPid, [switch]$AllowStoppedDatabase, [switch]$BatchListeners, [switch]$IncludeConsoleTarget) {
   $config = Read-OwnedConfiguration
-  $databaseRunning = Assert-DatabaseOwner $config
+  $consoleTarget = if ($IncludeConsoleTarget) { Get-EnterpriseConsoleTarget -Configuration $config } else { $null }
+  $localConsoleTarget = if ($IncludeConsoleTarget -and -not (Get-EnterpriseHttpsEnabled -Configuration $config)) {
+    "http://127.0.0.1:$([int]$config.http_port)/enterprise/console/"
+  } else { $null }
+  if ($BatchListeners) {
+    $ports = @([int]$config.postgres_port, [int]$config.http_port) | Select-Object -Unique
+    $listenerSnapshot = @(Get-NetTCPConnection -State Listen -LocalPort $ports -ErrorAction SilentlyContinue)
+    $pgListeners = @($listenerSnapshot | Where-Object {
+      $_.LocalAddress -eq '127.0.0.1' -and [int]$_.LocalPort -eq [int]$config.postgres_port
+    })
+    $databaseRunning = Assert-DatabaseOwner $config -PgListeners $pgListeners -UseListenerSnapshot
+    $listeners = @($listenerSnapshot | Where-Object { [int]$_.LocalPort -eq [int]$config.http_port })
+  } else {
+    $databaseRunning = Assert-DatabaseOwner $config
+    $listeners = @(Get-NetTCPConnection -State Listen -LocalPort ([int]$config.http_port) -ErrorAction SilentlyContinue)
+  }
   $python = Join-Path $config.runtime_root 'python\python.exe'
   $pidFile = Join-Path $root 'django.pid'
   $owned = $false
   if (Test-Path -LiteralPath $pidFile) {
+    $marker = if ($AllowStaleWebPid) { Get-Item -LiteralPath $pidFile -Force }
     $serverPid = 0
     if (-not [int]::TryParse((Get-Content -LiteralPath $pidFile -Raw).Trim(), [ref]$serverPid)) { throw '服务 PID 文件无效；未修改现有安装。' }
     $process = Get-CimInstance Win32_Process -Filter "ProcessId=$serverPid" -ErrorAction SilentlyContinue
     if ($process) {
       $owned = Get-EnterpriseWebProcessKind $process $python $config.app_root ([int]$config.http_port)
-      if (-not $owned) { throw '保存的服务 PID 属于其他进程；未操作该进程。' }
-      Assert-ProcessOwner $process
+      if ($owned) {
+        Assert-ProcessOwner $process
+      } elseif (-not $AllowStaleWebPid -or -not (Test-EnterpriseStaleWebPid $process $marker $serverPid $root $config)) {
+        throw '保存的服务 PID 属于其他进程；未操作该进程。'
+      }
     }
   }
-  $listeners = @(Get-NetTCPConnection -State Listen -LocalPort ([int]$config.http_port) -ErrorAction SilentlyContinue)
   if ($listeners.Count -gt 0 -and (-not $owned -or @($listeners | Where-Object OwningProcess -ne $serverPid).Count -gt 0)) { throw 'HTTP 端口由其他进程占用；未操作该进程。' }
-  if (-not $owned) { return @{ installed=$true; running=$false; database_running=$databaseRunning; healthy=$false; message='服务尚未启动。点击“启动服务”后检查管理员。' } }
+  if (-not $owned) {
+    $stopped = @{ installed=$true; running=$false; database_running=$databaseRunning; healthy=$false; message='服务尚未启动。点击“启动服务”后检查管理员。' }
+    if ($IncludeConsoleTarget) {
+      $stopped.console_target = $consoleTarget
+      if ($localConsoleTarget) { $stopped.local_console_target = $localConsoleTarget }
+    }
+    return $stopped
+  }
   if ($operation -eq 'native-account-scope' -and ($listeners.Count -ne 1 -or $listeners[0].LocalAddress -ne '127.0.0.1')) { throw '未确认本安装的 HTTP 回环监听。' }
   $httpsEnabled = Get-EnterpriseHttpsEnabled -Configuration $config
   $authority = ''
   if ($httpsEnabled) { $authority = (Get-EnterpriseHttpsConfiguration -ExternalHttpsUrl ([string]$config.external_https_url)).Authority }
   $healthy = Test-EnterpriseServerHealthMode -Port ([int]$config.http_port) -HttpsEnabled $httpsEnabled -PublicAuthority $authority
-  if (-not $healthy -and -not $AllowUnhealthy) { throw '本安装的服务进程存在，但健康检查失败；未停止或重启服务。' }
-  if (-not $databaseRunning -and -not $AllowUnhealthy) { throw '本安装数据库未运行；未执行管理员操作。' }
-  return @{ installed=$true; running=$true; database_running=$databaseRunning; healthy=($healthy -and $databaseRunning); config=$config; python=$python; server_process=$process }
+  $databaseOnly = $AllowStoppedDatabase -and $owned -eq 'waitress' -and -not $databaseRunning
+  if (-not $healthy -and -not $AllowUnhealthy -and -not $databaseOnly) { throw '本安装的服务进程存在，但健康检查失败；未停止或重启服务。' }
+  if (-not $databaseRunning -and -not $AllowUnhealthy -and -not $databaseOnly) { throw '本安装数据库未运行；未执行管理员操作。' }
+  $state = @{ installed=$true; running=$true; database_running=$databaseRunning; healthy=($healthy -and $databaseRunning); config=$config; python=$python; server_process=$process; web_process_kind=$owned }
+  if ($IncludeConsoleTarget) {
+    $state.console_target = $consoleTarget
+    if ($localConsoleTarget) { $state.local_console_target = $localConsoleTarget }
+  }
+  return $state
 }
 function Invoke-AdminHelper($State, [string]$Operation, [string]$Payload = '') {
   $info = New-Object Diagnostics.ProcessStartInfo
@@ -152,6 +191,128 @@ function Invoke-AdminHelper($State, [string]$Operation, [string]$Payload = '') {
   $null = $errorTask.GetAwaiter().GetResult()
   $process.Dispose()
   try { return ($output | ConvertFrom-Json) } catch { throw '管理员助手未返回有效结果；未输出账号信息。' }
+}
+function ConvertTo-WindowsProcessArgument([string]$Value) {
+  $slash = [string][char]92
+  $builder = New-Object Text.StringBuilder
+  [void]$builder.Append([char]34)
+  $slashes = 0
+  foreach ($character in $Value.ToCharArray()) {
+    if ($character -eq [char]92) { $slashes++; continue }
+    if ($character -eq [char]34) {
+      if ($slashes -gt 0) { [void]$builder.Append($slash, (2 * $slashes)) }
+      [void]$builder.Append($slash)
+      [void]$builder.Append([char]34)
+    } else {
+      if ($slashes -gt 0) { [void]$builder.Append($slash, $slashes) }
+      [void]$builder.Append($character)
+    }
+    $slashes = 0
+  }
+  if ($slashes -gt 0) { [void]$builder.Append($slash, (2 * $slashes)) }
+  [void]$builder.Append([char]34)
+  return $builder.ToString()
+}
+function Invoke-StandardServerStart($Config, [string]$DataRoot, [switch]$RecoverDatabaseOnly) {
+  $powershell = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
+  $startScript = Join-Path $PSScriptRoot 'Start-EnterpriseServer.ps1'
+  if (-not (Test-Path -LiteralPath $powershell -PathType Leaf) -or -not (Test-Path -LiteralPath $startScript -PathType Leaf)) {
+    throw '无法找到本机服务启动组件。请检查安装文件后重试。'
+  }
+  if ($null -eq $Config -or [string]::IsNullOrWhiteSpace([string]$Config.install_root)) {
+    throw '无法确认本机服务配置。请刷新服务状态后重试。'
+  }
+  if ([IO.Path]::GetFullPath([string]$Config.install_root).TrimEnd('\') -ine [IO.Path]::GetFullPath($DataRoot).TrimEnd('\')) {
+    throw '服务启动目录与已验证安装不一致。未启动其他数据目录。'
+  }
+  $arguments = @('-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','RemoteSigned','-File',$startScript,'-DataRoot',$DataRoot)
+  if ($RecoverDatabaseOnly) { $arguments += '-RecoverDatabaseOnly' }
+  else { $arguments += '-ManagedGuiRetryDiagnostic' }
+  if ($EmitStartupStages) { $arguments += '-EmitStartupStages' }
+  $quotedArguments = @($arguments | ForEach-Object { ConvertTo-WindowsProcessArgument ([string]$_) })
+  $info = New-Object Diagnostics.ProcessStartInfo
+  $info.FileName = $powershell
+  $info.Arguments = $quotedArguments -join ' '
+  $info.WorkingDirectory = [string]$Config.app_root
+  $info.UseShellExecute = $false
+  $info.CreateNoWindow = $true
+  $info.RedirectStandardOutput = $true
+  $info.RedirectStandardError = $true
+  $process = New-Object Diagnostics.Process
+  $process.StartInfo = $info
+  $startTimedOut = $false
+  try {
+    if (-not $process.Start()) { throw 'process start returned false' }
+    # Drain asynchronously without collecting logs or waiting on descendant-held
+    # pipe handles after the PowerShell child itself exits.
+    $stderrDrain = $process.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
+    if ($EmitStartupStages) {
+      $startupTimer = [Diagnostics.Stopwatch]::StartNew()
+      $lineTask = $process.StandardOutput.ReadLineAsync()
+      while (-not $process.HasExited) {
+        $remaining = 540000 - [int][Math]::Floor($startupTimer.Elapsed.TotalMilliseconds)
+        if ($remaining -le 0) { break }
+        if ($lineTask.Wait([Math]::Min(100, $remaining))) {
+          $line = $lineTask.GetAwaiter().GetResult()
+          if ($null -eq $line) { break }
+          if ($line -match '^TL_SERVER_STAGE:(runtime-files|postgresql|application|web-service)$') {
+            [Console]::Out.WriteLine($line)
+          }
+          $lineTask = $process.StandardOutput.ReadLineAsync()
+        }
+      }
+      if (-not $process.HasExited) {
+        $remaining = 540000 - [int][Math]::Floor($startupTimer.Elapsed.TotalMilliseconds)
+        if ($remaining -le 0 -or -not $process.WaitForExit($remaining)) {
+          $startTimedOut = $true
+          try { $process.Kill() } catch { }
+          throw '等待本机服务启动超时。请刷新服务状态并检查本机日志后重试。'
+        }
+      }
+      $childExitCode = $process.ExitCode
+    } else {
+      $stdoutDrain = $process.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null)
+      if (-not $process.WaitForExit(540000)) {
+        $startTimedOut = $true
+        try { $process.Kill() } catch { }
+        throw '等待本机服务启动超时。请刷新服务状态并检查本机日志后重试。'
+      }
+      $childExitCode = $process.ExitCode
+    }
+  } catch {
+    if ($startTimedOut) { throw }
+    throw '本机服务启动进程无法完成。请检查安装文件和本机日志后重试。'
+  } finally {
+    $process.Dispose()
+  }
+  if ($childExitCode -eq 79 -and -not $RecoverDatabaseOnly) { return 'windows-login-recovery-enable-failed' }
+  if ($childExitCode -ne 0) { throw "本机服务启动失败（启动进程退出代码 $childExitCode）。请检查本机日志后重试。" }
+}
+function Test-WarmLocalHttpReuse($State, [string]$DataRoot) {
+  # The normal start child also validates the install and performs HTTPS recovery
+  # side effects. Reuse only when its local-HTTP fast path is provably applicable.
+  if ($Action -cne 'start' -or $operation -cne 'start' -or $management -or
+      -not ($State.running -and $State.healthy -and $State.database_running) -or
+      $State.web_process_kind -cne 'waitress' -or
+      (Get-EnterpriseHttpsEnabled -Configuration $State.config)) { return $false }
+  try {
+    $httpPort = [int]$State.config.http_port
+    $webListeners = @(Get-NetTCPConnection -LocalPort $httpPort -State Listen -ErrorAction Stop)
+    if ($webListeners.Count -ne 1 -or $webListeners[0].LocalAddress -ne '127.0.0.1' -or
+        $webListeners[0].OwningProcess -ne [int]$State.server_process.ProcessId) { return $false }
+    $secretsFile = Join-Path $DataRoot 'secrets\service-secrets.json'
+    if (-not (Test-Path -LiteralPath $secretsFile -PathType Leaf)) { return $false }
+    # Match the child start's JSON parse precondition without exposing secret values.
+    $null = Get-Content -LiteralPath $secretsFile -Raw | ConvertFrom-Json
+    $python = Join-Path $State.config.runtime_root 'python\python.exe'
+    $pgCtl = Join-Path $State.config.runtime_root 'postgresql\bin\pg_ctl.exe'
+    $required = @($python, $pgCtl, (Join-Path $State.config.app_root 'manage.py'), [string]$State.config.postgres_data)
+    foreach ($path in $required) { if (-not (Test-Path -LiteralPath $path)) { return $false } }
+    if (-not (Test-Path -LiteralPath (Join-Path $DataRoot 'logs') -PathType Container)) { return $false }
+    $powershell = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $startScript = Join-Path $PSScriptRoot 'Start-EnterpriseServer.ps1'
+    return (Test-Path -LiteralPath $powershell -PathType Leaf) -and (Test-Path -LiteralPath $startScript -PathType Leaf)
+  } catch { return $false }
 }
 function Read-NativeAccountScope($InputPayload) {
   if ($InputPayload.origin -isnot [string] -or $InputPayload.sessionKey -isnot [string] -or
@@ -227,8 +388,13 @@ function Read-NativeAccountScope($InputPayload) {
 }
 try {
   if ($management -and $operation -in @('stop','restart')) {
-    $confirmation = [Console]::ReadLine() | ConvertFrom-Json
-    if (@($confirmation.PSObject.Properties).Count -ne 1 -or $confirmation.confirmed -isnot [bool] -or -not $confirmation.confirmed) { throw '停止或重启需要在管理助手中明确确认；服务未变更。' }
+    $confirmationRequired = '停止或重启需要在管理助手中明确确认；服务未变更。'
+    $confirmationLine = [Console]::ReadLine()
+    if ([string]::IsNullOrWhiteSpace($confirmationLine)) { throw $confirmationRequired }
+    try { $confirmation = ConvertFrom-Json -InputObject $confirmationLine -ErrorAction Stop }
+    catch { throw $confirmationRequired }
+    if ($confirmation -isnot [pscustomobject] -or @($confirmation.PSObject.Properties).Count -ne 1 -or
+        $confirmation.confirmed -isnot [bool] -or -not $confirmation.confirmed) { throw $confirmationRequired }
   }
   if ($operation -in @('start','stop','restart','activate-https')) {
     $sha = [Security.Cryptography.SHA256]::Create()
@@ -246,14 +412,18 @@ try {
     if ($operation -ne 'start') { @{ ok=$true; installed=$false; running=$false; message='尚未安装。点击“启动服务”准备本机服务，再自行创建首个管理员。' } | ConvertTo-Json -Compress; exit 0 }
     if (-not $RuntimeSource) { $RuntimeSource = Join-Path $PSScriptRoot '..\enterprise-runtime-bundle' }
     if (-not (Test-Path -LiteralPath $RuntimeSource -PathType Container)) { throw '缺少服务运行库。请使用完整服务器包，或通过 -RuntimeSource 指定受信运行库目录。' }
-    & (Join-Path $PSScriptRoot 'Install-EnterpriseServer.ps1') -DataRoot $root -RuntimeSource $RuntimeSource -Port $Port -PostgresPort $PostgresPort -DeferAdministratorSetup *> $null
+    if ($EmitStartupStages) { Write-ServerStartupStage 'runtime-files' }
+    $installArgs = @{ DataRoot = $root; RuntimeSource = $RuntimeSource; Port = $Port; PostgresPort = $PostgresPort; DeferAdministratorSetup = $true }
+    if ($EmitStartupStages) { $installArgs.EmitStartupStages = $true }
+    & (Join-Path $PSScriptRoot 'Install-EnterpriseServer.ps1') @installArgs *> $null
+    $freshInstallCompleted = $true
   }
   if ($operation -eq 'native-account-scope') {
     $scope = Read-NativeAccountScope ([Console]::ReadLine() | ConvertFrom-Json)
     $scope | ConvertTo-Json -Compress
     exit 0
   }
-  $state = Get-OwnedState -AllowUnhealthy:$management
+  $state = Get-OwnedState -AllowUnhealthy:$management -AllowStaleWebPid:($operation -in @('status','status-console-target','start')) -AllowStoppedDatabase:($operation -eq 'start') -BatchListeners:($operation -in @('status','status-console-target') -or $Action -eq 'start') -IncludeConsoleTarget:($operation -eq 'status-console-target')
   if ($backup) {
     if (-not ($state.running -and $state.healthy)) { throw 'The owned server is not healthy.' }
     $payload = [Console]::ReadLine()
@@ -278,7 +448,11 @@ try {
     $current = "http://127.0.0.1:$($state.config.http_port)"
     if ($activation.current -ine $current) { throw '当前连接地址已经变化，请重新登录后再试。' }
     $externalVerificationDiagnostic = $null
-    $verifyOptions = @{ ExternalVerificationDiagnostic = [ref]$externalVerificationDiagnostic }
+    $postCommitRecoveryDiagnostic = $null
+    $verifyOptions = @{
+      ExternalVerificationDiagnostic = [ref]$externalVerificationDiagnostic
+      PostCommitRecoveryDiagnostic = [ref]$postCommitRecoveryDiagnostic
+    }
     if ($activation.cloudflare) {
       $identity = Invoke-AdminHelper $state 'company-read' ''
       if (-not $identity.ok -or $identity.company.companyId -cnotmatch $script:EnterpriseCompanyIdPattern) {
@@ -286,7 +460,7 @@ try {
       }
       $verifyOptions.ExpectedCompanyId = $identity.company.companyId
     }
-    $originalConfiguration = Get-Content -LiteralPath $configFile -Raw
+    $originalConfiguration = Get-Content -LiteralPath $configFile -Raw -Encoding UTF8
     try {
       $connectorStopped = $true
       & (Join-Path $PSScriptRoot 'Stop-EnterpriseServer.ps1') -DataRoot $root -ConnectorStopped ([ref]$connectorStopped) *> $null
@@ -294,7 +468,11 @@ try {
       if ($stopped.running -or $stopped.database_running -or -not $connectorStopped) { throw '无法确认本安装的服务和连接器已停止。' }
       & (Join-Path $PSScriptRoot 'Start-EnterpriseServer.ps1') -DataRoot $root -EnableHttps -ExternalHttpsUrl $activation.origin -VerifyExternalHttps @verifyOptions *> $null
     } catch {
-      if ((Get-Content -LiteralPath $configFile -Raw) -cne $originalConfiguration) {
+      if ($postCommitRecoveryDiagnostic -ceq 'windows-login-recovery-enable-failed') {
+        @{ok=$false; reason='windows-login-recovery-enable-failed'; message='HTTPS 已验证并保存，但 Windows 登录恢复任务未能启用。请从同一安装的常规服务器入口重新启动以重试。'} | ConvertTo-Json -Compress
+        exit 1
+      }
+      if ((Get-Content -LiteralPath $configFile -Raw -Encoding UTF8) -cne $originalConfiguration) {
         throw '连接设置已在启用期间变化。请核对当前设置和服务状态。'
       }
       try {
@@ -322,8 +500,21 @@ try {
     if ($state.running -or $state.database_running) { throw '停止后仍检测到本安装服务；未继续重启，请刷新状态。' }
   }
   if ($operation -in @('start','restart')) {
-    & (Join-Path $PSScriptRoot 'Start-EnterpriseServer.ps1') -DataRoot $root *> $null
-    $state = Get-OwnedState
+    # A fresh install already starts the service; skip only after full ownership and health readback.
+    $freshInstallReady = $freshInstallCompleted -and $operation -eq 'start' -and
+      $state.installed -and $state.running -and $state.healthy -and $state.database_running
+    $warmLocalHttpReuseReady = -not $freshInstallReady -and (Test-WarmLocalHttpReuse $state $root)
+    if (-not ($freshInstallReady -or $warmLocalHttpReuseReady)) {
+      $databaseOnly = $operation -eq 'start' -and $state.running -and -not $state.database_running
+      $startConfig = $state.config
+      if ($null -eq $startConfig) { $startConfig = Read-OwnedConfiguration }
+      $startFailure = Invoke-StandardServerStart $startConfig $root -RecoverDatabaseOnly:$databaseOnly
+      if ($startFailure -ceq 'windows-login-recovery-enable-failed') {
+        @{ok=$false; reason='windows-login-recovery-enable-failed'; message='公网连接已配置，但 Windows 登录时自动恢复任务未能启用。请在此重试。'} | ConvertTo-Json -Compress
+        exit 1
+      }
+      $state = Get-OwnedState -BatchListeners:($Action -eq 'start')
+    }
   }
   if ($operation -in @('company-read','company-save')) {
     if (-not ($state.running -and $state.healthy)) { throw '请先启动本安装的服务。' }
@@ -379,6 +570,10 @@ try {
     } else {
       '服务和管理员登录已就绪。'
     }
+  }
+  if ($operation -eq 'status-console-target') {
+    if ($state.console_target) { $response.console_target = $state.console_target }
+    if ($state.local_console_target) { $response.local_console_target = $state.local_console_target }
   }
   $response | ConvertTo-Json -Compress
 } catch {

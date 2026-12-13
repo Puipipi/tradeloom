@@ -1,0 +1,15 @@
+<fieldset class="erpnext-item" data-item-row>
+  {% for field in item.visible_fields %}
+    {% if field.name != "DELETE" %}
+      <div class="erpnext-field">
+        <label for="{{ field.id_for_label }}">{{ field.label }}</label>
+        {{ field }}
+        {% if field.errors %}<span class="erpnext-errors">{{ field.errors }}</span>{% endif %}
+      </div>
+    {% endif %}
+  {% endfor %}
+  <div data-delete-fallback>
+    {{ item.DELETE }}<label for="{{ item.DELETE.id_for_label }}">移除此明细</label>
+  </div>
+  <button type="button" data-remove-item hidden>移除此行</button>
+</fieldset>

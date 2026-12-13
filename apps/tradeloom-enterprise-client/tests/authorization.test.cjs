@@ -6,9 +6,10 @@ const vm = require('node:vm')
 const { EventEmitter } = require('node:events')
 const root = path.resolve(__dirname, '..')
 const flush = () => new Promise(resolve => setImmediate(resolve))
-async function harness(edition, argv = [], openEnterpriseWorkbench, savedConfig, { stage = false, legacy = true } = {}) {
-  const paths = {}; let ready = false
-  let companyId = '12345678-1234-4321-9876-123456789abc'; let product = 'tradeloom-enterprise'; let companyGate; let companyOffline = false; let storageClears = 0; let cacheClears = 0
+const flushRecovery = async () => { for (let turn = 0; turn < 4; turn++) await flush() }
+async function harness(edition, argv = [], openEnterpriseWorkbench, savedConfig, { stage = false, legacy = true, companyGate: initialCompanyGate } = {}) {
+  const paths = {}; const createdDirectories = []; const commandLineSwitches = []; let legacyWorkerArgs; let ready = false
+  let companyId = '12345678-1234-4321-9876-123456789abc'; let product = 'tradeloom-enterprise'; let companyGate = initialCompanyGate; let companyOffline = false; let storageClears = 0; let cacheClears = 0
   let ownerScope
   const keys = new Map()
   const mapKey = (origin, companyId, scope) => JSON.stringify([origin, companyId, scope])
@@ -20,24 +21,45 @@ async function harness(edition, argv = [], openEnterpriseWorkbench, savedConfig,
     unset: (origin, companyId, scope) => keys.delete(mapKey(origin, companyId, scope)),
   }
   const secretsSent = []; const partitions = []; const restored = []
-  let requestFence, schemes, providerOptions, accountOptions
+  let requestFence, schemes, providerOptions, accountOptions, overviewNavigationGate
+  const navigationStarts = []
+  let workArea = { x: 0, y: 0, width: 1920, height: 1080 }
   let failAccountInitialization = false
   let config = savedConfig && JSON.stringify(savedConfig); let confirmation = 0, signOutError, otpError, logoutGate
   const signedOutOrigins = []
-  const handlers = {}; const windows = []; const timers = []; let menu; let menuBuilds = 0; let opened = 0; let policy = null; let gate = null; let fetches = 0; let active = 0; let maxActive = 0
-  const ses = { async clearStorageData() { storageClears++ }, async clearCache() { cacheClears++ }, webRequest: { onBeforeRequest() {}, onBeforeSendHeaders(_filter, listener) { requestFence = listener } }, async fetch(url) {
-    fetches++; active++; maxActive = Math.max(maxActive, active); const snapshot = policy; const pending = gate;
-    try { if (pending) await pending; if (snapshot instanceof Error) throw snapshot; return { ok: !!snapshot && !snapshot.status, status: snapshot?.status, url, json: async () => snapshot } } finally { active-- }
+  const handlers = {}; const windows = []; const fileLoads = []; const timers = []; let menu; let menuBuilds = 0; let opened = 0; let policy = null; let gate = null; let fetches = 0; let active = 0; let maxActive = 0; let companyResponses = []; let policyResponses = []; const namedGates = new Map(); const nextPolicyRequestNames = []; const policyRequestStarts = []
+  const ses = { async clearStorageData() { storageClears++ }, async clearCache() { cacheClears++ }, webRequest: { onBeforeRequest() {}, onBeforeSendHeaders(_filter, listener) { requestFence = listener } }, async fetch(url, options = {}) {
+    fetches++; active++; maxActive = Math.max(maxActive, active); const snapshot = policyResponses.shift() || policy; const name = nextPolicyRequestNames.shift() || `request-${fetches}`; policyRequestStarts.push(name); const pending = namedGates.has(name) ? namedGates.get(name) : gate; const signal = options.signal
+    try {
+      if (pending) {
+        let abort
+        try { await Promise.race([pending, new Promise((_, reject) => { abort = () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })); if (signal?.aborted) abort(); else signal?.addEventListener('abort', abort, { once: true }) })]) }
+        finally { signal?.removeEventListener('abort', abort) }
+      }
+      if (snapshot instanceof Error) throw snapshot
+      return { ok: !!snapshot && !snapshot.status, status: snapshot?.status, url, json: async () => snapshot }
+    } finally { active-- }
   } }
-  let closed = 0
+  let closed = 0; let retryDelays = 0
   class Window extends EventEmitter {
-    constructor() { super(); this.url = ''; this.webContents = new EventEmitter(); this.webContents.session = ses; this.webContents.getURL = () => this.url; this.webContents.mainFrame = {}; this.webContents.setWindowOpenHandler = () => {}; this.webContents.reload = () => {}; windows.push(this) }
-    loadFile(file) { this.url = require('node:url').pathToFileURL(file).href; this.emit('ready-to-show'); return Promise.resolve() }
-    loadURL(url) { this.url = url; this.webContents.emit('did-finish-load'); return Promise.resolve() }
+    constructor(options = {}) { super(); this.options = options; this.bounds = { x: options.x ?? 0, y: options.y ?? 0, width: options.width ?? 500, height: options.height ?? 600 }; this.url = ''; this.webContents = new EventEmitter(); this.webContents.session = ses; this.webContents.getURL = () => this.url; this.webContents.mainFrame = {}; this.webContents.setWindowOpenHandler = () => {}; this.webContents.reload = () => {}; windows.push(this) }
+    loadFile(file, options) { fileLoads.push({ file, options }); this.url = require('node:url').pathToFileURL(file).href + (options?.query ? '?' + new URLSearchParams(options.query) : ''); this.emit('ready-to-show'); return Promise.resolve() }
+    loadURL(url) {
+      this.url = url
+      navigationStarts.push(url)
+      const finish = () => this.webContents.emit('did-finish-load')
+      if (url.endsWith('/enterprise/workbench/panes/overview/') && overviewNavigationGate) {
+        return overviewNavigationGate.then(finish)
+      }
+      finish()
+      return Promise.resolve()
+    }
     isDestroyed() { return Boolean(this.destroyed) }
     isVisible() { return true }
+    getBounds() { return { ...this.bounds } }
+    setBounds(bounds) { this.bounds = { ...bounds }; this.emit('move'); this.emit('resize') }
     isMinimized() { return false }
-    show() { this.shown = (this.shown || 0) + 1 }
+    show() { this.shown = (this.shown || 0) + 1; this.emit('show') }
     focus() {}
     destroy() { if (!this.destroyed) { this.destroyed = true; closed++; this.emit('closed') } }
     close() {
@@ -48,11 +70,15 @@ async function harness(edition, argv = [], openEnterpriseWorkbench, savedConfig,
     static fromWebContents(contents) { return windows.find(w => w.webContents === contents) }
   }
   const electron = {
-    app: Object.assign(new EventEmitter(), { setName() {}, getPath: name => paths[name] || 'C:/synthetic', setPath(name, value) { assert.equal(ready, false); paths[name] = value }, whenReady: () => { ready = true; return Promise.resolve() } }),
+    app: Object.assign(new EventEmitter(), { commandLine: { appendSwitch(name, value) { commandLineSwitches.push([name, value]) } }, setName() {}, getPath: name => paths[name] || 'C:/synthetic', setPath(name, value) { assert.equal(ready, false); paths[name] = value }, whenReady: () => { ready = true; return Promise.resolve() } }),
     safeStorage: {}, BrowserWindow: Window, WebContentsView: openEnterpriseWorkbench ? class View {} : undefined, ipcMain: { handle(name, fn) { handlers[name] = fn } }, session: { fromPartition: name => { partitions.push(name); return ses } },
+    screen: { getDisplayMatching: () => ({ workArea }) },
     net: { async fetch(url, options) {
       assert.match(url, /\/api\/connection-info\/$/)
       assert.equal(options.credentials, 'omit'); assert.equal(options.redirect, 'error'); assert.equal(options.method, 'GET')
+      const response = companyResponses.shift()
+      if (response) return { url, status: response.status, ok: response.status >= 200 && response.status < 300,
+        headers: { get: () => null }, json: async () => ({ companyId, companyName: 'Synthetic', product, protocol: 1 }) }
       const snapshot = { companyId, companyName: 'Synthetic', product, protocol: 1 }
       if (companyGate) await companyGate
       if (companyOffline) throw new Error('Synthetic offline')
@@ -61,13 +87,35 @@ async function harness(edition, argv = [], openEnterpriseWorkbench, savedConfig,
     protocol: { registerSchemesAsPrivileged(value) { assert.equal(ready, false); schemes = value } },
     Menu: { buildFromTemplate: x => x, setApplicationMenu: x => { menu = x; menuBuilds++ } }, dialog: { showErrorBox() {}, async showMessageBox() { return { response: confirmation } } }, shell: { openPath: async () => { opened++; return '' } },
   }
+  const readerRoot = argv.find(value => value.startsWith('--tradeloom-legacy-layout-root='))?.slice('--tradeloom-legacy-layout-root='.length)
+  const readerProfile = readerRoot && path.join(readerRoot, 'profile')
+  const readerUserData = readerRoot && path.join(readerRoot, 'reader-user-data')
+  const readerLocalStorage = readerProfile && path.join(readerProfile, 'Local Storage')
+  const readerLevelDb = readerLocalStorage && path.join(readerLocalStorage, 'leveldb')
+  const readerDirectories = readerRoot ? new Map([
+    [path.resolve(readerRoot), ['profile', 'reader-user-data']], [path.resolve(readerProfile), ['Local Storage']],
+    [path.resolve(readerUserData), []], [path.resolve(readerLocalStorage), ['leveldb']],
+    [path.resolve(readerLevelDb), ['CURRENT', 'MANIFEST-000001']],
+  ]) : new Map()
+  const readerFiles = new Set(readerLevelDb ? ['CURRENT', 'MANIFEST-000001'].map(name => path.resolve(readerLevelDb, name)) : [])
   const fakeFs = { existsSync: file => {
+    if (readerRoot && path.resolve(file) === path.resolve(readerRoot, 'result.json')) return false
     if (file.endsWith(path.join('original-runtime-stage617', 'release-manifest.json'))) return stage
     if (file.endsWith(path.join('original-runtime', 'release-manifest.json'))) return legacy
     return true
-  }, readFileSync: file => { if (edition && file.endsWith('edition.json')) return JSON.stringify({ edition }); if (config && file.endsWith('enterprise-client.json')) return config; throw Object.assign(Error('empty config'), { code: 'ENOENT' }) }, mkdirSync() {}, writeFileSync(_path, value) { config = value }, renameSync() {} }
+  }, lstatSync: file => {
+    const target = path.resolve(file)
+    if (readerDirectories.has(target)) return { isDirectory: () => true, isSymbolicLink: () => false, isFile: () => false }
+    if (readerFiles.has(target)) return { isDirectory: () => false, isSymbolicLink: () => false, isFile: () => true }
+    throw new Error('Unexpected synthetic filesystem stat')
+  }, realpathSync: { native: file => path.resolve(file) }, readdirSync: file => {
+    const entries = readerDirectories.get(path.resolve(file))
+    if (!entries) throw new Error('Unexpected synthetic filesystem read')
+    return [...entries]
+  }, readFileSync: file => { if (edition && file.endsWith('edition.json')) return JSON.stringify({ edition }); if (config && file.endsWith('enterprise-client.json')) return config; throw Object.assign(Error('empty config'), { code: 'ENOENT' }) }, mkdirSync(file, options) { createdDirectories.push([file, options]) }, writeFileSync(_path, value) { config = value }, renameSync() {} }
   vm.runInNewContext(fs.readFileSync(path.join(root, 'main.cjs'), 'utf8'), {
-    require: name => name === './local-provider-store.cjs' ? { createLocalProviderStore: () => localProviderStore }
+    require: name => name === './startup-presentation.cjs' ? require('../startup-presentation.cjs')
+      : name === './local-provider-store.cjs' ? { createLocalProviderStore: () => localProviderStore }
       : name.endsWith('account-provider.cjs') ? { createAccountProvider(options) {
       if (failAccountInitialization) throw new Error('Account runtime unavailable')
       accountOptions = options
@@ -82,21 +130,26 @@ async function harness(edition, argv = [], openEnterpriseWorkbench, savedConfig,
           assert.equal(typeof headers['x-tradeloom-desktop-scope-request'], 'string')
           return ownerScope
         },
-      } : name.endsWith('enterprise-dsh\\host.cjs') || name.endsWith('enterprise-dsh/host.cjs') ? { openEnterpriseWorkbench } : name === 'electron' ? electron : name === 'node:fs' ? fakeFs : name === './security.cjs' ? require('../security.cjs') : name === './login.cjs' ? {
+      } : name === './enterprise-dsh/legacy-layout-reader.cjs' ? { async runLegacyLayoutReader(args) { legacyWorkerArgs = args } }
+        : name.endsWith('enterprise-dsh\\host.cjs') || name.endsWith('enterprise-dsh/host.cjs') ? { openEnterpriseWorkbench } : name === 'electron' ? electron : name === 'node:fs' ? fakeFs : name === './security.cjs' ? require('../security.cjs') : name === './login.cjs' ? {
       signIn: async () => { secretsSent.push('password'); return { step: 'email_code' } },
       async signOut(_session, origin) { if (logoutGate) await logoutGate; if (signOutError) throw signOutError; signedOutOrigins.push(origin) },
       async verifyCode() { secretsSent.push('otp'); if (otpError) throw otpError },
       resendCode: async () => true,
       sessionPolicy: async (_session, origin) => { restored.push(origin); return null },
     } : require(name),
-    __dirname: root, process: { argv, platform: 'win32' }, setTimeout: () => 0, clearTimeout() {}, setInterval: fn => { timers.push(fn); return timers.length }, clearInterval() {}, AbortSignal, console, URL,
+    __dirname: root, process: { argv, platform: 'win32' }, setTimeout: (fn, delay) => {
+      if (delay === 120) { retryDelays++; return setImmediate(fn) }
+      return 0
+    }, clearTimeout() {}, setInterval: fn => { timers.push(fn); return timers.length }, clearInterval() {}, AbortController, AbortSignal, console, URL,
   })
   await flush()
   const settings = windows[0]
-  settings.webContents.mainFrame.url = settings.url;
-  const event = { sender: settings.webContents, senderFrame: settings.webContents.mainFrame }
+  if (settings) settings.webContents.mainFrame.url = settings.url
+  const settingsHistory = () => windows.filter(win => win.url?.includes('/index.html'))
+  const event = settings && { sender: settings.webContents, senderFrame: settings.webContents.mainFrame }
   const item = label => menu[0].submenu.find(x => x.label === label)
-  return { paths, item, schemes, providerOptions: () => providerOptions, accountOptions: () => accountOptions,
+  return { paths, createdDirectories: () => createdDirectories, commandLineSwitches: () => commandLineSwitches, legacyWorkerArgs: () => legacyWorkerArgs, item, schemes, providerOptions: () => providerOptions, accountOptions: () => accountOptions, retryDelays: () => retryDelays, fileLoads: () => fileLoads, settingsHistory, setWorkArea: value => { workArea = value },
     setOwnerScope(value) { ownerScope = value },
     failAccountInitialization() { failAccountInitialization = true },
     filterHeaders: details => new Promise(resolve => requestFence(details, resolve)), tick: async () => { timers.at(-1)(); await flush() }, focus: async () => { windows.at(-1).emit('focus'); await flush() }, window: () => windows.at(-1), stats: () => ({ fetches, maxActive, menuBuilds }), setGate: value => { gate = value }, opened: () => opened, setPolicy: value => {
@@ -107,22 +160,52 @@ async function harness(edition, argv = [], openEnterpriseWorkbench, savedConfig,
       ...value,
     }
   }, closed: () => closed, settings,
+    liveWindows: () => windows.filter(window => !window.isDestroyed()),
+    setOverviewNavigationGate: value => { overviewNavigationGate = value },
+    navigationStarts: () => [...navigationStarts],
   confirm: () => { confirmation = 1 }, failSignOut: error => { signOutError = error }, failOtp: error => { otpError = error }, signedOutOrigins,
+  setPolicyResponses: value => { policyResponses = [...value] },
   setLogoutGate: value => { logoutGate = value },
   secretsSent, partitions, restored, setCompany: value => { companyId = value }, setProduct: value => { product = value },
-  setCompanyGate: value => { companyGate = value }, setCompanyOffline: value => { companyOffline = value },
+  setCompanyGate: value => { companyGate = value }, setCompanyOffline: value => { companyOffline = value }, setCompanyResponses: value => { companyResponses = [...value] }, companyResponsesRemaining: () => companyResponses.length,
   clears: () => [storageClears, cacheClears],
+  nameNextPolicyRequest: name => nextPolicyRequestNames.push(name), setNamedPolicyGate: (name, value) => namedGates.set(name, value), policyRequestStarts: () => [...policyRequestStarts],
   async check(serverOrigin) {
-    await handlers['enterprise:check-company'](event, serverOrigin)
+    const result = await handlers['enterprise:check-company'](event, serverOrigin)
+    if (result?.ok === false) return { ok: false, message: result.message }
     handlers['enterprise:confirm-company'](event, serverOrigin)
+    return result
   },
   async connect(serverOrigin = 'https://example.invalid') {
-    await this.check(serverOrigin)
+    const checked = await this.check(serverOrigin)
+    if (checked?.ok === false) throw new Error(checked.message)
     await handlers['enterprise:sign-in'](event, { serverOrigin, username: 'synthetic', password: 'synthetic' })
     await handlers['enterprise:verify-code'](event, '123456')
     await flush()
   }, handlers, event }
 }
+
+test('saved profile presents a neutral startup surface before revalidation and restores ordinary login on failure', async () => {
+  const serverOrigin = 'https://example.invalid'
+  const h = await harness('owner', [], null, { serverOrigin, companyId: '12345678-1234-4321-9876-123456789abc' })
+  assert.deepEqual(h.fileLoads().map(({ options }) => options?.query?.startup || null), ['1', null])
+  assert.deepEqual(h.restored, [serverOrigin])
+  assert.equal(h.window().url.endsWith('/index.html'), true)
+})
+
+test('closing the neutral startup surface during saved-company validation does not reopen login', async () => {
+  let release
+  const companyGate = new Promise(resolve => { release = resolve })
+  const h = await harness('owner', [], null, {
+    serverOrigin: 'https://example.invalid', companyId: '12345678-1234-4321-9876-123456789abc',
+  }, { companyGate })
+  h.window().close()
+  release()
+  await flushRecovery()
+  assert.equal(h.closed(), 1)
+  assert.equal(h.fileLoads().length, 1)
+  assert.equal(h.window().isDestroyed(), true)
+})
 
 test('packaged editions select distinct profile and session paths before ready; generic unchanged', async () => {
   const owner = await harness('owner'); const factory = await harness('factory'); const generic = await harness()
@@ -131,15 +214,40 @@ test('packaged editions select distinct profile and session paths before ready; 
   assert.deepEqual(generic.paths, {})
   assert.match(owner.paths.userData, /Enterprise-owner$/)
   assert.match(factory.paths.userData, /Enterprise-factory$/)
+  const ignoredEditionOverride = await harness('owner', ['--user-data-dir=C:/Users/QA/Alternate Profile'])
+  assert.match(ignoredEditionOverride.paths.userData, /Enterprise-owner$/)
   await assert.rejects(harness('remote-role'), /Invalid client edition/)
   const shared = ['--smoke-enterprise', '--enterprise-qa-root=C:/same-test-base']
   const qaOwner = await harness('owner', shared); const qaFactory = await harness('factory', shared)
   assert.match(qaOwner.paths.userData, /same-test-base/)
   assert.match(qaFactory.paths.userData, /same-test-base/)
   assert.notEqual(qaOwner.paths.userData, qaFactory.paths.userData)
+  const ignoredSmokeOverride = await harness(undefined, [...shared, '--user-data-dir=C:/Users/QA/Alternate Profile'])
+  assert.equal(ignoredSmokeOverride.paths.userData, path.join('C:/same-test-base', 'TradeLoom Enterprise Client'))
   await assert.rejects(harness('owner', ['--smoke-enterprise', '--enterprise-qa-root=']), /QA root must be absolute/)
   await assert.rejects(harness('owner', ['--smoke-enterprise', '--enterprise-qa-root=relative']), /QA root must be absolute/)
   assert.match((await harness('owner', ['--smoke-enterprise'])).paths.userData, /TradeLoomEnterpriseSmoke/)
+})
+
+test('generic Personal applies only an explicit absolute local profile before ready', async () => {
+  const profile = 'C:/Users/QA/Test Profile With Spaces'
+  const generic = await harness(undefined, [`--user-data-dir=${profile}`])
+  assert.equal(generic.paths.userData, path.win32.resolve(profile))
+  assert.equal(generic.paths.sessionData, path.win32.resolve(profile))
+  assert.equal(generic.createdDirectories()[0][0], path.win32.resolve(profile))
+  assert.equal(generic.createdDirectories()[0][1].recursive, true)
+  await assert.rejects(harness(undefined, ['--user-data-dir=relative/profile']), /absolute local path/)
+  await assert.rejects(harness(undefined, ['--user-data-dir=\\\\server\\share\\profile']), /absolute local path/)
+  await assert.rejects(harness(undefined, [`--user-data-dir=${profile}`, `--user-data-dir=${profile}`]), /single absolute local path/)
+
+  const root = path.join(require('node:os').tmpdir(), 'tradeloom-layout-import-policy-test')
+  const legacy = await harness(undefined, ['--tradeloom-legacy-layout-reader', `--tradeloom-legacy-layout-root=${root}`, `--user-data-dir=${profile}`])
+  assert.equal(legacy.paths.userData, path.join(root, 'reader-user-data'))
+  assert.equal(legacy.paths.sessionData, path.join(root, 'reader-user-data'))
+  assert.deepEqual(legacy.commandLineSwitches(), [['user-data-dir', path.join(root, 'reader-user-data')]])
+  assert.deepEqual(JSON.parse(JSON.stringify(legacy.legacyWorkerArgs())), {
+    profileDir: path.join(root, 'profile'), userDataDir: path.join(root, 'reader-user-data'), outputPath: path.join(root, 'result.json'),
+  })
 })
 
 test('an unavailable native account leaves the existing Personal workbench and role assistant open', async () => {
@@ -218,19 +326,24 @@ test('visible poll/focus revocation and network recovery update native menus wit
   h.setPolicy(owner);await h.tick();assert.equal(h.item('打开本地完整工作台').enabled,true)
 })
 
-test('slow policy checks are single flight and stale navigation cannot re-enable old privileges', async () => {
+test('slow policy checks cancel an obsolete request before starting current navigation and cannot re-enable old privileges', async () => {
   const h = await harness()
   const owner = { role:'owner',capabilities:{local_workbench:true,owner_tools:true,server_ops:true} }
   h.setPolicy(owner);await h.connect()
-  let release;h.setGate(new Promise(r=>release=r))
+  let release;const staleGate = new Promise(r=>release=r);h.setNamedPolicyGate('old-navigation', staleGate);h.nameNextPolicyRequest('old-navigation')
   const before=h.stats().fetches;await h.tick();await h.tick();await h.focus()
   assert.equal(h.stats().fetches,before+1)
+  assert.deepEqual(h.policyRequestStarts().at(-1),'old-navigation')
   const win=h.window()
   win.webContents.emit('did-start-navigation',{},'https://example.invalid/enterprise/console/',false,true)
   win.url='https://example.invalid/enterprise/console/'
   h.setPolicy({role:'registrar',capabilities:{}})
-  win.webContents.emit('did-finish-load');h.setGate(null);release();await flush();await flush()
+  h.nameNextPolicyRequest('current-navigation')
+  win.webContents.emit('did-finish-load');await flush();await flush()
+  assert.ok(h.policyRequestStarts().includes('current-navigation'), 'current policy fetch should start before the stale gate is released')
   assert.equal(h.stats().maxActive,1)
+  assert.equal(h.item('打开本地完整工作台').enabled,false)
+  release();await flush();await flush()
   assert.equal(h.item('打开本地完整工作台').enabled,false)
 })
 
@@ -359,6 +472,49 @@ test('OTP opens the packaged shared shell with the verified origin and Electron 
   assert.equal(shellOptions.openPersonalConnection(), false)
 })
 
+test('native Personal shell entry does not wait for the hidden overview navigation', async () => {
+  let nativeEntryCount = 0
+  let shellOptions
+  const shell = new EventEmitter()
+  const h = await harness('owner', [], async options => { nativeEntryCount++; shellOptions = options; return shell })
+  h.setPolicy({ role: 'owner', capabilities: {}, workbench: { personal: ['records'] } })
+  let releaseOverview
+  h.setOverviewNavigationGate(new Promise(resolve => { releaseOverview = resolve }))
+  const connecting = h.connect()
+  await flushRecovery()
+  const entriesBeforeOverviewRelease = nativeEntryCount
+  releaseOverview()
+  await connecting
+  assert.equal(entriesBeforeOverviewRelease, 1)
+  assert.equal(h.navigationStarts().some(url => url.endsWith('/enterprise/workbench/panes/overview/')), false)
+  assert.equal(shellOptions.origin, 'https://example.invalid')
+  assert.equal(shellOptions.session, h.window().webContents.session)
+})
+
+test('failed native shell entry preserves the delayed authenticated portal overview fallback', async () => {
+  let nativeEntryCount = 0
+  const h = await harness('owner', [], async () => { nativeEntryCount++; return null })
+  h.setPolicy({ role: 'owner', capabilities: {}, workbench: { personal: ['records'] } })
+  let releaseOverview
+  h.setOverviewNavigationGate(new Promise(resolve => { releaseOverview = resolve }))
+  const connecting = h.connect()
+  await flushRecovery()
+  assert.equal(nativeEntryCount, 1)
+  assert.equal(h.navigationStarts().some(url => url.endsWith('/enterprise/workbench/panes/overview/')), true)
+  assert.equal(h.window().shown, undefined)
+  releaseOverview()
+  await connecting
+  assert.equal(h.window().shown, 1)
+})
+
+test('Personal portal overview remains the normal entry when the DSH host is unavailable', async () => {
+  const h = await harness('owner')
+  h.setPolicy({ role: 'owner', capabilities: {}, workbench: { personal: ['records'] } })
+  await h.connect()
+  assert.equal(h.navigationStarts().some(url => url.endsWith('/enterprise/workbench/panes/overview/')), true)
+  assert.equal(h.window().shown, 1)
+})
+
 test('chooses the separate Stage 6.17 account profile and keeps the legacy assistant independent', async () => {
   for (const [edition, legacy] of [['owner', true], ['owner', false], ['factory', true]]) {
     let shellOptions
@@ -389,9 +545,16 @@ test('company confirmation fences credentials, OTP and persisted company identit
   const other = '12345678-1234-4321-9876-123456789abd'
   const credentials = { serverOrigin, username: 'fixture', password: 'fixture' }
   await assert.rejects(invoke('sign-in', credentials), /先检查/)
-  await assert.rejects(invoke('check-company', serverOrigin + '/#company=' + other), /不一致/)
+  assert.deepEqual(await h.check(serverOrigin + '/#company=' + other), {
+    ok: false, message: '服务器的公司标识与已确认的信息不一致。',
+  })
+  await assert.rejects(invoke('sign-in', credentials), /先检查并确认/)
   h.setProduct('unrelated')
-  await assert.rejects(invoke('check-company', serverOrigin), /核对端口和服务分流/)
+  assert.deepEqual(await h.check(serverOrigin), {
+    ok: false, message: '已连接到该地址，但未找到织贸企业服务。请联系公司管理员核对端口和服务分流。',
+  })
+  await assert.rejects(invoke('sign-in', credentials), /先检查并确认/)
+  assert.deepEqual(h.secretsSent, [])
   h.setProduct('tradeloom-enterprise')
   let release
   h.setCompanyGate(new Promise(resolve => { release = resolve }))
@@ -399,7 +562,9 @@ test('company confirmation fences credentials, OTP and persisted company identit
   h.setCompanyGate(null)
   await h.check('https://another.invalid')
   release()
-  await assert.rejects(oldCheck, /地址已更改/)
+  const staleResult = await oldCheck
+  assert.equal(staleResult.ok, false)
+  assert.equal(staleResult.message, '连接地址已更改，请重新检查。')
   await assert.rejects(invoke('sign-in', credentials), /先检查/)
   assert.deepEqual(h.secretsSent, [])
   await h.check(serverOrigin)
@@ -410,7 +575,9 @@ test('company confirmation fences credentials, OTP and persisted company identit
   h.setCompany('12345678-1234-4321-9876-123456789abc')
   await invoke('verify-code', '123456')
   h.setCompany(other)
-  await assert.rejects(invoke('check-company', serverOrigin), /不一致/)
+  assert.deepEqual(await h.check(serverOrigin), {
+    ok: false, message: '服务器的公司标识与已确认的信息不一致。',
+  })
 })
 
 test('legacy origin and mismatched saved company cannot restore a session', async () => {
@@ -478,7 +645,8 @@ test('A and B keep separate stored company identities when returning to the firs
   assert.notEqual(appearanceFiles[1], appearanceFiles[0])
   assert.equal(await folder(0), null)
   assert.notEqual(await folder(1), folderA)
-  await assert.rejects(h.check(a), /不一致/)
+  assert.deepEqual(await h.check(a), { ok: false, message: '服务器的公司标识与已确认的信息不一致。' })
+  assert.deepEqual(h.secretsSent, ['password', 'otp', 'password', 'otp'])
   const config = h.handlers['enterprise:get-config'](h.event)
   assert.deepEqual(Array.from(config.recentOrigins), [b, a])
   h.setCompany('12345678-1234-4321-9876-123456789abc')
@@ -497,18 +665,27 @@ test('active company mismatch closes only that workbench and clears its session 
   const mismatch = '12345678-1234-4321-9876-123456789abd'
   await h.connect(origin)
   const win = h.window()
-  const invoke = (name, value) => h.handlers['enterprise:' + name](h.event, value)
+  const secretsBeforeChecks = [...h.secretsSent]
   h.setCompanyOffline(true)
-  await assert.rejects(invoke('check-company', origin), /无法确认/)
+  assert.deepEqual(await h.check(origin), {
+    ok: false, message: '无法确认织贸企业服务，请检查地址、网络和 HTTPS 证书。',
+  })
   h.setCompanyOffline(false)
-  await assert.rejects(invoke('check-company', 'https://another.invalid/#company=' + mismatch), /不一致/)
-  await assert.rejects(invoke('check-company', origin + '/#company=' + mismatch), /不一致/)
+  assert.deepEqual(await h.check('https://another.invalid/#company=' + mismatch), {
+    ok: false, message: '服务器的公司标识与已确认的信息不一致。',
+  })
+  assert.deepEqual(await h.check(origin + '/#company=' + mismatch), {
+    ok: false, message: '地址中的公司标识与已确认的信息不一致。',
+  })
   assert.equal(win.isDestroyed(), false)
   assert.deepEqual(h.clears(), [0, 0])
+  assert.deepEqual(h.secretsSent, secretsBeforeChecks)
   h.setCompany(mismatch)
-  await assert.rejects(invoke('check-company', origin), /不一致/)
+  assert.deepEqual(await h.check(origin), {
+    ok: false, message: '服务器的公司标识与已确认的信息不一致。',
+  })
   assert.equal(win.isDestroyed(), true)
-  assert.equal(invoke('get-config').connected, false)
+  assert.equal(h.handlers['enterprise:get-config'](h.event).connected, false)
   assert.equal(h.settings.isDestroyed(), false)
   assert.deepEqual(h.clears(), [1, 1])
   assert.deepEqual(h.signedOutOrigins, [])
@@ -563,18 +740,124 @@ test('a changed authorized Personal projection opens one new workbench in the sa
   assert.equal(previous.parent.shown, undefined)
 })
 
-test('denied and signed-out policy do not rebuild a closed personal shell', async () => {
-  for (const policy of [{ status: 403 }, new Error('offline policy'), { status: 401 }]) {
+test('transient company discovery failure during authorization recovery retries before showing local settings', async () => {
+  const f = workbenchRecoveryFixture()
+  const h = await harness(undefined, [], f.open)
+  h.setPolicy({ role: 'owner', capabilities: {}, workbench: { personal: ['records'] } })
+  await h.connect()
+  const [previous] = f.opens
+  const initialSettingsShows = h.settings.shown || 0
+  h.setCompanyResponses([{ status: 503 }, { status: 200 }])
+  f.close()
+  await flushRecovery()
+  assert.equal(previous.shell.isDestroyed(), true)
+  assert.equal(f.opens.length, 2)
+  assert.equal(previous.parent.shown, undefined)
+  assert.equal(h.settings.shown || 0, initialSettingsShows)
+  assert.equal(f.opens[1].shell.shown, 1)
+  assert.equal(h.retryDelays(), 1)
+})
+
+test('transient capability gateway failure during authorization recovery retries with a fresh policy before restoring the workbench', async () => {
+  for (const status of [502, 530]) {
+    const f = workbenchRecoveryFixture()
+    const h = await harness(undefined, [], f.open)
+    h.setPolicy({ role: 'owner', capabilities: {}, workbench: { personal: ['records'] } })
+    await h.connect()
+    const [previous] = f.opens
+    const initialSettingsShows = h.settings.shown || 0
+    h.setPolicyResponses([{ status }, { authentication: { email_verified: true }, configuration_conflict: false, role: 'owner', capabilities: {}, workbench: { personal: ['records'] } }])
+    f.close()
+    await flushRecovery()
+    assert.equal(f.opens.length, 2, `HTTP ${status}`)
+    assert.equal(previous.shell.isDestroyed(), true)
+    assert.equal(previous.parent.shown, undefined)
+    assert.equal(h.settings.shown || 0, initialSettingsShows)
+    assert.equal(f.opens[1].shell.shown, 1)
+    assert.equal(h.retryDelays(), 1)
+  }
+})
+test('persistent Cloudflare 530 fails closed after one bounded authorization retry', async () => {
+  const f = workbenchRecoveryFixture()
+  const h = await harness(undefined, [], f.open)
+  h.setPolicy({ role: 'owner', capabilities: {}, workbench: { personal: ['records'] } })
+  await h.connect()
+  const [previous] = f.opens
+  const initialSettingsShows = h.settings.shown || 0
+  h.setPolicyResponses([{ status: 530 }, { status: 530 }, { authentication: { email_verified: true }, configuration_conflict: false, role: 'owner', capabilities: {}, workbench: { personal: ['records'] } }])
+  f.close()
+  await flushRecovery()
+  assert.equal(f.opens.length, 1)
+  assert.equal(previous.shell.isDestroyed(), true)
+  assert.equal(previous.parent.isDestroyed(), true)
+  assert.equal(previous.parent.shown, undefined)
+  assert.equal(h.settings.isDestroyed(), false)
+  assert.equal(h.settings.shown, initialSettingsShows + 1)
+  const config = h.handlers['enterprise:get-config'](h.event)
+  assert.equal(config.connected, false)
+  assert.equal(config.serverOrigin, 'https://example.invalid')
+  assert.deepEqual(h.clears(), [0, 0])
+  assert.equal(h.retryDelays(), 1)
+})
+test('persistent company discovery failure exhausts one retry and exposes only local connection settings', async () => {
+  const f = workbenchRecoveryFixture()
+  const h = await harness(undefined, [], f.open)
+  h.setPolicy({ role: 'owner', capabilities: {}, workbench: { personal: ['records'] } })
+  await h.connect()
+  const [previous] = f.opens
+  h.settings.destroy()
+  h.setWorkArea({ x: -1600, y: -100, width: 380, height: 240 })
+  previous.shell.setBounds({ x: -1900, y: -50, width: 900, height: 600 })
+  h.setCompanyResponses([{ status: 502 }, { status: 504 }, { status: 200 }])
+  f.close()
+  await flushRecovery()
+  assert.equal(previous.shell.isDestroyed(), true)
+  assert.equal(f.opens.length, 1)
+  assert.equal(previous.parent.isDestroyed(), true)
+  assert.equal(previous.parent.shown, undefined)
+  const replacementSettings = h.settingsHistory().at(-1)
+  assert.ok(replacementSettings)
+  assert.notEqual(replacementSettings, h.settings)
+  assert.equal(replacementSettings.isDestroyed(), false)
+  assert.equal(replacementSettings.shown, 1)
+  assert.deepEqual(
+    (({ x, y, width, height, minWidth, minHeight }) => ({ x, y, width, height, minWidth, minHeight }))(replacementSettings.options),
+    { x: -1600, y: -100, width: 380, height: 240, minWidth: 380, minHeight: 240 },
+  )
+  assert.deepEqual(h.clears(), [0, 0])
+  assert.equal(h.companyResponsesRemaining(), 1)
+  assert.equal(h.retryDelays(), 1)
+  replacementSettings.close()
+  assert.deepEqual(h.liveWindows(), [])
+})
+
+test('denied, redirected, and signed-out policy do not rebuild a closed personal shell', async () => {
+  for (const policy of [{ status: 403 }, new Error('offline policy'), { status: 401 }, { status: 302 }]) {
     const f = workbenchRecoveryFixture()
     const h = await harness(undefined, [], f.open)
     h.setPolicy({ role: 'owner', capabilities: {} })
     await h.connect()
+    const [previous] = f.opens
+    h.settings.destroy()
+    h.setWorkArea({ x: 2560, y: -40, width: 1920, height: 1080 })
+    previous.shell.setBounds({ x: 2615, y: 50, width: 1440, height: 920 })
     h.setPolicy(policy)
     f.close()
     await flush()
     assert.equal(f.opens.length, 1)
-    assert.equal(f.opens[0].parent.isDestroyed(), policy.status === 401)
-    assert.equal(f.opens[0].parent.shown, policy.status === 401 ? undefined : 1)
+    assert.equal(h.retryDelays(), 0)
+    const signedOut = policy.status === 401 || policy.status === 302
+    assert.equal(f.opens[0].parent.isDestroyed(), signedOut)
+    assert.equal(f.opens[0].parent.shown, signedOut ? undefined : 1)
+    if (signedOut) {
+      const replacementSettings = h.settingsHistory().at(-1)
+      assert.ok(replacementSettings)
+      assert.notEqual(replacementSettings, h.settings)
+      assert.deepEqual(
+        (({ x, y, width, height, minWidth, minHeight }) => ({ x, y, width, height, minWidth, minHeight }))(replacementSettings.options),
+        { x: 3085, y: 210, width: 500, height: 600, minWidth: 430, minHeight: 560 },
+      )
+    }
   }
 })
 

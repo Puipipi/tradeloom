@@ -1,0 +1,29 @@
+<form method="post" action="{% url 'enterprise-owner-quote-drafts' %}" class="owner-quote-form">
+  {% csrf_token %}<input type="hidden" name="action" value="{{ form_action }}"><input type="hidden" name="request_key" value="{{ form_request_key }}">
+  {% if source_token %}<input type="hidden" name="source_token" value="{{ source_token }}">{% endif %}
+  {% if form_action == 'revise' %}<input type="hidden" name="draft_id" value="{{ draft.pk }}"><input type="hidden" name="expected_revision" value="{{ draft.latest_revision }}">{% endif %}
+  {% if form_action == 'revise' and selected_revision.snapshot.supplier_basis %}<label><input type="checkbox" name="manual_basis_confirmed" value="yes" required>我明确将本次新版本切换为手工成本依据；旧版供应商回复仍保留在历史版本中，本次不会沿用其来源。</label>{% endif %}
+  <fieldset><legend>报价对象</legend>
+    <label>客户称呼（仅草稿文字，未关联客户）<input name="customer_label" required maxlength="160" value="{{ initial.customer_label }}"></label>
+    <label>商品或服务<input name="item_label" required maxlength="200" value="{{ initial.item_label }}"></label>
+    <label>报价单位（按原样填写，不自动换算）<input name="quote_unit" required maxlength="80" value="{{ initial.quote_unit }}"></label>
+    <label>报价币种<input name="quote_currency" required pattern="[A-Z]{3}" maxlength="3" value="{{ initial.quote_currency|default:'CNY' }}"></label>
+    <label>报价日期<input type="date" name="quote_date" required value="{{ initial.quote_date|default:today }}"></label>
+    <label>报价有效至<input type="date" name="valid_until" required value="{{ initial.valid_until }}"></label>
+  </fieldset>
+  <fieldset><legend>价格依据与有效期</legend>
+    <p>请说明原始凭据或手工输入依据。成本币种须与报价相同，依据有效期须覆盖整份报价。此表不连接或推断客户、SKU、汇率、税务或批准毛利。</p>
+    <label>依据说明<textarea name="basis_evidence" required maxlength="4000" rows="3">{{ initial.basis_evidence }}</textarea></label>
+    <label>依据日期<input type="date" name="basis_date" required value="{{ initial.basis_date }}"></label>
+    <label>依据有效至<input type="date" name="basis_valid_until" required value="{{ initial.basis_valid_until }}"></label>
+    <label>成本币种<input name="basis_currency" required pattern="[A-Z]{3}" maxlength="3" value="{{ initial.basis_currency|default:'CNY' }}"></label>
+  </fieldset>
+  <fieldset><legend>数量档位与核算</legend>
+    <label>售价小数位（明确选择）<input type="number" name="price_precision" min="0" max="6" required value="{{ initial.price_precision|default:'2' }}"></label>
+    <p>每档填写数量、该档单位成本和你输入的目标毛利百分比。售价按「单位成本 ÷ (1 − 目标毛利率)」并向上舍入；税费和汇率不推算。</p>
+    <div class="table-wrap"><table><thead><tr><th>档位</th><th>数量</th><th>单位成本</th><th>目标毛利 %</th></tr></thead><tbody>
+      {% for tier in tier_rows %}<tr><th scope="row">{{ tier.number }}</th><td><input aria-label="第 {{ tier.number }} 档数量" name="quantity_{{ tier.number }}" inputmode="decimal" value="{{ tier.quantity }}"></td><td><input aria-label="第 {{ tier.number }} 档单位成本" name="cost_{{ tier.number }}" inputmode="decimal" value="{{ tier.cost }}"></td><td><input aria-label="第 {{ tier.number }} 档目标毛利百分比" name="margin_{{ tier.number }}" inputmode="decimal" value="{{ tier.margin }}"></td></tr>{% endfor %}
+    </tbody></table></div>
+  </fieldset>
+  <button type="submit">{% if form_action == 'revise' %}保存新版本{% else %}创建报价草稿{% endif %}</button>
+</form>

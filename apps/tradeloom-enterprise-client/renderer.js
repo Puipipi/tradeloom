@@ -83,8 +83,10 @@ function resetCompany() {
   account.disabled = true
   companyInfo.hidden = true
   confirmButton.hidden = true
+  checkButton.hidden = false
   username.value = ''
   password.value = ''
+  button.hidden = true
   button.disabled = true
 }
 let busy = false
@@ -99,6 +101,7 @@ function setStep(value) {
   code.disabled = !value
   code.value = ''
   password.value = ''
+  button.hidden = !value && !confirmed
   button.disabled = !value && !confirmed
   button.textContent = value ? '验证并登录' : '登录'
 }
@@ -122,22 +125,31 @@ function showConnection(changing = false) {
   username.value = ''
   status.textContent = ''
 }
-window.tradeloomEnterprise.getConfig().then(config => {
-  connection = config
-  const recent = document.querySelector('#recent-connections')
-  for (const origin of config.recentOrigins) {
-    const option = document.createElement('option')
-    option.value = origin
-    recent.append(option)
-  }
-  showConnection()
-})
-async function perform(operation) {
+if (new URLSearchParams(location.search).get('startup') === '1') {
+  heading.textContent = '织贸'
+  intro.textContent = '正在检查已保存的公司连接…'
+  form.hidden = true
+  actions.hidden = true
+  deepSeekSettings.hidden = true
+  status.textContent = '正在验证公司与登录会话。'
+} else {
+  window.tradeloomEnterprise.getConfig().then(config => {
+    connection = config
+    const recent = document.querySelector('#recent-connections')
+    for (const origin of config.recentOrigins) {
+      const option = document.createElement('option')
+      option.value = origin
+      recent.append(option)
+    }
+    showConnection()
+  })
+}
+async function perform(operation, pendingMessage = '正在验证…') {
   if (busy) return
   busy = true
   for (const item of document.querySelectorAll('button:not(#save-deepseek-key, #remove-deepseek-key)')) item.disabled = true
   input.disabled = true
-  status.textContent = '正在验证…'
+  status.textContent = pendingMessage
   try { return await operation() } catch (error) { status.textContent = error?.message || '操作失败，请重试。' }
   finally { input.disabled = emailStep; busy = false; for (const item of document.querySelectorAll('button:not(#save-deepseek-key, #remove-deepseek-key)')) item.disabled = false; button.disabled = !emailStep && !confirmed }
 }
@@ -152,23 +164,29 @@ checkButton.addEventListener('click', () => perform(async () => {
   let company
   try {
     company = await window.tradeloomEnterprise.checkCompany(address)
-  } catch (error) {
+  } catch {
+    if (address === input.value) status.textContent = '无法检查企业连接，请重试。'
+    return
+  }
+  if (company.ok === false) {
     if (connection.connected) {
-      const config = await window.tradeloomEnterprise.getConfig()
-      if (!config.connected) {
+      const config = await window.tradeloomEnterprise.getConfig().catch(() => null)
+      if (config && !config.connected) {
         connection = config
         cancelChange.hidden = true
         heading.textContent = heading.textContent.replace('服务器与账号', '登录织贸')
       }
     }
-    throw error
+    if (address === input.value) status.textContent = company.message
+    return
   }
   if (address !== input.value) return
   checked = true
-  companyInfo.textContent = company.companyName + ' · ' + company.serverOrigin
+  checkButton.hidden = true
+  companyInfo.textContent = `企业名称：${company.companyName} · 企业标识：${company.companyId} · 连接地址：${company.serverOrigin}`
   companyInfo.hidden = false
   confirmButton.hidden = false
-  status.textContent = '请核对企业名称与连接地址。'
+  status.textContent = '请核对企业名称、企业标识和连接地址。'
 }))
 confirmButton.addEventListener('click', () => perform(async () => {
   if (!checked) return
@@ -179,11 +197,16 @@ confirmButton.addEventListener('click', () => perform(async () => {
   account.hidden = false
   account.disabled = false
   confirmButton.hidden = true
+  button.hidden = false
+  button.disabled = false
   status.textContent = ''
   username.focus()
 }))
 form.addEventListener('submit', async event => {
   event.preventDefault()
+  const pendingMessage = emailStep
+    ? '正在验证邮箱验证码…'
+    : '正在验证账号，可能需要发送邮箱验证码…'
   await perform(async () => {
     if (emailStep) {
       const value = code.value; code.value = ''
@@ -198,7 +221,7 @@ form.addEventListener('submit', async event => {
         if (result?.step === 'email_code') { setStep(true); status.textContent = '请输入账号绑定邮箱收到的验证码。'; code.focus() }
       } finally { credentials.password = '' }
     }
-  })
+  }, pendingMessage)
 })
 document.querySelector('#change-server').addEventListener('click', () => {
   showConnection(true)
@@ -227,7 +250,7 @@ for (const [id, reason] of [['switch-account', 'switch'], ['sign-out', 'logout']
 document.querySelector('#resend-code').addEventListener('click', () => perform(async () => {
   await window.tradeloomEnterprise.resendCode()
   status.textContent = '验证码已重新发送，旧验证码已失效。'
-}))
+}, '正在重新发送邮箱验证码…'))
 document.querySelector('#restart-login').addEventListener('click', () => perform(async () => {
   await window.tradeloomEnterprise.restartLogin()
   resetCompany(); setStep(false); status.textContent = ''; input.focus()

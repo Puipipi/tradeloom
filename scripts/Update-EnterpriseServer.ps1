@@ -2,7 +2,7 @@ param([string]$DataRoot = (Join-Path $env:LOCALAPPDATA 'TradeLoomEnterpriseServe
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath($DataRoot).TrimEnd('\')
 $source = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-$config = Get-Content -LiteralPath (Join-Path $root 'server-config.json') -Raw | ConvertFrom-Json
+$config = Get-Content -LiteralPath (Join-Path $root 'server-config.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 foreach ($pair in @(@('install_root',''), @('app_root','app'), @('runtime_root','runtime'), @('postgres_data','postgres-data'))) {
   $expected = if ($pair[1]) { Join-Path $root $pair[1] } else { $root }
   if ([IO.Path]::GetFullPath([string]$config.($pair[0])).TrimEnd('\') -ine $expected) { throw 'Installation paths do not belong to DataRoot; nothing changed.' }

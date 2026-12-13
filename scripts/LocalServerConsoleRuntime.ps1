@@ -3,7 +3,7 @@
 function Invoke-LocalServerConsoleCommand {
   param([string]$DataRoot, [ValidateSet('enable', 'open')][string]$Action)
   $root = (Resolve-Path -LiteralPath $DataRoot).Path
-  $config = Get-Content -LiteralPath (Join-Path $root 'server-config.json') -Raw | ConvertFrom-Json
+  $config = Get-Content -LiteralPath (Join-Path $root 'server-config.json') -Raw -Encoding UTF8 | ConvertFrom-Json
   if (Get-EnterpriseHttpsEnabled -Configuration $config) { throw 'HTTPS 模式请使用正常登录入口。' }
   $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
   $permitted = @($identity.User.Value, 'S-1-5-18', 'S-1-5-32-544')

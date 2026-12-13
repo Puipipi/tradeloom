@@ -1,0 +1,12 @@
+{% load static %}<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>选择报价来源</title><link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}"><link rel="stylesheet" href="{% static 'enterprise_portal/portal.css' %}"></head><body class="portal business-page">
+<header class="portal-header"><h1>选择潜在客户并预填报价</h1><a href="{% url 'enterprise-owner-quote-drafts' %}">返回个人报价草稿</a></header><main class="portal-content">
+<p>从已保存的市场试验和潜在客户搜索选择来源。报价保存后仍标记为潜在客户。</p>
+{% if error %}<p role="alert">{{ error }}</p>{% endif %}
+<section><h2>当前市场试验</h2><p>{% if trial.basis %}{{ trial.basis.sku.code }} · {{ trial.basis.sku.name }}{% else %}{{ trial.sku.sku }} · {{ trial.sku.name }}{% endif %} · {{ trial.country }} · {{ trial.window_start|date:"Y-m-d" }} 至 {{ trial.window_end|date:"Y-m-d" }}</p></section>
+<section><h2>选择一个已保存的潜在客户</h2>
+{% if candidate_page.paginator.count %}<form method="get" action="{% url 'enterprise-owner-quote-market-start' trial.pk %}"><input type="hidden" name="page" value="{{ candidate_page.number }}"><label>潜在客户与搜索<select name="candidate" required><option value="">请选择</option>{% for choice in choices %}<option value="{{ choice.id }}"{% if selected_candidate and selected_candidate.pk == choice.id %} selected{% endif %}>{{ choice.name }} · {{ choice.product }} / {{ choice.market }} · {{ choice.updated|date:"Y-m-d" }}</option>{% endfor %}</select></label><button type="submit">预览已选来源</button></form>
+<nav aria-label="潜在客户分页">{% if candidate_page.has_previous %}<a href="?page={{ candidate_page.previous_page_number }}">上一页</a>{% endif %} 第 {{ candidate_page.number }} / {{ candidate_page.paginator.num_pages }} 页 {% if candidate_page.has_next %}<a href="?page={{ candidate_page.next_page_number }}">下一页</a>{% endif %}</nav>
+{% else %}<p>当前没有带来源依据的已保存潜在客户。先从已有发现流程保存来源，再返回这里选择。</p>{% endif %}
+</section>
+{% if source %}<section><h2>已选潜在客户来源</h2><p>{{ source.candidate_label }} · {{ source.search_product }} / {{ source.search_market }}</p><p>请核对预填的潜在客户称呼和 SKU，再填写价格依据与数量档位。</p>{% include "enterprise_portal/_owner_quote_form.html" with form_action="create" form_request_key=request_key initial=initial tier_rows=tier_rows source_token=source_token %}</section>{% endif %}
+</main>{% include "enterprise_portal/live_permissions.html" %}</body></html>

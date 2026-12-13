@@ -4,6 +4,7 @@
   "private": true,
   "description": "Standalone Electron client for a separately hosted TradeLoom enterprise server",
   "main": "main.cjs",
+  "tradeloomCuaSecondaryInactive": 1,
   "scripts": {
     "start": "electron .",
     "package:win": "powershell -NoProfile -File ../../scripts/package-enterprise-client.ps1"

@@ -9,6 +9,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from enterprise_portal import tests_business
+from enterprise_portal.models import OwnerCustomerFollowupAction, OwnerCustomerFollowupPrediction
 from enterprise_portal.testing import EmailVerifiedTestCase
 from workbench.customers.service import FOLLOWUP_RULE_ID, FOLLOWUP_RULE_VERSION
 from workbench.models import Customer, CustomerAction, CustomerAlias, CustomerEvent, CustomerPrediction
@@ -72,9 +73,9 @@ class EnterpriseCustomerInsightsTests(EmailVerifiedTestCase):
                 ("unknown_kind", cls.today),
             ]
         ])
-        cls.suggestion = "建议跟进：已沉默 24 天，历史下单间隔中位数 7.5 天，覆盖 3 笔订单。"
+        cls.legacy_suggestion = "建议跟进：已沉默 24 天，历史下单间隔中位数 7.5 天，覆盖 3 笔订单。"
         for customer_id, rule, result, suggestion, status in (
-            (event.customer_id, FOLLOWUP_RULE_ID, "recommended", cls.suggestion, "accepted"),
+            (event.customer_id, FOLLOWUP_RULE_ID, "recommended", cls.legacy_suggestion, "accepted"),
             (cls.reassigned.pk, FOLLOWUP_RULE_ID, "recommended", "bad-cross-customer", "suggested"),
             (event.customer_id, "unknown_rule", "recommended", "bad-unknown-rule", "suggested"),
             (event.customer_id, FOLLOWUP_RULE_ID, "recommended", "bad-status", "unknown"),
@@ -99,22 +100,21 @@ class EnterpriseCustomerInsightsTests(EmailVerifiedTestCase):
         self.assertContains(listing, "客户洞察")
         self.assertEqual(listing.context["page"].paginator.count, 1)
         row = listing.context["customers"][0]
-        self.assertEqual((row["event_count"], row["last_order"], row["open_actions"]), (2, self.last_order, 1))
+        self.assertEqual((row["event_count"], row["last_order"]), (2, self.last_order))
+        self.assertEqual(row["open_actions"], 0)
         self.assertContains(listing, detail + "?q=%25_")
         response = self.client.get(detail, {"q": "归并族", "page": "2"})
         self.assertIn("no-store", response["Cache-Control"])
         self.assertEqual(list(response.context["aliases"]), ["归并族 ^%_ 别名", "第二个确认别名"])
         self.assertEqual(response.context["event_page"].paginator.count, 2)
         self.assertEqual(response.context["last_order"], self.last_order)
-        self.assertEqual(len(response.context["actions"]), 2)
-        self.assertContains(response, self.suggestion)
-        self.assertContains(response, "已接受")
-        self.assertContains(response, "已完成")
+        self.assertEqual(response.context["actions"], [])
         self.assertContains(response, "page=2")
         for forbidden in (
             "unknown_kind", "payload-sentinel", "source-refs-sentinel", "private-source",
             "private-notes-never-returned", "125.00", "bad-cross-customer", "bad-unknown-rule", "bad-status",
             "unsafe-freeform-suggestion", "prediction-snapshot-sentinel", "follow-up-note-sentinel", "已改派简称",
+            self.legacy_suggestion,
         ):
             self.assertNotContains(response, forbidden)
         self.assertEqual(self.client.post(detail).status_code, 403)
@@ -126,6 +126,35 @@ class EnterpriseCustomerInsightsTests(EmailVerifiedTestCase):
         page = self.client.get(directory, {"q": "分页客户", "page": 2})
         self.assertEqual(page.context["page"].paginator.count, 28)
         self.assertEqual(len(page.context["customers"]), 3)
+
+    def test_owner_directory_and_detail_scope_followup_actions_to_the_current_owner(self):
+        other_owner = User.objects.create_user("customer-insights-other-owner")
+        other_owner.groups.add(self.owner.groups.get(name="企业老板"))
+        status = OwnerCustomerFollowupAction.Status
+        for owner, state, suggestion in (
+            (self.owner, status.ACCEPTED, "本负责人已采纳的跟进建议"),
+            (self.owner, status.COMPLETED, "本负责人已完成的跟进建议"),
+            (other_owner, status.SUGGESTED, "其他负责人私有的跟进建议"),
+        ):
+            prediction = OwnerCustomerFollowupPrediction.objects.create(
+                owner=owner, customer=self.canonical, predicted_on=self.today,
+                rule_id=FOLLOWUP_RULE_ID, rule_version=FOLLOWUP_RULE_VERSION,
+                result=OwnerCustomerFollowupPrediction.Result.RECOMMENDED, inputs_hash=uuid4().hex,
+            )
+            OwnerCustomerFollowupAction.objects.create(
+                owner=owner, customer=self.canonical, prediction=prediction, status=state, suggestion=suggestion,
+                request_key=uuid4().hex, payload_digest=uuid4().hex,
+            )
+
+        self.client.force_login(self.owner)
+        directory = self.client.get(reverse("enterprise-workbench-customers"), {"q": self.canonical.display_name})
+        self.assertEqual(directory.context["customers"][0]["open_actions"], 1)
+
+        response = self.client.get(reverse("enterprise-workbench-customer-detail", args=[self.canonical.pk]))
+        self.assertCountEqual([action.status for action in response.context["actions"]], [status.ACCEPTED, status.COMPLETED])
+        self.assertContains(response, "本负责人已采纳的跟进建议")
+        self.assertContains(response, "本负责人已完成的跟进建议")
+        self.assertNotContains(response, "其他负责人私有的跟进建议")
 
     def test_customer_charts_use_authorized_events_across_timeline_pages(self):
         current_month = self.today.replace(day=1)

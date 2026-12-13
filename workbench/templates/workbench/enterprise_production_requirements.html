@@ -112,8 +112,14 @@
     {% if material_summary.lines %}
     <p class="intake-check-note">物料明细 {{ material_summary.lines|length }} 行，阻断 {{ material_summary.blocked }} 行。</p>
     {% endif %}
+    {% if delegated_fields.unit %}
+    <p class="intake-check-note" data-testid="intake-delegated-unit">包装单位未从表头推定；已将单位核对委托给 {{ delegated_fields.unit.line_count }} 行物料明细（物料版本 {{ delegated_fields.unit.material_revision }}）。</p>
+    {% endif %}
     {% if material_summary.blocked %}
     <p class="intake-muted">物料明细仍有阻断问题，请核对后再确认。</p>
+    {% endif %}
+    {% if material_summary.confirm_prompts %}
+    <p class="intake-muted">物料明细有 {{ material_summary.confirm_prompts }} 项提示。请阅读物料明细中的问题，并在下方明确确认。</p>
     {% endif %}
     <p class="intake-check-note">
       来源数量核算：{% if arithmetic.state == "calculated" %}整包装 {{ arithmetic.whole_packages }}，余数 {{ arithmetic.remainder }}，来源箱数 {{ arithmetic.source_carton_count|default_if_none:"未提供" }}{% else %}资料不足，待确认{% endif %}。
@@ -129,8 +135,11 @@
       {% if revision.status != "confirmed" and has_pair %}
       <label class="intake-unit-confirmation"><input type="checkbox" name="unit_pair" value="1"> 我已核对数量与包装单位的关系</label>
       {% endif %}
+      {% if revision.status != "confirmed" and material_summary.confirm_prompts %}
+      <label class="intake-unit-confirmation"><input type="checkbox" name="confirm_line_prompts" value="1"> 我已核对所有物料行提示，并按当前记录继续确认</label>
+      {% endif %}
       <button class="button primary small" type="submit" name="action" value="confirm"
-              data-testid="intake-confirm-requirement" data-confirm-requirement{% if revision.unresolved_fields or material_summary.blocked or revision.status == "confirmed" %} disabled{% endif %}>{% if revision.status == "confirmed" %}此版本已确认{% else %}确认此版本{% endif %}</button>
+              data-testid="intake-confirm-requirement" data-confirm-requirement{% if confirm_unresolved or material_summary.blocked or revision.status == "confirmed" %} disabled{% endif %}>{% if revision.status == "confirmed" %}此版本已确认{% else %}确认此版本{% endif %}</button>
     </form>
     {% endif %}
   </section>

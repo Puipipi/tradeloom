@@ -7,8 +7,24 @@ const path = require('node:path')
 const os = require('node:os')
 const { createServer } = require('node:https')
 const { X509Certificate } = require('node:crypto')
-const { createClientEndpoint } = require('../client-endpoint.cjs')
-const { configuredConsoleOrigin } = require('../backend.cjs')
+const { createClientEndpoint, projectActivationFailure } = require('../client-endpoint.cjs')
+const { configuredConsoleOrigin, publicResult } = require('../backend.cjs')
+
+const recoveryFailure = publicResult({
+  ok: false,
+  reason: 'windows-login-recovery-enable-failed',
+  message: 'HTTPS 已验证并保存，但 Windows 登录恢复任务未能启用。请从同一安装的常规服务器入口重新启动以重试。',
+})
+assert.equal(recoveryFailure.reason, 'windows-login-recovery-enable-failed', 'The backend must preserve the allowlisted recovery failure reason.')
+assert.equal(publicResult({ ok: false, reason: 'untrusted-private-detail' }).reason, undefined, 'The backend must discard unrecognized reason values.')
+const projectedRecoveryFailure = projectActivationFailure(recoveryFailure, true)
+assert.equal(projectedRecoveryFailure.message, recoveryFailure.message, 'The frontend must retain the backend recovery message as the canonical wording.')
+assert.match(projectedRecoveryFailure.message, /HTTPS 已验证并保存，但 Windows 登录恢复任务未能启用/)
+assert.match(projectedRecoveryFailure.message, /同一安装的常规服务器入口/)
+assert.doesNotMatch(projectedRecoveryFailure.message, /DNS|边缘证书|Cloudflare 挑战/)
+assert.equal(projectedRecoveryFailure.ok, false)
+assert.match(projectActivationFailure({ ok: false, message: '普通发布失败。' }, true).message, /DNS、边缘证书/,
+  'Other Cloudflare publication failures must retain the existing retry guidance.')
 
 app.on('window-all-closed', () => {})
 app.commandLine.appendSwitch('no-proxy-server')
@@ -61,6 +77,7 @@ async function verify() {
     let window
     let confirmation = () => ({ response: 0 })
     let activation = null
+    let presentedWindow
     let completeTransition
     const transition = new Promise(resolve => { completeTransition = resolve })
     function HiddenWindow(options) {
@@ -85,10 +102,21 @@ async function verify() {
       return { ok: owner, running: owner, healthy: owner }
     }
     backend.consoleTarget = () => origin + '/enterprise/console/'
+    const startupPresentation = {
+      options: (width, height) => {
+        assert.deepEqual([width, height], [650, 720])
+        return { x: 2600, y: 30 }
+      },
+      show: target => { presentedWindow = target; target.show() },
+    }
     const open = createClientEndpoint({
       BrowserWindow: HiddenWindow, session, backend, dataRoot, configuredConsoleOrigin,
+      startupPresentation,
       clipboard: { writeText: text => { copied = text } },
       dialog: { showMessageBox: (_parent, options) => options.type === 'question' ? confirmation() : { response: 0 } },
+      preparePublish: async () => assert.fail('reading the publication page must not contact Cloudflare'),
+      connector: async () => assert.fail('reading the publication page must not write connector state'),
+      acquirePublishLock: async () => assert.fail('reading the publication page must not acquire a publish lock'),
     })
     const parent = new BrowserWindow({ show: false })
     const options = {
@@ -102,8 +130,14 @@ async function verify() {
     assert.equal(await open(options), false)
     owner = true
     assert.equal(await open(options), true)
+    assert.deepEqual([window.getBounds().x, window.getBounds().y], [2600, 30])
+    assert.equal(presentedWindow, window, 'the publication modal uses the cooperative presentation show behavior')
 
     const run = body => window.webContents.executeJavaScript(body)
+    assert.equal(await run('document.title'), '公网发布与个人端连接')
+    assert.match(await run('document.getElementById("publication-status").textContent'), /本机 HTTP 地址/)
+    assert.equal(await run('document.getElementById("publish-controls").hidden'), false)
+    assert.match(await run('document.getElementById("publication-help").textContent'), /Cloudflare 一键发布/)
     async function click(id, value) {
       const button = JSON.stringify(id)
       return run('(async () => {' +
@@ -160,6 +194,9 @@ async function verify() {
     const httpsParent = new BrowserWindow({ show: false })
     backend.consoleTarget = () => target + '/enterprise/console/'
     assert.equal(await open({ ...options, parent: httpsParent, origin: target }), true)
+    assert.match(await run('document.getElementById("publication-status").textContent'), /当前通过 HTTPS 访问/)
+    assert.match(await run('document.getElementById("publication-help").textContent'), /不提供 Cloudflare 发布或重配/)
+    assert.equal(await run('document.getElementById("publish-controls").hidden'), true)
     const copiedMessage = await click('copy')
     if (trustMode === 'trusted-fixture') {
       assert.match(copiedMessage, /已复制公司连接/)

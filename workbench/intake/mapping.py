@@ -41,6 +41,21 @@ def _cell_value(cell, expected_type: str, *, is_cell_image: bool = False) -> dic
     if expected_type == "text":
         if isinstance(value, str):
             return {"state": "present", "type": "text", "value": value}
+        # Some workbooks store identifiers as numeric cells. Preserve their
+        # stored lexeme as text; never infer leading zeroes or other semantics.
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and raw.get("xml_type", "") in {"", "n"}:
+            lexeme = raw.get("v_lexeme")
+            if raw.get("formula_present") and isinstance(cell.cached_value, dict):
+                lexeme = cell.cached_value.get("lexeme")
+            if not isinstance(lexeme, str) and isinstance(value, int):
+                lexeme = str(value)
+            if isinstance(lexeme, str):
+                try:
+                    number = Decimal(lexeme)
+                except InvalidOperation:
+                    number = None
+                if number is not None and number.is_finite():
+                    return {"state": "present", "type": "text", "value": format(number, "f")}
         return {"state": "type_mismatch", "type": "text", "value": value}
     if expected_type == "date":
         if isinstance(value, dict) and value.get("type") in {"date", "datetime"} and isinstance(value.get("iso"), str):
@@ -108,12 +123,15 @@ def build_mapping(snapshot, payload: object) -> tuple[dict, dict]:
             })
         mapped[field_name] = values
         provenance[field_name] = sources
+    raw_semantics = payload.get("semantics") if candidate_type == "commercial_source" else None
+    commercial_role = raw_semantics["commercial_role"] if isinstance(raw_semantics, dict) else "unknown"
+    price_nature = raw_semantics["price_nature"] if isinstance(raw_semantics, dict) else "unknown"
     return {
         "schema_version": payload["schema_version"],
         "candidate_type": candidate_type,
         "semantics": {
-            "commercial_role": "unknown" if candidate_type == "commercial_source" else None,
-            "price_nature": "unknown" if candidate_type == "commercial_source" else None,
+            "commercial_role": commercial_role if candidate_type == "commercial_source" else None,
+            "price_nature": price_nature if candidate_type == "commercial_source" else None,
             "historical_or_reference": "unconfirmed" if candidate_type == "production_instruction" else None,
             "labor_basis": "unconfirmed" if candidate_type == "labor_analysis" else None,
             "product_identity": "candidate_only" if candidate_type == "product_identity" else None,

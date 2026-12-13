@@ -17,7 +17,7 @@ from enterprise_portal.models import (
 )
 from enterprise_portal.testing import EmailVerifiedClient, EmailVerifiedTestCase
 from workbench.intake.schemas import FIELD_SCHEMAS
-from workbench.models import ExecutionPlanRevision, IntakeCandidate, MaterialItem, ProductionRequirementDraft, WorkbookSnapshot
+from workbench.models import ExecutionPlanRevision, IntakeCandidate, MaterialItem, ProductVariant, ProductionRequirementDraft, WorkbookSnapshot
 from workbench.requirements.schemas import REQUIREMENT_FIELDS
 
 from .test_workbooks import initialize_test_store, uploaded
@@ -32,16 +32,17 @@ CELLS = {
 SOURCE_COORDINATES = {name: chr(ord("A") + index) + "1" for index, name in enumerate(CELLS)}
 
 
-def workbook_content():
+def workbook_content(*, unit_value="条", material_code="QA-MAT-01"):
     book = Workbook()
     sheet = book.active
     sheet.title = "合成生产要求"
     for field, value in CELLS.items():
-        sheet[SOURCE_COORDINATES[field]] = value
+        if field != "unit" or unit_value is not None:
+            sheet[SOURCE_COORDINATES[field]] = unit_value if field == "unit" else value
     sheet["E2"] = 200
     materials = book.create_sheet("物料")
     for row in [
-        ("QA-MAT-01", 2, "件"), ("缺少目录的物料", 2, "件"), ("QA-MAT-01", 0, "件"),
+        (material_code, 2, "件"), ("缺少目录的物料", 2, "件"), ("QA-MAT-01", 0, "件"),
         ("QA-MAT-01", "bad", "件"), ("QA-OFF-01", 2, "件"),
     ]:
         materials.append(row)
@@ -78,12 +79,15 @@ class EnterpriseProductionRequirementTests(EmailVerifiedTestCase):
         self.content = workbook_content()
         self.client.force_login(self.owner)
 
-    def build_candidate(self, client=None, *, multi_quantity=False):
+    def build_candidate(self, client=None, *, multi_quantity=False, missing_unit=False, material_code="QA-MAT-01"):
         client = client or self.client
         endpoint = reverse("enterprise-workbench-sources")
         csrftoken = client.get(endpoint).cookies["csrftoken"].value
+        content = self.content if not missing_unit and material_code == "QA-MAT-01" else workbook_content(
+            unit_value=" " if missing_unit else "条", material_code=material_code,
+        )
         record_url = client.post(endpoint, {
-            "workbook": uploaded("生产.xlsx", self.content), "csrfmiddlewaretoken": csrftoken,
+            "workbook": uploaded("生产.xlsx", content), "csrfmiddlewaretoken": csrftoken,
         }).url
         mapping_form = {
             "action": "save", "revision": "0", "csrfmiddlewaretoken": csrftoken,
@@ -346,6 +350,128 @@ class EnterpriseProductionRequirementTests(EmailVerifiedTestCase):
         self.assertContains(client.get(url), "追加保存计划草稿")
         self.assertEqual(client.post(self.pane(req, tab="plans", version=3), self.plan_form(client=client)).status_code, 409)
         self.assertEqual(ExecutionPlanRevision.objects.count(), 0)
+
+    def test_private_variant_material_gate_and_unit_delegation(self):
+        self.seed_material_catalog()
+        client = EmailVerifiedClient(enforce_csrf_checks=True)
+        client.force_login(self.owner)
+        req = self.build_candidate(client, missing_unit=True, material_code="QA-VAR-01")
+        self.create_draft(req, client)
+        materials_url = self.pane(req, tab="materials")
+        csrf = client.cookies["csrftoken"].value
+        variant_form = {
+            "action": "variant_save", "expected": "0", "variant_code": "QA-VAR-01",
+            "name": "测试机型", "components": "QA-MAT-01 1 main", "csrfmiddlewaretoken": csrf,
+        }
+        saved_variant = client.post(materials_url, variant_form, follow=True)
+        self.assertContains(saved_variant, "机型主数据已保存")
+        variant = ProductVariant.objects.get(owner=self.owner, variant_code="QA-VAR-01")
+        self.assertEqual(variant.components.count(), 1)
+        self.assertContains(client.get(materials_url), "QA-VAR-01")
+
+        line_form = {
+            "action": "save", "expected": "0", "cells": "2:A1 2:B1 2:C1", "csrfmiddlewaretoken": csrf,
+        }
+        self.assertEqual(client.post(materials_url, line_form).status_code, 302)
+        material_revision = WorkbookMaterialRevision.objects.get()
+        row = material_revision.lines[0]
+        self.assertEqual(row["variant_ref"], {"doctype": "ProductVariant", "name": "QA-VAR-01"})
+        self.assertEqual(row["item_ref"], row["variant_ref"])
+        self.assertEqual(row["issues"], [])
+        self.assertEqual(row["variant_snapshot"]["components"], [
+            {"position": 1, "item_ref": "QA-MAT-01", "quantity": "1", "role": "main"},
+        ])
+
+        confirmed = client.post(req, {"action": "confirm", "version": "1", "csrfmiddlewaretoken": csrf}, follow=True)
+        self.assertContains(confirmed, "此版本已确认（本地）")
+        revision = WorkbookRequirementRevision.objects.get(revision=2)
+        self.assertEqual(revision.material_revision_id, material_revision.pk)
+        self.assertEqual(revision.delegated_fields["unit"]["state"], "delegated_to_lines")
+        self.assertEqual(revision.delegated_fields["unit"]["line_count"], 1)
+        self.assertContains(client.get(req), "包装单位未从表头推定")
+
+        peer = EmailVerifiedClient()
+        peer.force_login(self.peer)
+        peer_req = self.build_candidate(peer)
+        self.create_draft(peer_req, peer)
+        peer_page = peer.get(self.pane(peer_req, tab="materials"))
+        self.assertNotContains(peer_page, "QA-VAR-01")
+        self.assertFalse(ProductVariant.objects.filter(owner=self.peer).exists())
+
+        registrar = EmailVerifiedClient()
+        registrar.force_login(self.registrar)
+        self.assertEqual(registrar.post(materials_url, variant_form).status_code, 403)
+
+    def test_missing_variant_bom_requires_explicit_confirmation_and_bad_bom_blocks(self):
+        self.seed_material_catalog()
+        client = EmailVerifiedClient(enforce_csrf_checks=True)
+        client.force_login(self.owner)
+        req = self.build_candidate(client, material_code="QA-VAR-EMPTY")
+        self.create_draft(req, client)
+        materials_url = self.pane(req, tab="materials")
+        csrf = client.cookies["csrftoken"].value
+        variant_form = {
+            "action": "variant_save", "expected": "0", "variant_code": "qa-var-empty",
+            "name": "无清单机型", "components": "", "csrfmiddlewaretoken": csrf,
+        }
+        client.post(materials_url, variant_form)
+        variant = ProductVariant.objects.get(owner=self.owner, variant_code="QA-VAR-EMPTY")
+        client.post(materials_url, {**variant_form, "variant_code": "QA-VAR-EMPTY", "name": "更新机型"})
+        self.assertEqual(ProductVariant.objects.filter(owner=self.owner, variant_code="QA-VAR-EMPTY").count(), 1)
+        variant.refresh_from_db()
+        self.assertEqual(variant.name, "更新机型")
+        self.assertContains(client.get(materials_url), "QA-VAR-EMPTY")
+        lines = {"action": "save", "expected": "0", "cells": "2:A1 2:B1 2:C1", "csrfmiddlewaretoken": csrf}
+        client.post(materials_url, lines)
+        revision = WorkbookMaterialRevision.objects.get()
+        self.assertEqual(revision.lines[0]["variant_snapshot"]["components"], [])
+        self.assertContains(client.get(req), "请阅读物料明细中的问题")
+        confirm = {"action": "confirm", "version": "1", "csrfmiddlewaretoken": csrf}
+        self.assertContains(client.post(req, confirm), "请逐项核对并明确确认", status_code=409)
+        self.assertEqual(client.post(req, {**confirm, "confirm_line_prompts": "1"}).status_code, 302)
+        frozen = WorkbookRequirementRevision.objects.get(revision=2)
+        self.assertEqual(frozen.material_revision_id, revision.pk)
+        self.assertEqual(frozen.material_revision.lines[0]["variant_snapshot"]["components"], [])
+
+        bad_req = self.build_candidate(client, material_code="QA-VAR-BAD")
+        self.create_draft(bad_req, client)
+        bad_materials = self.pane(bad_req, tab="materials")
+        client.post(bad_materials, {
+            "action": "variant_save", "expected": "0", "variant_code": "QA-VAR-BAD",
+            "name": "无效组件机型", "components": "NOT-IN-CATALOG 1 main", "csrfmiddlewaretoken": csrf,
+        })
+        client.post(bad_materials, {**lines, "csrfmiddlewaretoken": csrf})
+        bad_confirm = client.post(bad_req, {**confirm, "version": "1"})
+        self.assertContains(bad_confirm, "物料明细仍有阻断问题", status_code=409)
+
+    def test_numeric_variant_code_and_optional_line_unit_are_retained_as_unknown(self):
+        self.seed_material_catalog()
+        client = EmailVerifiedClient(enforce_csrf_checks=True)
+        client.force_login(self.owner)
+        req = self.build_candidate(client, material_code=12345)
+        self.create_draft(req, client)
+        materials_url = self.pane(req, tab="materials")
+        csrf = client.cookies["csrftoken"].value
+        client.post(materials_url, {
+            "action": "variant_save", "expected": "0", "variant_code": "12345",
+            "name": "数字编码机型", "components": "QA-MAT-01 1 main", "csrfmiddlewaretoken": csrf,
+        })
+        self.assertEqual(client.post(materials_url, {
+            "action": "save", "expected": "0", "cells": "2:A1 2:B1", "csrfmiddlewaretoken": csrf,
+        }).status_code, 302)
+        saved = WorkbookMaterialRevision.objects.get()
+        row = saved.lines[0]
+        self.assertEqual(row["material"], "12345")
+        self.assertEqual(row["variant_ref"]["name"], "12345")
+        self.assertEqual(row["unit"], "")
+        self.assertIsNone(row["source"]["unit"])
+        self.assertEqual(row["issues"], [])
+        self.assertEqual(client.post(req, {
+            "action": "confirm", "version": "1", "csrfmiddlewaretoken": csrf,
+        }).status_code, 302)
+        confirmed = WorkbookRequirementRevision.objects.get(revision=2)
+        self.assertEqual(confirmed.material_revision_id, saved.pk)
+        self.assertEqual(confirmed.delegated_fields, {})
 
     def test_two_owner_same_source_materials_and_plans_remain_private(self):
         self.seed_material_catalog()

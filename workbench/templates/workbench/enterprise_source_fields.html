@@ -25,6 +25,26 @@
     {% csrf_token %}
     <input type="hidden" name="revision" value="{{ mapping.revision|default:0 }}">
     <p>选择预览工具栏中的目标字段，再点击单元格。也可输入「工作表序号:坐标」，例如 1:A2，每行一格。</p>
+    {% if commercial_semantics %}
+    <div class="edit-grid" data-testid="intake-commercial-semantics">
+      <label class="field" for="intake-commercial-role">
+        <span>商业单据角色</span>
+        <select id="intake-commercial-role" name="commercial_role"{% if historical_mapping %} disabled{% endif %}>
+          {% for code, label in commercial_role_choices %}
+          <option value="{{ code }}"{% if commercial_semantics.commercial_role == code %} selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label class="field" for="intake-price-nature">
+        <span>价格性质口径</span>
+        <select id="intake-price-nature" name="price_nature"{% if historical_mapping %} disabled{% endif %}>
+          {% for code, label in price_nature_choices %}
+          <option value="{{ code }}"{% if commercial_semantics.price_nature == code %} selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+    </div>
+    {% endif %}
     <div class="edit-grid">
       {% for name, label, kind, value in field_inputs %}
       <label class="field" for="intake-mapping-{{ name }}">
@@ -48,7 +68,7 @@
 {% endif %}
 {% if candidate %}
 <section class="panel" aria-labelledby="intake-candidate-title" data-testid="{% if candidate_type == 'production_instruction' %}intake-production-candidate{% else %}intake-plan-source-candidate{% endif %}">
-  <div class="panel-heading"><div><h2 id="intake-candidate-title">{{ candidate_type_label }}</h2><p>待确认 · 映射 v{{ mapping.revision }}</p></div>
+  <div class="panel-heading"><div><h2 id="intake-candidate-title">{{ candidate_type_label }}</h2><p>待确认 · 映射 v{{ mapping.revision }}{% if candidate_semantics %} · 单据角色：{{ candidate_semantics.commercial_role_label }} · 价格性质：{{ candidate_semantics.price_nature_label }}{% endif %}</p></div>
     {% if candidate_type == "production_instruction" %}
     <a class="button secondary small" href="?tab=requirements&amp;mapping={{ mapping.revision }}" data-testid="intake-open-production-requirements">生产要求</a>
     {% endif %}
@@ -63,6 +83,10 @@
     <button class="button secondary small" type="submit" name="action" value="send_customer"
             data-testid="workbook-send-customer">送往客户候选</button>
   </form>
+  {% elif customer_handoff_review and candidate_semantics.commercial_role == "unknown" %}
+  <p data-testid="workbook-customer-role-required">请先将商业单据角色设为销售或报价业务，再生成候选。</p>
+  {% elif customer_handoff_review and candidate_semantics.commercial_role == "procurement" %}
+  <p data-testid="workbook-procurement-not-customer">已确认属于采购单据（供应商侧），不能送往客户候选。</p>
   {% endif %}
   <div class="table-wrap"><table>
     <thead><tr><th scope="col">字段</th><th scope="col">类型</th><th scope="col">值</th><th scope="col">状态</th><th scope="col">来源单元格</th></tr></thead>

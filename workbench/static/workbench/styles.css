@@ -4794,3 +4794,205 @@ html[data-business-iframe="true"][data-business-browser-mode] .file-preview-empt
   border-radius: calc(9px * var(--wb-ui-scale));
   background: var(--surface);
 }
+
+/* Keep owner SKU entry fields legible inside the narrower DSH product pane. */
+#owner-sku-cost-ledger .owner-sku-entry-form {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  align-items: start;
+}
+
+#owner-sku-cost-ledger .owner-sku-field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  font-size: var(--wb-font-compact);
+  font-weight: 700;
+}
+
+#owner-sku-cost-ledger .owner-sku-field input,
+#owner-sku-cost-ledger .owner-sku-field select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+}
+
+#owner-sku-cost-ledger .owner-sku-pricing-details {
+  grid-column: 1 / -1;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+#owner-sku-cost-ledger .owner-sku-pricing-details > summary {
+  color: var(--teal);
+  cursor: pointer;
+  font-size: var(--wb-font-compact);
+  font-weight: 700;
+}
+
+#owner-sku-cost-ledger .owner-sku-pricing-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: var(--wb-space-3);
+  margin-top: 12px;
+}
+
+#owner-sku-cost-ledger .owner-sku-save-actions {
+  grid-column: 1 / -1;
+  justify-content: flex-start;
+}
+
+#owner-sku-cost-ledger .owner-sku-import-form {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+#owner-sku-cost-ledger .owner-sku-import-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--wb-space-3);
+  min-width: 0;
+}
+
+#owner-sku-cost-ledger .owner-sku-import-actions > .owner-sku-field {
+  flex: 0 1 30rem;
+  min-width: min(100%, 18rem);
+}
+
+#owner-sku-cost-ledger .unit-cost-results {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content minmax(0, 1fr) max-content;
+  gap: var(--wb-space-2) var(--wb-space-3);
+  margin: var(--wb-space-3) 0;
+}
+
+#owner-sku-cost-ledger .unit-cost-results dt {
+  min-width: 0;
+  align-self: center;
+  color: var(--muted);
+  font-size: var(--wb-font-compact);
+  overflow-wrap: anywhere;
+}
+
+#owner-sku-cost-ledger .unit-cost-results dd {
+  min-width: 0;
+  margin: 0;
+  align-self: center;
+  text-align: right;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+#owner-sku-cost-ledger .unit-cost-results .unit-cost-profit {
+  padding: var(--wb-space-2);
+  border-top: 2px solid var(--teal);
+  background: var(--surface-soft);
+  color: var(--teal);
+  font-size: var(--wb-font-lg);
+  font-weight: 800;
+}
+
+@media (max-width: 880px) {
+  #owner-sku-cost-ledger .unit-cost-results {
+    grid-template-columns: minmax(0, 1fr) max-content;
+  }
+}
+
+#owner-market-trials .market-trial-create-form {
+  width: 100%;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: stretch;
+}
+
+#owner-market-trials .market-trial-form-group {
+  display: grid;
+  gap: var(--wb-space-3);
+  min-width: 0;
+  margin: 0;
+  padding: var(--wb-nested-card-inset);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+#owner-market-trials .market-trial-form-group legend {
+  padding-inline: var(--wb-space-2);
+  color: var(--muted);
+  font-size: var(--wb-font-compact);
+  font-weight: 700;
+}
+
+#owner-market-trials .market-trial-field-grid,
+#owner-market-trials .market-trial-date-pair,
+#owner-market-trials .market-trial-moq-group {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: var(--wb-space-3);
+  min-width: 0;
+}
+
+#owner-market-trials .market-trial-date-pair,
+#owner-market-trials .market-trial-moq-group {
+  grid-column: 1 / -1;
+}
+#owner-market-trials .market-trial-form-group label:not(.market-trial-checkbox) {
+  display: grid;
+  align-content: start;
+  gap: var(--wb-space-1);
+  min-width: 0;
+  color: var(--ink);
+  font-size: var(--wb-font-compact);
+  font-weight: 650;
+}
+
+#owner-market-trials .market-trial-form-group input:not([type="checkbox"]),
+#owner-market-trials .market-trial-form-group select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  padding: var(--wb-space-2) var(--wb-space-3);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  color: var(--ink);
+  background: var(--surface);
+  font: inherit;
+}
+
+#owner-market-trials .market-trial-checkbox {
+  display: flex;
+  align-items: center;
+  gap: var(--wb-space-2);
+  min-width: 0;
+  min-height: 40px;
+  margin: 0;
+  padding: var(--wb-space-2) var(--wb-space-3);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  color: var(--ink);
+  background: var(--surface-soft);
+  font-size: var(--wb-font-compact);
+  font-weight: 650;
+}
+
+#owner-market-trials .market-trial-checkbox input[type="checkbox"] {
+  flex: 0 0 auto;
+  width: auto;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+}
+
+#owner-market-trials .market-trial-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--wb-space-2);
+  min-width: 0;
+  padding-top: var(--wb-space-2);
+  border-top: 1px solid var(--line);
+}`n

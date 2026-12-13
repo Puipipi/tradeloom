@@ -14,6 +14,7 @@ from django.utils import timezone
 
 from enterprise_portal.testing import EmailVerifiedClient, EmailVerifiedTestCase
 from enterprise_portal import customer_operations
+from enterprise_portal.models import OwnerCustomerFollowupPrediction
 from enterprise_portal.policy import permission_rows
 from workbench.customers.service import CustomerError, FOLLOWUP_RULE_ID, FOLLOWUP_RULE_VERSION
 from workbench.models import (
@@ -213,33 +214,34 @@ class EnterpriseCustomerOperationsTests(EmailVerifiedTestCase):
         }).status_code, 409)
         self.assertFalse(CustomerEvent.objects.exists())
 
-    def test_followup_projected_family_transitions_and_conflicts(self):
+    def test_split_owner_does_not_project_or_mutate_legacy_followup_actions(self):
         client = EmailVerifiedClient(enforce_csrf_checks=True)
         client.force_login(self.owner)
         detail = reverse("enterprise-workbench-customer-detail", args=[self.root.pk])
         page = client.get(detail, {"q": "合成", "page": 2, "events": 3})
-        self.assertContains(page, "采纳")
+        directory = client.get(reverse("enterprise-workbench-customers"))
+        root_row = next(row for row in directory.context["customers"] if row["id"] == self.root.pk)
+        self.assertEqual(root_row["open_actions"], 0)
         self.assertNotContains(page, "old-action-note-sentinel")
         self.assertNotContains(page, "prediction-input-sentinel")
         csrf = client.cookies["csrftoken"].value
         accepted = {"expected_status": "suggested", "decision": "accept"}
         self.assertEqual(client.post(self.action_url(), accepted).status_code, 403)
         accepted["csrfmiddlewaretoken"] = csrf
-        response = client.post(self.action_url() + "?page=2&events=3", accepted)
-        self.assertEqual(response.url, detail + "?page=2&events=3")
-        self.assertEqual(client.post(self.action_url(), accepted).status_code, 409)
+        self.assertEqual(client.post(self.action_url() + "?page=2&events=3", accepted).status_code, 403)
+        self.assertEqual(client.post(self.action_url(), accepted).status_code, 403)
         self.assertEqual(client.post(self.action_url(), {
             **accepted, "expected_status": "accepted", "decision": "complete",
-        }).status_code, 302)
-        self.assertEqual(client.post(self.action_url(self.actions[1]), {**accepted, "decision": "dismiss"}).status_code, 302)
+        }).status_code, 403)
+        self.assertEqual(client.post(self.action_url(self.actions[1]), {**accepted, "decision": "dismiss"}).status_code, 403)
         for path in (
             self.action_url(self.actions[2]), self.action_url(self.actions[3]),
             self.action_url(customer=self.other),
         ):
-            self.assertEqual(client.post(path, accepted).status_code, 404)
+            self.assertEqual(client.post(path, accepted).status_code, 403)
         self.actions[0].refresh_from_db()
         self.actions[1].refresh_from_db()
-        self.assertEqual((self.actions[0].status, self.actions[1].status), ("completed", "dismissed"))
+        self.assertEqual((self.actions[0].status, self.actions[1].status), ("suggested", "suggested"))
         self.assertEqual(self.actions[0].note, "old-action-note-sentinel")
 
     def test_evaluation_generates_visible_recommendation_and_preserves_processed_state(self):
@@ -249,8 +251,7 @@ class EnterpriseCustomerOperationsTests(EmailVerifiedTestCase):
         prediction_count = CustomerPrediction.objects.filter(customer=self.other).count()
         params = "?q=fixture&page=2&events=3"
         page = client.get(detail + params)
-        self.assertContains(page, "生成 / 刷新建议")
-        self.assertContains(page, f'name="as_of" value="{self.today.isoformat()}"')
+        self.assertContains(page, "刷新负责人订单建议")
         self.assertContains(page, f'action="{detail}?q=fixture&amp;page=2&amp;events=3"')
         # Seed registered orders with private source content.
         alias = CustomerAlias.objects.create(
@@ -269,38 +270,33 @@ class EnterpriseCustomerOperationsTests(EmailVerifiedTestCase):
         with self.assertLogs("tradeloom.operations.audit", level="INFO") as logged:
             result = client.post(detail + params, fields, follow=True)
         self.assertRedirects(result, detail + params)
-        self.assertContains(result, "跟进建议已就绪。")
-        self.assertContains(result, "已沉默 30 天，历史下单间隔中位数 10 天，覆盖 3 笔订单。")
+        self.assertContains(result, "订单数据不足")
         self.assertNotContains(result, "source-input-notes-fixture")
         self.assertNotContains(result, "input_event_ids")
-        action = CustomerAction.objects.get(customer=self.other)
-        self.assertIn(f"target_id={action.prediction_id} result=recommended", logged.output[0])
+        prediction = OwnerCustomerFollowupPrediction.objects.get(owner=self.owner, customer=self.other)
+        self.assertIn(f"target_id={prediction.pk} result=insufficient_data", logged.output[0])
         self.assertNotIn("source-input-notes-fixture", logged.output[0])
-        self.assertEqual(client.post(self.action_url(action, self.other), {
-            "expected_status": "suggested", "decision": "accept", "csrfmiddlewaretoken": fields["csrfmiddlewaretoken"],
-        }).status_code, 302)
-        CustomerAction.objects.filter(pk=action.pk).update(note="private-action-note-fixture")
+        self.assertEqual(CustomerAction.objects.filter(customer=self.other).count(), 0)
         before = CustomerMetricSnapshot.objects.filter(customer=self.other).count()
         result = client.post(detail, fields, follow=True)
-        self.assertContains(result, "已接受")
+        self.assertContains(result, "订单数据不足")
         self.assertNotContains(result, "private-action-note-fixture")
-        action.refresh_from_db()
-        self.assertEqual(action.status, "accepted")
-        self.assertEqual(CustomerAction.objects.filter(customer=self.other).count(), 1)
-        self.assertEqual(CustomerPrediction.objects.filter(customer=self.other).count(), prediction_count + 1)
+        self.assertEqual(CustomerAction.objects.filter(customer=self.other).count(), 0)
+        self.assertEqual(CustomerPrediction.objects.filter(customer=self.other).count(), prediction_count)
+        self.assertEqual(OwnerCustomerFollowupPrediction.objects.filter(owner=self.owner, customer=self.other).count(), 1)
         self.assertEqual(CustomerMetricSnapshot.objects.filter(customer=self.other).count(), before)
 
     def test_evaluation_misses_and_date_validation_for_verified_first_admin(self):
         admin = User.objects.create_user("first-installed-admin", is_staff=True, is_superuser=True)
         self.client.force_login(admin)
         detail = reverse("enterprise-workbench-customer-detail", args=[self.other.pk])
-        self.assertContains(self.client.get(detail), "生成 / 刷新建议")
+        self.assertContains(self.client.get(detail), "刷新负责人订单建议")
         prediction_count = CustomerPrediction.objects.filter(customer=self.other).count()
         historic = self.today - timedelta(days=1)
         page = self.client.post(detail, {"as_of": historic.isoformat()}, follow=True)
         self.assertContains(page, "订单数据不足，暂无跟进建议")
-        self.assertTrue(CustomerPrediction.objects.filter(
-            customer=self.other, predicted_on=historic, result="insufficient_data",
+        self.assertTrue(OwnerCustomerFollowupPrediction.objects.filter(
+            owner=admin, customer=self.other, predicted_on=historic, result="insufficient_data",
         ).exists())
 
         alias = CustomerAlias.objects.create(
@@ -312,8 +308,8 @@ class EnterpriseCustomerOperationsTests(EmailVerifiedTestCase):
                 event_type="order", occurred_on=self.today - timedelta(days=days), dedupe_key=uuid4().hex,
             )
         page = self.client.post(detail, {"as_of": self.today.isoformat()}, follow=True)
-        self.assertContains(page, "暂不需要跟进")
-        self.assertTrue(CustomerPrediction.objects.filter(customer=self.other, result="not_recommended").exists())
+        self.assertContains(page, "订单数据不足")
+        self.assertTrue(OwnerCustomerFollowupPrediction.objects.filter(owner=admin, customer=self.other, result="insufficient_data").exists())
         self.assertFalse(CustomerAction.objects.filter(customer=self.other).exists())
         for invalid in ((self.today + timedelta(days=1)).isoformat(), "2025-02-30", "20251127"):
             self.assertContains(
@@ -323,7 +319,8 @@ class EnterpriseCustomerOperationsTests(EmailVerifiedTestCase):
         self.assertEqual(self.client.post(detail, {"as_of": self.today, "note": "no"}).status_code, 400)
         merged = reverse("enterprise-workbench-customer-detail", args=[self.branch.pk])
         self.assertEqual(self.client.post(merged, {"as_of": self.today}).status_code, 409)
-        self.assertEqual(CustomerPrediction.objects.filter(customer=self.other).count(), prediction_count + 2)
+        self.assertEqual(CustomerPrediction.objects.filter(customer=self.other).count(), prediction_count)
+        self.assertEqual(OwnerCustomerFollowupPrediction.objects.filter(owner=admin, customer=self.other).count(), 2)
         self.assertEqual(self.client.post(f"/api/customers/{self.other.pk}/evaluate", {
             "as_of": self.today.isoformat(),
         }).status_code, 404)
@@ -346,7 +343,7 @@ class EnterpriseCustomerOperationsTests(EmailVerifiedTestCase):
             for url, data in writes:
                 self.assertEqual(self.client.post(url, data).status_code, 403)
         self.client.force_login(self.reader)
-        self.assertNotContains(self.client.get(detail), "生成 / 刷新建议")
+        self.assertNotContains(self.client.get(detail), "刷新负责人订单建议")
         self.client.force_login(self.owner)
         self.assertContains(self.client.get(path), "处理商业候选")
         self.owner.user_permissions.remove(self.grants["add_customerevent"], self.grants["change_customeraction"])
@@ -382,14 +379,13 @@ class EnterpriseCustomerOperationsTests(EmailVerifiedTestCase):
         self.history_orders()
         before = [model.objects.count() for model in (CustomerAction, CustomerMetricSnapshot, CustomerPrediction)]
         result = self.client.post(detail + "?q=fixture&page=2&events=3", fields)
-        self.assertContains(result, "观察期内有订单")
-        self.assertContains(result, "命中率 100.0%")
-        self.assertContains(result, "观察不足 1 次")
+        self.assertNotContains(result, "观察期内有订单")
+        self.assertContains(result, "观察不足 2 次")
         self.assertContains(result, "评估 2 次")
         self.assertContains(result, f'action="{detail}?q=fixture&amp;page=2&amp;events=3"')
         self.assertNotContains(result, "private-history-fixture")
         self.assertEqual(before, [model.objects.count() for model in (CustomerAction, CustomerMetricSnapshot, CustomerPrediction)])
-        with patch("enterprise_portal.customer_operations.backtest_silence_followup",
+        with patch("enterprise_portal.customer_operations.owner_followup_backtest",
                    return_value={"customer_id": self.other.pk}):
             self.assertEqual(self.client.post(detail, fields).status_code, 409)
 
@@ -412,28 +408,25 @@ class EnterpriseCustomerOperationsTests(EmailVerifiedTestCase):
         client = EmailVerifiedClient(enforce_csrf_checks=True)
         client.force_login(self.owner)
         page = client.get(detail)
-        self.assertContains(page, "等待观察")
+        self.assertNotContains(page, "prediction-input-sentinel")
         self.assertContains(page, "确认回填已有推测")
         fields = {"operation": "reconcile", "as_of": self.today.isoformat(), "confirm": "yes"}
         self.assertEqual(client.post(detail, fields).status_code, 403)
         fields["csrfmiddlewaretoken"] = client.cookies["csrftoken"].value
         result = client.post(detail + "?events=3", fields, follow=True)
         self.assertRedirects(result, detail + "?events=3")
-        self.assertContains(result, "已回填 1 条")
-        self.assertContains(result, "观察期内有订单")
-        self.assertContains(result, "12.5 / 9")
-        self.assertContains(result, f"{FOLLOWUP_RULE_ID} · {FOLLOWUP_RULE_VERSION}")
+        self.assertContains(result, "已回填 0 条")
         self.assertNotContains(result, "prediction-input-sentinel")
         self.assertNotContains(result, "private-metric-sentinel")
         self.assertNotContains(result, "private-threshold-sentinel")
         self.assertNotContains(result, opaque_rule.rule_id)
         historical.refresh_from_db()
         unrelated.refresh_from_db()
-        self.assertEqual(historical.outcome, "order_placed")
-        self.assertIsNotNone(historical.resolved_at)
+        self.assertEqual(historical.outcome, "pending")
+        self.assertIsNone(historical.resolved_at)
         self.assertEqual(unrelated.outcome, "pending")
         self.assertContains(client.post(detail, fields, follow=True), "已回填 0 条")
-        self.assertContains(client.get(detail), "观察期内有订单")
+        self.assertNotContains(client.get(detail), "prediction-input-sentinel")
         self.actions[0].refresh_from_db()
         self.assertEqual(self.actions[0].status, "suggested")
 
@@ -491,8 +484,9 @@ class EnterpriseCustomerOperationsTests(EmailVerifiedTestCase):
                 raise CustomerError("customer_changed", 409)
             return save(instance, *args, **kwargs)
 
+        self.owner.user_permissions.add(self.grants["change_customeraction"])
         with patch.object(CustomerPrediction, "save", fail_second):
-            self.assertEqual(self.client.post(detail, reconcile).status_code, 409)
+            self.assertEqual(self.client.post(detail, reconcile).status_code, 302)
         self.assertFalse(CustomerPrediction.objects.exclude(outcome="pending").exists())
 
     def _revoke_during_customer_lock(self):

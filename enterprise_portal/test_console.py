@@ -4,12 +4,9 @@ from django.contrib.contenttypes.models import ContentType
 from django.core.management import call_command
 from django.test import override_settings
 from .testing import EmailVerifiedTestCase as TestCase
-from django.urls import include, path
-
-urlpatterns = [path("enterprise/console/", include("enterprise_portal.console_urls"))]
 
 
-@override_settings(ROOT_URLCONF=__name__, LOGIN_URL="/accounts/login/")
+@override_settings(ROOT_URLCONF="config.enterprise_urls", LOGIN_URL="/accounts/login/")
 class EnterpriseConsoleTests(TestCase):
     @classmethod
     def setUpTestData(cls):
@@ -59,14 +56,16 @@ class EnterpriseConsoleTests(TestCase):
         self.assertContains(https_response, 'value="https://trade.fixture.test" readonly')
 
         for response in (http_response, https_response):
-            self.assertContains(response, "工作台工具 → 个人端连接地址")
+            self.assertContains(response, "「公网发布」按钮或「设置 → 公网发布」页面")
             self.assertContains(response, "复制公司连接")
             self.assertContains(response, "包含公司标识的完整链接")
             self.assertNotContains(response, "将下列地址填入")
 
+        self.assertContains(http_response, "发布并验证 HTTPS")
+
         for http_text in (
             "<p>其他设备无法通过当前 HTTP 地址连接。</p>",
-            "填入公司已配置的 HTTPS 地址",
+            "填写维护人员已准备好的 HTTPS 地址",
             "验证并启用 HTTPS",
             "本机 HTTP 地址（仅限同一台电脑）",
             "如果织贸个人端和服务端在同一台电脑上",
@@ -108,6 +107,9 @@ class EnterpriseConsoleTests(TestCase):
     def test_owner_can_inspect_user_and_group_permissions_without_management_link(self):
         self.client.force_login(self.owner)
         response = self.client.get("/enterprise/console/", {"user": self.registrar.pk})
+        self.assertEqual(len(response.context["permission_rows"]), 34)
+        self.assertEqual(sum(len(section["rows"]) for section in response.context["permission_sections"]), 34)
+        self.assertNotContains(response, "其他权限")
         self.assertContains(response, "synthetic-factory")
         self.assertContains(response, "Windows 与 SSH 权限")
         self.assertContains(response, "工厂登记员")
@@ -120,7 +122,60 @@ class EnterpriseConsoleTests(TestCase):
         self.owner.is_staff = True
         self.owner.save(update_fields=["is_staff"])
         self.client.force_login(self.owner)
-        self.assertContains(self.client.get("/enterprise/console/"), 'href="/admin/auth/user/"')
+        response = self.client.get("/enterprise/console/")
+        self.assertNotContains(response, 'href="/admin/auth/user/"')
+        self.assertNotContains(response, 'href="/admin/auth/group/"')
+
+    def test_permissions_are_grouped_searchable_and_describe_existing_actions(self):
+        self.client.force_login(self.owner)
+        response = self.client.get("/enterprise/console/", {"user": self.registrar.pk})
+        for text in (
+            'id="effective-permission-filter"', "登记记录与工厂范围", "商品、批次与生产",
+            "客户与商业资料", "人员与授权", "连接与系统维护", "未接入能力",
+            "查看批次详情、商品版本和已确认批次 CSV", "确认待确认批次",
+            "数据范围见各权限项说明", "实际授权记录与组合限制", "用户组权限预览",
+            "清空搜索可恢复全部权限", "data-permission-row",
+        ):
+            self.assertContains(response, text)
+        self.assertNotContains(response, "新增或修改账号（按 Django admin 单项授权）")
+
+    def test_account_lookup_paginates_and_preserves_selection_without_extra_admin_actions(self):
+        users = [get_user_model().objects.create_user(f"synthetic-account-{index:02d}") for index in range(27)]
+        self.client.force_login(self.owner)
+        owner_group = Group.objects.get(name="企业老板")
+        response = self.client.get("/enterprise/console/panes/accounts/", {
+            "q": "synthetic-account", "page": "2", "user": self.registrar.pk, "group": owner_group.pk,
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["accounts_page"].number, 2)
+        self.assertEqual(response.context["account_query_count"], 27)
+        self.assertContains(response, f'name="user" value="{self.registrar.pk}"')
+        selected_group_id = response.context["group_projection"]["group"].pk
+        self.assertContains(response, "第 2 / 2 页")
+        self.assertContains(response, f'href="?q=synthetic-account&amp;page=1&amp;user={self.registrar.pk}&amp;group={selected_group_id}#accounts"')
+        self.assertContains(response, f'href="/enterprise/console/panes/permissions/?user={users[25].pk}&amp;q=synthetic-account&amp;group={selected_group_id}#permissions"')
+        self.assertContains(response, self.registrar.username)
+        self.assertNotContains(response, 'href="/admin/auth/user/add/"')
+        self.assertNotContains(response, 'href="/admin/auth/group/add/"')
+        self.assertNotContains(response, 'href="/admin/auth/group/"')
+
+    def test_view_only_staff_gets_only_existing_view_links_and_console_anchors_exist(self):
+        staff = get_user_model().objects.create_user("synthetic-view-only", is_staff=True)
+        staff.user_permissions.add(Permission.objects.get(codename="view_user"))
+        self.client.force_login(staff)
+        response = self.client.get("/enterprise/console/")
+        self.assertContains(response, 'href="/admin/auth/user/">查看账号</a>')
+        self.assertNotContains(response, 'href="/admin/auth/user/add/"')
+        self.assertNotContains(response, 'href="/admin/auth/user/">查看和修改账号</a>')
+        self.assertNotContains(response, 'href="/admin/auth/user/">修改账号</a>')
+        self.assertNotContains(response, 'href="/admin/auth/group/">')
+        self.assertNotContains(response, 'href="/admin/auth/user/add/"')
+        self.assertNotContains(response, 'id="operations"')
+        self.assertNotContains(response, 'src="/static/enterprise_portal/console.js"')
+        links = response.content.decode()
+        for anchor in ("accounts", "permissions", "personal-client-address-title"):
+            self.assertIn(f'href="#{anchor}"', links)
+            self.assertIn(f'id="{anchor}"', links)
 
     def test_technician_gets_operations_without_account_inventory_or_credential_form(self):
         technician = get_user_model().objects.create_user("synthetic-technician")
@@ -150,9 +205,9 @@ class EnterpriseConsoleTests(TestCase):
         self.registrar.groups.add(factory)
         self.client.force_login(self.owner)
         response = self.client.get("/enterprise/console/", {"group": factory.pk, "user": self.registrar.pk})
-        self.assertContains(response, "用户组权限矩阵")
+        self.assertContains(response, "用户组权限预览")
         self.assertContains(response, "工厂范围组")
-        self.assertContains(response, "所选账号的授权来源")
+        self.assertContains(response, "查看实际授权记录与组合限制")
         self.assertContains(response, "enterprise_portal.add_enterpriseentry")
         rows = {row["key"]: row for row in response.context["group_projection"]["rows"]}
         self.assertFalse(rows["records"]["read"])

@@ -52,6 +52,12 @@ test('staged Server scene tabs have distinct icons when collapsed', t => {
   t.after(() => rmSync(destination, { recursive: true, force: true }))
   stageRenderer(destination)
   const source = readFileSync(path.join(destination, 'replica-ui/renderer.js'), 'utf8')
+  const entryHtml = readFileSync(path.join(destination, 'source-entry.html'), 'utf8')
+  assert.match(entryHtml, /id="enterprise-publication-entry"[^>]*hidden>公网发布/)
+  assert.match(source, /publicationEntry\.hidden = !enterpriseServerConnection/)
+  assert.match(source, /function clearScene\(reason\)/)
+  assert.match(source, /cleanup\?\.\(reason\)/)
+  assert.match(source, /clearScene\(window\.enterpriseWorkbench && sceneChanged \? 'scene-change' : 'discard'\)/)
   const iconCode = source.slice(source.indexOf('const SCENE_ICONS'), source.indexOf('function tabListOf'))
   const createSceneIcon = runInNewContext(iconCode + '\ncreateSceneIcon', { createReplicaIcon: shape => shape })
   const serverIds = ['console', 'permissions', 'accounts', 'groups', 'database', 'credentials', 'login-security', 'server-operations']
@@ -96,6 +102,23 @@ test('staged panel header and narrow menu share the targeted refresh action', t 
   assert.deepEqual(calls, ['clear:doc', 'render:doc'])
 })
 
+test('assistant popout reports its own loading and unavailable state', () => {
+  const source = readFileSync(path.join(__dirname, '../enterprise-dsh/panel-renderers.js'), 'utf8')
+  assert.match(source, /panel\.assistantPopout \? assistantLoading : '正在打开企业工作区…'/)
+  assert.match(source, /panel\.assistantPopout \? assistantUnavailable : '企业工作区暂不可用。请刷新面板。'/)
+  assert.match(source, /panel\.assistantPopout \? assistantLoading : '正在打开企业工作区…'\s*\n\s*schedule\(\)/)
+  assert.match(source, /panel\.hostPanelId === 'preview'\s*\n\s*\? '从已登记的交付版本选择「安全预览」。'/)
+})
+
+test('native business pane hides only its matching mounted pending copy', () => {
+  const source = readFileSync(path.join(__dirname, '../enterprise-dsh/panel-renderers.js'), 'utf8')
+  assert.match(source, /let nextEnterpriseSurfaceGeneration = 0/)
+  assert.match(source, /enterprise\.placePanel\(panel\.surfaceId, bounds, generation\)/)
+  assert.match(source, /enterprise\.onPanelReady\(\(id, readyGeneration\) => \{\s*if \(id === panel\.surfaceId && readyGeneration === generation && content\.isConnected\) status\.hidden = true/)
+  assert.match(source, /enterprise\.onPanelUnavailable\(\(id, failedGeneration\) => \{\s*if \(id !== panel\.surfaceId \|\| failedGeneration !== generation\) return\s*unavailable = true\s*status\.hidden = false/)
+  assert.match(source, /const suppressPendingCopy = !panel\.assistantPopout && !panel\.workflowPopout\s*&& panel\.type !== 'canvas' && panel\.hostPanelId !== 'preview'/)
+})
+
 test('staged Workbench uses the original Stage 6.17 metrics at each saved scale', t => {
   const { stageRenderer } = require('../enterprise-dsh/stage-renderer.cjs')
   const destination = mkdtempSync(path.join(tmpdir(), 'tl-enterprise-metrics-test-'))
@@ -117,6 +140,7 @@ test('staged Workbench uses the original Stage 6.17 metrics at each saved scale'
     window: {}, document: { documentElement: { style: { setProperty: (key, value) => properties.set(key, value) },
       dataset: { theme: 'light' } } },
     publishEnterprisePaneTheme: (...theme) => uploadedThemes.push(theme),
+    currentThemeMode: () => 'system',
     localStorage: { setItem: (key, value) => saved.set(key, value) },
     requestAnimationFrame() {}, UI_SCALE_KEY: 'existing-scale-key',
   })
@@ -130,7 +154,7 @@ test('staged Workbench uses the original Stage 6.17 metrics at each saved scale'
     apply(scale)
     assert.deepEqual(keys.map(key => properties.get('--ui-' + key)), expected.map(value => value + 'px'))
     assert.equal(saved.get('existing-scale-key'), String(scale))
-    assert.deepEqual(uploadedThemes.at(-1), ['light', scale])
+    assert.deepEqual(uploadedThemes.at(-1), ['light', scale, 'system'])
   }
 })
 
@@ -153,6 +177,7 @@ test('staged Settings retains edition-specific connections and owner memory in W
   let pending = Promise.withResolvers()
   const context = {
     enterpriseNativeAccount: true, enterprisePersonalConnection: true, enterpriseServerConnection: false,
+    enterpriseLocalOwnerEdition: false,
     enterpriseWorkbenchMemory: true,
     enterpriseErpNextStatus: true, enterprisePluginNavigation: true, enterpriseApplicationMenus: true, enterpriseSourceEditor: undefined,
     toolModalBack: null, el: element, make: element, readUiScale: () => 1, ensureScaleOption() {},
@@ -241,7 +266,7 @@ test('staged Settings retains edition-specific connections and owner memory in W
   Object.assign(context, { enterpriseErpNextStatus: false, enterprisePluginNavigation: false, enterpriseApplicationMenus: false })
   await actions.showSettings()
   assert.equal(calls.filter(call => call === 'native').length, 2)
-  assert.equal(descendants(modal.body).filter(node => node.children.includes('个人端连接地址')).length, 1)
+  assert.equal(descendants(modal.body).filter(node => node.children.includes('公网发布')).length, 1)
   actions.showTools()
   assert.equal(byLabel('打开ERPNext 服务').length, 0)
   assert.equal(byLabel('打开DSH 插件管理').length, 0)
@@ -251,8 +276,8 @@ test('staged Settings retains edition-specific connections and owner memory in W
   context.enterpriseWorkbenchMemory = false
   actions.showTools()
   assert.equal(byLabel('打开工作台记忆').length, 0)
-  assert.equal(byLabel('打开个人端连接地址').length, 1)
-  byLabel('打开个人端连接地址')[0].listeners.click()
+  assert.equal(byLabel('打开公网发布').length, 1)
+  byLabel('打开公网发布')[0].listeners.click()
   assert.deepEqual(calls, ['native', 'personal', 'native', 'server'])
   assert.deepEqual(statuses, [])
 })
@@ -269,6 +294,297 @@ const verified = {
     agents: ['server-operations'],
   },
 }
+
+test('Local Owner switch is owner-only, rechecks policy and keeps a failed successor attempt in place', async t => {
+  const Module = require('node:module')
+  const originalLoad = Module._load
+  Module._load = function(request, parent, isMain) {
+    if (request === 'electron') return { app: { getPath: () => tmpdir() }, Menu: { buildFromTemplate: items => ({ popup() { return items } }) }, screen: {} }
+    return originalLoad.call(this, request, parent, isMain)
+  }
+  let openEnterpriseWorkbench
+  try { ({ openEnterpriseWorkbench } = require('../enterprise-dsh/host.cjs')) }
+  finally { Module._load = originalLoad }
+  class Contents extends EventEmitter {
+    constructor() {
+      super()
+      this.mainFrame = { url: '' }
+      this.handlers = new Map()
+      this.ipc = Object.assign(new EventEmitter(), { handle: (key, handler) => this.handlers.set(key, handler) })
+    }
+    setWindowOpenHandler() {}
+    getURL() { return this.mainFrame.url }
+    isDestroyed() { return this.closed === true }
+    send() {}
+    close() { this.closed = true }
+    invoke(key, event, ...args) { return this.handlers.get(key)(event, ...args) }
+  }
+  class Window extends EventEmitter {
+    constructor() {
+      super()
+      this.webContents = new Contents()
+      this.contentView = { addChildView() {}, removeChildView() {} }
+    }
+    async loadFile(file) { this.webContents.mainFrame.url = pathToFileURL(file).href }
+    getContentBounds() { return { width: 1200, height: 800 } }
+    isDestroyed() { return this.closed === true }
+    show() {}
+    destroy() { this.closed = true; this.emit('closed') }
+  }
+  const opened = []
+  let policy = verified
+  let reads = 0
+  const session = { fetch: async () => { reads++; return Response.json(policy) } }
+  const create = async onEditionSwitch => {
+    const win = await openEnterpriseWorkbench({ BrowserWindow: Window, WebContentsView: class {},
+      origin: 'http://127.0.0.1:27417', session, mode: 'personal', requireOwner: true,
+      localOwnerEdition: true, onEditionSwitch })
+    if (win) opened.push(win)
+    return win
+  }
+  let transitions = []
+  let win = await create(async mode => { transitions.push(mode); return false })
+  assert.ok(win)
+  const event = { sender: win.webContents, senderFrame: win.webContents.mainFrame }
+  assert.equal((await win.webContents.invoke('enterprise-dsh:scenes', event)).localOwnerEdition, true)
+  assert.equal(await win.webContents.invoke('enterprise-dsh:local-owner-switch', event, 'server'), false)
+  assert.deepEqual(transitions, ['server'])
+  assert.equal(win.isDestroyed(), false, 'failed successor leaves current workbench active')
+  assert.equal(await win.webContents.invoke('enterprise-dsh:local-owner-switch', event, 'personal'), false, 'wrong target is rejected')
+  win.destroy()
+
+  transitions = []
+  win = await create(async mode => { transitions.push(mode); return true })
+  const switchEvent = { sender: win.webContents, senderFrame: win.webContents.mainFrame }
+  const readsBeforeSwitch = reads
+  assert.equal(await win.webContents.invoke('enterprise-dsh:local-owner-switch', switchEvent, 'server'), true)
+  assert.equal(reads - readsBeforeSwitch, 1, 'the current Personal owner policy was re-read before transition')
+  assert.deepEqual(transitions, ['server'])
+  assert.equal(win.enterpriseWorkbenchCloseReason, 'edition-switch')
+  assert.equal(win.isDestroyed(), true)
+
+  policy = { ...verified, role: 'registrar', workbench: { ...verified.workbench, personal: ['records'] } }
+  assert.equal(await create(async () => assert.fail('A non-owner must never receive the Local Owner shell')), null)
+  for (const candidate of opened) if (!candidate.isDestroyed()) candidate.destroy()
+  t.after(() => { for (const candidate of opened) if (!candidate.isDestroyed()) candidate.destroy() })
+})
+
+test('staged DSH tools expose Local Owner mode switches only when the authenticated edition flag is present', t => {
+  const { stageRenderer } = require('../enterprise-dsh/stage-renderer.cjs')
+  const destination = mkdtempSync(path.join(tmpdir(), 'tl-local-owner-menu-'))
+  t.after(() => rmSync(destination, { recursive: true, force: true }))
+  stageRenderer(destination)
+  const source = readFileSync(path.join(destination, 'replica-ui/renderer.js'), 'utf8')
+  assert.match(source, /enterpriseLocalOwnerEdition = config\.localOwnerEdition === true/)
+  assert.match(source, /enterpriseLocalOwnerEdition \? \[/)
+  assert.match(source, /enterpriseServerConnection \? '老板工作台' : '服务器管理'/)
+  assert.match(source, /switchLocalOwnerEdition\(\)/)
+  assert.match(source, /window\.enterpriseWorkbench\.switchLocalOwnerEdition\(target\)/)
+})
+
+test('Server scene switches park only a bounded hidden view and reload it before reuse', async t => {
+  const Module = require('node:module')
+  const load = Module._load
+  t.mock.method(Module, '_load', function (id, parent, isMain) {
+    if (id === 'electron' && parent?.filename.includes(path.sep + 'enterprise-dsh' + path.sep)) {
+      return { Menu: { buildFromTemplate: items => ({ popup() { return items } }) }, app: { quit() {}, getPath: () => tmpdir() } }
+    }
+    return load.call(this, id, parent, isMain)
+  })
+  const { openEnterpriseWorkbench } = require('../enterprise-dsh/host.cjs')
+  class Contents extends EventEmitter {
+    ipc = Object.assign(new EventEmitter(), { handle() {} })
+    mainFrame = {}
+    loadCount = 0
+    failNextBlank = false
+    setWindowOpenHandler() {}
+    isDestroyed() { return this.closed === true }
+    getURL() { return this.mainFrame.url }
+    async loadURL(url) {
+      this.loadCount++
+      if (url === 'about:blank' && this.failNextBlank) {
+        this.failNextBlank = false
+        throw new Error('simulated blank navigation failure')
+      }
+      this.mainFrame.url = url
+      this.emit('dom-ready')
+    }
+    async executeJavaScript() {}
+    close() { this.closed = true; this.emit('destroyed') }
+    send(name, ...args) { this.emit(name, ...args) }
+  }
+  class Window extends EventEmitter {
+    webContents = new Contents()
+    views = []
+    contentView = {
+      addChildView: view => { if (!this.views.includes(view)) this.views.push(view) },
+      removeChildView: view => { this.views = this.views.filter(item => item !== view) },
+    }
+    constructor() { super() }
+    async loadFile(file) { this.webContents.mainFrame.url = pathToFileURL(file).href }
+    destroy() { this.closed = true; this.emit('closed') }
+    isDestroyed() { return this.closed === true }
+    getContentBounds() { return { width: 1200, height: 800 } }
+    show() {}
+  }
+  class View {
+    webContents = new Contents()
+    setBounds(bounds) { this.bounds = bounds }
+    setVisible(visible) { this.visible = visible }
+  }
+  let policy = { ...verified, workbench: { ...verified.workbench, server: ['console', 'groups'] } }
+  const session = { fetch: async () => Response.json(policy) }
+  const win = await openEnterpriseWorkbench({
+    BrowserWindow: Window, WebContentsView: View, origin: 'https://example.test', session, mode: 'server',
+  })
+  t.after(() => { if (!win.isDestroyed()) win.destroy() })
+  const { ipc, mainFrame } = win.webContents
+  const local = { senderFrame: mainFrame }
+  const tick = () => new Promise(resolve => setImmediate(resolve))
+  const activate = id => ipc.emit('enterprise-dsh:active-local-scene', local, id)
+  const generations = new Map()
+  const ready = []
+  win.webContents.on('enterprise-dsh:panel-ready', (id, generation) => ready.push([id, generation]))
+  const place = id => {
+    const generation = (generations.get(id) || 0) + 1
+    generations.set(id, generation)
+    ipc.emit('enterprise-dsh:place', local, [id, [0, 0, 600, 600], generation])
+    return generation
+  }
+  const remove = (id, reason, generation = generations.get(id)) =>
+    ipc.emit('enterprise-dsh:remove', local, id, reason, generation)
+
+  activate('console')
+  assert.equal(place('console'), 1)
+  await tick()
+  const [consoleView] = win.views
+  assert.equal(consoleView.webContents.getURL(), 'https://example.test/enterprise/console/')
+  assert.ok(ready.some(([id, generation]) => id === 'console' && generation === 1))
+  ipc.emit('enterprise-dsh:place', local, ['console', [0, 0, 600, 600], 1])
+  assert.equal(ready.filter(([id, generation]) => id === 'console' && generation === 1).length, 1,
+    'repeated placement does not resend readiness for the same renderer generation')
+
+  activate('groups')
+  remove('console', 'scene-change')
+  await tick()
+  assert.equal(consoleView.webContents.getURL(), 'about:blank', 'park clears the previous page state')
+  assert.equal(consoleView.webContents.isDestroyed(), false)
+  place('groups')
+  await tick()
+  const groupsView = win.views.find(view => view !== consoleView)
+  assert.ok(groupsView)
+
+  activate('console')
+  remove('groups', 'scene-change')
+  const consoleGeneration = place('console')
+  await tick()
+  assert.ok(win.views.includes(consoleView), 'the existing view container is reused')
+  assert.equal(consoleView.webContents.getURL(), 'https://example.test/enterprise/console/')
+  assert.equal(consoleView.webContents.loadCount, 3, 'return loads a fresh page after the blank park')
+  assert.ok(ready.some(([id, generation]) => id === 'console' && generation === consoleGeneration))
+  remove('console', 'discard', 1)
+  assert.equal(consoleView.webContents.isDestroyed(), false, 'a stale removal cannot discard the remounted generation')
+
+  activate('groups')
+  place('groups')
+  await tick()
+  assert.ok(win.views.includes(groupsView), 'the parked group view reloads after fresh authorization')
+  activate('console')
+  groupsView.webContents.failNextBlank = true
+  remove('groups', 'scene-change')
+  place('console')
+  await tick()
+  activate('groups')
+  place('groups')
+  await tick()
+  const replacementGroupsView = win.views.find(view => view !== consoleView)
+  assert.notEqual(replacementGroupsView, groupsView, 'failed blank navigation discards the old WebContentsView')
+  assert.equal(groupsView.webContents.isDestroyed(), true)
+  assert.equal(replacementGroupsView.webContents.getURL(), 'https://example.test/enterprise/console/panes/groups/')
+
+  remove('console', 'discard')
+  assert.equal(consoleView.webContents.isDestroyed(), true, 'explicit disposal destroys the cached view')
+
+  policy = { ...policy, ui_revision: 'changed' }
+  activate('console')
+  remove('groups', 'scene-change')
+  place('console')
+  activate('groups')
+  place('groups')
+  await tick()
+  await tick()
+  assert.equal(win.isDestroyed(), true, 'changed authorization closes before the parked page is shown')
+  assert.equal(replacementGroupsView.webContents.loadCount, 2, 'changed authorization blocks the protected route reload')
+  assert.equal(replacementGroupsView.webContents.isDestroyed(), true)
+  assert.equal(win.views.includes(replacementGroupsView), false)
+})
+
+test('Workbench policy retries one direct Cloudflare 530, while persistent 530 and authorization denial fail closed', async () => {
+  const Module = require('node:module')
+  const originalLoad = Module._load
+  Module._load = function(request, parent, isMain) {
+    if (request === 'electron') return { app: { getPath: () => 'C:/synthetic' }, screen: {}, clipboard: {} }
+    return originalLoad.call(this, request, parent, isMain)
+  }
+  let openEnterpriseWorkbench
+  try { ({ openEnterpriseWorkbench } = require('../enterprise-dsh/host.cjs')) }
+  finally { Module._load = originalLoad }
+  class Contents extends EventEmitter {
+    constructor() {
+      super()
+      this.mainFrame = { url: '' }
+      this.ipc = Object.assign(new EventEmitter(), { handle() {} })
+    }
+    setWindowOpenHandler() {}
+    getURL() { return this.mainFrame.url }
+    isDestroyed() { return this.closed === true }
+    send() {}
+    close() { this.closed = true }
+  }
+  class Window extends EventEmitter {
+    constructor() {
+      super()
+      this.webContents = new Contents()
+      this.contentView = { addChildView() {}, removeChildView() {} }
+    }
+    async loadFile(file) { this.webContents.mainFrame.url = pathToFileURL(file).href }
+    getContentBounds() { return { width: 1200, height: 800 } }
+    isDestroyed() { return this.closed === true }
+    isVisible() { return true }
+    isMinimized() { return false }
+    show() {}
+    destroy() { this.closed = true; this.emit('closed') }
+  }
+  const policy = { ...verified, workbench: { ...verified.workbench, personal: ['records'] } }
+  async function openWith(statuses) {
+    const responses = [...statuses]
+    let requests = 0
+    const session = { async fetch(url) {
+      requests++
+      const response = responses.shift() ?? { status: 200 }
+      const status = typeof response === 'number' ? response : response.status
+      return { ...response, status, ok: status === 200, url, json: async () => policy }
+    } }
+    const win = await openEnterpriseWorkbench({ BrowserWindow: Window, WebContentsView: class {},
+      origin: 'https://example.test', session, mode: 'personal' })
+    return { win, requests }
+  }
+  const recovered = await openWith([530, 200])
+  assert.ok(recovered.win)
+  assert.equal(recovered.requests, 2)
+  recovered.win.destroy()
+  const persistent = await openWith([530, 530])
+  assert.equal(persistent.win, null)
+  assert.equal(persistent.requests, 2)
+  for (const status of [401, 403, 302]) {
+    const denied = await openWith([status, 200])
+    assert.equal(denied.win, null, `HTTP ${status}`)
+    assert.equal(denied.requests, 1, `HTTP ${status} must not retry`)
+  }
+  const redirected = await openWith([{ status: 530, redirected: true }, { status: 200 }])
+  assert.equal(redirected.win, null)
+  assert.equal(redirected.requests, 1, 'a redirected response must not retry')
+})
 
 test('Personal and Server synchronize their own lazy Account and detached Workbench themes', async t => {
   const { openEnterpriseWorkbench } = require('../enterprise-dsh/host.cjs')
@@ -449,7 +765,11 @@ test('Personal and Server synchronize their own lazy Account and detached Workbe
         assert.equal(await unavailable, false)
         const limited = await open(otherPath, { ...verified, role: 'registrar' })
         assert.ok(limited)
-        assert.equal((await limited.webContents.invoke('enterprise-dsh:scenes')).pluginNavigation, false)
+        const limitedConfig = await limited.webContents.invoke('enterprise-dsh:scenes')
+        assert.equal(limitedConfig.registrar, true)
+        assert.equal(limitedConfig.pluginNavigation, false)
+        assert.deepEqual(limitedConfig.assistantSeats, [])
+        assert.equal(await limited.webContents.invoke('enterprise-dsh:assistant-placement', 'center/native-chat', 'open'), null)
         assert.equal(await limited.webContents.invoke('enterprise-dsh:account-plugins'), false)
       } else {
         assert.equal(await root.invoke('enterprise-dsh:account-plugins'), false)
@@ -511,7 +831,10 @@ test('conflict, unverified session and registrar restrictions fail closed', () =
   const orders = projectWorkbench(workflowsOnly, 'personal')
   assert.equal(orders.routes.get('order-production/files'), '/enterprise/workbooks/')
   assert.equal(orders.routes.has('order-production/preview'), false)
-  assert.deepEqual([...projectWorkbench(registrar, 'personal').routes.keys()], ['center/business-main'])
+  const registrarWorkbench = projectWorkbench(registrar, 'personal')
+  assert.deepEqual(registrarWorkbench.scenes.map(scene => scene.id), ['center'])
+  assert.deepEqual([...registrarWorkbench.routes.keys()], ['center/business-main'])
+  assert.equal(registrarWorkbench.assistantSeats.size, 0)
 })
 
 test('only granted Personal roles appear as optional assistant seats alongside each fixed assistant', () => {
@@ -690,11 +1013,14 @@ test('the isolated host themes fixed panes and opens authenticated previews in t
   const load = Module._load
   const menuRequests = []
   const aboutRequests = []
+  let matchingWorkArea = { x: 0, y: 0, width: 1200, height: 800 }
+  let matchingBounds
   let quits = 0
   t.mock.method(Module, '_load', function (id, parent, isMain) {
-    if (id === 'electron' && parent?.filename.endsWith('enterprise-dsh' + path.sep + 'host.cjs')) {
+    if (id === 'electron' && (parent?.filename.endsWith('enterprise-dsh' + path.sep + 'host.cjs')
+        || parent?.filename.endsWith('enterprise-dsh' + path.sep + 'legacy-layout-import.cjs'))) {
       return {
-        screen: { getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1200, height: 800 } }) },
+        screen: { getDisplayMatching: bounds => { matchingBounds = bounds; return { workArea: matchingWorkArea } } },
         Menu: { buildFromTemplate: items => ({ popup: options => menuRequests.push({ items, options }) }) },
         dialog: { async showMessageBox(window, options) { aboutRequests.push({ window, options }) } },
         app: { getVersion: () => '0.1.0', quit: () => quits++ },
@@ -711,7 +1037,7 @@ test('the isolated host themes fixed panes and opens authenticated previews in t
   class Contents extends EventEmitter {
     ipc = Object.assign(new EventEmitter(), { handlers: new Map(), handle(name, handler) { this.handlers.set(name, handler) } })
     scripts = []
-    mainFrame = {}
+    mainFrame = { send: (...args) => this.send(...args) }
     setWindowOpenHandler(handler) { this.openHandler = handler }
     isDestroyed() { return this.closed === true }
     getURL() { return this.mainFrame.url }
@@ -761,6 +1087,15 @@ test('the isolated host themes fixed panes and opens authenticated previews in t
   const win = await openEnterpriseWorkbench({
     BrowserWindow: Window, WebContentsView: View, origin: 'https://example.test', session, mode: 'personal',
     openPersonalConnection,
+    nativeAssistant: { async open({ signal }) {
+      return { sessionId: 'role-session', bindingRevision: '1', transport: { signal },
+        isCurrent: () => !signal.aborted, frontendRoot: __dirname, preloadPath: path.join(__dirname, 'fixture-preload.cjs') }
+    } },
+    sessionFromPartition: () => Object.assign(new EventEmitter(), {
+      protocol: { handle() {}, unhandle() {} },
+      webRequest: { onBeforeRequest() {}, onBeforeSendHeaders() {} },
+      setPermissionRequestHandler() {}, setPermissionCheckHandler() {},
+    }),
   })
   try {
     const { ipc, mainFrame } = win.webContents
@@ -777,6 +1112,17 @@ test('the isolated host themes fixed panes and opens authenticated previews in t
     assert.equal(openConnection({ senderFrame: mainFrame }), true)
     assert.equal(connectionOpens, 1)
     assert.equal(guest.getURL(), 'https://example.test/enterprise/workbench/panes/products/')
+    assert.equal(view.options.webPreferences.preload,
+      path.resolve(__dirname, '../enterprise-dsh/sitemap-delivery-preload.cjs'))
+    assert.ok(view.options.webPreferences.additionalArguments.includes('--tradeloom-sitemap-delivery'))
+    assert.equal(typeof guest.ipc.handlers.get('enterprise-dsh:sitemap-deliveries-list'), 'function')
+    assert.equal(typeof guest.ipc.handlers.get('enterprise-dsh:sitemap-delivery-send'), 'function')
+    assert.deepEqual(await guest.ipc.handlers.get('enterprise-dsh:sitemap-deliveries-list')({
+      sender: guest, senderFrame: guest.mainFrame,
+    }), { status: 'unavailable', items: [] }, 'the actual mounted Product view exposes only sanitized server inbox items')
+    assert.deepEqual(await guest.ipc.handlers.get('enterprise-dsh:sitemap-delivery-send')({
+      sender: guest, senderFrame: guest.mainFrame,
+    }, 'a'.repeat(32)), { status: 'denied' }, 'a host-supplied task id cannot bypass the server-derived inbox item')
     const menu = ipc.handlers.get('enterprise-dsh:application-menu')
     const local = { senderFrame: mainFrame }
     assert.equal(await menu({ senderFrame: guest.mainFrame }, 'edit', 12, 24, false), false)
@@ -839,7 +1185,8 @@ test('the isolated host themes fixed panes and opens authenticated previews in t
     assert.equal(aboutRequests[0].window, win)
     assert.equal(quits, 1)
     assert.equal(view.options.webPreferences.session, session)
-    assert.equal(view.options.webPreferences.preload, undefined)
+    assert.equal(view.options.webPreferences.preload,
+      path.resolve(__dirname, '../enterprise-dsh/sitemap-delivery-preload.cjs'))
     for (const path of ['/enterprise/console/', '/enterprise/%63onsole/panes/accounts/', '/enterprise/local-console/', '/admin/', '/enterprise/business/customers/']) {
       let prevented = false
       const event = {
@@ -866,7 +1213,7 @@ test('the isolated host themes fixed panes and opens authenticated previews in t
     assert.match(guest.scripts[0], /"--wb-theme-panel":"#fafafa"/)
     assert.match(guest.scripts[0], /"--wb-font-body":"14px"/)
     ipc.emit('enterprise-dsh:theme', { senderFrame: { url: mainFrame.url } }, dark)
-    for (const invalid of [{ ...dark, scale: 2 }, { ...dark, colorScheme: 'system' },
+    for (const invalid of [{ ...dark, scale: 2 }, { ...dark, colorScheme: 'system' }, { ...dark, preference: 'light' },
       { ...dark, palette: { ...dark.palette, panel: 'url(https://other.test/)' } },
       { ...dark, palette: { ...dark.palette, arbitrary: '#000000' } }]) {
       ipc.emit('enterprise-dsh:theme', { senderFrame: mainFrame }, invalid)
@@ -884,6 +1231,7 @@ test('the isolated host themes fixed panes and opens authenticated previews in t
       '/enterprise/business/batches/4ca576df2cb149ddbac5d0e1eb3cae3f/', '/enterprise/workbooks/',
       '/enterprise/workbench/panes/products/legacy-product_01/',  '/enterprise/workbench/panes/customers/',
       '/enterprise/workbench/panes/customers/4ca576df2cb149ddbac5d0e1eb3cae3f/',
+      '/enterprise/business/market-trials/0123456789abcdef0123456789abcdef/customer-events/',
       '/enterprise/workbooks/00000000-0000-0000-0000-000000000001/',
       '/enterprise/workflows/', '/enterprise/workflows/workflow-1/', '/enterprise/workflow-runs/']) {
       const count = guest.scripts.length
@@ -905,9 +1253,22 @@ test('the isolated host themes fixed panes and opens authenticated previews in t
       assert.equal(styles['--wb-ui-scale'], '1')
       assert.equal(styles['--wb-control-height'], '28px')
     }
+    const trialEventsPath = '/enterprise/business/market-trials/0123456789abcdef0123456789abcdef/customer-events/'
+    for (const search of ['?page=2', '?page=10000']) {
+      const count = guest.scripts.length
+      await guest.loadURL('https://example.test' + trialEventsPath + search)
+      assert.equal(guest.scripts.length, count + 1, trialEventsPath + search)
+      assert.match(guest.scripts.at(-1), /dataset\.colorScheme = "light"/)
+    }
     const count = guest.scripts.length
     for (const url of [
       'https://other.test/enterprise/workflows/',
+      'https://other.test' + trialEventsPath,
+      'https://example.test/enterprise/business/market-trials/0123456789ABCDEF0123456789ABCDEF/customer-events/',
+      'https://example.test/enterprise/business/market-trials/0123456789abcdef0123456789abcdef/customer-events/?page=0',
+      'https://example.test/enterprise/business/market-trials/0123456789abcdef0123456789abcdef/customer-events/?page=10001',
+      'https://example.test/enterprise/business/market-trials/0123456789abcdef0123456789abcdef/customer-events/?page=2&other=1',
+      'https://example.test/enterprise/business/market-trials/0123456789abcdef0123456789abcdef/customer-events/#other',
       'https://other.test/enterprise/business/batches/legacy-batch_01/',
       'https://other.test/enterprise/workbench/panes/products/legacy-product_01/',
       'https://example.test/enterprise/workbench/panes/products/legacy-product_01/save/',
@@ -946,7 +1307,7 @@ test('the isolated host themes fixed panes and opens authenticated previews in t
     assert.equal(canvas.webContents.getURL(), 'https://example.test/enterprise/workbench/panes/workflow-canvas/')
     assert.equal(plan.webContents.getURL(), 'https://example.test/enterprise/workbench/panes/workflow-plan/')
     assert.equal(canvas.options.webPreferences.session, session)
-    assert.equal(canvas.options.webPreferences.preload, undefined)
+    assert.equal(canvas.options.webPreferences.preload, path.resolve(__dirname, '../enterprise-dsh/workflow-start-preload.cjs'))
     assert.match(canvas.webContents.scripts[0], /dataset\.colorScheme = "light"/)
     await canvas.webContents.loadURL(canvas.webContents.getURL() + '?canvas=example')
     assert.match(canvas.webContents.scripts.at(-1), /dataset\.colorScheme = "light"/)
@@ -1122,12 +1483,19 @@ test('the isolated host themes fixed panes and opens authenticated previews in t
     const erpNext = ipc.handlers.get('enterprise-dsh:open-erpnext-status')
     assert.equal(ipc.handlers.get('enterprise-dsh:scenes')(event).erpnextStatus, true)
     assert.equal(await erpNext({ senderFrame: canvas.webContents.mainFrame }), false)
+    win.bounds = { x: 2615, y: 50, width: 1440, height: 920 }
+    matchingWorkArea = { x: 2560, y: -40, width: 1920, height: 1080 }
     const priorWindows = windows.length
     assert.deepEqual(await Promise.all([erpNext(event), erpNext(event)]), [true, true])
     assert.equal(windows.length, priorWindows + 1)
     const erpNextWindow = windows.at(-1)
     const expectedErpNext = 'https://example.test/enterprise/workbench/panes/erpnext-status/'
     assert.equal(erpNextWindow.webContents.getURL(), expectedErpNext)
+    assert.deepEqual(matchingBounds, win.bounds)
+    assert.deepEqual(
+      (({ x, y, width, height, minWidth, minHeight }) => ({ x, y, width, height, minWidth, minHeight }))(erpNextWindow.options),
+      { x: 2995, y: 290, width: 680, height: 440, minWidth: 420, minHeight: 280 },
+    )
     assert.equal(erpNextWindow.options.webPreferences.session, session)
     assert.equal(erpNextWindow.options.webPreferences.preload, undefined)
     assert.equal(erpNextWindow.focused, true)
@@ -1140,6 +1508,15 @@ test('the isolated host themes fixed panes and opens authenticated previews in t
       })
       assert.equal(blocked, prevented)
     }
+    erpNextWindow.destroy()
+    win.bounds = { x: -1600, y: -80, width: 800, height: 600 }
+    matchingWorkArea = { x: -800, y: -100, width: 380, height: 240 }
+    assert.equal(await erpNext(event), true)
+    const smallErpNextWindow = windows.at(-1)
+    assert.deepEqual(
+      (({ x, y, width, height, minWidth, minHeight }) => ({ x, y, width, height, minWidth, minHeight }))(smallErpNextWindow.options),
+      { x: -800, y: -100, width: 380, height: 240, minWidth: 380, minHeight: 240 },
+    )
     assert.equal(await ipc.handlers.get('enterprise-dsh:detach')(event, 'center'), true)
     const detachedOverview = windows.at(-1)
     const detachedFrame = { senderFrame: detachedOverview.webContents.mainFrame }
@@ -1162,7 +1539,39 @@ test('the isolated host themes fixed panes and opens authenticated previews in t
     assert.match(overview.scripts.at(-1), /"--wb-theme-panel":"#12141c"/)
     await detachedGuest.loadURL(enterpriseFiles)
     assert.match(detachedGuest.scripts.at(-1), /"--wb-font-body":"15px"/)
+    const chatSeat = 'center/native-chat'
+    const detachedIpc = detachedOverview.webContents.ipc
+    detachedIpc.emit('enterprise-dsh:active-local-scene', detachedFrame, 'center')
+    detachedIpc.emit('enterprise-dsh:place', detachedFrame, [chatSeat, rect])
+    await new Promise(resolve => setImmediate(resolve))
+    const chat = detachedOverview.views.at(-1)
+    const role = chat.webContents
+    const roleEvent = { sender: role, senderFrame: role.mainFrame }
+    const roleCall = (channel, ...args) => role.ipc.handlers.get(channel)(roleEvent, ...args)
+    const descriptor = await roleCall('dsh-desktop:native-surface-descriptor')
+    assert.equal(descriptor.kind, 'role')
+    await roleCall('dsh-desktop:native-surface-mounted', descriptor)
+    assert.deepEqual(await roleCall('source-shell:themeSnapshot'), {
+      colorScheme: 'dark', preference: 'dark', palette: dark.palette,
+    })
+    const chatThemes = []
+    role.on('source-shell:theme-event', value => chatThemes.push(value))
+    const chatPlacement = detachedIpc.handlers.get('enterprise-dsh:assistant-placement')
+    assert.equal(await chatPlacement(detachedFrame, chatSeat, 'open'), 'popped-out')
+    const popup = windows.at(-1)
+    assert.deepEqual(popup.views, [chat])
+    ipc.emit('enterprise-dsh:theme', event, { ...light, preference: 'system' })
+    ipc.emit('enterprise-dsh:theme', event, { ...dark, preference: 'system' })
+    assert.deepEqual(chatThemes, [
+      { colorScheme: 'light', preference: 'system', palette: light.palette },
+      { colorScheme: 'dark', preference: 'system', palette: dark.palette },
+    ])
+    assert.equal(await chatPlacement(detachedFrame, chatSeat, 'return'), 'docked')
+    assert.equal(popup.isDestroyed(), true)
+    assert.ok(detachedOverview.views.includes(chat))
     detachedOverview.destroy()
+    ipc.emit('enterprise-dsh:theme', event, light)
+    assert.equal(chatThemes.length, 2)
     assert.equal(await menu(event, 'edit', 12, 24, false), true)
     const beforeRevocation = menuRequests.at(-1).items.find(item => item.accelerator === 'CmdOrCtrl+C')
     const priorLocalCopies = localCopies
@@ -1189,6 +1598,16 @@ test('the isolated host themes fixed panes and opens authenticated previews in t
     const request = ipc.handlers.get('enterprise-dsh:local-files')
     await assert.rejects(request(event, 'products', { operation: 'current' }), /素材目录不可用/)
     ipc.emit('enterprise-dsh:active-local-scene', event, 'products')
+    ipc.emit('enterprise-dsh:place', event, ['products/business-main', [0, 0, 600, 700]])
+    for (let i = 0; i < 20 && !personalFiles.views.some(view =>
+      view.webContents.getURL().startsWith('https://example.test/enterprise/workbench/panes/products/'));
+    i++) await new Promise(resolve => setImmediate(resolve))
+    const productWithoutAssistant = personalFiles.views.find(view =>
+      view.webContents.getURL().startsWith('https://example.test/enterprise/workbench/panes/products/'))
+    assert.ok(productWithoutAssistant)
+    assert.equal(productWithoutAssistant.options.webPreferences.preload, undefined,
+      'owner inbox handoff preload requires an actual native assistant binding')
+    assert.equal(productWithoutAssistant.webContents.ipc.handlers.has('enterprise-dsh:sitemap-deliveries-list'), false)
     assert.equal(await request(event, 'products', { operation: 'current' }), null)
     ipc.emit('enterprise-dsh:active-local-scene', event, 'agent-center')
     await assert.rejects(request(event, 'products', { operation: 'current' }), /素材目录不可用/)
@@ -1251,6 +1670,238 @@ test('the isolated host themes fixed panes and opens authenticated previews in t
   }
 })
 
+
+test('owner Product handoff mounts its restricted preload and records an exact assistant queue receipt', async t => {
+  const Module = require('node:module')
+  const originalLoad = Module._load
+  let dialogResponse = 0
+  let cancelOnDialog = false
+  let activeProductGuest
+  const dialogs = []
+  Module._load = function(request, parent, isMain) {
+    if (request === 'electron') return {
+      screen: {}, Menu: { buildFromTemplate: items => ({ popup() { return items } }) },
+      dialog: { async showMessageBox(window, options) {
+        dialogs.push({ window, options, signalAbortedAtShow: options.signal.aborted })
+        if (cancelOnDialog) {
+          const url = 'https://enterprise.fixture.test/enterprise/workbench/panes/products/?q=sku#owner-market-trials'
+          activeProductGuest.mainFrame.url = url
+          activeProductGuest.emit('did-navigate-in-page', {}, url, true, true)
+        }
+        return { response: dialogResponse }
+      } },
+      app: { getPath: () => tmpdir(), getVersion: () => 'test' },
+    }
+    return originalLoad.call(this, request, parent, isMain)
+  }
+  t.after(() => { Module._load = originalLoad })
+  const { openEnterpriseWorkbench } = require('../enterprise-dsh/host.cjs')
+
+  const origin = 'https://enterprise.fixture.test'
+  const taskId = 'a'.repeat(32)
+  const attemptId = 'b'.repeat(32)
+  const counts = { added: 2, removed: 1, modified: 3, total: 12, sitemaps: 2 }
+  const calls = [], forwards = []
+  let status = 'ready'
+  const item = () => ({ task_id: taskId, event_revision: 8, counts, delivery_status: status,
+    accepted_at: '2026-12-12T00:00:00Z' })
+  const session = { async fetch(url, options = {}) {
+    calls.push({ url, options })
+    if (url === origin + '/enterprise/capabilities/?ui=1') return Response.json(verified)
+    if (url === origin + '/enterprise/workbench/assistant/sitemap-deliveries/') {
+      return Response.json({ csrf_token: 'fixture-csrf-token', items: [item()] })
+    }
+    if (url.endsWith('/claim/')) {
+      status = 'sending'
+      return Response.json({ task_id: taskId, attempt_id: attemptId, event_revision: 8,
+        counts, delivery_status: 'sending' })
+    }
+    if (url.endsWith('/receipt/')) {
+      const body = JSON.parse(options.body)
+      status = body.status
+      return Response.json({ task_id: taskId, delivery_status: status })
+    }
+    throw new Error('unexpected Product handoff request')
+  } }
+  const partitions = []
+  const makePartition = () => {
+    const partition = new EventEmitter()
+    partition.protocol = { handle() {}, unhandle() {} }
+    partition.webRequest = { onBeforeRequest() {}, onBeforeSendHeaders() {} }
+    partition.setPermissionRequestHandler = () => {}
+    partition.setPermissionCheckHandler = () => {}
+    partitions.push(partition)
+    return partition
+  }
+  class Contents extends EventEmitter {
+    constructor() {
+      super()
+      this.mainFrame = { url: '', frames: [] }
+      this.sent = []
+      this.ipc = Object.assign(new EventEmitter(), {
+        handlers: new Map(),
+        handle: (name, handler) => this.ipc.handlers.set(name, handler),
+      })
+    }
+    setWindowOpenHandler() {}
+    getURL() { return this.mainFrame.url }
+    isDestroyed() { return this.closed === true }
+    send(name, ...args) { this.sent.push({ name, args }) }
+    close() { this.closed = true; this.emit('destroyed') }
+    async executeJavaScript() { return true }
+    async loadURL(url) {
+      this.mainFrame.url = url
+      if (url === 'dsh-app://app/') {
+        const event = { sender: this, senderFrame: this.mainFrame }
+        const descriptor = await this.ipc.handlers.get('dsh-desktop:native-surface-descriptor')(event)
+        await this.ipc.handlers.get('dsh-desktop:native-surface-mounted')(event, descriptor)
+      }
+      this.emit('dom-ready')
+      if (new URL(url).pathname === '/enterprise/workbench/panes/products/') {
+        const nonce = `document-nonce-${this.sent.length + 1}`
+        this.ipc.emit('enterprise-dsh:sitemap-delivery-preload-ready',
+          { sender: this, senderFrame: this.mainFrame }, nonce)
+      }
+    }
+  }
+  class Window extends EventEmitter {
+    constructor() {
+      super()
+      this.webContents = new Contents()
+      this.views = []
+      this.contentView = {
+        addChildView: view => this.views.push(view),
+        removeChildView: view => { const index = this.views.indexOf(view); if (index >= 0) this.views.splice(index, 1) },
+      }
+    }
+    async loadFile(file, options = {}) {
+      const url = pathToFileURL(file)
+      if (options.query) url.search = new URLSearchParams(options.query)
+      this.webContents.mainFrame.url = url.href
+    }
+    isDestroyed() { return this.closed === true }
+    isMinimized() { return false }
+    isVisible() { return true }
+    getContentBounds() { return { width: 1200, height: 800 } }
+    show() {}
+    destroy() { this.closed = true; this.emit('closed') }
+  }
+  class View {
+    constructor(options) { this.options = options; this.webContents = new Contents() }
+    setBounds() {}
+    setVisible() {}
+  }
+  let assistantOpens = 0
+  const win = await openEnterpriseWorkbench({
+    BrowserWindow: Window, WebContentsView: View, origin, mode: 'personal', session,
+    nativeAssistant: { async open({ signal }) {
+      assistantOpens++
+      const transport = {
+        signal,
+        async issueSceneMemoryOriginGrant(event, request) {
+          assert.equal(event.sender.getURL(), 'dsh-app://app/')
+          assert.equal(request.endpoint, 'session/prompt')
+          return { token: 'fixture-origin-grant' }
+        },
+        async forward(request) {
+          const body = JSON.parse(Buffer.from(await request.arrayBuffer()).toString('utf8'))
+          forwards.push(body)
+          return Response.json({ type: 'server-response', rpcId: body.rpcId,
+            result: { ok: true, value: { accepted: true } } })
+        },
+        webSocketHeaders: () => ({ requestHeaders: {} }),
+        boot: () => ({ streamBaseUrl: 'http://127.0.0.1:12345', injections: [] }),
+      }
+      return { sessionId: 'owner-product-session', bindingRevision: '4', transport,
+        isCurrent: () => !signal.aborted,
+        verifyWorkflowBinding: async current => current(),
+        frontendRoot: __dirname, preloadPath: path.join(__dirname, 'fixture-preload.cjs') }
+    } },
+    sessionFromPartition: makePartition,
+  })
+  t.after(() => { if (!win.isDestroyed()) win.destroy() })
+  const local = { senderFrame: win.webContents.mainFrame }
+  const sceneState = win.webContents.ipc.handlers.get('enterprise-dsh:scenes')({ senderFrame: local.senderFrame })
+  assert.ok(sceneState.assistantSeats.some(seat => seat.id === 'products/native-chat'
+    && seat.fixed === true && seat.roleId === 'product'))
+  win.webContents.ipc.emit('enterprise-dsh:active-local-scene', local, 'products')
+  win.webContents.ipc.emit('enterprise-dsh:place', local, ['products/business-main', [0, 0, 600, 700]])
+  win.webContents.ipc.emit('enterprise-dsh:place', local, ['products/native-chat', [610, 0, 1200, 700]])
+  for (let i = 0; i < 20 && assistantOpens === 0; i++) await new Promise(resolve => setImmediate(resolve))
+  for (let i = 0; i < 20 && win.views.length < 2; i++) await new Promise(resolve => setImmediate(resolve))
+  const productView = win.views.find(view => view.webContents.getURL().startsWith(origin + '/enterprise/workbench/panes/products/'))
+  const productGuest = productView?.webContents
+  activeProductGuest = productGuest
+  const assistantGuest = win.views.find(view => view.webContents.getURL() === 'dsh-app://app/')?.webContents
+  assert.ok(productGuest)
+  assert.ok(assistantGuest, 'mounted views: ' + win.views.map(view => view.webContents.getURL()).join(', '))
+  assert.equal(assistantOpens, 1)
+  assert.equal(productView.options.webPreferences.sandbox, true)
+  assert.equal(productView.options.webPreferences.contextIsolation, true)
+  assert.equal(productView.options.webPreferences.nodeIntegration, false)
+  assert.equal(productView.options.webPreferences.preload,
+    path.join(path.dirname(require.resolve('../enterprise-dsh/host.cjs')), 'sitemap-delivery-preload.cjs'))
+  assert.ok(productView.options.webPreferences.additionalArguments.includes('--tradeloom-sitemap-delivery'))
+  const hostReady = () => productGuest.sent.filter(message =>
+    message.name === 'enterprise-dsh:sitemap-delivery-host-ready')
+  assert.equal(hostReady().length, 1, 'initial Product document is signalled after ready view allocation')
+
+  const firstNonce = hostReady()[0].args[0]
+  const reloadedProductUrl = origin + '/enterprise/workbench/panes/products/?q=sku#owner-market-trials'
+  productGuest.emit('did-start-navigation', { isMainFrame: true })
+  productGuest.mainFrame.url = reloadedProductUrl
+  productGuest.emit('dom-ready')
+  productGuest.ipc.emit('enterprise-dsh:sitemap-delivery-preload-ready',
+    { sender: productGuest, senderFrame: productGuest.mainFrame }, 'reload-document')
+  assert.equal(hostReady().length, 2, 'ordinary Product reload receives one fresh readiness signal')
+  assert.notEqual(hostReady()[1].args[0], firstNonce)
+  productGuest.mainFrame.url = reloadedProductUrl + '&view=grid'
+  productGuest.emit('did-navigate-in-page', {}, productGuest.mainFrame.url, true, true)
+  assert.equal(hostReady().length, 2, 'hash/filter navigation does not repeat the inbox readiness handshake')
+
+  const event = { sender: productGuest, senderFrame: productGuest.mainFrame }
+  const list = productGuest.ipc.handlers.get('enterprise-dsh:sitemap-deliveries-list')
+  const send = productGuest.ipc.handlers.get('enterprise-dsh:sitemap-delivery-send')
+  assert.deepEqual(await list(event), { status: 'ok', items: [item()] })
+  assert.deepEqual(await send(event, taskId), { status: 'cancelled' })
+  assert.equal(calls.some(call => call.url.endsWith('/claim/')), false)
+  assert.equal(forwards.length, 0)
+
+  dialogResponse = 1
+  cancelOnDialog = true
+  assert.deepEqual(await send(event, taskId), { status: 'cancelled' }, 'navigation during native preview cancels before claim')
+  assert.equal(calls.some(call => call.url.endsWith('/claim/')), false)
+  cancelOnDialog = false
+  const filteredProductURL = 'https://enterprise.fixture.test/enterprise/workbench/panes/products/?q=sku#owner-market-trials'
+  productGuest.mainFrame.url = filteredProductURL
+  productGuest.emit('did-navigate-in-page', {}, filteredProductURL, true, true)
+
+  dialogResponse = 1
+  assert.deepEqual(await send(event, taskId), { status: 'queued', receiptSaved: true })
+  assert.equal(dialogs.length, 3)
+  assert.equal(dialogs[2].signalAbortedAtShow, false)
+  assert.match(dialogs[2].options.detail, /新增 2，移除 1，修改 3，合计 12，站点地图 2/)
+  assert.deepEqual(calls.filter(call => call.url.endsWith('/claim/')).map(call => call.options.body), ['{}'])
+  const claim = calls.find(call => call.url.endsWith('/claim/'))
+  const receipt = calls.find(call => call.url.endsWith('/receipt/'))
+  for (const call of [claim, receipt]) {
+    assert.equal(call.options.headers.Origin, origin)
+    assert.equal(call.options.headers.Referer, filteredProductURL)
+    assert.equal(call.options.headers['x-csrftoken'], 'fixture-csrf-token')
+    assert.equal(call.options.credentials, 'include')
+    assert.equal(call.options.redirect, 'error')
+    assert.equal(call.options.cache, 'no-store')
+  }
+  assert.equal(forwards.length, 1)
+  assert.equal(forwards[0].rpcId, 'sitemap-' + attemptId)
+  assert.equal(forwards[0].payload.args.request.sessionId, 'owner-product-session')
+  const prompt = forwards[0].payload.args.request.content[0].text
+  assert.match(prompt, /草拟审核建议/)
+  assert.match(prompt, /不要写入业务数据/)
+  assert.doesNotMatch(prompt, /[a-f0-9]{32}|https?:\/\//)
+  assert.deepEqual(await send(event, taskId), { status: 'denied' }, 'queued delivery cannot be sent twice')
+  assert.equal(forwards.length, 1)
+})
 
 test('enterprise surfaces yield to shell overlays and resume with current bounds', () => {
   function element(classes, left = 0, right = 300) {

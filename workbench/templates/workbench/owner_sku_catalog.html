@@ -1,0 +1,435 @@
+<section class="panel" id="owner-sku-cost-ledger" data-testid="owner-sku-catalog">
+  <div class="panel-heading">
+    <div>
+      <h2>我的 SKU 与成本账</h2>
+      <p>仅当前老板账号可见。此清单与下方既有批次商品资料分开保存，不修改原批次或商品版本。</p>
+    </div>
+  </div>
+  {% if owner_sku_error %}<p class="form-error" role="alert">{{ owner_sku_error }}</p>{% endif %}
+  {% if owner_sku_success %}<p class="form-success" role="status">{{ owner_sku_success }}</p>{% endif %}
+
+  <section aria-labelledby="owner-sku-add-heading">
+    <h3 id="owner-sku-add-heading">登记 SKU</h3>
+    <form method="post" action="{{ product_pane_url }}" class="filter-form owner-sku-entry-form">
+      {% csrf_token %}
+      <input type="hidden" name="owner_sku_action" value="save">
+      <input type="hidden" name="request_key" value="{{ owner_sku_request_key }}">
+      <input type="hidden" name="owner_sku_q" value="{{ owner_sku_filters.q }}">
+      <input type="hidden" name="owner_sku_active" value="{{ owner_sku_filters.active }}">
+      <input type="hidden" name="owner_sku_page" value="{{ owner_sku_page.number }}">
+      <label class="owner-sku-field">SKU <input name="sku" required maxlength="120"></label>
+      <label class="owner-sku-field">商品名称 <input name="name" maxlength="300"></label>
+      <label class="owner-sku-field">系列 <input name="series" maxlength="200"></label>
+      <label class="owner-sku-field">子系列 <input name="sub_category" maxlength="200"></label>
+      <label class="owner-sku-field">规格 <input name="size" maxlength="120"></label>
+      <label class="owner-sku-field">材质 <input name="material" maxlength="300"></label>
+      <label class="owner-sku-field">在售
+        <select name="active" required><option value="yes" selected>是</option><option value="no">否</option></select>
+      </label>
+      <details class="owner-sku-pricing-details">
+        <summary>同时登记成本 / 售价（留空表示未提供）</summary>
+        <div class="owner-sku-pricing-grid">
+          <label class="owner-sku-field">售价 <input name="price" inputmode="decimal"></label>
+          <label class="owner-sku-field">币种 <input name="price_currency" maxlength="3" placeholder="USD"></label>
+          <label class="owner-sku-field">采购价 CNY <input name="cost_cny" inputmode="decimal"></label>
+          <label class="owner-sku-field">头程 CNY <input name="freight_cny" inputmode="decimal"></label>
+          <label class="owner-sku-field">预估月销 <input name="units" inputmode="decimal"></label>
+          <label class="owner-sku-field">佣金率（15、0.15 或 15%） <input name="commission" inputmode="decimal"></label>
+          <label class="owner-sku-field">符合条件的不含税基数 CNY / 件 <input name="export_rebate_basis_cny" inputmode="decimal"></label>
+          <label class="owner-sku-field">出口退税估算率（15、0.15 或 15%） <input name="export_rebate_rate" inputmode="decimal"></label>
+          <p>两项成对填写。预计退税用于抵减经营成本，关税仍沿用现有计税基数。留空不作抵减。</p>
+          <label class="owner-sku-field">HS 编码 <input name="hs_code" maxlength="40"></label>
+        </div>
+      </details>
+      <div class="filter-actions owner-sku-save-actions">
+        <button class="button primary" type="submit">保存 SKU</button>
+      </div>
+    </form>
+  </section>
+
+  <section aria-labelledby="owner-sku-import-heading">
+    <h3 id="owner-sku-import-heading">导入 CSV</h3>
+    <p>支持 SKU、商品名称、系列、子系列、规格、材质、在售，以及售价、币种、采购价 CNY、头程 CNY、预估月销、佣金率和 HS 编码。空格不覆盖已有内容，数字 0 会作为明确数值保存；整份 CSV 校验通过后才写入。</p>
+    <form method="post" action="{{ product_pane_url }}" enctype="multipart/form-data" class="filter-form owner-sku-import-form">
+      {% csrf_token %}
+      <input type="hidden" name="owner_sku_action" value="import">
+      <input type="hidden" name="sku_import_key" value="{{ owner_sku_import_key }}">
+      <input type="hidden" name="owner_sku_q" value="{{ owner_sku_filters.q }}">
+      <input type="hidden" name="owner_sku_active" value="{{ owner_sku_filters.active }}">
+      <input type="hidden" name="owner_sku_page" value="{{ owner_sku_page.number }}">
+      <div class="owner-sku-import-actions">
+        <label class="owner-sku-field">SKU CSV <input type="file" name="sku_csv" accept=".csv,text/csv" required></label>
+        <button class="button secondary" type="submit">校验并导入</button>
+      </div>
+    </form>
+  </section>
+
+  <section id="owner-sku-period" class="panel" aria-labelledby="owner-sku-period-heading">
+    <div class="panel-heading"><div>
+      <h3 id="owner-sku-period-heading">月度费用与 SKU 销量估算</h3>
+      <p>费用按当前老板账号、市场和月份分别保存。费用为实际发生额；销售额和商品毛利来自你明确录入的本月 SKU 数量与当前选定成本快照，属于估算，不是实际销售。其他费用为可选项；广告、退货或店铺月费未填时只显示经营结果上限。</p>
+    </div></div>
+    {% if owner_sku_period_error %}<p class="form-error" role="alert" tabindex="-1" autofocus>{{ owner_sku_period_error }}</p>{% endif %}
+    {% if owner_sku_period_success %}<p class="form-success" role="status" tabindex="-1" autofocus>{{ owner_sku_period_success }}</p>{% endif %}
+    <form method="get" action="{{ product_pane_url }}#owner-sku-period" class="filter-form" aria-label="选择月度费用期间">
+      {% for key, value in filters.items %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+      <input type="hidden" name="page" value="{{ product_page.number }}">
+      <input type="hidden" name="owner_sku_q" value="{{ owner_sku_filters.q }}">
+      <input type="hidden" name="owner_sku_active" value="{{ owner_sku_filters.active }}">
+      <input type="hidden" name="owner_sku_page" value="{{ owner_sku_page.number }}">
+      <label>目的市场
+        <select name="period_market" required>
+          <option value="">请选择</option>
+          {% for code, label in owner_sku_period.markets %}<option value="{{ code }}"{% if owner_sku_period.market == code %} selected{% endif %}>{{ label }}（{{ code }}）</option>{% endfor %}
+        </select>
+      </label>
+      <label>月份 <input type="text" name="period_month" required maxlength="7"
+        pattern="[0-9]{4}-(0[1-9]|1[0-2])" placeholder="YYYY-MM"
+        aria-describedby="owner-sku-period-month-help" value="{{ owner_sku_period.month }}"></label>
+      <small id="owner-sku-period-month-help">格式 YYYY-MM，例如 2026-10。</small>
+      <button class="button secondary" type="submit">加载期间</button>
+    </form>
+    {% if owner_sku_period.month_links %}<p>已保存月份：{% for item in owner_sku_period.month_links %}<a href="{{ item.url }}#owner-sku-period">{{ item.month }}</a>{% if not forloop.last %} · {% endif %}{% endfor %}</p>{% endif %}
+    {% if owner_sku_advice_url %}<p><a class="button secondary" href="{{ owner_sku_advice_url }}#owner-sku-market-advice-result">查看本月跨市场选品建议</a></p>{% endif %}
+    {% if owner_sku_period.market %}
+    <form method="post" action="{{ product_pane_url }}#owner-sku-period-summary" class="filter-form" aria-label="保存月度实际费用">
+      {% csrf_token %}
+      <input type="hidden" name="owner_sku_action" value="period_expenses_save">
+      <input type="hidden" name="period_market" value="{{ owner_sku_period.market }}">
+      <input type="hidden" name="period_month" value="{{ owner_sku_period.month }}">
+      <input type="hidden" name="owner_sku_q" value="{{ owner_sku_filters.q }}">
+      <input type="hidden" name="owner_sku_active" value="{{ owner_sku_filters.active }}">
+      <input type="hidden" name="owner_sku_page" value="{{ owner_sku_page.number }}">
+      {% for item in owner_sku_period.expense_rows %}
+      <label>{{ item.label }}（CNY；空白表示未提供） <input name="{{ item.field }}" inputmode="decimal" value="{{ item.form_value|default_if_none:'' }}"></label>
+      {% endfor %}
+      <button class="button secondary" type="submit">保存本市场本月费用</button>
+    </form>
+    <div id="owner-sku-period-summary" class="period-summary" aria-live="polite">
+      <h4>{{ owner_sku_period.month }} · {{ owner_sku_period.market }} 月度摘要</h4>
+      {% if owner_sku_period.has_estimates %}
+        <p>已登记 SKU 预估销售额：{{ owner_sku_period.revenue_cny|floatformat:2 }} CNY</p>
+        <p>已登记 SKU 商品毛利预测：{{ owner_sku_period.gross_profit_cny|floatformat:2 }} CNY</p>
+        <p>成本快照中登记的出口退税估算抵减：{{ owner_sku_period.export_rebate_cny|floatformat:2 }} CNY（按登记销量汇总，不代表实际取得）。</p>
+        <p>已登记 SKU 预估销量：{{ owner_sku_period.units|floatformat:2 }}</p>
+      {% else %}<p>待录入至少一个 SKU 的本月预估销量；空缺不按零处理。</p>{% endif %}
+      <h5>期间实际费用</h5>
+      <ul>{% for item in owner_sku_period.expense_rows %}
+        <li>{{ item.label }}：{% if item.value is None %}未填写{% else %}{{ item.value|floatformat:2 }} CNY{% endif %}</li>
+      {% endfor %}</ul>
+      <p>已填写费用合计：{% if owner_sku_period.known_expense_total is None %}未提供{% else %}{{ owner_sku_period.known_expense_total|floatformat:2 }} CNY{% endif %}</p>
+      {% if owner_sku_period.has_estimates %}
+        {% if owner_sku_period.missing_expenses %}
+          <p><strong>经营结果上限：≤ {{ owner_sku_period.net_upper_bound_cny|floatformat:2 }} CNY</strong>（费用尚缺：{{ owner_sku_period.missing_expenses|join:"、" }}；估算毛利减已填写的实际费用）。</p>
+        {% else %}<p><strong>经营结果估算：{{ owner_sku_period.net_estimate_cny|floatformat:2 }} CNY</strong>（商品毛利预测减本月实际费用）。</p>{% endif %}
+      {% endif %}
+      <p>本摘要只汇总已录入的 SKU 估算。未录入的商品不视为零销量。</p>
+      {% if owner_sku_period.estimates %}<details open><summary>本月已登记 SKU 估算明细</summary><ul>
+        {% for estimate in owner_sku_period.estimates %}<li>{{ estimate.sku.sku }} · {{ estimate.units|floatformat:2 }} 件 · {{ estimate.revenue_cny|floatformat:2 }} CNY 预估销售额 · {{ estimate.export_rebate_cny|floatformat:2 }} CNY 出口退税估算抵减 · {{ estimate.gross_profit_cny|floatformat:2 }} CNY 预测商品毛利 · 成本快照 {{ estimate.snapshot_at|date:"Y-m-d H:i" }}</li>{% endfor %}
+      </ul></details>{% endif %}
+    </div>
+    {% if owner_sku_advice_requested %}
+      <section id="owner-sku-market-advice-result" aria-labelledby="owner-sku-market-advice-heading">
+        <h4 id="owner-sku-market-advice-heading">跨市场选品建议</h4>
+        <p>仅比较当前账号、同一月份、同一 SKU 已保存且可计算的各市场销量与毛利情景。建议是模型估算，不代表实际销量或实际净利润，不会自动停售任何 SKU。</p>
+        {% if owner_sku_advice %}
+          <p>切换提示门槛：预测月毛利至少提高 30 CNY；当前毛利率低于 15% 时标记为偏薄。毛利使用各市场已保存情景中的销量、成本快照、关税率和汇率计算。</p>
+          {% if owner_sku_advice.comparisons %}<ul>
+            {% for item in owner_sku_advice.comparisons %}<li>
+              <strong>{{ item.sku.sku }}</strong>：
+              {% if not item.baseline %}<span>当前市场 {{ owner_sku_advice.market }} 缺少可计算基准（{{ item.baseline_unavailable_reason }}）；不提供切换建议。</span>
+              {% else %}
+                当前 {{ owner_sku_advice.market }} 预测月毛利 {{ item.baseline.gross_profit_cny|floatformat:2 }} CNY；
+                {% if item.baseline.units == 0 %}销量为 0，毛利率无法计算。{% elif item.current_margin_percent is None %}销售额非正，毛利率无法计算。{% else %}毛利率 {{ item.current_margin_percent|floatformat:2 }}%。{% endif %}
+                {% if item.thin_current_margin %}<strong>当前毛利率偏薄（低于 15%）。</strong>{% endif %}
+              {% endif %}
+              {% if item.best %}对比最高的已保存市场为 {{ item.best.market }}，预测月毛利 {{ item.best.gross_profit_cny|floatformat:2 }} CNY（{{ item.best.units|floatformat:2 }} 件）。
+                {% if item.recommend_switch %}<strong>可考虑切换，预测月毛利差 {{ item.delta_cny|floatformat:2 }} CNY。</strong>
+                {% elif item.delta_cny is not None %}预测月毛利差 {{ item.delta_cny|floatformat:2 }} CNY，未达到切换提示门槛。{% endif %}
+              {% elif item.baseline %}没有其他已保存且可计算的市场情景可比较。{% endif %}
+              {% if item.loss_scenarios %}<span>预测毛利亏损情景：{% for scenario in item.loss_scenarios %}{{ scenario.market }} {{ scenario.gross_profit_cny|floatformat:2 }} CNY{% if not forloop.last %}；{% endif %}{% endfor %}。</span>{% endif %}
+              {% if item.missing_markets %}<span>缺少可比估算的市场：{{ item.missing_markets|join:"、" }}。</span>{% endif %}
+            </li>{% endfor %}
+          </ul>{% else %}<p>当前月份尚无可比较的自有 SKU 已保存情景。</p>{% endif %}
+          <p>每个 SKU 最多展示一条最高毛利候选，最多显示 8 个 SKU；未保存的月份/市场不按零销量或零毛利处理。数值为毛利预测，未扣除期间经营费用，也不是实际净利润。</p>
+        {% else %}<p>先选择有效市场与月份，再查看已保存情景的跨市场建议。</p>{% endif %}
+      </section>
+    {% endif %}
+    {% endif %}
+  </section>
+
+  <section aria-labelledby="owner-sku-list-heading">
+    <h3 id="owner-sku-list-heading">当前账号 SKU（{{ owner_sku_page.paginator.count }} 条，当前第 {{ owner_sku_page.number }} / {{ owner_sku_page.paginator.num_pages|default:1 }} 页）</h3>
+    <form method="get" action="{{ product_pane_url }}" class="filter-form" aria-label="筛选当前账号 SKU">
+      {% for key, value in filters.items %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+      <input type="hidden" name="page" value="{{ product_page.number }}">
+      <input type="hidden" name="period_market" value="{{ owner_sku_period.market }}">
+      <input type="hidden" name="period_month" value="{{ owner_sku_period.month }}">
+      <label>SKU、商品名称或系列
+        <input type="search" name="owner_sku_q" maxlength="120" value="{{ owner_sku_filters.q }}" placeholder="SKU、名称、系列">
+      </label>
+      <label>在售状态
+        <select name="owner_sku_active">
+          <option value="all"{% if owner_sku_filters.active == "all" %} selected{% endif %}>全部</option>
+          <option value="active"{% if owner_sku_filters.active == "active" %} selected{% endif %}>在售</option>
+          <option value="inactive"{% if owner_sku_filters.active == "inactive" %} selected{% endif %}>停售</option>
+        </select>
+      </label>
+      <button class="button secondary" type="submit">筛选 SKU</button>
+    </form>
+    {% if owner_sku_rows %}
+    <div class="page-stack">
+      {% for row in owner_sku_rows %}
+      <article class="panel">
+        <form method="post" action="{{ product_pane_url }}" class="filter-form">
+          {% csrf_token %}
+          <input type="hidden" name="owner_sku_action" value="save">
+          <input type="hidden" name="owner_sku_id" value="{{ row.sku.pk }}">
+          <input type="hidden" name="request_key" value="{{ row.request_key }}">
+          <input type="hidden" name="owner_sku_q" value="{{ owner_sku_filters.q }}">
+          <input type="hidden" name="owner_sku_active" value="{{ owner_sku_filters.active }}">
+          <input type="hidden" name="owner_sku_page" value="{{ owner_sku_page.number }}">
+          <label>SKU <input name="sku" required maxlength="120" value="{{ row.sku.sku }}"></label>
+          <label>商品名称 <input name="name" maxlength="300" value="{{ row.sku.name }}"></label>
+          <label>系列 <input name="series" maxlength="200" value="{{ row.sku.series }}"></label>
+          <label>子系列 <input name="sub_category" maxlength="200" value="{{ row.sku.sub_category }}"></label>
+          <label>规格 <input name="size" maxlength="120" value="{{ row.sku.size }}"></label>
+          <label>材质 <input name="material" maxlength="300" value="{{ row.sku.material }}"></label>
+          <label>在售 <select name="active"><option value="yes"{% if row.sku.active %} selected{% endif %}>是</option><option value="no"{% if not row.sku.active %} selected{% endif %}>否</option></select></label>
+          {% with latest=row.cost_history.0 %}
+          <div>
+            <h4>成本记录</h4>
+            {% if latest %}
+            <p>售价：{% if latest.price is not None %}{{ latest.price }} {{ latest.price_currency }}{% else %}未填{% endif %}</p>
+            <p>采购价 CNY：{% if latest.cost_cny is not None %}{{ latest.cost_cny }}{% else %}未填{% endif %}</p>
+            <p>头程 CNY：{% if latest.freight_cny is not None %}{{ latest.freight_cny }}{% else %}未填{% endif %}</p>
+            <p>预估月销：{% if latest.units is not None %}{{ latest.units }}{% else %}未填{% endif %}</p>
+            <p>佣金率：{% if latest.commission is not None %}{{ latest.commission }}{% else %}未填{% endif %}</p>
+            <p>出口退税估算假设：{% if latest.export_rebate_basis_cny is not None and latest.export_rebate_rate is not None %}符合条件的不含税基数 {{ latest.export_rebate_basis_cny }} CNY × {{ latest.export_rebate_rate|floatformat:4 }}{% else %}未登记（按 0 计）{% endif %}</p>
+            <p>HS 编码：{{ latest.hs_code|default:"未填" }}</p>
+            <p>最近记录：{{ latest.created_at|date:"Y-m-d H:i" }} · {{ latest.source }}</p>
+            {% else %}<p>尚无成本记录。</p>{% endif %}
+          </div>
+          {% endwith %}
+          {% if row.cost_history|length > 1 %}<details><summary>查看较早记录</summary>{% for entry in row.cost_history|slice:"1:" %}<p>{{ entry.created_at|date:"Y-m-d H:i" }} · 售价 {% if entry.price is not None %}{{ entry.price }} {{ entry.price_currency }}{% else %}未填{% endif %} · 采购价 CNY {% if entry.cost_cny is not None %}{{ entry.cost_cny }}{% else %}未填{% endif %}</p>{% endfor %}</details>{% endif %}
+          <details>
+            <summary>追加成本记录（留空表示未提供）</summary>
+            <div class="filter-form">
+              <label>售价 <input name="price" inputmode="decimal"></label>
+              <label>币种 <input name="price_currency" maxlength="3" placeholder="USD"></label>
+              <label>采购价 CNY <input name="cost_cny" inputmode="decimal"></label>
+              <label>头程 CNY <input name="freight_cny" inputmode="decimal"></label>
+              <label>预估月销 <input name="units" inputmode="decimal"></label>
+              <label>佣金率（15、0.15 或 15%） <input name="commission" inputmode="decimal"></label>
+              <label>符合条件的不含税基数 CNY / 件 <input name="export_rebate_basis_cny" inputmode="decimal"></label>
+              <label>出口退税估算率（15、0.15 或 15%） <input name="export_rebate_rate" inputmode="decimal"></label>
+              <p>填写你估计符合条件的不含税基数与退税率；两项一起用于利润和退税估算。留空沿用上一成本快照；关税仍按现有计税基数估算。</p>
+              <label>HS 编码 <input name="hs_code" maxlength="40"></label>
+            </div>
+          </details>
+          <button class="button secondary" type="submit">保存 / 追加记录</button>
+        </form>
+        <details aria-label="单件成本测算" class="unit-cost-preview"{% if owner_sku_cost_sku_id == row.sku.pk %} open{% endif %}>
+          <summary id="owner-sku-cost-result-{{ row.sku.pk }}"{% if owner_sku_cost_sku_id == row.sku.pk and not owner_sku_cost_error %} autofocus{% endif %}>单件成本测算</summary>
+          <form method="post" action="{{ product_pane_url }}#owner-sku-cost-result-{{ row.sku.pk }}" class="filter-form">
+            {% csrf_token %}
+            <input type="hidden" name="owner_sku_action" value="unit_cost_preview">
+            <input type="hidden" name="sku_id" value="{{ row.sku.pk }}">
+            <input type="hidden" name="owner_sku_q" value="{{ owner_sku_filters.q }}">
+            <input type="hidden" name="owner_sku_active" value="{{ owner_sku_filters.active }}">
+            <input type="hidden" name="owner_sku_page" value="{{ owner_sku_page.number }}">
+            <input type="hidden" name="period_market" value="{{ owner_sku_period.market }}">
+            <input type="hidden" name="period_month" value="{{ owner_sku_period.month }}">
+            {% with latest=row.cost_history.0 %}<input type="hidden" name="cost_entry_id" value="{{ latest.pk }}">{% endwith %}
+            <label>关税率（15、0.15 或 15%） <input name="duty_rate" inputmode="decimal" required
+              value="{% if owner_sku_cost_sku_id == row.sku.pk %}{{ owner_sku_cost_duty }}{% endif %}"></label>
+            {% with latest=row.cost_history.0 %}
+            {% if latest.price_currency == "CNY" %}<p>售价币种为 CNY，汇率固定为 1。</p><input type="hidden" name="fx_rate" value="1">
+            {% else %}<label>汇率（每 1 {{ latest.price_currency|default:"外币" }} 兑 CNY） <input name="fx_rate" inputmode="decimal" required
+              maxlength="64" value="{% if owner_sku_cost_sku_id == row.sku.pk %}{{ owner_sku_cost_fx }}{% endif %}"></label>
+              <button class="button secondary" type="submit" name="owner_sku_fx_action" value="fetch_reference"
+                formaction="{% url 'enterprise-workbench-products-fx-reference' %}#owner-sku-cost-result-{{ row.sku.pk }}" formnovalidate>查询参考汇率</button>{% endif %}
+            {% endwith %}
+            {% if row.cost_history.0.hs_code %}
+              {% if owner_sku_period.market == "EU" %}
+                <label>欧盟参考查询原产地两位代码 <input name="origin" value="{% if owner_sku_duty_reference_sku_id == row.sku.pk %}{{ owner_sku_duty_reference_origin }}{% endif %}" maxlength="2" autocomplete="off"></label>
+                <p>仅查询时使用；当前适配仅支持 CN。其他原产地会显示为未支持，不会改查 CN。</p>
+              {% endif %}
+              <p>税则编码：{{ row.cost_history.0.hs_code }} · 当前市场：{{ owner_sku_period.market|default:"未选择" }} · 查询按当前日期执行，不代表历史估算期间税率。</p>
+              <button class="button secondary" type="submit" name="owner_sku_duty_action" value="lookup" formnovalidate>查询官方税则参考（只读）</button>
+            {% endif %}
+            <button class="button secondary" type="submit">测算当前成本快照</button>
+          </form>
+          {% if owner_sku_cost_sku_id == row.sku.pk %}
+            {% if owner_sku_cost_error %}<p class="form-error" role="alert" tabindex="-1" autofocus>{{ owner_sku_cost_error }}</p>{% endif %}
+            {% if owner_sku_cost_result %}
+            {% with values=owner_sku_cost_result.values %}
+            <p>成本快照时间：{{ owner_sku_cost_result.snapshot_created_at|date:"Y-m-d H:i" }} · 售价币种：{{ owner_sku_cost_result.currency }}</p>
+            {% if owner_sku_cost_result.fx_reference_date %}<p>本次测算明确使用参考汇率 {{ owner_sku_cost_result.fx_reference_rate }} · 日期 {{ owner_sku_cost_result.fx_reference_date }} · 来源 {{ owner_sku_cost_result.fx_reference_source }}。此值未写入成本历史。</p>{% endif %}
+            <dl class="unit-cost-results">
+              <dt>售价折合 CNY</dt><dd>{{ owner_sku_cost_result.display.price_cny }}</dd>
+              <dt>关税计税基数</dt><dd>{{ owner_sku_cost_result.display.duty_base }}</dd>
+              <dt>关税</dt><dd>{{ owner_sku_cost_result.display.duty_cny }}</dd>
+              <dt>含关税单件成本</dt><dd>{{ owner_sku_cost_result.display.landed_cost }}</dd>
+              <dt>出口退税估算（经营成本抵减）</dt><dd>{{ owner_sku_cost_result.display.estimated_export_rebate_cny }}</dd>
+              <dt>抵减后经营成本（仅估算）</dt><dd>{{ owner_sku_cost_result.display.net_operating_cost }}</dd>
+              <dt>佣金</dt><dd>{{ owner_sku_cost_result.display.commission_cny }}</dd>
+              <dt class="unit-cost-profit">单件利润</dt><dd class="unit-cost-profit">{{ owner_sku_cost_result.display.profit }}</dd>
+              <dt>利润率</dt><dd>{% if values.margin is None %}未定义（售价为零）{% else %}{{ owner_sku_cost_result.display.margin_pct }}%{% endif %}</dd>
+              <dt>成本回报率</dt><dd>{% if values.roi is None %}未定义（成本为零）{% else %}{{ owner_sku_cost_result.display.roi_pct }}%{% endif %}</dd>
+              <dt>原售价币种盈亏平衡价</dt><dd>{% if values.bep_price is None %}未定义{% else %}{{ owner_sku_cost_result.display.bep_price }} {{ owner_sku_cost_result.currency }}{% endif %}</dd>
+            </dl>
+            {% endwith %}
+            {% endif %}
+          {% endif %}
+        </details>
+        {% if owner_sku_duty_reference_sku_id == row.sku.pk %}
+          <details class="duty-reference" open>
+          <summary>官方税则参考（只读，不会修改手工关税率）</summary>
+          {% if owner_sku_duty_reference_sku_id == row.sku.pk %}
+            {% if owner_sku_duty_reference_error %}<p class="form-error" role="alert">{{ owner_sku_duty_reference_error }}</p>{% endif %}
+            {% if owner_sku_duty_reference %}
+              <p role="status">{{ owner_sku_duty_reference.source }} · {{ owner_sku_duty_reference.as_of }} 当前查询 · 成本快照 {{ owner_sku_duty_reference.snapshot_created_at|date:"Y-m-d H:i" }} · {{ owner_sku_duty_reference.period_month }} 估算期间。此查询不是该历史月份的历史税率。</p>
+              {% if owner_sku_duty_reference.source_url %}<p><a href="{{ owner_sku_duty_reference.source_url }}" target="_blank" rel="noopener noreferrer">打开官方税则来源</a></p>{% endif %}
+              {% for item in owner_sku_duty_reference.candidates %}
+                <p><strong>{{ item.label }}</strong> · 原文：{{ item.raw|default:"未提供" }} · 参考值：{% if item.rate is None %}不可折算为单一从价税率{% else %}{{ item.rate }}%{% endif %}{% if item.kind == "extra" %} · 附加措施候选，需另行核实{% endif %}</p>
+              {% empty %}<p>没有可显示的税率候选。</p>{% endfor %}
+              {% for warning in owner_sku_duty_reference.warnings %}<p class="form-error">{{ warning }}</p>{% endfor %}
+              {% if owner_sku_duty_reference.manual_base_suggestion is not None %}<p>唯一基础候选：{{ owner_sku_duty_reference.manual_base_suggestion }}%。这是只读参考值；请自行核对并手工输入，系统不会应用或保存它。</p>{% endif %}
+            {% endif %}
+          {% endif %}
+        </details>
+        {% endif %}
+        {% if owner_sku_fx_reference_sku_id == row.sku.pk %}
+          {% if owner_sku_fx_reference_error %}<p class="form-error" role="alert">{{ owner_sku_fx_reference_error }}</p>{% endif %}
+          {% if owner_sku_fx_reference %}
+          <p role="status">参考汇率：1 {{ owner_sku_fx_reference.base }} = {{ owner_sku_fx_reference.rate }} {{ owner_sku_fx_reference.quote }} · 日期 {{ owner_sku_fx_reference.date }} · 来源 {{ owner_sku_fx_reference.source }}。仅供参考，不代表官方金融汇率。</p>
+          <form method="post" action="{{ product_pane_url }}#owner-sku-cost-result-{{ row.sku.pk }}" class="filter-form">
+            {% csrf_token %}
+            <input type="hidden" name="owner_sku_action" value="unit_cost_preview_reference">
+            <input type="hidden" name="sku_id" value="{{ row.sku.pk }}">
+            <input type="hidden" name="fx_reference_token" value="{{ owner_sku_fx_reference.token }}">
+            <input type="hidden" name="fx_rate" value="{{ owner_sku_cost_fx }}">
+            <input type="hidden" name="owner_sku_q" value="{{ owner_sku_filters.q }}">
+            <input type="hidden" name="owner_sku_active" value="{{ owner_sku_filters.active }}">
+            <input type="hidden" name="owner_sku_page" value="{{ owner_sku_page.number }}">
+            <input type="hidden" name="period_market" value="{{ owner_sku_period.market }}">
+            <input type="hidden" name="period_month" value="{{ owner_sku_period.month }}">
+            <label>关税率（15、0.15 或 15%） <input name="duty_rate" inputmode="decimal" required maxlength="64" value="{{ owner_sku_cost_duty }}"></label>
+            <button class="button secondary" type="submit">明确使用此参考汇率测算</button>
+          </form>
+          {% endif %}
+        {% endif %}
+        <details class="period-sku-estimate"{% if owner_sku_period_sku_id == row.sku.pk %} open{% endif %}>
+          <summary>录入本月销量估算</summary>
+          {% if owner_sku_period.market %}
+          <form method="post" action="{{ product_pane_url }}#owner-sku-period-summary" class="filter-form">
+            {% csrf_token %}
+            <input type="hidden" name="owner_sku_action" value="period_estimate_save">
+            <input type="hidden" name="period_market" value="{{ owner_sku_period.market }}">
+            <input type="hidden" name="period_month" value="{{ owner_sku_period.month }}">
+            <input type="hidden" name="period_sku_id" value="{{ row.sku.pk }}">
+            {% with latest=row.cost_history.0 %}<input type="hidden" name="period_cost_entry_id" value="{{ latest.pk }}">{% endwith %}
+            <input type="hidden" name="owner_sku_q" value="{{ owner_sku_filters.q }}">
+            <input type="hidden" name="owner_sku_active" value="{{ owner_sku_filters.active }}">
+            <input type="hidden" name="owner_sku_page" value="{{ owner_sku_page.number }}">
+            <label>本月预估销量（件） <input name="period_units" inputmode="decimal" required
+              value="{% if owner_sku_period_sku_id == row.sku.pk %}{{ owner_sku_period_values.period_units }}{% elif row.period_estimate %}{{ row.period_estimate.units }}{% endif %}"></label>
+            <label>关税率（15、0.15 或 15%） <input name="period_duty_rate" inputmode="decimal" required
+              value="{% if owner_sku_period_sku_id == row.sku.pk %}{{ owner_sku_period_values.period_duty_rate }}{% elif row.period_estimate_matches_current %}{{ row.period_estimate.duty_rate }}{% endif %}"></label>
+            {% with latest=row.cost_history.0 %}
+            {% if latest.price_currency == "CNY" %}<p>当前成本快照售价为 CNY，汇率固定为 1。</p><input type="hidden" name="period_fx_rate" value="1">
+            {% else %}<label>汇率（每 1 {{ latest.price_currency|default:"外币" }} 兑 CNY） <input name="period_fx_rate" inputmode="decimal" required
+              value="{% if owner_sku_period_sku_id == row.sku.pk %}{{ owner_sku_period_values.period_fx_rate }}{% elif row.period_estimate_matches_current %}{{ row.period_estimate.fx_rate }}{% endif %}"></label>{% endif %}
+            {% if latest %}<p>提交时将使用该成本快照：{{ latest.created_at|date:"Y-m-d H:i" }}。</p>{% endif %}
+            {% endwith %}
+            <button class="button secondary" type="submit">保存本月 SKU 估算</button>
+            {% if row.period_estimate %}<p>已保存估算使用成本快照：{{ row.period_estimate.snapshot_at|date:"Y-m-d H:i" }}。</p>
+              {% if not row.period_estimate_matches_current %}<p class="form-error">当前 SKU 成本快照已变化。请重新核对并填写关税率和汇率，再保存新版估算。</p>{% endif %}
+            {% endif %}
+          </form>
+          {% else %}<p>先在上方选择目的市场和月份，再录入本月销量。</p>{% endif %}
+        </details>
+      </article>
+      {% endfor %}
+    </div>
+      {% if owner_sku_page.has_other_pages %}
+      <nav class="pagination" aria-label="SKU 清单分页">
+        {% if owner_sku_page.has_previous %}<a rel="prev" href="{{ product_pane_url }}?{{ owner_sku_prev_query }}">上一页</a>{% endif %}
+        <span>第 {{ owner_sku_page.number }} / {{ owner_sku_page.paginator.num_pages }} 页</span>
+        {% if owner_sku_page.has_next %}<a rel="next" href="{{ product_pane_url }}?{{ owner_sku_next_query }}">下一页</a>{% endif %}
+      </nav>
+      {% endif %}
+    {% else %}<p>{% if owner_sku_filters.q or owner_sku_filters.active != "all" %}没有符合当前筛选条件的自有 SKU。{% else %}当前账号还没有自有 SKU。登记或导入后，记录会显示在这里。{% endif %}</p>{% endif %}
+  </section>
+
+  {% if product_pane_url %}
+  <section id="owner-trade-demand" class="trade-demand" aria-labelledby="owner-trade-demand-heading"
+           data-state-url="{{ trade_state_url }}" data-sync-url="{{ trade_sync_url }}">
+    <div class="panel-heading">
+      <div>
+        <h3 id="owner-trade-demand-heading">市场需求与选品提示</h3>
+        <p>只读取当前老板账号选定的自有 SKU 与最近 HS 编码成本记录。不会修改既有批次、产品版本或原始资料。</p>
+        <p>市场选择初始为空。每次点击后才向 UN Comtrade 公共预览接口发送 HS6、年份、报告国、伙伴国和进口流向；不发送 SKU、名称、售价或成本。</p>
+      </div>
+    </div>
+    <div class="trade-demand-controls">
+      <fieldset>
+        <legend>选择查询 SKU（最多 20 个）</legend>
+        <div class="trade-sku-choices">
+          {% for row in owner_sku_rows %}
+            {% if row.sku.active %}
+              {% with latest=row.cost_history.0 %}
+              <label class="trade-choice">
+                <input type="checkbox" value="{{ row.sku.pk }}" data-trade-sku>
+                <span><strong>{{ row.sku.sku }}</strong>{% if row.sku.name %} · {{ row.sku.name }}{% endif %}
+                  <small>HS 编码：{{ latest.hs_code|default:"未登记" }}</small></span>
+              </label>
+              {% endwith %}
+            {% endif %}
+          {% empty %}<p>当前账号没有可查询的自有 SKU。请先在本页登记 SKU 和 HS 编码。</p>{% endfor %}
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend>明确选择目的市场（至少一个）</legend>
+        <div class="trade-market-choices">
+          <label class="trade-choice"><input type="checkbox" value="US" data-trade-market><span>美国</span></label>
+          <label class="trade-choice"><input type="checkbox" value="EU" data-trade-market><span>欧盟五国（德、法、意、西、荷）</span></label>
+          <label class="trade-choice"><input type="checkbox" value="GB" data-trade-market><span>英国</span></label>
+          <label class="trade-choice"><input type="checkbox" value="JP" data-trade-market><span>日本</span></label>
+          <label class="trade-choice"><input type="checkbox" value="AU" data-trade-market><span>澳大利亚</span></label>
+          <label class="trade-choice"><input type="checkbox" value="HK" data-trade-market><span>中国香港</span></label>
+        </div>
+      </fieldset>
+      <div class="trade-query-actions">
+        <label>回看年度数
+          <select data-trade-lookback>
+            <option value="1">1 年</option><option value="2">2 年</option>
+            <option value="3" selected>3 年</option><option value="5">5 年</option>
+          </select>
+        </label>
+        <button class="button primary" type="button" data-trade-refresh>查询所选市场</button>
+      </div>
+    </div>
+    <p class="trade-demand-status" data-trade-status role="status" aria-live="polite">正在读取当前账号已保存的需求数据…</p>
+    <div class="trade-demand-coverage" data-trade-coverage></div>
+    <div class="trade-demand-invalid" data-trade-invalid></div>
+    <div class="trade-demand-matrix-wrap">
+      <table class="trade-demand-matrix" data-trade-matrix>
+        <caption>仅显示已保存快照的需求指标；缺少数据或金额不会按零处理。</caption>
+        <thead><tr><th scope="col">HS6 / 当前账号 SKU</th>
+          <th scope="col">美国</th><th scope="col">欧盟五国</th><th scope="col">英国</th>
+          <th scope="col">日本</th><th scope="col">澳大利亚</th><th scope="col">中国香港</th>
+        </tr></thead>
+        <tbody data-trade-matrix-rows><tr><td colspan="7">读取中…</td></tr></tbody>
+      </table>
+    </div>
+    <section class="trade-demand-advice" aria-labelledby="trade-advice-heading">
+      <h4 id="trade-advice-heading">需求侧提示</h4>
+      <p>按完整报告国覆盖的进口额展示事实；部分覆盖、金额缺失和未查询都不会被当成零或完整市场容量。这里不计算利润，也不单独建议进入或退出市场。</p>
+      <ul data-trade-advice><li>读取中…</li></ul>
+    </section>
+    <details class="trade-run-history"><summary>查询记录</summary><ul data-trade-runs><li>读取中…</li></ul></details>
+  </section>
+  {% endif %}
+</section>

@@ -3,6 +3,7 @@ import uuid
 from django.conf import settings
 from django.contrib.auth.models import Group
 from django.db import models
+from django.core.exceptions import ValidationError
 
 from workbench.models import (
     AppendOnlyModel, IntakeCandidate, IntakeSourceVersion, ProductionRequirementDraft, ProductionRequirementRevision,
@@ -217,6 +218,7 @@ class WorkbookRequirementRevision(AppendOnlyModel):
     unresolved_fields = models.JSONField()
     evidence = models.JSONField()
     confirmed_unit_pair = models.JSONField(null=True, blank=True)
+    delegated_fields = models.JSONField(default=dict, blank=True)
     status = models.CharField(max_length=24, choices=ProductionRequirementRevision.Status.choices)
     material_revision = models.ForeignKey(
         "WorkbookMaterialRevision", on_delete=models.SET_NULL, null=True, blank=True,
@@ -273,3 +275,550 @@ class WorkbookExecutionPlanRevision(AppendOnlyModel):
         constraints = [
             models.UniqueConstraint(fields=["requirement_revision", "revision"], name="enterprise_workbook_exec_plan_rev_uniq"),
         ]
+
+
+class BusinessQuoteDraft(models.Model):
+    """Owner-private quote identity and current revision pointer; commercial terms live in immutable revisions."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="business_quote_drafts")
+    create_request_key = models.CharField(max_length=64)
+    create_payload_digest = models.CharField(max_length=64)
+    latest_revision = models.PositiveBigIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-updated_at", "id"]
+        constraints = [models.UniqueConstraint(fields=["owner", "create_request_key"], name="biz_quote_owner_create_key_uniq")]
+
+
+class BusinessQuoteRevision(AppendOnlyModel):
+    """Full owner-private quote snapshot, including entered evidence and deterministic tier calculations."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    draft = models.ForeignKey(BusinessQuoteDraft, on_delete=models.PROTECT, related_name="revisions")
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="business_quote_revisions")
+    revision = models.PositiveBigIntegerField()
+    request_key = models.CharField(max_length=64)
+    payload_digest = models.CharField(max_length=64)
+    snapshot = models.JSONField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["revision"]
+        constraints = [
+            models.UniqueConstraint(fields=["draft", "revision"], name="biz_quote_revision_number_uniq"),
+            models.UniqueConstraint(fields=["draft", "request_key"], name="biz_quote_revision_request_uniq"),
+        ]
+
+
+class OwnerQuoteSourcing(AppendOnlyModel):
+    """Owner-private, immutable request for supplier terms before making a customer quote."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+                              related_name="quote_sourcing_requests")
+    request_key = models.CharField(max_length=32)
+    payload_digest = models.CharField(max_length=64)
+    requirements = models.JSONField()
+    origin = models.JSONField(default=dict, blank=True)
+    rfq_text = models.TextField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "id"]
+        constraints = [models.UniqueConstraint(fields=["owner", "request_key"],
+                                                name="owner_quote_source_request_uniq")]
+        indexes = [models.Index(fields=["owner", "-created_at"], name="owner_quote_source_recent")]
+
+
+class OwnerSupplierReply(AppendOnlyModel):
+    """One immutable, owner-reviewed supplier response tied to an exact sourcing request."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+                              related_name="supplier_quote_replies")
+    sourcing = models.ForeignKey(OwnerQuoteSourcing, on_delete=models.PROTECT, related_name="replies")
+    request_key = models.CharField(max_length=32)
+    payload_digest = models.CharField(max_length=64)
+    terms = models.JSONField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["created_at", "id"]
+        constraints = [models.UniqueConstraint(fields=["owner", "request_key"],
+                                                name="owner_supplier_reply_request_uniq")]
+        indexes = [models.Index(fields=["owner", "sourcing", "created_at"],
+                                name="owner_supplier_reply_recent")]
+
+
+class OwnerCustomerEvidenceReview(AppendOnlyModel):
+    """An owner's immutable review of an inquiry tied to that owner's workbook rows."""
+
+    class Assessment(models.TextChoices):
+        UNKNOWN = "unknown", "信息不足"
+        NEEDS_INFORMATION = "needs_information", "需要补充信息"
+        QUOTE_READY = "quote_ready", "可准备本次报价"
+        STOP_QUOTE = "stop_quote", "停止本次报价"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+                              related_name="customer_evidence_reviews")
+    customer = models.ForeignKey("workbench.Customer", on_delete=models.PROTECT,
+                                 related_name="owner_evidence_reviews")
+    event = models.ForeignKey("workbench.CustomerEvent", on_delete=models.PROTECT,
+                              related_name="owner_evidence_reviews")
+    source_candidate = models.ForeignKey("workbench.IntakeCandidate", on_delete=models.PROTECT,
+                                        related_name="owner_evidence_reviews")
+    workbook = models.ForeignKey("enterprise_portal.WorkbookImport", on_delete=models.PROTECT,
+                                 related_name="customer_evidence_reviews")
+    source_mapping = models.ForeignKey("enterprise_portal.WorkbookFieldMapping", on_delete=models.PROTECT,
+                                       related_name="customer_evidence_reviews")
+    source_snapshot = models.ForeignKey("workbench.WorkbookSnapshot", on_delete=models.PROTECT,
+                                        related_name="owner_evidence_reviews")
+    source_sha256 = models.CharField(max_length=64)
+    source_row_refs = models.JSONField()
+    reviewed_fields = models.JSONField(default=list)
+    unsupported_fields = models.JSONField(default=list)
+    assessment = models.CharField(max_length=24, choices=Assessment.choices)
+    note = models.TextField(blank=True, default="")
+    revision = models.PositiveIntegerField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "id"]
+        constraints = [
+            models.UniqueConstraint(fields=["owner", "event", "revision"],
+                                    name="owner_customer_evidence_revision_uniq"),
+        ]
+        indexes = [models.Index(fields=["owner", "customer", "-created_at"],
+                                name="owner_cust_evidence_recent")]
+
+
+class OwnerCustomerProfileEvidence(AppendOnlyModel):
+    """Owner-private, versioned buyer-profile signal tied to an exact workbook event."""
+
+    class Basis(models.TextChoices):
+        CUSTOMER_STATED = "customer_stated", "客户明确表达"
+        OBSERVED_CHOICE = "observed_choice", "实际选择"
+        OWNER_CONFIRMED = "owner_confirmed", "负责人确认"
+        ASSISTANT_INFERRED = "assistant_inferred", "助手推断"
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "待复核"
+        CONFIRMED = "confirmed", "已确认"
+        REJECTED = "rejected", "已否决"
+        WITHDRAWN = "withdrawn", "已撤回"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="customer_profile_evidence")
+    customer = models.ForeignKey("workbench.Customer", on_delete=models.PROTECT, related_name="owner_profile_evidence")
+    event = models.ForeignKey("workbench.CustomerEvent", on_delete=models.PROTECT, related_name="owner_profile_evidence")
+    source_candidate = models.ForeignKey(IntakeCandidate, on_delete=models.PROTECT, related_name="owner_profile_evidence")
+    workbook = models.ForeignKey("WorkbookImport", on_delete=models.PROTECT, related_name="customer_profile_evidence")
+    source_mapping = models.ForeignKey("WorkbookFieldMapping", on_delete=models.PROTECT, related_name="customer_profile_evidence")
+    source_snapshot = models.ForeignKey(WorkbookSnapshot, on_delete=models.PROTECT, related_name="owner_profile_evidence")
+    source_sha256 = models.CharField(max_length=64)
+    source_row_refs = models.JSONField()
+    selected_fields = models.JSONField(default=list)
+    occurred_on = models.DateField()
+    order_reference = models.CharField(max_length=160, blank=True, default="")
+    stance = models.CharField(max_length=12, choices=(("supports", "支持"), ("contradicts", "相反"), ("unclear", "不确定")))
+    dimension = models.CharField(max_length=32, choices=(("price", "价格与议价"), ("information", "资料与决策分工"),
+                                                        ("tradeoff", "条件与选择"), ("decision_evidence", "决策依据与归属"),
+                                                        ("experience", "订单体验")))
+    signal = models.CharField(max_length=48)
+    basis = models.CharField(max_length=24, choices=Basis.choices)
+    note = models.CharField(max_length=500, blank=True, default="")
+    status = models.CharField(max_length=16, choices=Status.choices)
+    request_key = models.CharField(max_length=64)
+    payload_digest = models.CharField(max_length=64)
+    revision = models.PositiveIntegerField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["created_at", "id"]
+        constraints = [
+            models.UniqueConstraint(fields=["owner", "request_key"], name="owner_profile_reqkey_uniq"),
+            models.UniqueConstraint(fields=["owner", "event", "dimension", "signal", "revision"],
+                                    name="owner_profile_revision_uniq"),
+        ]
+        indexes = [models.Index(fields=["owner", "customer", "event", "dimension"],
+                                name="owner_profile_timeline_idx")]
+
+
+class OwnerCustomerFollowupPrediction(AppendOnlyModel):
+    """Immutable owner-private forecast from currently verified order evidence."""
+
+    class Result(models.TextChoices):
+        INSUFFICIENT_DATA = "insufficient_data", "数据不足"
+        NOT_RECOMMENDED = "not_recommended", "暂不建议"
+        RECOMMENDED = "recommended", "建议负责人复核"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="customer_followup_predictions")
+    customer = models.ForeignKey("workbench.Customer", on_delete=models.PROTECT, related_name="owner_followup_predictions")
+    predicted_on = models.DateField()
+    horizon_days = models.PositiveSmallIntegerField(default=30)
+    rule_id = models.CharField(max_length=64)
+    rule_version = models.CharField(max_length=64)
+    result = models.CharField(max_length=24, choices=Result.choices)
+    input_snapshot = models.JSONField(default=dict)
+    inputs_hash = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-predicted_on", "-created_at", "id"]
+        constraints = [models.UniqueConstraint(fields=["owner", "customer", "rule_version", "predicted_on", "inputs_hash"],
+                                                name="owner_followup_prediction_uniq")]
+        indexes = [models.Index(fields=["owner", "customer", "-predicted_on"], name="owner_followup_recent_idx")]
+
+
+class OwnerCustomerFollowupOutcome(AppendOnlyModel):
+    """Immutable resolution based on a matching owner-verified source event."""
+
+    class Outcome(models.TextChoices):
+        ORDER_PLACED = "order_placed", "观察窗内有已核实订单记录"
+        NO_ORDER = "no_order", "观察窗内未发现已核实订单记录"
+
+    prediction = models.OneToOneField(OwnerCustomerFollowupPrediction, primary_key=True, on_delete=models.PROTECT,
+                                      related_name="outcome_record")
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="customer_followup_outcomes")
+    customer = models.ForeignKey("workbench.Customer", on_delete=models.PROTECT, related_name="owner_followup_outcomes")
+    outcome = models.CharField(max_length=16, choices=Outcome.choices)
+    resolved_on = models.DateField()
+    event = models.ForeignKey("workbench.CustomerEvent", null=True, blank=True, on_delete=models.PROTECT,
+                              related_name="owner_followup_outcomes")
+    frozen_event_id = models.CharField(max_length=32, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def save(self, *args, **kwargs):
+        prediction = self.prediction
+        if (self.owner_id != prediction.owner_id or self.customer_id != prediction.customer_id
+                or (self.event_id and self.frozen_event_id != self.event_id)
+                or (self.outcome == self.Outcome.ORDER_PLACED and not self.event_id)
+                or (self.outcome == self.Outcome.NO_ORDER and self.event_id)):
+            raise ValidationError("负责人推测结果必须绑定同一负责人和客户的固定来源事件。")
+        return super().save(*args, **kwargs)
+
+
+class OwnerCustomerFollowupAction(AppendOnlyModel):
+    """An owner-approved suggested follow-up, independent of legacy global actions."""
+
+    class Status(models.TextChoices):
+        SUGGESTED = "suggested", "待负责人确认"
+        ACCEPTED = "accepted", "已采纳"
+        COMPLETED = "completed", "已完成"
+        DISMISSED = "dismissed", "已放弃"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="customer_followup_actions")
+    customer = models.ForeignKey("workbench.Customer", on_delete=models.PROTECT, related_name="owner_followup_actions")
+    prediction = models.ForeignKey(OwnerCustomerFollowupPrediction, on_delete=models.PROTECT, related_name="actions")
+    suggestion = models.CharField(max_length=500)
+    due_on = models.DateField(null=True, blank=True)
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.SUGGESTED)
+    request_key = models.CharField(max_length=64)
+    payload_digest = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "id"]
+        constraints = [models.UniqueConstraint(fields=["owner", "request_key"], name="owner_followup_action_req_uniq"),
+                       models.UniqueConstraint(fields=["prediction"], name="owner_followup_action_prediction_uniq")]
+
+    def save(self, *args, **kwargs):
+        prediction = self.prediction
+        if self.owner_id != prediction.owner_id or self.customer_id != prediction.customer_id:
+            raise ValidationError("负责人跟进建议必须绑定同一负责人和客户的推测。")
+        return super().save(*args, **kwargs)
+
+
+class OwnerCustomerFollowupActionDecision(AppendOnlyModel):
+    """Append-only status transition for an owner-private suggestion."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="customer_followup_action_decisions")
+    action = models.ForeignKey(OwnerCustomerFollowupAction, on_delete=models.PROTECT, related_name="decisions")
+    expected_status = models.CharField(max_length=16, choices=OwnerCustomerFollowupAction.Status.choices)
+    status = models.CharField(max_length=16, choices=OwnerCustomerFollowupAction.Status.choices)
+    request_key = models.CharField(max_length=64)
+    note = models.CharField(max_length=500, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["created_at", "id"]
+        constraints = [models.UniqueConstraint(fields=["owner", "request_key"], name="owner_followup_decision_req_uniq")]
+
+    def save(self, *args, **kwargs):
+        if self.owner_id != self.action.owner_id:
+            raise ValidationError("负责人跟进决定必须绑定同一负责人的建议。")
+        return super().save(*args, **kwargs)
+
+
+class OwnerCustomerInquiryFollowup(models.Model):
+    """An owner-confirmed internal reminder bound to one immutable inquiry review."""
+
+    class Status(models.TextChoices):
+        OPEN = "open", "待跟进"
+        COMPLETED = "completed", "已完成"
+        DISMISSED = "dismissed", "已放弃"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    review = models.OneToOneField(OwnerCustomerEvidenceReview, on_delete=models.PROTECT,
+                                  related_name="internal_followup")
+    reminder_text = models.CharField(max_length=500)
+    due_on = models.DateField(null=True, blank=True)
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.OPEN)
+    decided_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["due_on", "created_at", "id"]
+
+
+class OwnerMarketTrial(AppendOnlyModel):
+    """A private, owner-recorded market trial attached to an owned SKU."""
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+                              related_name="market_trials")
+    sku = models.ForeignKey("workbench.OwnerSku", on_delete=models.PROTECT,
+                            related_name="market_trials")
+    country = models.CharField(max_length=2)
+    cohort = models.CharField(max_length=120, blank=True, default="")
+    window_start = models.DateField()
+    window_end = models.DateField()
+    request_key = models.CharField(max_length=64)
+    payload_digest = models.CharField(max_length=64)
+    # Immutable evidence captured at trial creation; NULL identifies legacy rows
+    # whose source basis cannot be reconstructed safely.
+    basis = models.JSONField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "id"]
+        constraints = [
+            models.UniqueConstraint(fields=["owner", "request_key"], name="owner_market_trial_request_uniq"),
+        ]
+        indexes = [models.Index(fields=["owner", "-created_at"], name="owner_market_trial_recent")]
+
+
+class OwnerMarketTrialOutcome(AppendOnlyModel):
+    """An immutable, explicitly owner-entered lifecycle note for a private trial."""
+
+    class Stage(models.TextChoices):
+        INQUIRY = "inquiry", "询盘"
+        QUOTED = "quoted", "已报价"
+        SAMPLED = "sampled", "已寄样"
+        ORDERED = "ordered", "已下单"
+        ABANDONED = "abandoned", "已放弃"
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+                              related_name="market_trial_outcomes")
+    trial = models.ForeignKey(OwnerMarketTrial, on_delete=models.PROTECT, related_name="outcomes")
+    stage = models.CharField(max_length=16, choices=Stage.choices)
+    occurred_on = models.DateField()
+    source_note = models.CharField(max_length=500)
+    request_key = models.CharField(max_length=64)
+    payload_digest = models.CharField(max_length=64)
+    provenance = models.CharField(max_length=24, default="owner_entered", editable=False)
+    customer_event = models.ForeignKey("workbench.CustomerEvent", null=True, blank=True, on_delete=models.PROTECT,
+                                       related_name="owner_market_trial_outcomes")
+    source_reference = models.JSONField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["occurred_on", "created_at", "id"]
+        constraints = [
+            models.UniqueConstraint(fields=["owner", "request_key"], name="owner_market_outcome_request_uniq"),
+            models.UniqueConstraint(fields=["owner", "trial", "customer_event"],
+                                    condition=models.Q(customer_event__isnull=False),
+                                    name="owner_market_event_trial_uniq"),
+        ]
+        indexes = [models.Index(fields=["owner", "trial", "occurred_on"], name="owner_market_outcome_recent")]
+
+
+class EnterpriseOwnerDnsMonitor(models.Model):
+    """An owner-opted-in, manually checked view of the server's fixed Cloudflare Zone."""
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    owner = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+                                 related_name="dns_monitor")
+    source_handle = models.CharField(max_length=32, default="operations_cloudflare", editable=False)
+    zone_fingerprint = models.CharField(max_length=64, blank=True, default="")
+    baseline_fingerprint = models.CharField(max_length=64, blank=True, default="")
+    current_fingerprint = models.CharField(max_length=64, blank=True, default="")
+    record_fingerprints = models.JSONField(default=list, blank=True)
+    revision = models.PositiveBigIntegerField(default=0)
+    status = models.CharField(max_length=24, default="registered")
+    last_checked_at = models.DateTimeField(null=True, blank=True)
+    baseline_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["owner", "updated_at"], name="owner_dns_monitor_recent")]
+
+
+class EnterpriseOwnerDnsChangeEvent(AppendOnlyModel):
+    """Owner-private append-only DNS transition with only opaque digests and counts."""
+
+    monitor = models.ForeignKey(EnterpriseOwnerDnsMonitor, on_delete=models.CASCADE, related_name="events")
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+                              related_name="dns_change_events")
+    revision = models.PositiveBigIntegerField()
+    previous_fingerprint = models.CharField(max_length=64)
+    current_fingerprint = models.CharField(max_length=64)
+    summary = models.JSONField()
+    observed_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-revision", "-id"]
+        constraints = [models.UniqueConstraint(fields=["monitor", "revision"], name="owner_dns_event_revision_uniq")]
+        indexes = [models.Index(fields=["owner", "monitor", "-observed_at"], name="owner_dns_event_recent")]
+
+
+class EnterpriseOwnerSitemapMonitor(models.Model):
+    """Owner-selected public HTTPS origin with manual checks and explicit hourly opt-in."""
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    owner = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+                                 related_name="sitemap_monitor")
+    site_origin = models.CharField(max_length=256)
+    automatic_checks_enabled = models.BooleanField(default=False)
+    baseline_fingerprint = models.CharField(max_length=64, blank=True, default="")
+    current_fingerprint = models.CharField(max_length=64, blank=True, default="")
+    entry_hashes = models.JSONField(default=list, blank=True)
+    sitemap_count = models.PositiveIntegerField(default=0)
+    revision = models.PositiveBigIntegerField(default=0)
+    status = models.CharField(max_length=24, default="registered")
+    last_checked_at = models.DateTimeField(null=True, blank=True)
+    baseline_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["owner", "updated_at"], name="owner_sitemap_recent")]
+
+
+class EnterpriseOwnerSitemapChangeEvent(AppendOnlyModel):
+    """Append-only counts and opaque snapshot digests for one owner's sitemap changes."""
+
+    monitor = models.ForeignKey(EnterpriseOwnerSitemapMonitor, on_delete=models.CASCADE,
+                                related_name="events")
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+                              related_name="sitemap_change_events")
+    revision = models.PositiveBigIntegerField()
+    previous_fingerprint = models.CharField(max_length=64)
+    current_fingerprint = models.CharField(max_length=64)
+    summary = models.JSONField()
+    observed_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-revision", "-id"]
+        constraints = [models.UniqueConstraint(fields=["monitor", "revision"],
+                                                name="owner_sitemap_event_revision_uniq")]
+        indexes = [models.Index(fields=["owner", "monitor", "-observed_at"],
+                                name="owner_sitemap_event_recent")]
+
+
+class EnterpriseOwnerSitemapReview(AppendOnlyModel):
+    """One immutable owner disposition for an exact sitemap change event."""
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    event = models.OneToOneField(EnterpriseOwnerSitemapChangeEvent, on_delete=models.CASCADE,
+                                 related_name="owner_review")
+    disposition = models.CharField(max_length=16, choices=[("reviewed", "reviewed"), ("dismissed", "dismissed")])
+    recorded_at = models.DateTimeField(auto_now_add=True)
+
+
+class OwnerSitemapReviewTask(models.Model):
+    """Owner-private manual review task created only by accepting one saved change event."""
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "待手动复核"
+        COMPLETED = "completed", "已完成"
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    event = models.OneToOneField(EnterpriseOwnerSitemapChangeEvent, on_delete=models.CASCADE,
+                                 related_name="review_task")
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING)
+    completion_note = models.CharField(max_length=500, blank=True, default="")
+    accepted_at = models.DateTimeField(auto_now_add=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-accepted_at", "id"]
+        indexes = [models.Index(fields=["status", "accepted_at"], name="owner_sitemap_task_idx")]
+        constraints = [models.CheckConstraint(
+            condition=(models.Q(status="pending", completed_at__isnull=True, completion_note="")
+                       | models.Q(status="completed", completed_at__isnull=False)),
+            name="owner_sitemap_task_completion_consistent",
+        )]
+
+    def save(self, *args, **kwargs):
+        event = self.event
+        if event.owner_id != event.monitor.owner_id:
+            raise ValidationError("站点地图复核任务必须绑定负责人拥有的变更事件。")
+        if ((self.status == self.Status.PENDING and (self.completed_at is not None or self.completion_note))
+                or (self.status == self.Status.COMPLETED and self.completed_at is None)):
+            raise ValidationError("站点地图复核任务状态与完成记录不一致。")
+        return super().save(*args, **kwargs)
+
+
+class OwnerSitemapDelivery(models.Model):
+    """One owner-session-bound attempt to hand an accepted sitemap task to the local Product assistant."""
+
+    class Status(models.TextChoices):
+        READY = "ready", "可发送"
+        SENDING = "sending", "等待本地工作台确认"
+        QUEUED = "queued", "本地工作台已确认入队"
+        UNCONFIRMED = "unconfirmed", "结果未确认"
+        NOT_SENT = "not_sent", "本地工作台确认未发送"
+
+    task = models.OneToOneField(OwnerSitemapReviewTask, primary_key=True, on_delete=models.CASCADE,
+                                related_name="delivery")
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.READY)
+    attempt_id = models.CharField(max_length=32, blank=True, default="")
+    session_salt = models.CharField(max_length=32, blank=True, default="")
+    session_digest = models.CharField(max_length=64, blank=True, default="")
+    claimed_at = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=(
+                models.Q(status__in=["ready", "sending", "queued", "unconfirmed", "not_sent"])
+            ), name="owner_sitemap_delivery_status_valid"),
+            models.CheckConstraint(condition=(
+                models.Q(attempt_id="", session_salt="", session_digest="", claimed_at__isnull=True,
+                         status="ready")
+                | models.Q(attempt_id__gt="", session_salt__gt="", session_digest__gt="",
+                           claimed_at__isnull=False, status__in=["sending", "queued", "unconfirmed", "not_sent"])
+            ), name="owner_sitemap_delivery_attempt_consistent"),
+        ]
+
+
+class EnterpriseOwnerMailboxMonitor(models.Model):
+    """Manual, owner-private POP3S count checks; UID values are never stored."""
+
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    owner = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+                                 related_name="mailbox_monitor")
+    binding_id = models.CharField(max_length=32, blank=True, default="")
+    uid_fingerprints = models.JSONField(default=list, blank=True)
+    message_count = models.PositiveIntegerField(default=0)
+    new_message_count = models.PositiveIntegerField(default=0)
+    revision = models.PositiveBigIntegerField(default=0)
+    status = models.CharField(max_length=24, default="unconfigured")
+    last_checked_at = models.DateTimeField(null=True, blank=True)
+    baseline_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["owner", "updated_at"], name="owner_mail_monitor_recent")]

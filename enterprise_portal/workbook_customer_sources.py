@@ -30,8 +30,21 @@ def customer_party(payload):
     return normalize_party_text(value)
 
 
+def _commercial_role(payload):
+    semantics = payload.get("semantics") if isinstance(payload, dict) else None
+    return semantics.get("commercial_role") if isinstance(semantics, dict) else None
+
+
+def _is_procurement_candidate(payload):
+    return _commercial_role(payload) == "procurement"
+
+
+def _has_confirmed_customer_role(payload):
+    return _commercial_role(payload) == "sales_or_pricing"
+
+
 def can_send(candidate):
-    if candidate is None:
+    if candidate is None or not _has_confirmed_customer_role(candidate.typed_payload):
         return False
     try:
         customer_party(candidate.typed_payload)
@@ -53,13 +66,17 @@ def send_to_customers(record, snapshot, mapping, source):
     payload, provenance = build_mapping(locked_snapshot, body)
     if payload != source.typed_payload or provenance != source.provenance:
         raise MappingError("customer_source_changed")
-    if not can_send(source):
-        raise MappingError("customer_party_missing")
+    if _is_procurement_candidate(source.typed_payload):
+        raise MappingError("procurement_not_customer")
     link = WorkbookCustomerCandidate.objects.filter(source=source).first()
     if link is not None:
         if not IntakeCandidate.objects.filter(customer_eligibility(record.owner_id), pk=link.candidate_id).exists():
             raise MappingError("customer_source_changed")
         return link
+    if not _has_confirmed_customer_role(source.typed_payload):
+        raise MappingError("customer_role_unconfirmed")
+    if not can_send(source):
+        raise MappingError("customer_party_missing")
 
     mappings = IntakeMappingRevision.objects.filter(snapshot=locked_snapshot, candidate_type=PRIVATE)
     latest_private = mappings.order_by("-revision").values_list("revision", flat=True).first() or 0

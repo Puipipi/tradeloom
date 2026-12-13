@@ -2,11 +2,18 @@
 
 const $ = (id) => document.getElementById(id)
 const panels = ['overview', 'mail', 'admin', 'binding']
+const startupProgressMessages = Object.freeze({
+  'runtime-files': '正在准备本机运行文件…',
+  postgresql: '正在准备本机数据库…',
+  application: '正在准备业务数据并检查服务配置…',
+  'web-service': '正在启动网页服务并检查就绪状态…',
+})
 let state = {}
 let editing = false
 let viewingMail = false
-let busy = false
+let pendingAction = ''
 let bindingStarted = false
+let bindingPendingUsername = ''
 const smtpReady = () => state.smtp_configured === true && Boolean(state.smtp_from_email)
 const ready = () => state.running === true && state.has_admin === true && smtpReady() && state.admin_email_state === 'ready'
 
@@ -55,19 +62,103 @@ function paint() {
   show('binding-form', !inactive)
   show('resend-binding', pending)
   show('code-form', !inactive && pending)
-  for (const element of document.querySelectorAll('button, input, select')) element.disabled = busy
+  const codeDeliveryPending = ['admin-code', 'bind-email-start', 'bind-email-resend'].includes(pendingAction)
+  for (const element of document.querySelectorAll('button, input, select')) {
+    element.disabled = Boolean(pendingAction) && !codeDeliveryPending
+  }
+  for (const element of document.querySelectorAll('[data-server-action]')) {
+    element.disabled = Boolean(pendingAction)
+    if (pendingAction && element.dataset.serverAction === pendingAction) element.setAttribute('aria-busy', 'true')
+    else element.removeAttribute('aria-busy')
+  }
+}
+
+function requestDetails(action, payload) {
+  const operation = action === 'mail' ? payload?.operation || 'mail' : ''
+  if (action === 'create') {
+    const codeRequest = !Object.hasOwn(payload || {}, 'password')
+    return {
+      key: codeRequest ? 'admin-code' : 'create',
+      message: codeRequest ? '正在发送首位管理员邮箱验证码…' : '正在验证邮箱验证码并创建管理员…',
+      identity: codeRequest ? { form: 'admin-form', fields: ['username', 'email'], username: payload.username, email: payload.email } : null,
+    }
+  }
+  if (action === 'mail') {
+    const messages = {
+      smtp: '正在保存验证码邮件配置…',
+      'smtp-replace': '正在更新验证码邮件配置…',
+      'bind-email-start': '正在发送管理员邮箱验证码…',
+      'bind-email-resend': '正在重发管理员邮箱验证码…',
+      'bind-email-verify': '正在验证管理员邮箱…',
+    }
+    const key = operation === 'smtp-replace' ? 'smtp' : operation
+    const identity = operation === 'bind-email-start'
+      ? { form: 'binding-form', fields: ['username', 'email'], username: payload.username, email: payload.email }
+      : operation === 'bind-email-resend'
+        ? { form: 'binding-form', fields: ['username'], username: payload.username }
+        : null
+    return { key, message: messages[operation] || '正在处理邮件设置…', identity, operation }
+  }
+  const messages = {
+    status: '正在刷新服务器状态…',
+    start: '正在准备本机数据库和服务…',
+    open: '正在打开登录页面…',
+  }
+  return { key: action, message: messages[action] || '正在处理服务器设置…', identity: null }
+}
+
+function identityChanged(identity) {
+  if (!identity) return false
+  const fields = $(identity.form).elements
+  return identity.fields.some(name => fields[name].value.trim() !== identity[name])
+}
+
+function bindingUsernameMatchesPending() {
+  const username = $('binding-form').elements.username.value.trim()
+  if (!bindingPendingUsername || username === bindingPendingUsername) return true
+  notice('账号已更改，请恢复原账号后重发或验证绑定码。')
+  return false
 }
 
 async function run(action, payload, success, autoPrepare = false) {
-  if (busy) return
-  busy = true
+  if (pendingAction) return
+  const request = requestDetails(action, payload)
+  let stopStartupProgress = () => {}
+  const watchStartupProgress = () => {
+    if (typeof window.tradeLoomServer.onStartupProgress !== 'function') return
+    stopStartupProgress = window.tradeLoomServer.onStartupProgress(stageName => {
+      if (pendingAction === 'start' && Object.hasOwn(startupProgressMessages, stageName)) {
+        notice(startupProgressMessages[stageName])
+      }
+    })
+  }
+  pendingAction = request.key
   paint()
-  notice('正在处理…')
+  notice(request.message)
+  if (action === 'start') watchStartupProgress()
   try {
     let result = await window.tradeLoomServer.invoke(action, payload)
     if (autoPrepare && result.ok && result.installed === false && result.running === false) {
+      pendingAction = 'start'
+      paint()
       notice('正在准备本机数据库和服务…')
+      watchStartupProgress()
       result = await window.tradeLoomServer.invoke('start')
+    }
+    if (identityChanged(request.identity)) {
+      const bindingRequest = action === 'mail' && ['bind-email-start', 'bind-email-resend'].includes(request.operation)
+      if (bindingRequest && result.ok) {
+        if (typeof result.running === 'boolean') state = { ...state, ...result }
+        if (request.operation === 'bind-email-start') success?.()
+        if (!bindingPendingUsername) bindingPendingUsername = request.identity.username
+      }
+      const identityLabel = request.identity.fields.includes('email') ? '账号或邮箱' : '账号'
+      notice(result.ok
+        ? `验证码请求已完成；${identityLabel}已更改，请核对发码时的信息后再继续。`
+        : `验证码请求未成功；${identityLabel}已更改，请核对当前信息后重试。`)
+      if (request.identity.form === 'admin-form' || bindingRequest) {
+        return
+      }
     }
     notice(result.message)
     if (action === 'open') return
@@ -79,7 +170,7 @@ async function run(action, payload, success, autoPrepare = false) {
       notice(opened.message)
     }
   } catch { notice('无法确认操作结果，请刷新状态。') }
-  finally { busy = false; paint() }
+  finally { stopStartupProgress(); pendingAction = ''; paint() }
 }
 
 $('refresh').addEventListener('click', () => run('status'))
@@ -88,9 +179,14 @@ $('open-console').addEventListener('click', () => run('open'))
 $('mail-tab').addEventListener('click', () => { viewingMail = true; paint() })
 $('smtp-back').addEventListener('click', () => { viewingMail = false; paint() })
 $('smtp-edit').addEventListener('click', () => { editing = true; paint() })
-$('smtp-cancel').addEventListener('click', () => { editing = false; $('smtp-form').reset(); paint() })
+$('smtp-cancel').addEventListener('click', () => {
+  editing = false
+  $('smtp-form').reset()
+  paint()
+})
 $('smtp-form').addEventListener('submit', (event) => {
   event.preventDefault()
+  if (pendingAction) return
   const data = formFields(event.target)
   event.target.elements.password.value = ''
   data.port = Number(data.port)
@@ -102,6 +198,7 @@ $('smtp-form').addEventListener('submit', (event) => {
   })
 })
 $('send-admin-code').addEventListener('click', () => {
+  if (pendingAction) return
   const { username, email, code } = $('admin-form').elements
   if (!username.reportValidity() || !email.reportValidity()) return
   code.value = ''
@@ -109,6 +206,7 @@ $('send-admin-code').addEventListener('click', () => {
 })
 $('admin-form').addEventListener('submit', (event) => {
   event.preventDefault()
+  if (pendingAction) return
   const { username, email, password, code, password_confirm: confirmation } = formFields(event.target)
   if (password !== confirmation) { notice('两次输入的密码不一致。'); return }
   for (const field of ['password', 'password_confirm', 'code']) event.target.elements[field].value = ''
@@ -116,24 +214,52 @@ $('admin-form').addEventListener('submit', (event) => {
 })
 $('binding-form').addEventListener('submit', (event) => {
   event.preventDefault()
+  if (pendingAction) return
   const { username, email } = formFields(event.target)
   if (!email.trim()) { notice('请填写管理员邮箱。'); return }
   run('mail', { operation: 'bind-email-start', username: username.trim(), email: email.trim() },
-      () => { bindingStarted = true })
+      () => { bindingStarted = true; bindingPendingUsername = username.trim() })
 })
 $('resend-binding').addEventListener('click', () => {
+  if (pendingAction) return
   const username = $('binding-form').elements.username
-  if (username.reportValidity()) run('mail', { operation: 'bind-email-resend', username: username.value.trim() })
+  if (!bindingUsernameMatchesPending()) return
+  if (username.reportValidity()) run('mail', { operation: 'bind-email-resend', username: username.value.trim() }, () => {
+    if (!bindingPendingUsername) bindingPendingUsername = username.value.trim()
+  })
 })
 $('code-form').addEventListener('submit', (event) => {
   event.preventDefault()
+  if (pendingAction) return
+  if (!bindingUsernameMatchesPending()) return
   const username = $('binding-form').elements.username.value.trim()
   if (!username) { notice('请填写管理员账号。'); return }
   const { code } = formFields(event.target)
   event.target.reset()
   run('mail', { operation: 'bind-email-verify', username, code }, () => {
     bindingStarted = false
+    bindingPendingUsername = ''
     $('binding-form').reset()
   })
 })
-run('status', undefined, undefined, true)
+window.tradeLoomServer.onStartupHint(hint => {
+  const autoStartFresh = hint?.autoStartFresh === true
+  if (hint?.localOwner === true) {
+    document.title = '织贸本机老板版'
+    $('setup-title').textContent = '织贸本机老板版'
+    $('setup-subtitle').textContent = '仅管理本机服务。首位管理员通过邮箱验证码验证。'
+  }
+  if (autoStartFresh) {
+    state = { ok: true, installed: false, running: false }
+    paint()
+    void run('start')
+  } else if (hint?.initialSetupState?.ok === true && hint.initialSetupState.installed === true
+    && hint.initialSetupState.running === true
+    && (hint.initialSetupState.has_admin === false || hint.initialSetupState.smtp_configured === false
+      || ['missing', 'inactive', 'unbound', 'pending'].includes(hint.initialSetupState.admin_email_state))) {
+    state = hint.initialSetupState
+    paint()
+  } else {
+    void run('status', undefined, undefined, true)
+  }
+})
