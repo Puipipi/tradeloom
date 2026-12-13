@@ -7,14 +7,15 @@ from decimal import Decimal, InvalidOperation
 from uuid import UUID, uuid4
 
 from django.core.exceptions import PermissionDenied
+from django.core import signing
 from django.db import IntegrityError, transaction
-from django.db.models import Max
+from django.db.models import Max, OuterRef, Subquery
 from django.utils import timezone
 
 from workbench.models import Customer, CustomerAlias, CustomerEvent, IntakeCandidate
 
 from .models import (
-    OwnerCustomerEvidenceReview, OwnerCustomerInquiryFollowup, OwnerCustomerProfileEvidence,
+    OwnerCustomerEvidenceReview, OwnerCustomerInquiryFollowup, OwnerCustomerProfileEvidence, OwnerInquiryAssessment,
     WorkbookCustomerCandidate, WorkbookImport,
 )
 from .policy import capability_policy
@@ -34,6 +35,7 @@ COORDINATE = re.compile(r"[A-Z]{1,3}[1-9][0-9]{0,6}\Z")
 SHA256 = re.compile(r"[a-f0-9]{64}\Z")
 CUSTOMER_ID = re.compile(r"[a-f0-9]{32}\Z")
 ASSESSMENTS = frozenset(OwnerCustomerEvidenceReview.Assessment.values)
+INQUIRY_PREVIEW_SALT = "tradeloom.owner-inquiry-assessment.v1"
 
 
 class CustomerEvidenceError(ValueError):
@@ -128,6 +130,51 @@ def owned_customer_event_source(owner_id, customer_id, event_id, event_kind):
 
 def _owned_inquiry_source(owner_id, customer_id, event_id):
     return owned_customer_event_source(owner_id, customer_id, event_id, CustomerEvent.Kind.INQUIRY)
+
+
+def _inquiry_source_binding(source):
+    _event, candidate, workbook, mapping, snapshot, _refs = source
+    return {"candidate_id": str(candidate.pk), "workbook_id": str(workbook.pk),
+            "mapping_id": str(mapping.pk), "snapshot_id": str(snapshot.pk)}
+
+
+def owner_inquiry_save_token(user, source, preview):
+    _require_owner(user)
+    event = source[0]
+    return signing.dumps({
+        "owner_id": str(user.pk), "event_id": event.pk, "request_key": uuid4().hex,
+        "source_binding": _inquiry_source_binding(source),
+        "result": {field: preview[field] for field in ("topic", "axes", "action")},
+    }, salt=INQUIRY_PREVIEW_SALT, compress=True)
+
+
+def save_owner_inquiry_assessment(user, customer_id, event_id, *, confirmation):
+    _require_owner(user)
+    if not confirmation or len(confirmation) > 100000:
+        raise CustomerEvidenceError("invalid_inquiry_assessment_form")
+    try:
+        prepared = signing.loads(confirmation, salt=INQUIRY_PREVIEW_SALT, max_age=600)
+    except signing.BadSignature:
+        raise CustomerEvidenceError("inquiry_assessment_preview_expired") from None
+    if (prepared["owner_id"], prepared["event_id"]) != (str(user.pk), event_id):
+        raise CustomerEvidenceError("customer_inquiry_not_found", 404)
+    key = UUID(prepared["request_key"])
+    result = prepared["result"]
+    with transaction.atomic():
+        customer = Customer.objects.select_for_update().filter(pk=customer_id, merged_into__isnull=True).first()
+        if customer is None:
+            raise CustomerEvidenceError("customer_inquiry_not_found", 404)
+        source = _owned_inquiry_source(user.pk, customer.pk, event_id)
+        event = source[0]
+        binding = _inquiry_source_binding(source)
+        if binding != prepared["source_binding"]:
+            raise CustomerEvidenceError("customer_source_unavailable", 409)
+        saved, created = OwnerInquiryAssessment.objects.get_or_create(
+            owner=user, request_key=key, defaults={"event": event, "source_binding": binding, "result": result},
+        )
+        if not created and (saved.event_id != event.pk or saved.source_binding != binding or saved.result != result):
+            raise CustomerEvidenceError("inquiry_assessment_request_reused", 409)
+    return saved
 
 
 def _owned_profile_source(owner_id, customer_id, event_id):
@@ -457,6 +504,16 @@ def owner_customer_evidence_context(user, customer_id):
             "mapping_revision": mapping.revision,
             "row_refs": refs,
         })
+    latest_assessment = OwnerInquiryAssessment.objects.filter(
+        owner=user, event_id=OuterRef("event_id"),
+    ).order_by("-created_at", "pk").values("pk")[:1]
+    saved_assessments = {
+        row.event_id: row for row in OwnerInquiryAssessment.objects.filter(
+            owner=user, event_id__in=source_memo, pk=Subquery(latest_assessment),
+        ) if row.source_binding == _inquiry_source_binding(source_memo[row.event_id])
+    }
+    for inquiry in inquiries:
+        inquiry["saved_assessment"] = saved_assessments.get(inquiry["id"])
     reviews = list(OwnerCustomerEvidenceReview.objects.filter(
         owner=user, customer_id=customer_id,
     ).select_related("event", "source_snapshot").order_by("-created_at", "id")[:50])

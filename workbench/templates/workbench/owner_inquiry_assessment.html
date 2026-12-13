@@ -1,0 +1,16 @@
+<section class="panel" data-testid="{% if saved_at %}owner-inquiry-assessment-saved{% else %}owner-inquiry-assessment-preview{% endif %}" aria-label="{% if saved_at %}最近保存的询盘评估{% else %}本次询盘分析预览{% endif %}">
+  <h4>{% if saved_at %}最近保存的询盘评估{% else %}本次询盘分析预览{% endif %} · {{ analysis.topic }}</h4>
+  {% if saved_at %}<p>保存于 {{ saved_at|date:"Y-m-d H:i" }}。报价、提醒和正式复核仍须单独确认。</p>{% else %}<p>{{ analysis.review_note }}</p>{% endif %}
+  <h5>买方项目需求 · {{ analysis.axes.project.status_label }}</h5>
+  <ul>{% for finding in analysis.axes.project.findings %}<li>{{ finding.label }} · 摘录第 {{ finding.citation.line }} 行：“{{ finding.citation.quote }}”</li>{% empty %}<li>摘录中没有可引用的买方需求。</li>{% endfor %}</ul>
+  {% if analysis.axes.project.unknowns %}<p>仍待确认：{{ analysis.axes.project.unknowns|join:"、" }}</p>{% endif %}
+  <h5>卖方条件与适配 · {{ analysis.axes.fit.status_label }}</h5>
+  <ul>{% for finding in analysis.axes.fit.findings %}<li>{{ finding.label }} · 摘录第 {{ finding.citation.line }} 行：“{{ finding.citation.quote }}”</li>{% empty %}<li>摘录中没有可引用的卖方条件。</li>{% endfor %}</ul>
+  {% if analysis.axes.fit.unknowns %}<p>仍待确认：{{ analysis.axes.fit.unknowns|join:"、" }}</p>{% endif %}
+  <h5>双方进度 · {{ analysis.axes.progress.status_label }}</h5>
+  <ul>{% for finding in analysis.axes.progress.findings %}<li>{{ finding.label }} · 摘录第 {{ finding.citation.line }} 行：“{{ finding.citation.quote }}”</li>{% empty %}<li>摘录中没有可确认的双方进度。</li>{% endfor %}</ul>
+  {% if analysis.axes.progress.unknowns %}<p>仍待确认：{{ analysis.axes.progress.unknowns|join:"、" }}</p>{% endif %}
+  <h5>建议下一步：{{ analysis.action.label }}</h5>
+  <p>{{ analysis.action.reason }} {{ analysis.action.next_step }}</p>
+  {% if analysis.action.citations %}<ul aria-label="建议依据">{% for citation in analysis.action.citations %}<li>摘录第 {{ citation.line }} 行：“{{ citation.quote }}”</li>{% endfor %}</ul>{% endif %}
+</section>

@@ -36,7 +36,8 @@ from .customer_insights import (
 )
 from .customer_evidence import (
     CustomerEvidenceError, _owned_inquiry_source, create_owner_customer_inquiry_followup, save_owner_customer_review,
-    save_owner_customer_profile_evidence, transition_owner_customer_inquiry_followup,
+    owner_inquiry_save_token, save_owner_customer_profile_evidence, save_owner_inquiry_assessment,
+    transition_owner_customer_inquiry_followup,
 )
 from .owner_inquiry_analysis import InquiryAnalysisError, analyze_owner_inquiry_excerpt
 from .customer_followups import (
@@ -179,6 +180,8 @@ def _error(request, exc, back_url):
         "customer_inquiry_not_found": "此询盘不属于当前账号可复核的工作簿来源。",
         "customer_source_unavailable": "原始工作簿行引用不完整或来源已变更，无法保存复核。",
         "invalid_inquiry_assessment_form": "评估表单字段无效。",
+        "inquiry_assessment_preview_expired": "评估预览无法验证或已过期，请重新预览。",
+        "inquiry_assessment_request_reused": "这次保存请求已用于其他评估，请刷新后重试。",
         "invalid_inquiry_excerpt": "请提供不超过 12000 字、200 行的摘录。",
         "invalid_inquiry_selection": "请填写不同的买方与卖方标签及本次主题。",
         "inquiry_buyer_seller_topic_required": "所选主题中须包含明确的买方和卖方发言。",
@@ -574,7 +577,7 @@ def customer_detail(request, customer_id):
                    request.user.pk, row.pk, row.status)
         messages.success(request, "客户画像证据版本已保存；只有负责人确认的记录进入当前画像。")
         return redirect(detail_url)
-    if operation == "preview_owner_inquiry_assessment":
+    if operation in ("preview_owner_inquiry_assessment", "save_owner_inquiry_assessment"):
         _post_caps(request, "owner_tools")
         if not CUSTOMER_ID.fullmatch(customer_id):
             raise Http404
@@ -583,15 +586,24 @@ def customer_detail(request, customer_id):
             caps = _fresh_post_caps(request, "owner_tools")
             if not (caps["customer_insights"] and caps["workbook_requirement_read"]):
                 raise PermissionDenied
+            saving = operation == "save_owner_inquiry_assessment"
             try:
-                fields = _values(request, ("operation", "event_id", "excerpt_text", "buyer_label", "seller_label", "topic"))
+                required = ("operation", "event_id", "excerpt_text", "buyer_label", "seller_label", "topic")
+                fields = _values(request, ("operation", "event_id", "confirmation") if saving else required)
             except CustomerError:
                 raise CustomerEvidenceError("invalid_inquiry_assessment_form") from None
-            _owned_inquiry_source(request.user.pk, customer_id, fields["event_id"])
+            if saving:
+                save_owner_inquiry_assessment(
+                    request.user, customer_id, fields["event_id"], confirmation=fields["confirmation"],
+                )
+                messages.success(request, "本次私有询盘评估及引用行已保存。")
+                return redirect(detail_url)
+            source = _owned_inquiry_source(request.user.pk, customer_id, fields["event_id"])
             preview = analyze_owner_inquiry_excerpt(
                 fields["excerpt_text"], fields["buyer_label"], fields["seller_label"], fields["topic"],
             )
             preview["event_id"] = fields["event_id"]
+            preview["confirmation"] = owner_inquiry_save_token(request.user, source, preview)
             return render_detail(request, customer_id, inquiry_assessment_preview=preview)
         except CustomerEvidenceError as exc:
             return _error(request, exc, detail_url)
