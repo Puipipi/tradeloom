@@ -9,7 +9,7 @@ import re
 from uuid import uuid4
 
 from django.db import IntegrityError, transaction
-from django.db.models import F, Prefetch, Window
+from django.db.models import F, OuterRef, Prefetch, Subquery, Window
 from django.db.models.functions import RowNumber
 from django.utils import timezone
 
@@ -18,7 +18,7 @@ from .models import BusinessQuoteDraft, BusinessQuoteRevision, OwnerMarketTrial,
 from .owner_sku_period import OwnerSkuCatalogError, normalize_period
 from .workbook_customer_sources import PRIVATE, customer_eligibility
 from workbench.models import (CustomerEvent, IntakeCandidate, OwnerSku, OwnerSkuCostEntry,
-                              OwnerSkuPeriodEstimate, OwnerTradeRun, OwnerTradeSnapshot)
+                              OwnerSkuPeriodEstimate, OwnerTradeRun, OwnerTradeSnapshot, Product, ProductRevision)
 from .trade import client as trade_client, metrics as trade_metrics
 from workbench.sku.unit_cost import calculate_unit_cost
 
@@ -26,6 +26,7 @@ _KEY = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 _COUNTRY = re.compile(r"^[A-Z]{2}$")
 _MOQ_QUANTITY = re.compile(r"(?:0|[1-9][0-9]{0,11})(?:\.[0-9]{1,6})?\Z")
 _STAGES = frozenset(OwnerMarketTrialOutcome.Stage.values)
+_REVIEWED_STATUSES = ("confirmed", "approved")
 
 
 class MarketTrialError(ValueError):
@@ -110,6 +111,49 @@ def _optional_trial_inputs(raw, country):
     return moq, month
 
 
+def _reviewed_product_choice(raw):
+    sku = _text(raw, "reviewed_product_sku", 120)
+    version = _text(raw, "reviewed_product_version", 10)
+    if not sku and not version:
+        return None
+    if not sku or not re.fullmatch(r"[1-9][0-9]{0,9}", version):
+        raise MarketTrialError("关联审核商品须同时填写商品库 SKU 和正整数版本号。")
+    return {"sku": sku, "version": int(version)}
+
+
+def _capture_reviewed_product(choice):
+    products = list(Product.objects.select_for_update().filter(
+        sku__iexact=choice["sku"]).order_by("pk")[:2])
+    if len(products) != 1:
+        raise MarketTrialError("商品库 SKU 须对应唯一商品，请核对重复或缺失的商品。")
+    product = products[0]
+    revision = ProductRevision.objects.select_for_update().filter(product=product).order_by("-version").first()
+    if revision is None or revision.version != choice["version"] or revision.status not in _REVIEWED_STATUSES:
+        raise MarketTrialError("请选择该商品当前已确认或批准的版本。")
+    return {"product_id": product.pk, "revision_id": revision.pk, "sku": product.sku,
+            "version": revision.version, "status": revision.status}
+
+
+def _annotate_product_reviews(rows):
+    refs = {}
+    for row in rows:
+        reference = (row.basis or {}).get("reviewed_product") if isinstance(row.basis, dict) else None
+        if isinstance(reference, dict) and isinstance(reference.get("revision_id"), str):
+            refs[row.pk] = reference
+    latest = ProductRevision.objects.filter(product_id=OuterRef("product_id")).order_by("-version").values("pk")[:1]
+    current = {
+        pk: (product_id, sku, version)
+        for pk, product_id, sku, version in ProductRevision.objects.filter(
+            pk__in={ref["revision_id"] for ref in refs.values()}, status__in=_REVIEWED_STATUSES,
+        ).alias(current_pk=Subquery(latest)).filter(pk=F("current_pk")).values_list(
+            "pk", "product_id", "product__sku", "version")
+    }
+    for row in rows:
+        ref = refs.get(row.pk)
+        row.product_review_current = bool(ref and current.get(ref["revision_id"]) == (
+            ref.get("product_id"), ref.get("sku"), ref.get("version")))
+
+
 def _trial_margin_snapshot(owner, sku, country, month):
     estimate = OwnerSkuPeriodEstimate.objects.filter(
         period__owner=owner, period__market=country, period__month=month,
@@ -163,7 +207,7 @@ def _trial_margin_snapshot(owner, sku, country, month):
     }
 
 
-def _trial_basis(owner, sku, country, *, owner_moq=None, margin_period_month=""):
+def _trial_basis(owner, sku, country, *, owner_moq=None, margin_period_month="", reviewed_product=None):
     """Capture only owner-scoped inputs that exist now; never fetch or infer demand."""
     cost = OwnerSkuCostEntry.objects.filter(sku=sku, sku__owner=owner).order_by("-created_at", "-id").first()
     raw_hs = str(cost.hs_code or "").strip() if cost else ""
@@ -181,9 +225,7 @@ def _trial_basis(owner, sku, country, *, owner_moq=None, margin_period_month="")
                   "units": str(cost.units) if cost.units is not None else None,
                   "commission": str(cost.commission) if cost.commission is not None else None,
                   "source": cost.source} if cost else None),
-        # The imported Product/ProductRevision tables have no owner-confirmed binding
-        # to OwnerSku. Matching on a globally visible SKU string is not proof of ownership.
-        "reviewed_product": None,
+        "reviewed_product": reviewed_product,
         "gaps": [],
     }
     if not cost:
@@ -194,7 +236,8 @@ def _trial_basis(owner, sku, country, *, owner_moq=None, margin_period_month="")
         basis["gaps"].append("缺少老板填写的售价")
     if not sku.name:
         basis["gaps"].append("缺少老板 SKU 名称")
-    basis["gaps"].append("无可验证的老板 SKU 与已审核商品版本绑定")
+    if reviewed_product is None:
+        basis["gaps"].append("无可验证的老板 SKU 与已审核商品版本绑定")
     if owner_moq is None:
         basis["gaps"].append("老板未确认起订量")
     else:
@@ -283,6 +326,7 @@ def create_trial(owner, raw):
     if sku is None:
         raise MarketTrialError("找不到当前账号拥有的 SKU。")
     owner_moq, margin_period_month = _optional_trial_inputs(raw, country)
+    reviewed_choice = _reviewed_product_choice(raw)
     payload = {
         "sku_id": sku.pk,
         "country": country,
@@ -294,6 +338,8 @@ def create_trial(owner, raw):
         payload["owner_confirmed_moq"] = owner_moq
     if margin_period_month:
         payload["margin_period_month"] = margin_period_month
+    if reviewed_choice is not None:
+        payload["reviewed_product_choice"] = reviewed_choice
     digest = _digest(payload)
     with transaction.atomic():
         prior = OwnerMarketTrial.objects.select_for_update().filter(owner=owner, request_key=key).first()
@@ -303,10 +349,11 @@ def create_trial(owner, raw):
             return prior
         try:
             with transaction.atomic():
+                reviewed_product = _capture_reviewed_product(reviewed_choice) if reviewed_choice else None
                 return OwnerMarketTrial.objects.create(owner=owner, sku=sku, country=country, cohort=cohort,
                     window_start=start, window_end=end, request_key=key, payload_digest=digest,
                     basis=_trial_basis(owner, sku, country, owner_moq=owner_moq,
-                                       margin_period_month=margin_period_month))
+                                       margin_period_month=margin_period_month, reviewed_product=reviewed_product))
         except IntegrityError:
             prior = OwnerMarketTrial.objects.filter(owner=owner, request_key=key).first()
             if prior and prior.payload_digest == digest:
@@ -497,6 +544,7 @@ def trial_rows(owner, *, include_customer_events=True):
         .prefetch_related(Prefetch("outcomes", queryset=outcomes.select_related("customer_event__customer",
                                                                               "customer_event__alias")))
         .order_by("-created_at", "id")[:50])
+    _annotate_product_reviews(rows)
     for row in rows:
         row.outcome_request_key = new_request_key()
         row.market_outcomes = list(row.outcomes.all())
@@ -617,8 +665,13 @@ def trial_rows(owner, *, include_customer_events=True):
         recommendation = "当前资料不足以作出可比较的选品优先建议。"
         winner = _strict_pareto_winner(displays) if same_month else None
         if winner is not None:
-            recommendation = (f"{displays[winner]['sku']} 在同月毛利率和已关联核验询盘买家数比较中领先。"
-                              "当前老板 SKU 尚缺关联的已审核商品版本，优先试单待确认。")
+            recommendation = f"{displays[winner]['sku']} 在同月毛利率和已关联核验询盘买家数比较中领先。"
+            if peers[winner].product_review_current:
+                recommendation += "领先项已关联当前审核版本，可优先试单。"
+            elif safe_basis(peers[winner]).get("reviewed_product"):
+                recommendation += "领先项所关联的审核版本已失效，优先试单待确认。"
+            else:
+                recommendation += "当前老板 SKU 尚缺关联的已审核商品版本，优先试单待确认。"
         elif same_month and _has_comparison_evidence(displays):
             metrics = {(Decimal(item["gross_margin"]), item["inquiry_buyers"]) for item in displays}
             recommendation = ("同组指标相同，没有可支持的优先顺序。" if len(metrics) == 1

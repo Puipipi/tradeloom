@@ -32,6 +32,8 @@
       <legend>比较依据（可选）</legend>
       <div class="market-trial-field-grid">
         <label>毛利比较月份（可选） <input type="month" name="margin_period_month"></label>
+        <label>关联已审核商品库 SKU <input name="reviewed_product_sku" maxlength="120"></label>
+        <label>商品库当前审核版本号 <input name="reviewed_product_version" inputmode="numeric" pattern="[1-9][0-9]{0,9}" maxlength="10"></label>
         <div class="market-trial-moq-group">
           <label class="market-trial-checkbox"><input type="checkbox" name="owner_moq_confirmed" value="yes"><span>老板已确认起订量</span></label>
           <label>起订量（可选） <input name="owner_moq_quantity" inputmode="decimal" placeholder="仅填写已确认数量"></label>
@@ -54,7 +56,10 @@
       <section aria-label="创建时市场试验依据">
         <h4>创建时保存的依据</h4>
         {% if trial.basis.cost %}<p>本人 SKU 成本记录：CNY {{ trial.basis.cost.cost_cny|default_if_none:"未知" }} · 已录售价 {{ trial.basis.cost.price|default_if_none:"未知" }} {{ trial.basis.cost.price_currency|default:"" }} · 记录于 {{ trial.basis.cost.as_of }}</p>{% else %}<p>本人 SKU 成本依据缺失。</p>{% endif %}
-        <p>已审核商品版本与本人 SKU 的可信绑定不可用。{% if trial.basis.owner_confirmed_moq %}老板确认起订量：{{ trial.basis.owner_confirmed_moq.quantity }} {{ trial.basis.owner_confirmed_moq.unit }}。{% else %}起订量未知。{% endif %}</p>
+        {% if trial.basis.reviewed_product %}
+          <p>老板关联商品库 SKU {{ trial.basis.reviewed_product.sku }} · 第 {{ trial.basis.reviewed_product.version }} 版。{% if not trial.product_review_current %}该审核版本已失效，请在新试验中确认当前版本。{% endif %}</p>
+        {% else %}<p>尚未关联已审核的商品版本。</p>{% endif %}
+        <p>{% if trial.basis.owner_confirmed_moq %}老板确认起订量：{{ trial.basis.owner_confirmed_moq.quantity }} {{ trial.basis.owner_confirmed_moq.unit }}。{% else %}起订量未知。{% endif %}</p>
         {% if trial.basis.market_margin %}<p>保存时目标市场毛利估算（{{ trial.basis.market_margin.month }}）：{% if trial.basis.market_margin.status == 'available' %}毛利率 {{ trial.basis.market_margin.gross_margin }} · CNY 收入 {{ trial.basis.market_margin.revenue_cny }} · 估算毛利 {{ trial.basis.market_margin.gross_profit_cny }}。{% else %}不可比较：{{ trial.basis.market_margin.gap }}{% endif %}</p>{% endif %}
         {% if trial.basis.trade.status == 'available' or trial.basis.trade.status == 'stale' %}
           <p>HS6 {{ trial.basis.trade.hs6 }} 分类背景 · 最近年度 {{ trial.basis.trade.latest_year|default:"未知" }} · 获取于 {{ trial.basis.trade.as_of }} · {% if trial.basis.trade.status == 'stale' %}数据较旧{% else %}已保存{% endif %}{% if trial.basis.trade.market_metric.coverage_complete %}，该年覆盖完整{% else %}，该年覆盖不完整{% endif %}。此数据不代表本 SKU 需求、销量或买家意向。</p>

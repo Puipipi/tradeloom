@@ -20,8 +20,10 @@ from enterprise_portal.models import (BusinessQuoteDraft, BusinessQuoteRevision,
 from enterprise_portal.market_trials import _strict_pareto_winner
 from enterprise_portal.testing import EmailVerifiedClient, EmailVerifiedTestCase
 from workbench.models import (OwnerSku, OwnerSkuCostEntry, OwnerTradeRun, OwnerTradeSnapshot,
-    OwnerSkuPeriod, OwnerSkuPeriodEstimate, ProspectCompany, ProspectSearch, Customer, CustomerAlias, CustomerEvent)
+    OwnerSkuPeriod, OwnerSkuPeriodEstimate, Product, ProductRevision, ProspectCompany, ProspectSearch,
+    Customer, CustomerAlias, CustomerEvent, Task)
 from workbench.intake.schemas import FIELD_SCHEMAS
+from workbench.products.versions import snapshot_from_product
 from .test_workbooks import initialize_test_store
 
 
@@ -155,6 +157,15 @@ class OwnerMarketTrialTests(EmailVerifiedTestCase):
                 "sku_id": sku_id or self.sku.pk, "country": "us", "cohort": "ribbon-test",
                 "window_start": "2026-12-01", "window_end": "2026-12-31"}
 
+    @staticmethod
+    def catalog_revision(sku, *, status="confirmed"):
+        now = timezone.now()
+        batch = Task.objects.create(title="合成商品批次", mode="csv", status="confirmed", created_at=now, updated_at=now)
+        product = Product.objects.create(task=batch, position=1, sku=sku, name="合成审核商品",
+            category="", material="", size="", color="", image_filename="", created_at=now, updated_at=now)
+        return ProductRevision.objects.create(product=product, version=1, status=status,
+            snapshot=snapshot_from_product(product))
+
     def test_owner_trial_outcome_persists_reads_back_and_retries_idempotently(self):
         client, csrf = self.verified_client(self.owner)
         fields = self.create_trial_fields()
@@ -243,6 +254,49 @@ class OwnerMarketTrialTests(EmailVerifiedTestCase):
         for peer in representative.market_trial_comparison:
             percentage = Decimal(peer["gross_margin"]) * 100
             self.assertContains(rendered, f"{percentage:.2f}%")
+
+        revision = self.catalog_revision("SHARED-AUDITED-TRIAL")
+        fields = {**base, "request_key": uuid4().hex, "reviewed_product_sku": "shared-audited-trial",
+            "reviewed_product_version": "1"}
+        created = self.post(client, csrf, fields)
+        self.assertContains(created, "老板关联商品库 SKU SHARED-AUDITED-TRIAL")
+        current_trial = OwnerMarketTrial.objects.get(owner=self.owner, request_key=fields["request_key"])
+        saved_review = current_trial.basis["reviewed_product"]
+        self.assertEqual(saved_review["revision_id"], revision.pk)
+        linked = self._post_with_csrf(event_client,
+            reverse("enterprise-owner-market-trial-events", args=[current_trial.pk]),
+            self.link_fields(current_trial, event))
+        self.assertContains(linked, "已追加关联客户事件")
+        self.assertContains(event_client.get(reverse("enterprise-workbench-products")), "可优先试单")
+
+        ProductRevision.objects.create(product=revision.product, version=2, status="draft",
+            snapshot=snapshot_from_product(revision.product))
+        stale = event_client.get(reverse("enterprise-workbench-products"))
+        self.assertContains(stale, "领先项所关联的审核版本已失效")
+        self.assertNotContains(stale, "可优先试单")
+        self.assertEqual(self.post(client, csrf, fields).status_code, 200)
+        current_trial.refresh_from_db()
+        self.assertEqual(current_trial.basis["reviewed_product"], saved_review)
+        stale_attempt = self.post(client, csrf, {**fields, "request_key": uuid4().hex})
+        self.assertContains(stale_attempt, "请选择该商品当前已确认或批准的版本", status_code=400)
+
+    def test_catalog_review_choice_rejects_ambiguity_drafts_and_foreign_private_skus(self):
+        client, csrf = self.verified_client(self.owner)
+        self.catalog_revision("AMBIGUOUS")
+        self.catalog_revision("AMBIGUOUS")
+        self.catalog_revision("UNREVIEWED", status="draft")
+        self.catalog_revision("APPROVED", status="approved")
+        cases = (
+            ({"reviewed_product_sku": "APPROVED"}, "须同时填写"),
+            ({"reviewed_product_sku": "AMBIGUOUS", "reviewed_product_version": "1"}, "对应唯一商品"),
+            ({"reviewed_product_sku": "UNREVIEWED", "reviewed_product_version": "1"}, "当前已确认或批准"),
+            ({"reviewed_product_sku": "APPROVED", "reviewed_product_version": "1",
+              "sku_id": self.other_sku.pk}, "找不到当前账号拥有的 SKU"),
+        )
+        for inputs, expected in cases:
+            response = self.post(client, csrf, {**self.create_trial_fields(), **inputs})
+            self.assertContains(response, expected, status_code=400)
+        self.assertFalse(OwnerMarketTrial.objects.exists())
 
     def test_other_owner_sku_trial_and_out_of_window_outcome_are_rejected(self):
         client, csrf = self.verified_client(self.owner)
