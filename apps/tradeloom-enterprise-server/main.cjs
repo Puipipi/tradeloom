@@ -15,6 +15,7 @@ const { packagedEdition, localOwnerOptions, localOwnerConsoleOrigin, localOwnerB
 
 const presentationSwitch = '--tradeloom-cua-secondary-inactive='
 let presentation = null
+let desktopTray
 const secondaryRequested = process.argv.some(value => value.startsWith(presentationSwitch))
 
 function withoutPresentationSwitch(argv) {
@@ -76,6 +77,8 @@ function openServerWindow(backend, { show = true, openWorkbench, openClientEndpo
     },
   })
   let busy = null
+  const releaseTray = desktopTray?.watch(win, () => !startupSignal?.aborted)
+  win.trayExitBusy = () => Boolean(busy && busy !== 'status')
   let autoStartFreshHintPending = autoStartFresh === true
   let initialSetupStateHintPending = validIncompleteSetupState(initialSetupState)
   const wc = win.webContents
@@ -132,6 +135,7 @@ function openServerWindow(backend, { show = true, openWorkbench, openClientEndpo
         } catch {
           return { ok: false, stage: 'login-load', message: '登录页面加载失败。请点击“打开登录”重试。' }
         }
+        releaseTray?.()
         setImmediate(() => { if (!win.isDestroyed()) win.close() })
         return { ok: true, message: '已打开登录。' }
       }
@@ -148,7 +152,7 @@ function openServerWindow(backend, { show = true, openWorkbench, openClientEndpo
     } catch { return { ok: false, message: '服务器操作未确认完成。请刷新状态后再试。' } }
     finally {
       busy = null
-      if (startupSignal?.aborted && !win.isDestroyed()) win.close()
+      if (startupSignal?.aborted && !win.isDestroyed()) { releaseTray?.(); win.close() }
     }
   })
   win.on('close', (event) => { if (busy && busy !== 'status') event.preventDefault() })
@@ -247,6 +251,7 @@ async function openLocalConsole(origin, show, openWorkbench = openConfiguredWork
   const wc = win.webContents
   let openingWorkbench = false
   let shellWindow = null
+  if (!localOwner) desktopTray?.watch(win, () => !shellWindow)
   let activeMode = localOwner ? 'personal' : 'server'
   let switchingMode = false
   const sessionForConsole = wc.session
@@ -306,7 +311,9 @@ async function openLocalConsole(origin, show, openWorkbench = openConfiguredWork
       if (child && !child.isDestroyed()) child.destroy()
       return null
     }
+    desktopTray?.watch(child)
     child.once('closed', async () => {
+      if (desktopTray?.isQuitting()) return
       if (shellWindow !== child) return
       shellWindow = null
       if (win.isDestroyed()) return
@@ -575,6 +582,8 @@ async function start() {
       scheme: 'dsh-app',
       privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true, codeCache: true },
     }])
+    const useTray = process.platform === 'win32' && app.isPackaged && !presentation
+    if (useTray && !app.requestSingleInstanceLock()) { app.quit(); return }
     await app.whenReady()
     Menu.setApplicationMenu(null)
     const dataRoot = options.DataRoot ?? path.join(process.env.LOCALAPPDATA, 'TradeLoomEnterpriseServer')
@@ -585,6 +594,15 @@ async function start() {
       startupPresentation: presentation?.secondarySurface,
       dataRoot,
     })
+    let starting = true
+    if (useTray) {
+      desktopTray = await require('./enterprise-dsh/desktop-tray.cjs').createDesktopTray(require('electron'), {
+        title: localOwner ? '织贸工作台 · 老板合并版' : '织贸工作台 · 服务端',
+        busy: () => starting || openClientEndpoint.isActivating() ||
+          BrowserWindow.getAllWindows().some(win => win.trayExitBusy?.()),
+        stop: () => backend('manage-stop'),
+      })
+    }
     const openWorkbench = params => openConfiguredWorkbench({
       ...params, themePreferencePath: path.join(dataRoot, 'workbench-theme.json'),
     })
@@ -679,6 +697,7 @@ async function start() {
       }
     }
     await resumeSignIn()
+    starting = false
   } catch {
     if (presentation) { app.exit(1); return }
     dialog.showErrorBox('无法打开织贸企业服务器', '请确认启动参数和服务器包完整，或使用 WinForms 恢复入口。')

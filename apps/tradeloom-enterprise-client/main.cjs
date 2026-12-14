@@ -103,6 +103,7 @@ if (!LEGACY_LAYOUT_READER && edition !== 'generic') {
   app.setPath('userData', profile)
   app.setPath('sessionData', profile)
 }
+let desktopTray
 let productWindow = null
 const workbenchBoundsByProduct = new WeakMap()
 let connectedOrigin = ''
@@ -363,6 +364,8 @@ function localSettingsWindow(show = true, startup = false) {
     },
   })
   settingsWindow = win
+  // The account editor is a secondary window once connected.
+  desktopTray?.watch(win, () => !productWindow || productWindow.isDestroyed())
   const contents = win.webContents
   settingsWindows.add(contents)
   win.on('close', event => { if (pendingSignIns.has(contents)) event.preventDefault() })
@@ -629,8 +632,10 @@ async function openSharedWorkbench(parent, origin, productSession, restoreContex
       shellWindow.close()
       return false
     }
+    desktopTray?.watch(shellWindow)
     rememberWorkbenchBounds(shellWindow, parent)
     shellWindow.once('closed', async () => {
+      if (desktopTray?.isQuitting()) return
       if (parent !== productWindow || parent.isDestroyed()) return
       const context = policyContext()
       const closeReason = shellWindow.enterpriseWorkbenchCloseReason
@@ -705,6 +710,14 @@ async function connect(company, settingsWindow) {
     connectedOrigin = serverOrigin
     connectedCompanyId = companyId
     productWindow = candidate
+    desktopTray?.watch(candidate, () => candidate === productWindow && candidate.isVisible())
+    candidate.recheckBeforeRestore = async () => {
+      const context = policyContext()
+      const policy = await currentPolicyResult()
+      if (!currentContext(context) || candidate !== productWindow) return false
+      if (policy === signedOut) { returnToSignIn(context); return false }
+      return Boolean(policy?.authentication?.email_verified && !policy.configuration_conflict)
+    }
     if (previous && !previous.isDestroyed()) previous.destroy()
     const nativeWorkbenchAvailable = !SMOKE_ENTERPRISE && Boolean(WebContentsView) && Boolean(enterpriseModule('host.cjs'))
     await refreshLocalMenu({ navigateOverview: !nativeWorkbenchAvailable })
@@ -944,6 +957,13 @@ app.whenReady().then(async () => {
   if (LEGACY_LAYOUT_READER) {
     await require('./enterprise-dsh/legacy-layout-reader.cjs').runLegacyLayoutReader(LEGACY_LAYOUT_WORKER_ARGS)
     return
+  }
+  if (process.platform === 'win32' && app.isPackaged && !presentation && !SMOKE_STANDALONE && !SMOKE_ENTERPRISE) {
+    if (!app.requestSingleInstanceLock()) { app.quit(); return }
+    desktopTray = await require('./enterprise-dsh/desktop-tray.cjs').createDesktopTray(require('electron'), {
+      title: '织贸工作台 · 个人端',
+      busy: () => Boolean(settingsWindow && !settingsWindow.isDestroyed() && pendingSignIns.has(settingsWindow.webContents)),
+    })
   }
   installLocalMenu()
   const { serverOrigin, companyId } = readConfig()

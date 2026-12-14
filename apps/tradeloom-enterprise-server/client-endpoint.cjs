@@ -94,7 +94,7 @@ function createClientEndpoint({ BrowserWindow, clipboard, dialog, session, backe
   let editor
   let editorContext
   let activating = false
-  return async ({ parent, origin, authorize, consoleSession, onActivationStart, onActivationResult }) => {
+  const open = async ({ parent, origin, authorize, consoleSession, onActivationStart, onActivationResult }) => {
     const canActivate = Boolean(dialog && onActivationResult && /^http:\/\/127\.0\.0\.1:[1-9]\d{3,4}$/u.test(origin))
     const matchesInstallation = status => status.ok && status.running && status.healthy
       && configuredConsoleOrigin(status.console_target) === origin
@@ -307,6 +307,8 @@ function createClientEndpoint({ BrowserWindow, clipboard, dialog, session, backe
       return false
     }
   }
+  open.isActivating = () => activating
+  return open
 }
 
 module.exports = { createClientEndpoint, checkEndpoint, httpsOrigin, companyInfo, validCompanyName, verifiedCompanyLink, projectActivationFailure }

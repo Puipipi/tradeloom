@@ -1,17 +1,34 @@
 """Serve the enterprise application on the Windows install's loopback port."""
 import logging
 import os
+import socket
 import threading
 import time
 
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.core.wsgi import get_wsgi_application
-from waitress import create_server
+from waitress import create_server as create_waitress_server
 
 from ...owner_sitemap_monitor import MAX_CHECK_SECONDS
 from ...owner_sitemap_scheduler import OwnerSitemapScheduler
 from ...owner_customer_followup_scheduler import OwnerCustomerFollowupScheduler, MAX_FOLLOWUP_STOP_SECONDS
+
+
+def create_server(application, *, listen, **options):
+    """Bind exclusively before handing a Windows loopback socket to Waitress."""
+    if os.name != "nt" or not listen.startswith("127.0.0.1:"):
+        return create_waitress_server(application, listen=listen, **options)
+    # Waitress normally uses SO_REUSEADDR, which permits duplicate Windows
+    # listeners. A competing installation must never share our HTTP port.
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        listener.bind(("127.0.0.1", int(listen.rsplit(":", 1)[1])))
+        return create_waitress_server(application, sockets=[listener], **options)
+    except BaseException:
+        listener.close()
+        raise
 
 
 def serve_enterprise(application, listen, *, https):

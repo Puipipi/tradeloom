@@ -409,6 +409,8 @@ async function openEnterpriseWorkbench({
       }
     }
   }
+  // A tray restore is a new exposure of business data, not a new login.
+  win.recheckBeforeRestore = authorize
   const recheck = setInterval(() => { void authorize() }, 15000)
   recheck.unref()
   win.once('closed', () => {

@@ -140,6 +140,13 @@ function Get-OwnedState([switch]$AllowUnhealthy, [switch]$AllowStaleWebPid, [swi
       }
     }
   }
+  # Windows CIM may collapse two Waitress listeners with the same local tuple.
+  $nativeWeb = @(Get-EnterpriseHttpListeners ([int]$config.http_port))
+  if ($nativeWeb.Count -gt 0 -and (-not $owned -or $nativeWeb.Count -ne 1 -or
+      $nativeWeb[0].LocalAddress -ne '127.0.0.1' -or $nativeWeb[0].OwningProcess -ne $serverPid)) {
+    throw '本机 HTTP 端口存在其他监听，请先退出占用同一端口的实例。未操作其他进程。'
+  }
+  if ($owned -and $nativeWeb.Count -ne 1 -and -not $AllowUnhealthy) { throw '本机网页服务尚未开始监听，请稍后刷新。' }
   if ($listeners.Count -gt 0 -and (-not $owned -or @($listeners | Where-Object OwningProcess -ne $serverPid).Count -gt 0)) { throw 'HTTP 端口由其他进程占用；未操作该进程。' }
   if (-not $owned) {
     $stopped = @{ installed=$true; running=$false; database_running=$databaseRunning; healthy=$false; message='服务尚未启动。点击“启动服务”后检查管理员。' }
@@ -469,7 +476,13 @@ try {
     if (-not (Test-Path -LiteralPath $RuntimeSource -PathType Container)) { throw '缺少服务运行库。请使用完整服务器包，或通过 -RuntimeSource 指定受信运行库目录。' }
     if ($EmitStartupStages) { Write-ServerStartupStage 'runtime-files' }
     $installArgs = @{ DataRoot = $root; RuntimeSource = $RuntimeSource; Port = $Port; PostgresPort = $PostgresPort; DeferAdministratorSetup = $true }
-    if ($LocalOwnerSession) { $installArgs.SelectAvailablePorts = $true }
+    if ($LocalOwnerSession) {
+      # A new Server may still be copying its runtime or applying migrations.
+      # Its intended ports are not necessarily listening yet.
+      if ($Port -eq 27417 -and $PostgresPort -ne 27418) { $installArgs.Port = 27418 }
+      if ($PostgresPort -eq 56427 -and $Port -ne 56428) { $installArgs.PostgresPort = 56428 }
+      $installArgs.SelectAvailablePorts = $true
+    }
     if ($EmitStartupStages) { $installArgs.EmitStartupStages = $true }
     & (Join-Path $PSScriptRoot 'Install-EnterpriseServer.ps1') @installArgs *> $null
     $freshInstallCompleted = $true
@@ -599,6 +612,7 @@ try {
     if (-not $connectorStopped) { $message += ' 未能确认本安装的 Cloudflare 连接器已停止，请检查连接器状态。' }
     $response = @{ok=$true; installed=$true; running=[bool]$state.running; database_running=[bool]$state.database_running; healthy=[bool]$state.healthy; message=$message}
     if ($Action -eq 'manage-status') { $response.console_target = $state.console_target }
+    if ($Action -eq 'manage-stop' -and -not $connectorStopped) { $response.ok = $false }
     $response | ConvertTo-Json -Compress
     exit 0
   }

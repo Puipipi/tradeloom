@@ -502,6 +502,10 @@ try {
   }
 } finally { Pop-Location }
 
+# Recheck after migrations; earlier checks can precede another installation.
+if (@(Get-EnterpriseHttpListeners $httpPort).Count -ne 0) {
+  throw 'HTTP port became occupied during startup. The other service was left untouched.'
+}
 $manageScript = '"' + (Join-Path $appRoot 'manage.py') + '"'
 $arguments = @('-B', $manageScript, 'serve_enterprise', "127.0.0.1:$httpPort")
 $server = $null
@@ -533,6 +537,11 @@ try {
   $healthy = $false
   for ($attempt = 0; $attempt -lt 40; $attempt++) {
     if ($server.HasExited) { break }
+    $bound = @(Get-EnterpriseHttpListeners $httpPort)
+    if ($bound.Count -eq 0) { Start-Sleep -Milliseconds 250; continue }
+    if ($bound.Count -ne 1 -or $bound[0].LocalAddress -ne '127.0.0.1' -or $bound[0].OwningProcess -ne $server.Id) {
+      throw 'HTTP listener ownership changed during startup.'
+    }
     if (Test-EnterpriseServerHealthMode -Port $httpPort -HttpsEnabled $httpsEnabled -PublicAuthority $httpsConfiguration.Authority) {
       $healthy = $true
       break
@@ -588,7 +597,7 @@ try {
     }
   }
 } catch {
-  if ($httpsSettingsChanged -and $null -ne $server) {
+  if (($httpsSettingsChanged -or -not $healthy) -and $null -ne $server) {
     if ($managedCloudflare) {
       try {
         & (Join-Path $PSScriptRoot 'CloudflareConnector.ps1') -Action stop -DataRoot $root

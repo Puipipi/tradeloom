@@ -54,6 +54,18 @@ function Test-EnterpriseStaleWebPid {
   } catch { return $false }
 }
 
+function Get-EnterpriseHttpListeners([int]$Port) {
+  # On Windows SO_REUSEADDR can produce two identical TCP endpoints with
+  # different process IDs. Do not deduplicate by endpoint or trust CIM alone.
+  $rows = & (Join-Path $env:SystemRoot 'System32\netstat.exe') -ano -p TCP
+  if ($LASTEXITCODE -ne 0) { throw 'Cannot verify HTTP listener ownership.' }
+  foreach ($row in $rows) {
+    if ($row -match '^\s*TCP\s+([\d.]+):(\d+)\s+0\.0\.0\.0:0\s+\S+\s+(\d+)\s*$' -and [int]$Matches[2] -eq $Port) {
+      [pscustomobject]@{ LocalAddress=$Matches[1]; OwningProcess=[int]$Matches[3] }
+    }
+  }
+}
+
 function Get-EnterpriseWebProcessKind {
   param($Process, [string]$Python, [string]$AppRoot, [int]$Port)
   if (-not $Process -or $Process.ExecutablePath -ine $Python -or -not $Process.CommandLine) { return }
