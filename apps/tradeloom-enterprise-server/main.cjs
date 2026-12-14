@@ -1,6 +1,6 @@
 'use strict'
 
-const { app, BrowserWindow, Menu, WebContentsView, clipboard, dialog, ipcMain, protocol, session } = require('electron')
+const { app, BrowserWindow, Menu, WebContentsView, clipboard, dialog, ipcMain, protocol, safeStorage, session, shell } = require('electron')
 const fs = require('node:fs')
 const { completedCloudflareTunnelId } = require('./cloudflare-publish.cjs')
 const { companyInfo } = require('./connection-protocol.cjs')
@@ -11,7 +11,7 @@ const { randomUUID } = require('node:crypto')
 const { localAccountAuthority } = require('./local-account.cjs')
 const { backendConfig, isReady, isStartupProgressStage, makeBackend, payloadFor, publicResult, configuredConsoleOrigin, permitsConsoleRequest } = require('./backend.cjs')
 const { startupPresentation } = require('./startup-presentation.cjs')
-const { packagedEdition, localOwnerOptions, localOwnerConsoleOrigin, localOwnerBackend } = require('./local-owner-edition.cjs')
+const { packagedEdition, localOwnerOptions, localOwnerConsoleOrigin, localOwnerBackend, localOwnerFolderFile } = require('./local-owner-edition.cjs')
 
 const presentationSwitch = '--tradeloom-cua-secondary-inactive='
 let presentation = null
@@ -75,7 +75,7 @@ function openServerWindow(backend, { show = true, openWorkbench, openClientEndpo
       partition: 'tradeloom-enterprise-server-local',
     },
   })
-  let busy = false
+  let busy = null
   let autoStartFreshHintPending = autoStartFresh === true
   let initialSetupStateHintPending = validIncompleteSetupState(initialSetupState)
   const wc = win.webContents
@@ -105,7 +105,7 @@ function openServerWindow(backend, { show = true, openWorkbench, openClientEndpo
     try { payloadFor(action, input) }
     catch { return { ok: false, message: '操作或输入不符合服务器工作台要求。' } }
     if (busy) return { ok: false, message: '已有操作正在进行。' }
-    busy = true
+    busy = action
     try {
       if (action.startsWith('manage-') || action.startsWith('company-')) {
         return { ok: false, message: '请登录工作台后管理服务。' }
@@ -147,11 +147,11 @@ function openServerWindow(backend, { show = true, openWorkbench, openClientEndpo
       return publicResult(result)
     } catch { return { ok: false, message: '服务器操作未确认完成。请刷新状态后再试。' } }
     finally {
-      busy = false
+      busy = null
       if (startupSignal?.aborted && !win.isDestroyed()) win.close()
     }
   })
-  win.on('close', (event) => { if (busy) event.preventDefault() })
+  win.on('close', (event) => { if (busy && busy !== 'status') event.preventDefault() })
   win.on('closed', () => {
     ipcMain.removeHandler('tl-server:invoke')
   })
@@ -168,25 +168,76 @@ function openConfiguredWorkbench(options) {
   const host = fs.existsSync(bundled) ? bundled : source
   if (!fs.existsSync(host)) return null
   const accountModule = path.join(path.dirname(host), 'account-provider.cjs')
+  const localBusiness = options.requireOwner && options.mode === 'personal'
+  const assistantModule = path.join(path.dirname(host), 'assistant-provider.cjs')
+  const authority = options.nativeAccountAuthority
+  let localProvider, workflowFolderPath
+  if (localBusiness && authority && options.ownerCompany && fs.existsSync(assistantModule)) {
+    workflowFolderPath = async (canvas, revision, signal) => {
+      if (!authority.ownsSession() || signal.aborted) return null
+      const identity = await require(assistantModule).readScope(options.session, options.origin, {}, signal)
+      if (!identity || identity.revision !== revision || signal.aborted || !authority.ownsSession()) return null
+      return localOwnerFolderFile(app.getPath('userData'), options.origin, options.ownerCompany, identity.scope, canvas)
+    }
+  }
+  if (localBusiness && authority && options.ownerCompany && safeStorage) {
+    const bundledStore = path.join(__dirname, 'local-provider-store.cjs')
+    const storePath = fs.existsSync(bundledStore) ? bundledStore
+      : path.join(__dirname, '..', 'tradeloom-enterprise-client', 'local-provider-store.cjs')
+    let store, editorScope
+    const storage = () => store ??= require(storePath).createLocalProviderStore(app.getPath('userData'), safeStorage)
+    const scopeArgs = scope => [options.origin, options.ownerCompany, scope]
+    localProvider = {
+      hasLocalDeepSeekKey(scope) {
+        try { return authority.ownsSession() && storage().describe(...scopeArgs(scope)).configured }
+        catch { return false }
+      },
+      readLocalDeepSeekKey(scope) {
+        if (authority.ownsSession()) return storage().read(...scopeArgs(scope))
+      },
+      async edit({ operation, value, current, revision, signal }) {
+        if (!authority.ownsSession() || !current() || !storage().available()) return null
+        const identity = await require(assistantModule).readScope(options.session, options.origin, {}, signal)
+        if (!identity || identity.revision !== revision || !authority.ownsSession() || !current()) return null
+        if (operation === 'describe') editorScope = identity.scope
+        if (editorScope !== identity.scope) return null
+        const args = scopeArgs(identity.scope)
+        if (operation === 'set') storage().set(...args, value)
+        else if (operation === 'unset') storage().unset(...args)
+        else if (operation !== 'describe') return null
+        return storage().describe(...args)
+      },
+    }
+  }
   const nativeAccount = fs.existsSync(accountModule) && options.nativeAccountAuthority
     ? require(accountModule).createAccountProvider({
       origin: options.origin, session: options.session,
       profileBase: path.join(app.getPath('userData'), 'stage617-native-account'),
-      ...options.nativeAccountAuthority,
+      ...authority, ...localProvider, localOwnerPersonal: localBusiness,
+    }) : null
+  const nativeAssistant = localBusiness && authority && fs.existsSync(assistantModule)
+    && fs.existsSync(path.join(path.dirname(host), 'original-runtime', 'release-manifest.json'))
+    ? require(assistantModule).createAssistantProvider({
+      origin: options.origin, session: options.session, ownsSession: authority.ownsSession,
+      profileBase: path.join(app.getPath('userData'), 'original-assistant-profiles'),
+      localOwner: true, ...localProvider,
+      resolveMemoryScope: params => nativeAccount?.resolveMemoryScope(params),
     }) : null
   return require(host).openEnterpriseWorkbench({
-    ...options, nativeAccount, sessionFromPartition: name => session.fromPartition(name),
+    ...options, nativeAccount, nativeAssistant, editLocalProvider: localProvider?.edit,
+    localFilePlatform: localBusiness && authority ? { dialog, shell } : undefined,
+    workflowFolderPath, sessionFromPartition: name => session.fromPartition(name),
   })
 }
 
-async function openLocalConsole(origin, show, openWorkbench = openConfiguredWorkbench, openClientEndpoint, onActivationResult, backend, edition = 'server') {
+async function openLocalConsole(origin, show, openWorkbench = openConfiguredWorkbench, openClientEndpoint, onActivationResult, backend, edition = 'server', ownerSession, ownerCompany) {
   const localOwner = edition === 'local-owner'
   if (localOwner && !localOwnerConsoleOrigin(origin + '/enterprise/console/')) throw new Error('Local Owner only opens its exact loopback server.')
   const consoleUrl = origin + '/enterprise/console/'
   const signInUrl = origin + '/accounts/login/'
   const homeUrl = origin + '/enterprise/'
   const win = new BrowserWindow({
-    show: presentation ? false : show, width: 1050, height: 760,
+    show: localOwner || presentation ? false : show, width: 1050, height: 760,
     ...presentationOptions(1050, 760), title: '织贸企业控制台', autoHideMenuBar: false,
     webPreferences: {
       sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false,
@@ -246,7 +297,7 @@ async function openLocalConsole(origin, show, openWorkbench = openConfiguredWork
     })
     let child
     child = await openWorkbench({ BrowserWindow, WebContentsView, parent: win, origin,
-      session: wc.session, mode, requireOwner: localOwner,
+      session: wc.session, mode, requireOwner: localOwner, ownerCompany,
       startupPresentation: presentation?.secondarySurface, nativeAccountAuthority,
       openClientEndpoint: localOwner ? undefined : openEndpoint, databaseBackup,
       onEditionSwitch: localOwner ? targetMode => switchMode(child, mode, targetMode) : undefined,
@@ -261,6 +312,7 @@ async function openLocalConsole(origin, show, openWorkbench = openConfiguredWork
       if (win.isDestroyed()) return
       try {
         await wc.session.clearStorageData({ origin, storages: ['cookies'] })
+        if (localOwner) { win.destroy(); return }
         await win.loadURL(signInUrl)
         if (show && !win.isDestroyed()) showWindow(win)
       } catch {
@@ -270,7 +322,7 @@ async function openLocalConsole(origin, show, openWorkbench = openConfiguredWork
     return child
   }
   wc.on('did-finish-load', async () => {
-    if (openingWorkbench || shellWindow || wc.getURL() !== homeUrl) return
+    if (localOwner || openingWorkbench || shellWindow || wc.getURL() !== homeUrl) return
     openingWorkbench = true
     try {
       const mode = localOwner ? 'personal' : 'server'
@@ -298,7 +350,7 @@ async function openLocalConsole(origin, show, openWorkbench = openConfiguredWork
   wc.session.webRequest.onBeforeRequest((details, done) => done({ cancel: !permitsConsoleRequest(origin, details.url) }))
   wc.session.setPermissionRequestHandler((_contents, _permission, allow) => allow(false))
   wc.session.setPermissionCheckHandler(() => false)
-  if (show && presentation) win.once('ready-to-show', () => { if (!win.isDestroyed()) showWindow(win) })
+  if (!localOwner && show && presentation) win.once('ready-to-show', () => { if (!win.isDestroyed()) showWindow(win) })
   win.setMenu(Menu.buildFromTemplate([{
     id: 'personal-client-address',
     label: '公网发布与个人端连接',
@@ -314,7 +366,16 @@ async function openLocalConsole(origin, show, openWorkbench = openConfiguredWork
     click: () => { if (!win.isDestroyed()) win.loadURL(consoleUrl).catch(() => {}) },
   }]))
   try {
-    await win.loadURL(signInUrl)
+    if (localOwner) {
+      if (typeof ownerSession !== 'string' || !/^[a-z0-9]{32}$/.test(ownerSession)) throw new Error('Missing local session.')
+      await sessionForConsole.cookies.set({ url: homeUrl, name: 'sessionid', value: ownerSession,
+        path: '/', httpOnly: true, secure: false, sameSite: 'strict' })
+      await win.loadURL(homeUrl)
+      shellWindow = await openMode('personal')
+      if (!shellWindow || shellWindow.isDestroyed()) throw new Error('Local Owner workbench unavailable.')
+    } else {
+      await win.loadURL(signInUrl)
+    }
     return win
   } catch (error) {
     if (!win.isDestroyed()) win.destroy()
@@ -408,6 +469,7 @@ function startupFeedback(localOwner = false) {
   const controller = new AbortController()
   let timer
   let mayShow = false
+  let upgrading = false
   async function present() {
     mayShow = true
     try {
@@ -418,13 +480,15 @@ function startupFeedback(localOwner = false) {
           webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, devTools: false },
         })
         win.once('closed', cancel)
-        const page = `<!doctype html><meta charset="utf-8">
+        win.on('close', event => { if (upgrading) event.preventDefault() })
+      }
+      const page = `<!doctype html><meta charset="utf-8">
       <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
       <style>body{margin:26px;color:#17283b;background:#f8fafc;font:15px "Microsoft YaHei UI",sans-serif}
       h1{font-size:21px}progress{width:100%;height:6px}</style>
-      <h1>正在准备服务器</h1><p>正在检查本机服务和连接配置，请稍候。</p><progress></progress>`
-        await win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(page))
-      }
+      <h1>${upgrading ? '正在升级本机老板版' : localOwner ? '正在打开老板工作台' : '正在准备服务器'}</h1>
+      <p>${upgrading ? '正在保留恢复副本并更新本机服务，请勿关机。' : localOwner ? '正在准备本机数据库和服务，首次启动可能需要几分钟。' : '正在检查本机服务和连接配置，请稍候。'}</p><progress></progress>`
+      await win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(page))
       if (mayShow && win && !win.isDestroyed()) {
         if (presentation) presentation.show(win)
         else win.showInactive()
@@ -455,7 +519,16 @@ function startupFeedback(localOwner = false) {
     }
     win = null
   }
-  return { signal: controller.signal, pause, resume, finish }
+  function beginUpgrade() {
+    upgrading = true
+    void present()
+  }
+  function endUpgrade() {
+    if (!upgrading) return
+    upgrading = false
+    void present()
+  }
+  return { signal: controller.signal, pause, resume, beginUpgrade, endUpgrade, isUpgrading: () => upgrading, finish }
 }
 
 async function start() {
@@ -518,6 +591,37 @@ async function start() {
     const open = (origin, show) => openLocalConsole(origin, show, openWorkbench, openClientEndpoint, resumeSignIn, backend, edition)
     async function resumeSignIn() {
       const feedback = startupFeedback(localOwner)
+      if (localOwner) {
+        try {
+          const owner = await backend.startLocalOwner(async () => {
+            if (feedback.signal.aborted || presentation) return false
+            feedback.pause()
+            const { response } = await dialog.showMessageBox({
+              type: 'question', buttons: ['暂不升级', '保留数据并升级'], defaultId: 0, cancelId: 0,
+              message: '需要更新这台电脑上的老板版服务',
+              detail: '请先保存工作并关闭其他老板版窗口。升级会短暂停止本机服务，保留原程序、数据库和配置的恢复副本，再启动新版。取消会保留当前服务和数据。',
+            })
+            if (response !== 1 || feedback.signal.aborted) return false
+            feedback.beginUpgrade()
+            return true
+          })
+          if (feedback.signal.aborted) return
+          if (!owner) { feedback.finish(); app.quit(); return }
+          feedback.endUpgrade()
+          await openLocalConsole(owner.origin, false, openWorkbench, undefined, undefined, backend, edition, owner.sessionKey, owner.companyId)
+        } catch {
+          if (feedback.signal.aborted) return
+          feedback.finish()
+          if (!presentation) {
+            if (feedback.isUpgrading()) dialog.showErrorBox('未能确认老板版升级完成',
+              '请保留本机数据目录和其中的 upgrade- 恢复副本。请勿单独还原程序或数据库。请先检查磁盘空间和服务日志，再从原 Windows 账号重开。')
+            else dialog.showErrorBox('无法打开织贸本机老板版',
+              '未能确认本机服务或老板身份。请使用原 Windows 账号，检查服务端口、安装版本和管理员状态。')
+          }
+          app.exit(1)
+        } finally { feedback.finish() }
+        return
+      }
       let setupWindow = null
       let autoStartFresh = false
       let initialSetupState = null

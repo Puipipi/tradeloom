@@ -92,14 +92,15 @@ async function verify() {
         activation = payload
         return { ok: false, message: 'HTTPS 地址未通过本安装身份及连通检查，原连接已恢复。' }
       }
-      if (action === 'company-read') return { ok: true, company }
+      const status = { ok: owner, running: owner, healthy: owner, console_target: backend.consoleTarget() }
+      if (action === 'company-read') return { ...status, company }
       if (action === 'company-save') {
         assert.equal(payload.sessionKey, 'a'.repeat(32))
         company = { ...company, companyName: payload.companyName }
         return { ok: true, company }
       }
       assert.equal(action, 'manage-status')
-      return { ok: owner, running: owner, healthy: owner }
+      return status
     }
     backend.consoleTarget = () => origin + '/enterprise/console/'
     const startupPresentation = {
@@ -127,13 +128,27 @@ async function verify() {
     assert.equal(await open(options), false)
     verified = true
     owner = false
-    assert.equal(await open(options), false)
-    owner = true
     assert.equal(await open(options), true)
     assert.deepEqual([window.getBounds().x, window.getBounds().y], [2600, 30])
-    assert.equal(presentedWindow, window, 'the publication modal uses the cooperative presentation show behavior')
+    assert.equal(presentedWindow, window, 'the editor uses the cooperative presentation show behavior')
 
+    assert.equal(window.isModal(), false)
     const run = body => window.webContents.executeJavaScript(body)
+    const waitForSettings = () => run(`(async () => {
+      const save = document.getElementById('save')
+      for (let i = 0; i < 400 && save.disabled; i++) await new Promise(resolve => setTimeout(resolve, 25))
+      if (save.disabled) throw Error(document.getElementById('publication-status').textContent)
+    })()`)
+    await run(`(async () => {
+      const retry = document.getElementById('retry-read')
+      for (let i = 0; i < 400 && retry.hidden; i++) await new Promise(resolve => setTimeout(resolve, 25))
+      if (retry.hidden) throw Error('installation check did not offer retry')
+    })()`)
+    assert.equal(await run('document.getElementById("company-name").value'), '')
+    assert.equal(await run('document.getElementById("save").disabled'), true)
+    owner = true
+    await run('document.getElementById("retry-read").click()')
+    await waitForSettings()
     assert.equal(await run('document.title'), '公网发布与个人端连接')
     assert.match(await run('document.getElementById("publication-status").textContent'), /本机 HTTP 地址/)
     assert.equal(await run('document.getElementById("publish-controls").hidden'), false)
@@ -147,7 +162,7 @@ async function verify() {
         'if(button.disabled) throw Error("Action timed out");};' +
         'await wait();' +
         (value === undefined ? '' : 'document.querySelector("#draft").value=' + JSON.stringify(value) + ';') +
-        'button.click(); await wait(); return document.querySelector("#result").textContent;})()')
+        'button.click(); await wait(); return document.querySelector(button.id==="probe"?"#probe-result":"#result").textContent;})()')
     }
     assert.equal(await run('document.getElementById("copy").disabled'), true)
     assert.equal((await run('window.clientEndpoint.copy()')).ok, false)
@@ -194,6 +209,7 @@ async function verify() {
     const httpsParent = new BrowserWindow({ show: false })
     backend.consoleTarget = () => target + '/enterprise/console/'
     assert.equal(await open({ ...options, parent: httpsParent, origin: target }), true)
+    await waitForSettings()
     assert.match(await run('document.getElementById("publication-status").textContent'), /当前通过 HTTPS 访问/)
     assert.match(await run('document.getElementById("publication-help").textContent'), /不提供 Cloudflare 发布或重配/)
     assert.equal(await run('document.getElementById("publish-controls").hidden'), true)

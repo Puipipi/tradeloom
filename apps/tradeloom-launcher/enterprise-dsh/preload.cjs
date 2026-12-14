@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld('enterpriseWorkbench', {
   databaseBackup: action => ipcRenderer.invoke('enterprise-dsh:database-backup', action),
   openServerConnection: () => ipcRenderer.invoke('enterprise-dsh:server-connection'),
   openPersonalConnection: () => ipcRenderer.invoke('enterprise-dsh:personal-connection'),
+  localOwnerProvider: (operation, value) => ipcRenderer.invoke('enterprise-dsh:local-owner-provider', operation, value),
   switchLocalOwnerEdition: mode => ipcRenderer.invoke('enterprise-dsh:local-owner-switch', mode),
   detachScene: id => ipcRenderer.invoke('enterprise-dsh:detach', id),
   workflowPlacement: action => ipcRenderer.invoke('enterprise-dsh:workflow-placement', action),

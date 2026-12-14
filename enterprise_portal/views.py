@@ -58,6 +58,9 @@ def capabilities(request):
     from .email_login import VERIFIED, fingerprint
     from django.utils.crypto import constant_time_compare
     payload["authentication"] = {"email_verified": constant_time_compare(str(request.session.get(VERIFIED, "")), fingerprint(request.user))}
+    from . import local_owner
+    if local_owner.verified(request):
+        payload["authentication"] = {"email_verified": False, "windows_local_owner": True}
     response = JsonResponse(payload)
     response["Cache-Control"] = "no-store"
     return response

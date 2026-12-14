@@ -190,8 +190,30 @@ function makeBackend(root, { ProfileRoot: _profileRoot, ...options }) {
     const args = ['-Action', action]
     for (const [key, value] of Object.entries(options)) args.push('-' + key, value)
     if (onProgress) args.push('-EmitStartupStages')
-    return invoke('ServerGuiBackend.ps1', args, payloadFor(action, input), (line) => publicResult(JSON.parse(line)), undefined, onProgress)
+    // Bound read-only PowerShell checks without interrupting installs, restarts or writes.
+    const deadline = ['status', 'status-console-target', 'manage-status', 'company-read'].includes(action)
+      ? AbortSignal.timeout(20000) : undefined
+    return invoke('ServerGuiBackend.ps1', args, payloadFor(action, input), (line) => publicResult(JSON.parse(line)), deadline, onProgress)
   }
+  // Only called by the packaged LocalOwner main process. Never project the
+  // session through publicResult or a renderer-invokable action.
+  function startOwner(upgrade) {
+    const args = ['-Action', 'start', '-LocalOwnerSession']
+    if (upgrade) args.push('-UpgradeLocalOwner')
+    for (const [key, value] of Object.entries(options)) args.push('-' + key, value)
+    return invoke('ServerGuiBackend.ps1', args, upgrade ? { confirmed: true } : null, line => {
+      const result = JSON.parse(line)
+      if (!upgrade && result.ok === false && result.reason === 'local-owner-upgrade-required') {
+        return { upgradeRequired: true }
+      }
+      const origin = localConsoleOrigin('http://127.0.0.1:' + result.port + '/enterprise/console/')
+      if (result.ok !== true || !origin || !Number.isInteger(result.port)
+          || typeof result.sessionKey !== 'string' || !/^[a-z0-9]{32}$/.test(result.sessionKey)) throw new Error()
+      return { origin, sessionKey: result.sessionKey, companyId: result.companyId }
+    })
+  }
+  backend.startLocalOwner = () => startOwner(false)
+  backend.upgradeLocalOwner = () => startOwner(true)
   backend.startWithProgress = onProgress => backend('start', undefined, onProgress)
   backend.statusWithConsoleTarget = () => backend('status-console-target')
   backend.databaseBackup = (action, sessionKey) => {
@@ -207,7 +229,7 @@ function makeBackend(root, { ProfileRoot: _profileRoot, ...options }) {
   backend.consoleTarget = () => {
     const args = ['-PrintUrlOnly']
     if (options.DataRoot) args.push('-DataRoot', options.DataRoot)
-    return invoke('Open-ServerConsole.ps1', args, null, (line) => line)
+    return invoke('Open-ServerConsole.ps1', args, null, (line) => line, AbortSignal.timeout(20000))
   }
   backend.localConsoleTarget = async () => (await backend.statusWithConsoleTarget()).local_console_target
   backend.readNativeAccountScope = (origin, sessionKey, signal, identity = '') => {

@@ -64,10 +64,13 @@ const SERVER = {
 }
 
 
-function projectWorkbench(policy, mode) {
+function projectWorkbench(policy, mode, localOwner = false) {
+  const authenticated = localOwner
+    ? policy?.role === 'owner' && policy.authentication?.windows_local_owner === true
+    : policy?.authentication?.email_verified === true
   if (!['personal', 'server'].includes(mode) || typeof policy?.ui_revision !== 'string'
       || !policy.ui_revision || policy.configuration_conflict !== false
-      || policy.authentication?.email_verified !== true) return null
+      || !authenticated) return null
   const allowed = policy.workbench?.[mode]
   const registrar = policy.role === 'registrar'
   if (!Array.isArray(allowed) || (registrar && mode === 'server')) return null

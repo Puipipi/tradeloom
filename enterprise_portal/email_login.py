@@ -19,7 +19,7 @@ from django.views.decorators.csrf import csrf_protect, ensure_csrf_cookie
 from django.views.decorators.debug import sensitive_post_parameters
 from django.views.decorators.http import require_http_methods
 from .models import EmailLoginChallenge
-from . import login_mail
+from . import login_mail, local_owner
 from .connection_contract import CONNECTION_INFO_PATH
 from .registrar_sessions import session_generation
 
@@ -40,6 +40,8 @@ def is_verified_enterprise_session(request):
     if (not user.is_authenticated or not user.is_active
             or request.session.get("_tradeloom_local_console") is not None):
         return False
+    if local_owner.LOCAL_OWNER in request.session:
+        return local_owner.verified(request)
     return constant_time_compare(
         str(request.session.get(VERIFIED, "")), fingerprint(user)
     )
@@ -189,6 +191,6 @@ class EmailVerificationMiddleware:
         if request.path_info == CONNECTION_INFO_PATH:
             return self.get_response(request)
         if request.user.is_authenticated and request.session.get("_tradeloom_local_console") is None:
-            if not constant_time_compare(str(request.session.get(VERIFIED, "")), fingerprint(request.user)):
+            if not is_verified_enterprise_session(request):
                 logout(request)
         return self.get_response(request)

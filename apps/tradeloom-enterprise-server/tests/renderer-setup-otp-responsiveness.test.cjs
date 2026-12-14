@@ -134,6 +134,24 @@ function createRenderer(initialState = {}, autoStartFresh = false, initialSetupS
   }
 }
 
+test('refresh and start keep fields and navigation usable without duplicate service actions', async () => {
+  const renderer = createRenderer()
+  await drainMicrotasks()
+  for (const action of ['refresh', 'start']) {
+    const button = renderer.elements.get(action)
+    button.click()
+    assert.equal(button.disabled, true)
+    assert.equal(renderer.elements.get('mail-tab').disabled, false)
+    assert.equal(renderer.elements.get('admin-form').elements.username.disabled, false)
+    const count = renderer.calls.length
+    button.click()
+    assert.equal(renderer.calls.length, count)
+    if (action === 'start') renderer.resolve('start', renderer.state)
+    await drainMicrotasks()
+    assert.equal(button.disabled, false)
+  }
+})
+
 async function drainMicrotasks() {
   for (let index = 0; index < 8; index++) await Promise.resolve()
 }
@@ -187,7 +205,7 @@ test('malformed startup hint retains a real status fallback', async () => {
   assert.deepEqual(renderer.calls.map(call => call.action), ['status'])
 })
 
-test('Local Owner setup applies its local-only title and email-verification subtitle from the one-shot flag', async () => {
+test('Local Owner setup applies its local-only title and optional SMTP subtitle from the one-shot flag', async () => {
   const server = createRenderer()
   await drainMicrotasks()
   assert.equal(server.document.title, '织贸企业服务器')
@@ -198,7 +216,7 @@ test('Local Owner setup applies its local-only title and email-verification subt
   await drainMicrotasks()
   assert.equal(owner.document.title, '织贸本机老板版')
   assert.equal(owner.elements.get('setup-title').textContent, '织贸本机老板版')
-  assert.equal(owner.elements.get('setup-subtitle').textContent, '仅管理本机服务。首位管理员通过邮箱验证码验证。')
+  assert.equal(owner.elements.get('setup-subtitle').textContent, '本机服务使用当前 Windows 账号。可在服务器管理的“登录安全”中选配 SMTP。')
 })
 
 test('first-admin code delivery keeps identity editable while its IPC request is pending', async () => {

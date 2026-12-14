@@ -92,22 +92,32 @@ function createClientEndpoint({ BrowserWindow, clipboard, dialog, session, backe
   const draftPath = path.join(dataRoot, 'personal-client-endpoint-draft.json')
 
   let editor
+  let editorContext
   let activating = false
   return async ({ parent, origin, authorize, consoleSession, onActivationStart, onActivationResult }) => {
     const canActivate = Boolean(dialog && onActivationResult && /^http:\/\/127\.0\.0\.1:[1-9]\d{3,4}$/u.test(origin))
-    const allowed = async () => {
+    const matchesInstallation = status => status.ok && status.running && status.healthy
+      && configuredConsoleOrigin(status.console_target) === origin
+    const allowed = async (withCompany = false) => {
       if (!await authorize()) return false
-      const status = await backend('manage-status')
-      if (!status.ok || !status.running || !status.healthy
-          || configuredConsoleOrigin(await backend.consoleTarget()) !== origin || !await authorize()) return false
+      const status = await backend(withCompany ? 'company-read' : 'manage-status')
+      if (!matchesInstallation(status) || !await authorize()) return false
       return status
     }
-    if (activating || !await allowed()) return false
-
-    if (editor && !editor.isDestroyed()) return true
+    // Only the disabled, empty shell can appear before the installation check.
+    if (activating || parent.isDestroyed() || !await authorize() || activating || parent.isDestroyed()) return false
+    if (editor && !editor.isDestroyed()) {
+      const existing = editor
+      if (editorContext.parent !== parent || editorContext.origin !== origin
+          || editorContext.consoleSession !== consoleSession || !await allowed()
+          || existing !== editor || existing.isDestroyed() || activating || parent.isDestroyed()) return false
+      if (existing.isMinimized()) existing.restore()
+      existing.focus()
+      return true
+    }
 
     const window = new BrowserWindow({
-      parent, modal: true, show: false, width: 650, height: 720,
+      parent, modal: false, show: false, width: 650, height: 720,
       ...startupPresentation?.options(650, 720),
       title: '公网发布与个人端连接', autoHideMenuBar: true,
       webPreferences: {
@@ -117,6 +127,13 @@ function createClientEndpoint({ BrowserWindow, clipboard, dialog, session, backe
       },
     })
     editor = window
+    editorContext = { parent, origin, consoleSession }
+    const closeEditor = () => { if (!window.isDestroyed()) window.destroy() }
+    parent.once('closed', closeEditor)
+    window.once('closed', () => {
+      parent.removeListener('closed', closeEditor)
+      if (editor === window) editor = editorContext = undefined
+    })
     window.removeMenu()
     const contents = window.webContents
     const probeSession = session.fromPartition('tradeloom-client-endpoint-probe')
@@ -129,24 +146,35 @@ function createClientEndpoint({ BrowserWindow, clipboard, dialog, session, backe
     const exact = event => !window.isDestroyed() && event.sender === contents
       && event.senderFrame === contents.mainFrame && event.senderFrame?.url === pageUrl
 
-    let busy = false
+    let settingsReady = false
+    let busy = null
+    let probing = false
     let reusePublished = false
     contents.ipc.handle('tl-server:client-endpoint', async (event, action, input) => {
-      if (!exact(event) || busy || !['read', 'save', 'probe', 'copy', 'activate', 'publish', 'company-save'].includes(action)) return { ok: false, message: '当前不能执行此操作。' }
-      busy = true
+      if (!exact(event) || activating || !['read', 'save', 'probe', 'copy', 'activate', 'publish', 'company-save'].includes(action)) return { ok: false, message: '当前不能执行此操作。' }
+      if (!settingsReady && action !== 'read') return { ok: false, message: '请先读取本机设置。' }
+      const isProbe = action === 'probe'
+      const exclusive = value => ['activate', 'publish', 'read'].includes(value)
+      if (isProbe ? probing || exclusive(busy) : busy || (probing && exclusive(action))) {
+        return { ok: false, message: '相关操作仍在进行，请稍后重试。' }
+      }
+      if (isProbe) probing = true
+      else busy = action
       try {
-        const status = await allowed()
-        if (!status || !exact(event)) return { ok: false, message: '请在本机以有权限的管理员账号重新登录。' }
+        if (action === 'read') settingsReady = false
+        const status = await allowed(action === 'read' || action === 'copy')
+        if (!status || !exact(event)) return { ok: false, message: '未能确认本机服务与管理员权限，请检查服务后重试或重新登录。' }
         if (action === 'read') {
           const raw = await fs.readFile(draftPath, 'utf8').catch(error => {
             if (error.code === 'ENOENT') return '{}'
             throw error
           })
-          const local = await backend('company-read')
-          const company = companyInfo(local.ok && local.company)
+          const company = companyInfo(status.company)
           reusePublished = await hasCompletedCloudflarePublish(dataRoot, origin)
           if (!company || !await authorize() || !exact(event)) return { ok: false, message: '暂时无法读取公司信息。' }
-          return { ok: true, origin, draft: httpsOrigin(JSON.parse(raw).url) || '', canActivate, reusePublished,
+          const draft = httpsOrigin(JSON.parse(raw).url) || ''
+          settingsReady = true
+          return { ok: true, origin, draft, canActivate, reusePublished,
             serviceStatus: { running: status.running === true, healthy: status.healthy === true,
               databaseRunning: typeof status.database_running === 'boolean' ? status.database_running : null }, company }
         }
@@ -166,8 +194,7 @@ function createClientEndpoint({ BrowserWindow, clipboard, dialog, session, backe
         }
         if (action === 'copy') {
           if (httpsOrigin(origin) !== origin) return { ok: false, message: '请先验证并启用 HTTPS。' }
-          const local = await backend('company-read')
-          const link = await readVerifiedCompanyLink(origin, companyInfo(local.ok && local.company), probeSession.fetch.bind(probeSession))
+          const link = await readVerifiedCompanyLink(origin, companyInfo(status.company), probeSession.fetch.bind(probeSession))
           if (!link) return { ok: false, message: '当前 HTTPS 未能验证为本安装，请检查连接后再复制。' }
           if (reusePublished && !await hasCompletedCloudflarePublish(dataRoot, origin)) {
             return { ok: false, message: '本机发布记录已变化，请重新打开此窗口核对。' }
@@ -264,11 +291,14 @@ function createClientEndpoint({ BrowserWindow, clipboard, dialog, session, backe
       } catch (error) {
         return { ok: false, message: error instanceof PublishError || error instanceof PublicEndpointUnavailable
           ? error.message : '未能完成操作。请检查本机安装和草稿文件后重试。' }
-      } finally { busy = false }
+      } finally {
+        if (isProbe) probing = false
+        else busy = null
+      }
     })
     try {
       await window.loadFile(page)
-      if (window.isDestroyed()) return false
+      if (window.isDestroyed() || parent.isDestroyed()) return false
       if (startupPresentation) startupPresentation.show(window)
       else window.show()
       return true

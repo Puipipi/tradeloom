@@ -9,7 +9,10 @@ $appRoot = Join-Path $outputRoot 'resources\app'
 if (-not (Test-Path -LiteralPath (Join-Path $electronRoot 'electron.exe') -PathType Leaf)) { throw '未找到 Electron 45.4.1 runtime。请先在客户端运行 npm install。' }
 $version = (Get-Content -LiteralPath (Join-Path $electronRoot 'version') -Raw).Trim()
 if ($version -ne '45.4.1') { throw "Electron 版本不匹配：$version" }
-if (Test-Path -LiteralPath $outputRoot) { Remove-Item -LiteralPath $outputRoot -Recurse -Force }
+if (Test-Path -LiteralPath $outputRoot) { throw '输出目录已存在，请使用新的目录。现有文件未改动。' }
+if ($outputRoot.StartsWith($electronRoot.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
+  throw '输出目录不能位于 Electron 运行库内。'
+}
 New-Item -ItemType Directory -Path $outputRoot,$appRoot | Out-Null
 Copy-Item -Path (Join-Path $electronRoot '*') -Destination $outputRoot -Recurse -Force
 Copy-Item -LiteralPath (Join-Path $clientRoot 'package.json') -Destination (Join-Path $appRoot 'package.json')

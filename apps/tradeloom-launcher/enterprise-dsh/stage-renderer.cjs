@@ -195,6 +195,7 @@ let enterprisePluginNavigation = false
 let enterpriseWorkbenchMemory = false
 let enterpriseApplicationMenus = false
 let enterpriseLocalOwnerEdition = false
+let enterpriseLocalOwnerServer = false
 let enterpriseSourceEditor
 function initSidebarOverlay() {
   const publicationEntry = document.getElementById('enterprise-publication-entry')
@@ -249,16 +250,55 @@ function initSidebarOverlay() {
 
 function openEnterpriseConnection() {
   closeModal()
-  const unavailable = () => setStatus(enterpriseServerConnection ? '暂时无法打开公网发布，请确认以本机管理员登录。' : '暂时无法打开服务器与账号。', true)
+  if (enterpriseServerConnection) setStatus('正在核对管理员权限和本机服务状态…')
+  const unavailable = () => setStatus(enterpriseServerConnection ? '暂时无法确认权限或服务状态，未打开公网发布。请稍后重试。' : '暂时无法打开服务器与账号。', true)
   const openConnection = enterpriseServerConnection
     ? window.enterpriseWorkbench.openServerConnection : window.enterpriseWorkbench.openPersonalConnection
   void openConnection().then(opened => {
     if (!opened) unavailable()
+    else if (enterpriseServerConnection) setStatus('已打开公网发布与个人端连接。')
   }, unavailable)
 }
 
+function showLocalOwnerProvider() {
+  openModal('DeepSeek API Key', body => {
+    const form = make('form')
+    const key = make('input')
+    Object.assign(key, { type: 'password', autocomplete: 'off', spellcheck: false,
+      required: true, maxLength: 1024, placeholder: '输入 DeepSeek API Key' })
+    key.setAttribute('aria-label', 'DeepSeek API Key')
+    const status = el('div', 'modal-note', '正在检查本机配置…')
+    status.setAttribute('role', 'status')
+    const save = make('button', 'preview-action-open', '保存')
+    save.type = 'submit'
+    const remove = make('button', 'preview-action-open', '移除')
+    remove.type = 'button'
+    form.append(key, save, remove)
+    body.append(el('div', 'modal-note', '选填。密钥仅在当前 Windows 账号下加密保存。'), form, status)
+    async function update(operation, value) {
+      key.disabled = save.disabled = remove.disabled = true
+      const result = await window.enterpriseWorkbench.localOwnerProvider(operation, value).catch(() => null)
+      if (!form.isConnected) return
+      if (!result) { status.textContent = '本机密钥设置暂不可用，请重新打开设置。'; return }
+      key.disabled = save.disabled = false
+      remove.disabled = !result.configured
+      key.placeholder = result.configured ? '输入新密钥可替换' : '输入 DeepSeek API Key'
+      status.textContent = operation === 'describe' ? (result.configured ? '已在本机保存。' : '本机尚未保存。')
+        : (result.configured ? '已保存。重开工作台后生效。' : '已移除。重开工作台后生效。')
+    }
+    form.addEventListener('submit', event => {
+      event.preventDefault()
+      const value = key.value.trim()
+      key.value = ''
+      if (value && !save.disabled) void update('set', value)
+    })
+    remove.addEventListener('click', () => { key.value = ''; void update('unset') })
+    void update('describe')
+  })
+}
+
 function switchLocalOwnerEdition() {
-  const target = enterpriseServerConnection ? 'personal' : 'server'
+  const target = enterpriseLocalOwnerServer ? 'personal' : 'server'
   const label = target === 'personal' ? '老板工作台' : '服务器管理'
   closeModal()
   void window.enterpriseWorkbench.switchLocalOwnerEdition(target).then(opened => {
@@ -279,8 +319,11 @@ function showAppearanceSettings(includeConnection = false, notice = '') {`)
     ...((enterprisePersonalConnection || enterpriseServerConnection) ? [
       [enterpriseConnectionLabel(), enterpriseServerConnection ? '配置公网发布方式并管理个人端公司连接。' : '管理服务器连接和登录账号。', openEnterpriseConnection],
     ] : []),
+    ...(enterpriseLocalOwnerEdition && !enterpriseLocalOwnerServer ? [
+      ['DeepSeek API Key', '为当前老板账号保存或移除本机模型密钥。', showLocalOwnerProvider],
+    ] : []),
     ...(enterpriseLocalOwnerEdition ? [
-      [enterpriseServerConnection ? '老板工作台' : '服务器管理', '在同一已验证的本机老板会话中切换工作台。', switchLocalOwnerEdition],
+      [enterpriseLocalOwnerServer ? '老板工作台' : '服务器管理', '在同一已验证的本机老板会话中切换工作台。', switchLocalOwnerEdition],
     ] : []),
     ...(enterpriseWorkbenchMemory ? [
       ['工作台记忆', '查看当前场景交接、项目记忆和共享事项。', openEnterpriseMemory],
@@ -345,7 +388,8 @@ function showERPNextService() {`)
 async function showSettings() {
   if (window.enterpriseWorkbench) {
     const includeConnection = enterprisePersonalConnection || enterpriseServerConnection
-    if (!(enterpriseNativeAccount && enterprisePersonalConnection)) return showAppearanceSettings(includeConnection)
+    const localBusiness = enterpriseLocalOwnerEdition && !enterpriseLocalOwnerServer
+    if (!(enterpriseNativeAccount && (enterprisePersonalConnection || localBusiness))) return showAppearanceSettings(includeConnection)
     if (openingEnterpriseSettings) return
     openingEnterpriseSettings = true
     try {
@@ -560,6 +604,7 @@ async function showSettings() {
     enterpriseWorkbenchMemory = config.workbenchMemory === true
     enterpriseApplicationMenus = config.applicationMenus === true
     enterpriseLocalOwnerEdition = config.localOwnerEdition === true
+    enterpriseLocalOwnerServer = enterpriseLocalOwnerEdition && config.mode === 'server'
     if (enterpriseApplicationMenus) {
       function trackLocalEditFocus(event) {
         const target = event.target

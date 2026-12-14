@@ -5,6 +5,7 @@
   [string]$ExternalHttpsUrl = '',
   [int]$PostgresPort = 56427,
   [switch]$DeferAdministratorSetup,
+  [switch]$SelectAvailablePorts,
   [switch]$EmitStartupStages
 )
 $ErrorActionPreference = 'Stop'
@@ -204,6 +205,23 @@ function Assert-FirstInstallLoopbackPort([int]$Port, [string]$Service) {
 if ($Port -lt 1024 -or $Port -gt 65535) { throw 'HTTP port must be between 1024 and 65535.' }
 if ($PostgresPort -lt 1024 -or $PostgresPort -gt 65535) { throw 'PostgreSQL port must be between 1024 and 65535.' }
 if ($PostgresPort -eq $Port) { throw 'PostgreSQL port must differ from the HTTP port.' }
+function Select-InstallPort([int]$Preferred, [int]$Other) {
+  # Probe both the Windows listener table and exclusive loopback binding. The
+  # regular installer below still verifies both ports immediately before use.
+  $listeners = [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners().Port
+  for ($offset = 0; $offset -lt 128; $offset++) {
+    $candidate = 1024 + (($Preferred - 1024 + $offset) % 64512)
+    if ($candidate -eq $Other -or $listeners -contains $candidate) { continue }
+    try { Assert-FirstInstallLoopbackPort $candidate 'Local Owner' }
+    catch { continue }
+    return $candidate
+  }
+  throw 'No available local port found. Existing services were left untouched.'
+}
+if ($SelectAvailablePorts) {
+  $PostgresPort = Select-InstallPort $PostgresPort $Port
+  $Port = Select-InstallPort $Port $PostgresPort
+}
 if (Get-NetTCPConnection -State Listen -LocalPort $PostgresPort -ErrorAction SilentlyContinue) {
   throw "Private PostgreSQL port $PostgresPort is already in use; no data folder or existing service was changed."
 }

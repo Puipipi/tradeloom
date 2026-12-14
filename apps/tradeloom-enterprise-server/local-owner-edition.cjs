@@ -47,6 +47,15 @@ function localOwnerConsoleOrigin(value) {
   } catch { return null }
 }
 
+function localOwnerFolderFile(profile, origin, company, scope, canvas) {
+  const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u
+  if (typeof origin !== 'string' || localOwnerConsoleOrigin(origin + '/enterprise/console/') !== origin
+      || typeof company !== 'string' || !uuid.test(company) || typeof canvas !== 'string' || !uuid.test(canvas)
+      || typeof scope !== 'string' || !/^[a-f0-9]{64}$/u.test(scope)) return null
+  const key = [new URL(origin).port, company.replaceAll('-', ''), scope, canvas.replaceAll('-', '')].join('-')
+  return path.join(profile, 'wf-' + key + '.json')
+}
+
 function publicHttpsConfigured(dataRoot) {
   const config = path.join(dataRoot, 'server-config.json')
   if (!fs.existsSync(config)) return false
@@ -68,6 +77,14 @@ function localOwnerBackend(backend, dataRoot) {
   for (const method of ['statusWithConsoleTarget', 'consoleTarget', 'localConsoleTarget', 'databaseBackup', 'readNativeAccountScope']) {
     if (typeof backend[method] === 'function') guarded[method] = backend[method].bind(backend)
   }
+  guarded.startLocalOwner = async confirmUpgrade => {
+    if (publicHttpsConfigured(dataRoot)) throw new Error('Local Owner requires private HTTP.')
+    const result = await backend.startLocalOwner()
+    if (result?.upgradeRequired !== true) return result
+    if (typeof confirmUpgrade !== 'function' || await confirmUpgrade() !== true) return null
+    if (publicHttpsConfigured(dataRoot)) throw new Error('Local Owner requires private HTTP.')
+    return backend.upgradeLocalOwner()
+  }
   if (typeof backend.startWithProgress === 'function') {
     guarded.startWithProgress = onProgress => {
       if (publicHttpsConfigured(dataRoot)) {
@@ -80,4 +97,4 @@ function localOwnerBackend(backend, dataRoot) {
 }
 
 module.exports = { markerName, markerValue, packagedEdition, localOwnerPaths, localOwnerOptions,
-  localOwnerConsoleOrigin, publicHttpsConfigured, localOwnerBackend }
+  localOwnerConsoleOrigin, localOwnerFolderFile, publicHttpsConfigured, localOwnerBackend }

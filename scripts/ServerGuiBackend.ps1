@@ -4,6 +4,8 @@
   [string]$RuntimeSource = '',
   [int]$Port = 27417,
   [int]$PostgresPort = 56427,
+  [switch]$LocalOwnerSession,
+  [switch]$UpgradeLocalOwner,
   [switch]$EmitStartupStages
 )
 $operation = $Action
@@ -58,7 +60,7 @@ function Assert-DatabaseOwner($Config, [object[]]$PgListeners = $null, [switch]$
   if ($pgListeners.Count -gt 0) { throw '数据库端口由其他进程占用；未操作该进程。' }
   return $false
 }
-function Assert-PrivateBackupPath {
+function Assert-PrivateBackupPath([switch]$RootOnly) {
   $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
   $allowed = @($sid, 'S-1-5-18', 'S-1-5-32-544', 'S-1-3-4')
   $inherit = [Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [Security.AccessControl.InheritanceFlags]::ObjectInherit
@@ -69,7 +71,8 @@ function Assert-PrivateBackupPath {
     }
     $current = $current.Parent
   }
-  foreach ($directory in @($root, (Join-Path $root 'backups'), (Join-Path $root 'backups\database'))) {
+  $directories = if ($RootOnly) { @($root, (Join-Path $root 'secrets')) } else { @($root, (Join-Path $root 'backups'), (Join-Path $root 'backups\database')) }
+  foreach ($directory in $directories) {
     if (-not (Test-Path -LiteralPath $directory)) { continue }
     $item = Get-Item -LiteralPath $directory -Force
     if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
@@ -403,6 +406,58 @@ try {
     try { $startupLock = $startupMutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $startupLock = $true }
     if (-not $startupLock) { throw '此数据目录正在由另一个启动器准备服务，请稍后刷新状态。' }
   }
+  if ($UpgradeLocalOwner -and (-not $LocalOwnerSession -or $Action -cne 'start' -or -not [Console]::IsInputRedirected -or
+      [Console]::ReadLine() -cne '{"confirmed":true}')) { throw 'Explicit Local Owner upgrade confirmation required.' }
+  if ($LocalOwnerSession) {
+    $marker = Join-Path $PSScriptRoot '..\local-owner-edition.json'
+    $expected = Join-Path $env:LOCALAPPDATA 'TradeLoomLocalOwner\Data'
+    if ($Action -cne 'start' -or -not [Console]::IsOutputRedirected -or $root -ine $expected -or
+        [IO.File]::ReadAllText($marker) -cne '{"format":1,"edition":"local-owner"}') {
+      throw 'Invalid Local Owner package or installation.'
+    }
+    for ($directory = [IO.DirectoryInfo]::new($root); $directory; $directory = $directory.Parent) {
+      if ($directory.Exists -and ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Local Owner requires ordinary directories.'
+      }
+    }
+    if (Test-Path -LiteralPath $configFile) {
+      Assert-PrivateBackupPath -RootOnly
+      $existing = Read-OwnedConfiguration
+      if (Get-EnterpriseHttpsEnabled -Configuration $existing) { throw 'Local Owner requires private HTTP.' }
+      $installedOwner = Join-Path $existing.app_root 'enterprise_portal\local_owner.py'
+      if (-not (Test-Path -LiteralPath $installedOwner -PathType Leaf)) {
+        # A launcher update leaves RC.34's installed Django code in Data\app.
+        # Do not start that backend or stop a live service before consent.
+        $package = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+        if ($existing.https_enabled -isnot [bool] -or $existing.https_enabled -or
+            (Test-Path -LiteralPath (Join-Path $root 'cloudflare-private')) -or
+            (Test-Path -LiteralPath (Join-Path $root 'secrets\local-owner.dpapi')) -or
+            -not (Test-Path -LiteralPath (Join-Path $existing.app_root 'enterprise_portal\email_login.py') -PathType Leaf) -or
+            -not (Test-Path -LiteralPath (Join-Path $package 'enterprise_portal\local_owner.py') -PathType Leaf) -or
+            -not (Test-Path -LiteralPath (Join-Path $package 'Update-LocalOwnerServer.ps1') -PathType Leaf)) {
+          throw 'Cannot confirm a supported private Local Owner upgrade.'
+        }
+        if (-not $UpgradeLocalOwner) {
+          @{ok=$false; reason='local-owner-upgrade-required'} | ConvertTo-Json -Compress
+          exit 0
+        }
+        # The startup mutex spans shutdown, the standard cold updater and revalidation.
+        # Recheck process paths, Windows owners and listeners before touching a service.
+        foreach ($item in @(Get-ChildItem -LiteralPath $root -Recurse -Force)) {
+          if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Linked installation contents are not supported.' }
+        }
+        $previous = Get-OwnedState -BatchListeners
+        if ($previous.running -and -not (Test-WarmLocalHttpReuse $previous $root)) {
+          throw 'Unable to verify the previous private Local Owner service.'
+        }
+        if ($previous.running -or $previous.database_running) {
+          & (Join-Path $PSScriptRoot 'Stop-EnterpriseServer.ps1') -DataRoot $root *> $null
+        }
+        & (Join-Path $package 'Update-LocalOwnerServer.ps1') *> $null
+        if (-not (Test-Path -LiteralPath $installedOwner -PathType Leaf)) { throw 'Local Owner upgrade did not finish.' }
+      } elseif ($UpgradeLocalOwner) { throw 'Local Owner installation has changed since confirmation.' }
+    } elseif ($UpgradeLocalOwner) { throw 'No Local Owner installation to upgrade.' }
+  }
   if ($backup) { Assert-PrivateBackupPath }
   if (-not (Test-Path -LiteralPath $configFile -PathType Leaf)) {
     if ($backup) { throw 'Missing installation configuration.' }
@@ -414,6 +469,7 @@ try {
     if (-not (Test-Path -LiteralPath $RuntimeSource -PathType Container)) { throw '缺少服务运行库。请使用完整服务器包，或通过 -RuntimeSource 指定受信运行库目录。' }
     if ($EmitStartupStages) { Write-ServerStartupStage 'runtime-files' }
     $installArgs = @{ DataRoot = $root; RuntimeSource = $RuntimeSource; Port = $Port; PostgresPort = $PostgresPort; DeferAdministratorSetup = $true }
+    if ($LocalOwnerSession) { $installArgs.SelectAvailablePorts = $true }
     if ($EmitStartupStages) { $installArgs.EmitStartupStages = $true }
     & (Join-Path $PSScriptRoot 'Install-EnterpriseServer.ps1') @installArgs *> $null
     $freshInstallCompleted = $true
@@ -423,7 +479,7 @@ try {
     $scope | ConvertTo-Json -Compress
     exit 0
   }
-  $state = Get-OwnedState -AllowUnhealthy:$management -AllowStaleWebPid:($operation -in @('status','status-console-target','start')) -AllowStoppedDatabase:($operation -eq 'start') -BatchListeners:($operation -in @('status','status-console-target') -or $Action -eq 'start') -IncludeConsoleTarget:($operation -eq 'status-console-target')
+  $state = Get-OwnedState -AllowUnhealthy:$management -AllowStaleWebPid:($operation -in @('status','status-console-target','start')) -AllowStoppedDatabase:($operation -eq 'start') -BatchListeners:($operation -in @('status','status-console-target','company-read') -or $Action -eq 'start') -IncludeConsoleTarget:($Action -in @('status-console-target','manage-status','company-read'))
   if ($backup) {
     if (-not ($state.running -and $state.healthy)) { throw 'The owned server is not healthy.' }
     $payload = [Console]::ReadLine()
@@ -516,16 +572,34 @@ try {
       $state = Get-OwnedState -BatchListeners:($Action -eq 'start')
     }
   }
+  if ($LocalOwnerSession) {
+    Assert-PrivateBackupPath -RootOnly
+    if (-not (Test-WarmLocalHttpReuse $state $root)) { throw 'Local Owner service identity unavailable.' }
+    $sessionResult = Invoke-AdminHelper $state 'local-owner-session'
+    if (-not $sessionResult.ok -or $sessionResult.sessionKey -cnotmatch '^[a-z0-9]{32}$') { throw 'Local Owner identity unavailable.' }
+    @{ok=$true; sessionKey=$sessionResult.sessionKey; companyId=$sessionResult.companyId; port=[int]$state.config.http_port} | ConvertTo-Json -Compress
+    exit 0
+  }
   if ($operation -in @('company-read','company-save')) {
     if (-not ($state.running -and $state.healthy)) { throw '请先启动本安装的服务。' }
     $payload = if ($operation -eq 'company-save') { [Console]::ReadLine() } else { '' }
-    Invoke-AdminHelper $state $operation $payload | ConvertTo-Json -Compress
+    $result = Invoke-AdminHelper $state $operation $payload
+    if ($operation -eq 'company-read') {
+      # Return only public fields from the same checked installation.
+      $result = @{
+        ok=($result.ok -eq $true); company=$result.company; console_target=$state.console_target
+        installed=$true; running=[bool]$state.running; database_running=[bool]$state.database_running; healthy=[bool]$state.healthy
+      }
+    }
+    $result | ConvertTo-Json -Compress
     exit 0
   }
   if ($management) {
     $message = if ($state.running -and $state.healthy) { '本安装网页服务和数据库运行正常，健康检查通过。' } elseif ($state.running) { '本安装网页进程存在，但健康检查未通过；可确认停止或重启。' } elseif ($state.database_running) { '网页服务未运行，数据库仍在运行；可启动或确认停止。' } else { '本安装网页服务和数据库均已停止。' }
     if (-not $connectorStopped) { $message += ' 未能确认本安装的 Cloudflare 连接器已停止，请检查连接器状态。' }
-    @{ok=$true; installed=$true; running=[bool]$state.running; database_running=[bool]$state.database_running; healthy=[bool]$state.healthy; message=$message} | ConvertTo-Json -Compress
+    $response = @{ok=$true; installed=$true; running=[bool]$state.running; database_running=[bool]$state.database_running; healthy=[bool]$state.healthy; message=$message}
+    if ($Action -eq 'manage-status') { $response.console_target = $state.console_target }
+    $response | ConvertTo-Json -Compress
     exit 0
   }
   if (-not $state.running) {

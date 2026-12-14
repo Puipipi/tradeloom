@@ -60,7 +60,10 @@
       if (!response.ok || response.redirected || response.url !== endpoint) throw new Error('Policy unavailable');
       const policy = await response.json();
       if (stopped || epoch !== generation || location.href !== url) return;
-      if (!/^[a-f0-9]{64}$/.test(policy.ui_revision) || !policy.capabilities || policy.authentication?.email_verified !== true) throw new Error('Policy unavailable');
+      const localOwner = policy.authentication?.windows_local_owner === true && policy.role === 'owner'
+        && location.protocol === 'http:' && location.hostname === '127.0.0.1' && Number(location.port) >= 1024;
+      if (!/^[a-f0-9]{64}$/.test(policy.ui_revision) || !policy.capabilities
+          || (!localOwner && policy.authentication?.email_verified !== true)) throw new Error('Policy unavailable');
       if (policy.ui_revision !== initial) {
         const consolePage = location.pathname.startsWith('/enterprise/console/');
         const kind = location.pathname.match(/^\/enterprise\/business\/(products|customers|quotations|orders)\//)?.[1]

@@ -13,8 +13,10 @@
     <section aria-labelledby="publication-title">
       <h2 id="publication-title">当前服务与公网状态</h2>
       <p id="publication-status" role="status" aria-live="polite">正在读取当前安装状态…</p>
+      <button id="retry-read" type="button" hidden>重新读取设置</button>
       <p id="publication-help"></p>
     </section>
+    <p id="result" role="status" aria-live="polite"></p>
     <section aria-labelledby="connection-title">
       <h2 id="connection-title">交给个人端同事使用</h2>
       <p id="handoff"></p>
@@ -26,6 +28,7 @@
     <section aria-labelledby="manual-https-title">
     <h2 id="manual-https-title">使用维护人员准备的 HTTPS 地址</h2>
     <p id="instructions">填写维护人员为这套服务器准备的 HTTPS 地址。</p>
+    <p id="probe-result" role="status" aria-live="polite"></p>
     <label for="draft">HTTPS 地址草稿（未启用）</label>
     <input id="draft" type="url" placeholder="https://trade.example.com" maxlength="254" disabled>
     <p>
@@ -44,7 +47,6 @@
       <input id="publish-token" type="password" maxlength="128" autocomplete="off" aria-describedby="publish-token-help" disabled>
       <p><button id="publish" type="button" disabled>发布并验证 HTTPS</button></p>
     </section>
-    <p id="result" role="status" aria-live="polite"></p>
   </main>
 </body>
 </html>

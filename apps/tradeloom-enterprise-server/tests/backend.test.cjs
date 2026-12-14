@@ -4,7 +4,7 @@ const assert = require('node:assert/strict')
 const { backendConfig, configuredConsoleOrigin, createStartupOutputParser, isReady, isStartupProgressStage, localConsoleOrigin, payloadFor, permitsConsoleRequest, publicBackupResult, publicResult } = require('../backend.cjs')
 const { checkEndpoint, createClientEndpoint, verifiedCompanyLink } = require('../client-endpoint.cjs')
 const { localAccountAuthority } = require('../local-account.cjs')
-const { localOwnerBackend, localOwnerConsoleOrigin, localOwnerOptions, localOwnerPaths, packagedEdition } = require('../local-owner-edition.cjs')
+const { localOwnerBackend, localOwnerConsoleOrigin, localOwnerFolderFile, localOwnerOptions, localOwnerPaths, packagedEdition } = require('../local-owner-edition.cjs')
 
 test('Local Owner uses a dedicated process-scoped data/profile identity and rejects split roots', t => {
   const os = require('node:os')
@@ -33,6 +33,22 @@ test('Local Owner uses a dedicated process-scoped data/profile identity and reje
   assert.equal(packagedEdition(packageRoot, false), 'server')
 })
 
+test('Local Owner folder bindings are restricted to one installation, owner and canvas', () => {
+  const profile = require('node:os').tmpdir()
+  const uuid = 'df42f2af-06ed-4d13-85fd-d447e39116e1'
+  const other = 'af42f2af-06ed-4d13-85fd-d447e39116e1'
+  const binding = (origin = 'http://127.0.0.1:27418', company = uuid, scope = 'a'.repeat(64), canvas = uuid) =>
+    localOwnerFolderFile(profile, origin, company, scope, canvas)
+  assert.equal(require('node:path').dirname(binding()), require('node:path').normalize(profile))
+  assert.notEqual(binding(), binding('http://127.0.0.1:27419'))
+  assert.notEqual(binding(), binding(undefined, other))
+  assert.notEqual(binding(), binding(undefined, undefined, 'b'.repeat(64)))
+  assert.notEqual(binding(), binding(undefined, undefined, undefined, other))
+  assert.equal(binding('https://example.test'), null)
+  assert.equal(binding(undefined, '../folder'), null)
+  assert.equal(binding(undefined, undefined, undefined, '../folder'), null)
+})
+
 test('Local Owner blocks start and publication when its isolated root has public HTTPS enabled', async t => {
   const fs = require('node:fs/promises')
   const { join } = require('node:path')
@@ -54,6 +70,34 @@ test('Local Owner blocks start and publication when its isolated root has public
   assert.deepEqual(await guarded('status'), { ok: true })
   assert.deepEqual(await guarded('manage-stop'), { ok: true })
   assert.deepEqual(called, ['start', 'status', 'manage-stop'])
+})
+
+test('Local Owner asks before cold upgrade, checks the installation again and never upgrades a fresh launch', async t => {
+  const fs = require('node:fs/promises')
+  const { join } = require('node:path')
+  const root = await fs.mkdtemp(join(require('node:os').tmpdir(), 'tl-local-owner-upgrade-'))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const started = { origin: 'http://127.0.0.1:27417' }
+  let upgrades = 0
+  const backend = {
+    startLocalOwner: async () => started,
+    upgradeLocalOwner: async () => { upgrades++; return started },
+  }
+  const guarded = localOwnerBackend(backend, root)
+  assert.equal(await guarded.startLocalOwner(() => assert.fail('fresh startup prompted')), started)
+  backend.startLocalOwner = async () => ({ upgradeRequired: true })
+  assert.equal(await guarded.startLocalOwner(), null)
+  assert.equal(await guarded.startLocalOwner(async () => false), null)
+  assert.equal(await guarded.startLocalOwner(async () => 'yes'), null)
+  assert.equal(upgrades, 0)
+  assert.equal(await guarded.startLocalOwner(async () => true), started)
+  assert.equal(upgrades, 1)
+  await assert.rejects(guarded.startLocalOwner(async () => {
+    await fs.writeFile(join(root, 'server-config.json'), JSON.stringify({ https_enabled: true }))
+    return true
+  }), /private HTTP/)
+  assert.equal(upgrades, 1)
+  assert.throws(() => payloadFor('upgradeLocalOwner', { confirmed: true }))
 })
 
 test('Local Owner progress is forwarded only through the same guarded start operation', async t => {
@@ -236,7 +280,7 @@ test('Local Owner opens only the same-install loopback target and keeps the sess
   const Module = require('node:module')
   const originalLoad = Module._load
   const session = {
-    cookies: { cleared: 0, async get() { return [] } },
+    cookies: { cleared: 0, async get() { return [] }, async set(cookie) { this.owner = cookie } },
     webRequest: { onBeforeRequest() {} },
     async clearStorageData() { this.cookies.cleared++ },
     setPermissionRequestHandler() {}, setPermissionCheckHandler() {},
@@ -301,9 +345,12 @@ test('Local Owner opens only the same-install loopback target and keeps the sess
     return shell
   }
   const portal = await main.openLocalConsole('http://127.0.0.1:27417', true, openWorkbench,
-    undefined, undefined, backend, 'local-owner')
+    undefined, undefined, backend, 'local-owner', 's'.repeat(32))
   parent = portal
-  portal.webContents.mainFrame.url = 'http://127.0.0.1:27417/enterprise/'
+  assert.equal(portal.webContents.mainFrame.url, 'http://127.0.0.1:27417/enterprise/')
+  assert.equal(session.cookies.owner.httpOnly, true)
+  assert.equal(session.cookies.owner.sameSite, 'strict')
+  assert.equal(session.cookies.owner.domain, undefined)
   portal.webContents.emit('did-finish-load')
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(shells[0].options.mode, 'personal')
@@ -324,7 +371,10 @@ test('Local Owner opens only the same-install loopback target and keeps the sess
   second.destroy()
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(session.cookies.cleared, 0, 'intentional successor switches never clear the verified login session')
-  portal.destroy()
+  shells[2].destroy()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(session.cookies.cleared, 1)
+  assert.equal(portal.isDestroyed(), true, 'closing LocalOwner exits without opening TradeLoom login')
   for (const shell of shells) if (!shell.isDestroyed()) shell.destroy()
   t.after(() => {
     for (const shell of shells) if (!shell.isDestroyed()) shell.destroy()
@@ -354,8 +404,9 @@ test('completed Cloudflare reuse verifies the existing company and leaves publis
   let publicCompany = company
   let unavailableUrl
   const copies = []
-  class TestWindow {
+  class TestWindow extends EventEmitter {
     constructor() {
+      super()
       contents = Object.assign(new EventEmitter(), {
         mainFrame: {}, setWindowOpenHandler() {},
         session: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} },
@@ -367,14 +418,18 @@ test('completed Cloudflare reuse verifies the existing company and leaves publis
     isDestroyed() { return false }
     removeMenu() {}
     show() {}
-    on() {}
   }
+  const reads = []
+  let currentOrigin = origin
+  let switchAfterPublicRead = false
   const backend = async action => {
-    if (action === 'company-read') return { ok: true, company }
+    reads.push(action)
+    const status = { ok: true, running: true, healthy: true, console_target: currentOrigin + '/enterprise/console/' }
+    if (action === 'company-read') return { ...status, company }
     assert.equal(action, 'manage-status')
-    return { ok: true, running: true, healthy: true }
+    return status
   }
-  backend.consoleTarget = () => origin + '/enterprise/console/'
+  backend.consoleTarget = () => assert.fail('redundant installation read')
   const unexpected = () => assert.fail('completed reuse must not prepare, lock, or activate publishing')
   const open = createClientEndpoint({
     BrowserWindow: TestWindow, clipboard: { writeText: link => copies.push(link) },
@@ -387,13 +442,30 @@ test('completed Cloudflare reuse verifies the existing company and leaves publis
       }
       if (url === origin + '/api/health') return Response.json({ status: 'ok', database: 'postgresql', database_ok: true })
       assert.equal(url, origin + '/api/connection-info/')
+      if (switchAfterPublicRead) currentOrigin = 'https://other.fixture.test'
       return Response.json(publicCompany)
     } }) },
   })
-  assert.equal(await open({ origin, authorize: async () => true, onActivationResult: unexpected }), true)
+  assert.equal(await open({ parent: Object.assign(new EventEmitter(), { isDestroyed: () => false }), origin, authorize: async () => true, onActivationResult: unexpected }), true)
   const event = { sender: contents, senderFrame: contents.mainFrame }
+  assert.deepEqual(reads, [], 'show the empty editor before starting local reads')
+  assert.equal((await invoke(event, 'copy')).ok, false)
+  currentOrigin = 'https://other.fixture.test'
+  const denied = await invoke(event, 'read')
+  assert.equal(denied.ok, false)
+  assert.equal(denied.company, undefined)
+  assert.equal((await invoke(event, 'copy')).ok, false)
+  assert.equal(copies.length, 0)
+  assert.deepEqual(reads.splice(0), ['company-read'])
+  currentOrigin = origin
   assert.equal((await invoke(event, 'read')).reusePublished, false)
   assert.match((await invoke(event, 'copy')).message, /已复制公司连接/)
+  assert.deepEqual(reads, ['company-read', 'company-read', 'manage-status'])
+  switchAfterPublicRead = true
+  assert.equal((await invoke(event, 'copy')).ok, false)
+  assert.equal(copies.length, 1)
+  switchAfterPublicRead = false
+  currentOrigin = origin
   unavailableUrl = origin + '/api/health'
   assert.match((await invoke(event, 'probe', origin)).message, /公网健康检查收到 HTTP 530/)
   assert.match((await invoke(event, 'copy')).message, /公网健康检查收到 HTTP 530/)

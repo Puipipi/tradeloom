@@ -9,11 +9,12 @@ const { exactKeys } = require('./panel-theme.cjs')
 
 function createAccountProvider({ origin, session, profileBase, ownsSession, scopeHeaders = {},
   readAccountScope = signal => readScope(session, origin, scopeHeaders, signal),
-  mode = 'server', stockTools = mode === 'personal', hasLocalDeepSeekKey, readLocalDeepSeekKey,
+  mode = 'server', localOwnerPersonal = false, stockTools = mode === 'personal', hasLocalDeepSeekKey, readLocalDeepSeekKey,
   launchHost = startNativeHost,
   runtime = createOriginalRuntime(path.join(__dirname, 'original-runtime-stage617'), 'stage6.17'),
 }) {
   if (!existsSync(path.join(runtime.root, 'release-manifest.json'))) return null
+  const personalSettings = mode === 'personal' || localOwnerPersonal
   const archive = path.join(runtime.root, 'resources', 'app.asar')
   const frontendRoot = path.join(archive, 'dsh', 'node_modules', '@deepseek-ai', 'dsh-web-frontend', 'dist')
   const preloadPath = path.join(archive, 'lib', 'preload-app.cjs')
@@ -94,10 +95,10 @@ function createAccountProvider({ origin, session, profileBase, ownsSession, scop
       return await verify() ? JSON.stringify(data) : null
     }
     const transport = await launchHost({
-      runtime, profileRoot, signal, account: true, accountSettings: mode === 'personal',
-      verifyAccountPluginAuthority: mode === 'personal' ? async () => sameScope(await getScope()) : undefined,
+      runtime, profileRoot, signal, account: true, accountSettings: personalSettings,
+      verifyAccountPluginAuthority: personalSettings ? async () => sameScope(await getScope()) : undefined,
       readStock: stockTools && session?.fetch ? readStock : undefined,
-      readDeepSeekKey: mode === 'personal' && readLocalDeepSeekKey ? resolveLocalDeepSeekKey : undefined,
+      readDeepSeekKey: personalSettings && readLocalDeepSeekKey ? resolveLocalDeepSeekKey : undefined,
       authorizeRequest: request => current() && authorizeRequest(request) === true,
       authorizeGuest: (operation, event) => current() && authorizeGuest(operation, event) === true,
     })
@@ -116,7 +117,7 @@ function createAccountProvider({ origin, session, profileBase, ownsSession, scop
     })
   }
 
-  return Object.freeze({ open, ownsSession, resolveMemoryScope, pluginNavigation: mode === 'personal' && runtime.release === 'stage6.17' })
+  return Object.freeze({ open, ownsSession, resolveMemoryScope, pluginNavigation: personalSettings && runtime.release === 'stage6.17' })
 }
 
 module.exports = { createAccountProvider }

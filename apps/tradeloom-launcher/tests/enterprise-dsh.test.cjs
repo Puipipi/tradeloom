@@ -279,7 +279,14 @@ test('staged Settings retains edition-specific connections and owner memory in W
   assert.equal(byLabel('打开公网发布').length, 1)
   byLabel('打开公网发布')[0].listeners.click()
   assert.deepEqual(calls, ['native', 'personal', 'native', 'server'])
-  assert.deepEqual(statuses, [])
+  assert.deepEqual(statuses, [['正在核对管理员权限和本机服务状态…']])
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(statuses.at(-1), ['已打开公网发布与个人端连接。'])
+  Object.assign(context, { enterpriseServerConnection: false, enterpriseLocalOwnerEdition: true, enterpriseLocalOwnerServer: false })
+  actions.showTools()
+  assert.equal(byLabel('打开公网发布').length, 0)
+  assert.equal(byLabel('打开服务器管理').length, 1)
+  assert.equal(byLabel('打开DeepSeek API Key').length, 1)
 })
 
 const verified = {
@@ -294,6 +301,45 @@ const verified = {
     agents: ['server-operations'],
   },
 }
+
+test('Personal role startup overlaps only the first fresh reads and denies interrupted authority', async () => {
+  const { createAssistantProvider } = require('../enterprise-dsh/assistant-provider.cjs')
+  const origin = 'https://enterprise.fixture.test'
+  const revision = 'a'.repeat(64)
+  for (const scenario of ['abort', 'lost-session', 'changed-revision', 'failed-reads', 'local-owner']) {
+    const controller = new AbortController()
+    let owns = true
+    const scope = Promise.withResolvers(), policy = Promise.withResolvers()
+    const calls = []
+    const session = { fetch(url) {
+      const scopeRead = url === origin + '/enterprise/workbench/assistant-scope/'
+      calls.push(scopeRead ? 'scope' : 'policy')
+      return scopeRead ? scope.promise : policy.promise
+    } }
+    const provider = createAssistantProvider({
+      origin, session, localOwner: scenario === 'local-owner', ownsSession: () => owns,
+      profileBase: tmpdir(), runtime: { root: __dirname }, launchHost: () => assert.fail('unauthorized startup'),
+    })
+    const pending = provider.open({ origin, session, mode: 'personal', sceneId: 'products',
+      panelId: 'native-chat', roleId: 'product', generation: 1, policyRevision: revision,
+      signal: controller.signal, authorizeGuest: () => true, authorizeRequest: () => true })
+    assert.deepEqual(calls, scenario === 'local-owner' ? ['scope'] : ['scope', 'policy'])
+    if (scenario === 'failed-reads') {
+      scope.reject(new Error('scope unavailable'))
+      policy.reject(new Error('policy unavailable'))
+      await assert.rejects(pending, /unavailable/)
+      continue
+    }
+    policy.resolve(Response.json({ ...verified, ui_revision: revision }))
+    await new Promise(resolve => setImmediate(resolve))
+    if (scenario === 'abort') controller.abort()
+    if (scenario === 'lost-session') owns = false
+    scope.resolve(Response.json({ scope: 'b'.repeat(64),
+      revision: ['changed-revision', 'local-owner'].includes(scenario) ? 'c'.repeat(64) : revision }))
+    assert.equal(await pending, null)
+    assert.deepEqual(calls, scenario === 'local-owner' ? ['scope'] : ['scope', 'policy'])
+  }
+})
 
 test('Local Owner switch is owner-only, rechecks policy and keeps a failed successor attempt in place', async t => {
   const Module = require('node:module')
@@ -332,13 +378,22 @@ test('Local Owner switch is owner-only, rechecks policy and keeps a failed succe
     destroy() { this.closed = true; this.emit('closed') }
   }
   const opened = []
-  let policy = verified
+  let policy = { ...verified, authentication: { windows_local_owner: true, email_verified: false } }
+  assert.equal(projectWorkbench(policy, 'personal'), null)
+  assert.equal(projectWorkbench(policy, 'server'), null)
+  assert.equal(projectWorkbench(verified, 'personal', true), null)
+  assert.ok(projectWorkbench(policy, 'server', true))
   let reads = 0
   const session = { fetch: async () => { reads++; return Response.json(policy) } }
   const create = async onEditionSwitch => {
     const win = await openEnterpriseWorkbench({ BrowserWindow: Window, WebContentsView: class {},
       origin: 'http://127.0.0.1:27417', session, mode: 'personal', requireOwner: true,
-      localOwnerEdition: true, onEditionSwitch })
+      localOwnerEdition: true, onEditionSwitch,
+      editLocalProvider: async ({ operation, current, revision }) => {
+        assert.equal(current(), true)
+        assert.equal(revision, verified.ui_revision)
+        return { configured: operation === 'set', ignored: true }
+      } })
     if (win) opened.push(win)
     return win
   }
@@ -347,6 +402,13 @@ test('Local Owner switch is owner-only, rechecks policy and keeps a failed succe
   assert.ok(win)
   const event = { sender: win.webContents, senderFrame: win.webContents.mainFrame }
   assert.equal((await win.webContents.invoke('enterprise-dsh:scenes', event)).localOwnerEdition, true)
+  const provider = 'enterprise-dsh:local-owner-provider'
+  assert.equal(await win.webContents.invoke(provider, { ...event, senderFrame: {} }, 'describe'), null)
+  assert.equal(await win.webContents.invoke(provider, event, 'read'), null)
+  assert.equal(await win.webContents.invoke(provider, event, 'set', 'invalid value'), null)
+  assert.deepEqual(await win.webContents.invoke(provider, event, 'describe'), { configured: false })
+  assert.deepEqual(await win.webContents.invoke(provider, event, 'set', 'fixture'), { configured: true })
+  assert.deepEqual(await win.webContents.invoke(provider, event, 'unset'), { configured: false })
   assert.equal(await win.webContents.invoke('enterprise-dsh:local-owner-switch', event, 'server'), false)
   assert.deepEqual(transitions, ['server'])
   assert.equal(win.isDestroyed(), false, 'failed successor leaves current workbench active')
@@ -376,8 +438,12 @@ test('staged DSH tools expose Local Owner mode switches only when the authentica
   stageRenderer(destination)
   const source = readFileSync(path.join(destination, 'replica-ui/renderer.js'), 'utf8')
   assert.match(source, /enterpriseLocalOwnerEdition = config\.localOwnerEdition === true/)
+  assert.match(source, /type: 'password', autocomplete: 'off'/)
+  assert.match(source, /enterprisePersonalConnection \|\| localBusiness/)
+  assert.match(source, /'DeepSeek API Key'.*showLocalOwnerProvider/)
   assert.match(source, /enterpriseLocalOwnerEdition \? \[/)
-  assert.match(source, /enterpriseServerConnection \? '老板工作台' : '服务器管理'/)
+  assert.match(source, /enterpriseLocalOwnerServer = enterpriseLocalOwnerEdition && config\.mode === 'server'/)
+  assert.match(source, /enterpriseLocalOwnerServer \? '老板工作台' : '服务器管理'/)
   assert.match(source, /switchLocalOwnerEdition\(\)/)
   assert.match(source, /window\.enterpriseWorkbench\.switchLocalOwnerEdition\(target\)/)
 })
@@ -519,7 +585,7 @@ test('Server scene switches park only a bounded hidden view and reload it before
   assert.equal(win.views.includes(replacementGroupsView), false)
 })
 
-test('Workbench policy retries one direct Cloudflare 530, while persistent 530 and authorization denial fail closed', async () => {
+test('Workbench policy retries transient failures, preserves an open Server on outages and closes on denial', async () => {
   const Module = require('node:module')
   const originalLoad = Module._load
   Module._load = function(request, parent, isMain) {
@@ -533,7 +599,7 @@ test('Workbench policy retries one direct Cloudflare 530, while persistent 530 a
     constructor() {
       super()
       this.mainFrame = { url: '' }
-      this.ipc = Object.assign(new EventEmitter(), { handle() {} })
+      this.ipc = Object.assign(new EventEmitter(), { handle(name, fn) { this[name] = fn } })
     }
     setWindowOpenHandler() {}
     getURL() { return this.mainFrame.url }
@@ -556,19 +622,54 @@ test('Workbench policy retries one direct Cloudflare 530, while persistent 530 a
     destroy() { this.closed = true; this.emit('closed') }
   }
   const policy = { ...verified, workbench: { ...verified.workbench, personal: ['records'] } }
-  async function openWith(statuses) {
+  async function openWith(statuses, options = {}) {
     const responses = [...statuses]
     let requests = 0
     const session = { async fetch(url) {
       requests++
       const response = responses.shift() ?? { status: 200 }
+      if (response instanceof Error) throw response
       const status = typeof response === 'number' ? response : response.status
-      return { ...response, status, ok: status === 200, url, json: async () => policy }
+      return { ...response, status, ok: status === 200, url, json: response.json ?? (async () => policy) }
     } }
     const win = await openEnterpriseWorkbench({ BrowserWindow: Window, WebContentsView: class {},
-      origin: 'https://example.test', session, mode: 'personal' })
+      origin: 'https://example.test', session, mode: 'personal', ...options })
     return { win, requests }
   }
+  let opened = 0
+  const home = 'https://example.test/enterprise/'
+  const serverOptions = { mode: 'server', openClientEndpoint: async () => { opened++; return true },
+    parent: Object.assign(new EventEmitter(), { isDestroyed: () => false, webContents: { getURL: () => home, mainFrame: { url: home } } }) }
+  const click = win => win.webContents.ipc['enterprise-dsh:server-connection']({
+    sender: win.webContents, senderFrame: win.webContents.mainFrame,
+  })
+  const network = new Error('net::ERR_CONNECTION_RESET')
+  for (const transient of [503, network]) {
+    const { win } = await openWith([200, transient, transient, 200, 403], serverOptions)
+    const initial = opened
+    assert.equal(await click(win), false)
+    assert.equal(opened, initial, 'no privileged action during outage')
+    assert.equal(win.isDestroyed(), false)
+    assert.equal(await click(win), true)
+    assert.equal(opened, initial + 1)
+    assert.equal(await click(win), false)
+    assert.equal(win.enterpriseWorkbenchCloseReason, 'authorization-changed')
+    assert.equal(win.isDestroyed(), true)
+  }
+  const brokenBody = error => ({ status: 200, json: async () => { throw error } })
+  const { win: interrupted } = await openWith([200, brokenBody(new Error('net::ERR_INCOMPLETE_CHUNKED_ENCODING')), 200], serverOptions)
+  const before = opened
+  assert.equal(await click(interrupted), false)
+  assert.equal(opened, before)
+  assert.equal(interrupted.isDestroyed(), false)
+  assert.equal(await click(interrupted), true)
+  interrupted.destroy()
+  for (const denied of [302, 401, new Error('net::ERR_UNSAFE_REDIRECT'), brokenBody(new SyntaxError('Invalid JSON'))]) {
+    const { win } = await openWith([200, denied], serverOptions)
+    assert.equal(await click(win), false)
+    assert.equal(win.isDestroyed(), true)
+  }
+  assert.equal((await openWith([503, 503], serverOptions)).win, null)
   const recovered = await openWith([530, 200])
   assert.ok(recovered.win)
   assert.equal(recovered.requests, 2)

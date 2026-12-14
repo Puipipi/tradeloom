@@ -93,11 +93,23 @@ function normalizeOrigin(origin) {
   return url.origin
 }
 
-async function readPolicy(session, origin, mode, signal) {
+class PolicyUnavailable extends Error {}
+
+function isPolicyTransportFailure(error) {
+  return /(?:^|\s)net::ERR_(?:EMPTY_RESPONSE|CONNECTION_REFUSED|CONNECTION_RESET|CONNECTION_CLOSED|CONNECTION_TIMED_OUT|TIMED_OUT|INTERNET_DISCONNECTED|NETWORK_CHANGED|NAME_NOT_RESOLVED|ADDRESS_UNREACHABLE|INCOMPLETE_CHUNKED_ENCODING|CONTENT_LENGTH_MISMATCH)(?:\s|$)/
+    .test(String(error?.message ?? ''))
+}
+
+async function readPolicy(session, origin, mode, signal, localOwner) {
   const url = origin + '/enterprise/capabilities/?ui=1'
-  const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(8000)])
+  const deadline = AbortSignal.timeout(8000)
+  const requestSignal = AbortSignal.any([signal, deadline])
+  const unavailable = () => {
+    if (!signal.aborted && mode === 'server') throw new PolicyUnavailable()
+    return null
+  }
   for (let attempt = 0; attempt < 2; attempt++) {
-    if (requestSignal.aborted) return null
+    if (requestSignal.aborted) return unavailable()
     let response
     try {
       response = await session.fetch(url, {
@@ -107,22 +119,30 @@ async function readPolicy(session, origin, mode, signal) {
         signal: requestSignal,
       })
     } catch (error) {
-      const knownTransportFailure = /(?:^|\s)net::ERR_(?:EMPTY_RESPONSE|CONNECTION_REFUSED)(?:\s|$)/
-        .test(String(error?.message ?? ''))
-      if (attempt !== 0 || requestSignal.aborted || !knownTransportFailure) return null
-      try { await delay(120, undefined, { signal: requestSignal }) } catch { return null }
+      // Redirect errors may mean sign-out. Only known transport failures are temporary.
+      if (deadline.aborted) return unavailable()
+      if (!isPolicyTransportFailure(error)) return null
+      if (attempt !== 0 || requestSignal.aborted) return unavailable()
+      try { await delay(120, undefined, { signal: requestSignal }) } catch { return unavailable() }
       continue
     }
     if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)
         || response.redirected || (response.url && response.url !== url)) return null
     if ([502, 503, 504, 530].includes(response.status) && attempt === 0 && !requestSignal.aborted) {
-      try { await delay(120, undefined, { signal: requestSignal }) } catch { return null }
+      try { await delay(120, undefined, { signal: requestSignal }) } catch { return unavailable() }
       continue
     }
+    if (response.status >= 500 && response.status < 600) return unavailable()
     if (!response.ok) return null
-    const policy = await response.json()
-    if (requestSignal.aborted) return null
-    return projectWorkbench(policy, mode)
+    let policy
+    try { policy = await response.json() }
+    catch (error) {
+      // A body stream can disconnect after a successful HTTP status.
+      if (deadline.aborted || isPolicyTransportFailure(error)) return unavailable()
+      throw error
+    }
+    if (requestSignal.aborted) return unavailable()
+    return projectWorkbench(policy, mode, localOwner)
   }
   return null
 }
@@ -141,14 +161,15 @@ function panelBounds(rect, win) {
 async function openEnterpriseWorkbench({
   BrowserWindow, WebContentsView, parent, origin, session, mode, sceneId, canShow = () => true, startupPresentation,
   nativeAssistant, nativeAccount, sessionFromPartition, providerWindows, openPersonalConnection, localFilePlatform, openClientEndpoint, databaseBackup,
-  requireOwner = false, onEditionSwitch,
+  requireOwner = false, onEditionSwitch, editLocalProvider,
   themePreferencePath, workflowFolderPath,
   panelThemeState = { colorScheme: 'dark', variables: {}, listeners: new Set() },
 }) {
   const base = normalizeOrigin(origin)
   const lifecycle = new AbortController()
   let projection
-  try { projection = await readPolicy(session, base, mode, lifecycle.signal) }
+  if (requireOwner && !/^http:\/\/127\.0\.0\.1:[1-9]\d{3,4}$/.test(base)) return null
+  try { projection = await readPolicy(session, base, mode, lifecycle.signal, requireOwner) }
   catch { return null }
   if (!projection || parent?.isDestroyed()) return null
   if (requireOwner && !projection.owner) return null
@@ -319,17 +340,21 @@ async function openEnterpriseWorkbench({
   async function authorize() {
     if (!stillCurrent()) return false
     if (!policyCheck) {
-      policyCheck = readPolicy(session, base, mode, lifecycle.signal)
+      policyCheck = readPolicy(session, base, mode, lifecycle.signal, requireOwner)
         .then(next => next?.revision === projection.revision
           && next.owner === projection.owner
           && next.registrar === projection.registrar
           && next.erpnextStatus === projection.erpnextStatus
           && JSON.stringify([...next.routes]) === JSON.stringify([...projection.routes])
           && JSON.stringify(next.scenes) === JSON.stringify(projection.scenes)
-          && JSON.stringify([...next.assistantSeats]) === JSON.stringify([...projection.assistantSeats]), () => false)
+          && JSON.stringify([...next.assistantSeats]) === JSON.stringify([...projection.assistantSeats]),
+          error => error instanceof PolicyUnavailable ? null : false)
         .finally(() => { policyCheck = null })
     }
     const valid = await policyCheck
+    // Never authorize from stale policy. Keep the shell for a retry only on
+    // confirmed temporary outages, including the periodic background check.
+    if (valid === null) return false
     if (!valid) closeFor('authorization-changed')
     return valid && stillCurrent()
   }
@@ -363,12 +388,13 @@ async function openEnterpriseWorkbench({
       if (cleared !== true || guest.getURL() !== 'about:blank') { replaceWithFreshView(); return }
       panel.parkedNavigation = undefined
       panel.parking = false
-      if (!await authorize() || !current()) return
+      if (!await authorize()) throw new Error('Panel authorization unavailable')
+      if (!current()) { keepPending(); return }
       const target = new URL(entry.route, base).href
       await guest.loadURL(target)
       if (!current()) { keepPending(); return }
       if (guest.getURL() !== target) throw new Error('Parked view did not return to its scoped route.')
-      if (!await authorize()) return
+      if (!await authorize()) throw new Error('Panel authorization unavailable')
       if (!current()) { keepPending(); return }
       win.contentView.addChildView(view)
       panel.loading = false
@@ -571,6 +597,19 @@ async function openEnterpriseWorkbench({
     if (!localSender(event) || mode !== 'personal' || typeof openPersonalConnection !== 'function') return false
     return openPersonalConnection()
   })
+  if (requireOwner && projection.owner && mode === 'personal' && sceneId === undefined
+      && typeof editLocalProvider === 'function') {
+    contents.ipc.handle('enterprise-dsh:local-owner-provider', async (event, operation, value) => {
+      const current = () => localSender(event) && event.sender === contents && !accountVisible
+      if (!current() || !['describe', 'set', 'unset'].includes(operation)
+          || (operation === 'set' ? typeof value !== 'string' || !/^[\x21-\x7e]{1,1024}$/.test(value) : value !== undefined)) return null
+      try {
+        if (!await authorize() || !current()) return null
+        const result = await editLocalProvider({ operation, value, current, revision: projection.revision, signal: lifecycle.signal })
+        return current() && typeof result?.configured === 'boolean' ? { configured: result.configured } : null
+      } catch { return null }
+    })
+  }
   contents.ipc.handle('enterprise-dsh:local-owner-switch', async (event, targetMode) => {
     const expected = mode === 'personal' ? 'server' : 'personal'
     if (!localSender(event) || typeof onEditionSwitch !== 'function' || !projection.owner
@@ -602,7 +641,7 @@ async function openEnterpriseWorkbench({
     let pending = detached.get(id)
     if (!pending) {
       pending = openEnterpriseWorkbench({
-        BrowserWindow, WebContentsView, parent: win, origin: base, session, mode, sceneId: id,
+        BrowserWindow, WebContentsView, parent: win, origin: base, session, mode, sceneId: id, requireOwner,
         nativeAssistant, sessionFromPartition, providerWindows, openPersonalConnection, localFilePlatform, panelThemeState, workflowFolderPath,
       })
         .then(child => {
@@ -1189,7 +1228,13 @@ async function openEnterpriseWorkbench({
 
   async function mountPanel(id, panel, route) {
     panel.loading = true
-    if (!await authorize() || panels.get(id) !== panel) return
+    const authorized = await authorize()
+    if (!stillCurrent() || panels.get(id) !== panel) return
+    if (!authorized) {
+      removeView(id)
+      contents.send('enterprise-dsh:panel-unavailable', id, panel.surfaceGeneration)
+      return
+    }
     const canStartWorkflow = mode === 'personal' && projection.owner && id === workflowPanel
       && route === originalPaneRoutes.workflowCanvas && assistants.get(workflowAssistant)?.fixed === true
     const canBindFolder = mode === 'personal' && projection.owner && id === workflowPanel
@@ -1735,7 +1780,8 @@ async function openEnterpriseWorkbench({
       retryAssistantSeats(panel)
     }
     void authorize().then(allowed => {
-      if (!allowed || !current()) return
+      if (!current()) return
+      if (!allowed) return failed()
       return attachAssistantGuest({
         WebContentsView, sessionFromPartition, nativeAssistant, current, authorize, failed,
         signal: panel.lifetime.signal,

@@ -62,9 +62,9 @@ function paint() {
   show('binding-form', !inactive)
   show('resend-binding', pending)
   show('code-form', !inactive && pending)
-  const codeDeliveryPending = ['admin-code', 'bind-email-start', 'bind-email-resend'].includes(pendingAction)
+  const keepEditable = ['status', 'start', 'admin-code', 'bind-email-start', 'bind-email-resend'].includes(pendingAction)
   for (const element of document.querySelectorAll('button, input, select')) {
-    element.disabled = Boolean(pendingAction) && !codeDeliveryPending
+    element.disabled = Boolean(pendingAction) && !keepEditable
   }
   for (const element of document.querySelectorAll('[data-server-action]')) {
     element.disabled = Boolean(pendingAction)
@@ -247,7 +247,7 @@ window.tradeLoomServer.onStartupHint(hint => {
   if (hint?.localOwner === true) {
     document.title = '织贸本机老板版'
     $('setup-title').textContent = '织贸本机老板版'
-    $('setup-subtitle').textContent = '仅管理本机服务。首位管理员通过邮箱验证码验证。'
+    $('setup-subtitle').textContent = '本机服务使用当前 Windows 账号。可在服务器管理的“登录安全”中选配 SMTP。'
   }
   if (autoStartFresh) {
     state = { ok: true, installed: false, running: false }

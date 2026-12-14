@@ -107,6 +107,7 @@ foreach ($file in @('package.json','entry.cjs','main.cjs','startup-presentation.
   Copy-Item -LiteralPath (Join-Path $workbench $file) -Destination $app
 }
 if ($Edition -eq 'LocalOwner') {
+  Copy-Item -LiteralPath (Join-Path $repo 'apps\tradeloom-enterprise-client\local-provider-store.cjs') -Destination $app
   $manifestPath = Join-Path $app 'package.json'
   $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
   $manifest.name = 'tradeloom-local-owner'

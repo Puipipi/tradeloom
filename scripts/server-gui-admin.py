@@ -64,6 +64,15 @@ def main():
 
     import django
     django.setup()
+    if action == "local-owner-session":
+        from enterprise_portal.local_owner import issue
+
+        marker = Path(__file__).resolve().parent.parent / "local-owner-edition.json"
+        if sys.stdout.isatty() or marker.read_text(encoding="utf-8") != '{"format":1,"edition":"local-owner"}':
+            return {"ok": False}
+        from enterprise_portal.models import CompanyIdentity
+        company = CompanyIdentity.objects.filter(pk=1).values_list("company_id", flat=True).first()
+        return {"ok": True, "sessionKey": issue(), "companyId": str(company) if company else None}
     if backup:
         from django.conf import settings
         from server_database_backup import handle

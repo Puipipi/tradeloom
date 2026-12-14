@@ -38,7 +38,7 @@ async function readScope(session, origin, headers, signal) {
   return payload
 }
 
-function createAssistantProvider({ origin, session, profileBase, scopeHeaders, ownsSession,
+function createAssistantProvider({ origin, session, profileBase, scopeHeaders, ownsSession, localOwner = false,
   runtime = createOriginalRuntime(path.join(__dirname, 'original-runtime')),
   launchHost = startNativeHost, hasLocalDeepSeekKey, readLocalDeepSeekKey, resolveMemoryScope,
 }) {
@@ -57,9 +57,6 @@ function createAssistantProvider({ origin, session, profileBase, scopeHeaders, o
     const current = () => !signal.aborted && ownsSession()
     if (!current()) return null
 
-    const first = await readScope(session, origin, scopeHeaders, signal)
-    if (!current() || first?.revision !== policyRevision) return null
-
     const policyUrl = origin + '/enterprise/capabilities/?ui=1'
     async function readRolePolicy(requestSignal = signal) {
       const response = await session.fetch(policyUrl, {
@@ -68,7 +65,7 @@ function createAssistantProvider({ origin, session, profileBase, scopeHeaders, o
       })
       if (!response.ok || response.redirected || (response.url && response.url !== policyUrl)) return null
       const policy = await response.json()
-      const projection = projectWorkbench(policy, mode)
+      const projection = projectWorkbench(policy, mode, localOwner)
       const seat = projection?.assistantSeats.get(sceneId + '/' + panelId)
       return current() && projection?.revision === policyRevision && seat?.sceneId === sceneId
         && seat.panelId === panelId && seat.roleId === roleId
@@ -76,8 +73,14 @@ function createAssistantProvider({ origin, session, profileBase, scopeHeaders, o
     }
     const hasOwnerTools = policy => policy?.role === 'owner' && policy.capabilities?.local_workbench === true
       && policy.capabilities.owner_tools === true
-    const verifiedRole = await readRolePolicy()
-    if (!verifiedRole) return null
+    // Personal can request both independent snapshots in one network round trip.
+    // Never reuse them across launches or skip subsequent scope/binding checks.
+    const scopeRequest = readScope(session, origin, scopeHeaders, signal)
+    const roleRequest = localOwner
+      ? scopeRequest.then(scope => current() && scope?.revision === policyRevision ? readRolePolicy() : null)
+      : readRolePolicy()
+    const [first, verifiedRole] = await Promise.all([scopeRequest, roleRequest])
+    if (!current() || first?.revision !== policyRevision || !verifiedRole) return null
     const { policy, seat, scene } = verifiedRole
     const nativeTarget = { sceneId: seat.nativeTarget?.sceneId ?? sceneId,
       panelId: seat.nativeTarget?.panelId ?? panelId, roleId }

@@ -10,39 +10,84 @@ const [copy, probe, save, activate, saveCompany] = buttons
 const publishHost = document.getElementById('publish-host')
 const publishToken = document.getElementById('publish-token')
 const publish = document.getElementById('publish')
-const controls = [draft, company, ...buttons, publishHost, publishToken, publish]
-let canCopy = false
+const retry = document.getElementById('retry-read')
 const endpoint = window.clientEndpoint
+let ready = false
+let canCopy = false
+let pending = null
+let probing = false
 
-async function run(operation, update, enableOnFailure = true) {
-  for (const control of controls) control.disabled = true
-  result.textContent = '正在处理…'
-  let enabled = enableOnFailure
+function renderControls() {
+  const frozen = !ready || pending === publish || pending === activate
+  draft.disabled = frozen || pending === save
+  company.disabled = frozen || pending === saveCompany
+  publishHost.disabled = publishToken.disabled = frozen
+  for (const button of [copy, save, saveCompany, activate, publish]) {
+    button.disabled = frozen || Boolean(pending) || (button === copy && !canCopy)
+      || (probing && (button === activate || button === publish))
+  }
+  probe.disabled = frozen || probing
+  retry.hidden = ready || Boolean(pending)
+}
+
+async function run(button, message, operation, update) {
+  if (pending || (button !== retry && !ready)) return
+  pending = button
+  renderControls()
+  result.textContent = message
   try {
     const response = await operation()
-    if (response.ok) {
-      update?.(response)
-      enabled = true
-    }
+    if (response.ok) update?.(response)
     result.textContent = response.message || ''
-  } catch { result.textContent = '暂时无法读取服务器设置，请重新打开此窗口。' }
-  finally { for (const control of controls) control.disabled = !enabled || (control === copy && !canCopy) }
+  } catch { result.textContent = '操作未确认完成，请核对服务器状态后重试。' }
+  finally {
+    pending = null
+    if (!ready) publicationStatus.textContent = result.textContent || '暂时无法读取服务器设置。'
+    renderControls()
+  }
 }
-copy.addEventListener('click', () => { void run(endpoint.copy) })
-saveCompany.addEventListener('click', () => {
-  void run(() => endpoint.saveCompany(company.value), response => { company.value = response.company.companyName })
+
+const probeResult = document.getElementById('probe-result')
+draft.addEventListener('input', () => { probeResult.textContent = '' })
+probe.addEventListener('click', async () => {
+  if (probe.disabled) return
+  const target = draft.value
+  probing = true
+  renderControls()
+  probeResult.textContent = '正在检查 HTTPS 连通性…'
+  let message
+  try { message = (await endpoint.probe(target)).message }
+  catch { message = '未能完成连通检查，请重试。' }
+  finally {
+    probing = false
+    probeResult.textContent = draft.value === target ? message : '地址已更改，请重新检查。'
+    renderControls()
+  }
 })
-probe.addEventListener('click', () => { void run(() => endpoint.probe(draft.value)) })
-save.addEventListener('click', () => { void run(() => endpoint.save(draft.value), response => { draft.value = response.draft }) })
-activate.addEventListener('click', () => { void run(() => endpoint.activate(draft.value)) })
+copy.addEventListener('click', () => {
+  void run(copy, '正在核验公网服务、公司身份和复制权限…', endpoint.copy)
+})
+saveCompany.addEventListener('click', () => {
+  void run(saveCompany, '正在保存公司名称…', () => endpoint.saveCompany(company.value),
+    response => { company.value = response.company.companyName })
+})
+save.addEventListener('click', () => {
+  void run(save, '正在保存草稿…', () => endpoint.save(draft.value), response => {
+    draft.value = response.draft
+    probeResult.textContent = ''
+  })
+})
+activate.addEventListener('click', () => {
+  void run(activate, '正在核对启用条件，请在确认窗口中选择…', () => endpoint.activate(draft.value))
+})
 publish.addEventListener('click', () => {
-  void run(() => {
+  void run(publish, '正在核对域名、发布权限和连接器状态，请留意确认窗口…', () => {
     const settings = { hostname: publishHost.value, token: publishToken.value }
     publishToken.value = ''
     return endpoint.publish(settings)
   })
 })
-void run(endpoint.read, response => {
+function displaySettings(response) {
   canCopy = response.origin.startsWith('https:')
   copy.textContent = response.reusePublished ? '验证并复用已发布连接' : '复制公司连接'
   company.value = response.company.companyName
@@ -74,4 +119,11 @@ void run(endpoint.read, response => {
     ? '复制公司连接后，将整条链接发给使用个人端的同事。'
     : '个人端也装在这台电脑上时，在个人端的「服务器地址」中填写当前地址。其他电脑需要单独启用 HTTPS。'
   draft.value = response.draft
-}, false)
+  ready = true
+}
+function readSettings() {
+  publicationStatus.textContent = '正在读取本机服务状态和公司信息…'
+  void run(retry, '', endpoint.read, displaySettings)
+}
+retry.addEventListener('click', readSettings)
+readSettings()
