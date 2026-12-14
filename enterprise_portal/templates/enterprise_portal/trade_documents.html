@@ -12,9 +12,9 @@
 <a href="{% url 'enterprise-trade-shipping' %}?order={{ order.pk }}&tab=ship">出运</a>
 <a href="{% url 'enterprise-trade-shipping' %}?order={{ order.pk }}&tab=payment">到账与支出</a></header>
 <nav class="tabs">{% for k,title in kinds %}<a {% if kind == k %}aria-current="page"{% endif %} href="?order={{ order.pk }}&tab=documents&kind={{ k }}">{{ title }}</a>{% endfor %}</nav>
-<p>先核对外来单据，再按实物和银行流水办理。这里的确认只留核对记录，不改变库存、收款或出运状态。</p>
+<p>{% if stock %}请按本单备料逐行核对。实际到货后，去「收货与领料」登记。{% elif kind == 'payment' %}请对照银行流水核实款项。确认已收款后，去「到账与支出」登记一次。{% else %}请核对出货单和实际装运情况，再去「出运」登记。{% endif %}这里仅留核对记录。</p>
 {% if warning %}<aside role="alert">{{ warning }}</aside>{% endif %}
-<section><details {% if warning or not pending and not checked %}open{% endif %}><summary>＋ 读入{{ label }}明细</summary>
+<section><details {% if warning or not pending and not checked %}open{% endif %}><summary>读入{{ label }}明细</summary>
 <form method="post" enctype="multipart/form-data">{% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
 <p>第一行填列名，列的顺序不限。可粘贴从表格复制的内容，也可选一个 xlsx 文件。只读第一张表，每次最多 200 条。</p>
 <p>{% if stock %}推荐列名　<strong>物料编号　数量　单位　日期</strong>。按本单备料中的编号或唯一名称匹配。无单位可留空。{% else %}推荐列名　<strong>单据号　金额　币种　日期</strong>。本单币种 {{ order.currency }}。{% endif %} 日期可省略，填写时用 2026-12-15 这样的格式。编号有前导零时，请先设为文本。</p>
@@ -23,7 +23,7 @@
 <label class="wide">或粘贴含列名的多行内容<textarea name="pasted" rows="4" maxlength="96000" placeholder="{% if stock %}物料编号&#9;数量&#9;单位&#10;M-01&#9;300&#9;米{% else %}单据号&#9;金额&#9;币种&#10;P-01&#9;1200&#9;{{ order.currency }}{% endif %}">{{ pasted }}</textarea></label></div>
 <button class="primary" name="action" value="read">生成待核对明细</button></form></details></section>
 <section><h2>待核对 {{ pending|length }} 条{% if count %}　<em>{{ count }} 条需更正</em>{% endif %}</h2>
-{% if count %}<p>物料未匹配时，先补齐本单备料，再回来核对。原表有误时，跳过该行，改正后换一个表号重新带入有误的行。</p>{% endif %}
+{% if count %}<p>{% if stock %}物料未匹配时，先核实本单备料和单位。{% else %}请对照原件检查单号、金额和币种。本单使用 {{ order.currency }}，请勿直接改写外币金额。{% endif %}原表有误可跳过该行，改正后换一个表号，只带入改过的行。</p>{% endif %}
 {% for p in pending %}<div class="order"><div><small>{{ p.batch }} · 第 {{ p.line }} 行　{{ p.day }}</small>
 <div><strong>{{ p.ref|default:"缺少编号" }}</strong>　{{ p.value|default:"缺少数值" }} {{ p.unit }}{% if p.code %}　对应 {{ p.code }} · {{ p.name }}{% endif %}</div>
 {% for issue in p.issues %}<em>{{ issue }}</em>　{% endfor %}</div>
