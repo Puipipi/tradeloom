@@ -24,6 +24,7 @@ if (Test-Path -LiteralPath $guest -PathType Leaf) {
 }
 if ($OriginalDshArchive -or $OriginalStage617Archive) {
   Copy-Item -LiteralPath (Join-Path $adapter 'account-memory-prompt') -Destination $destination -Recurse
+  Copy-Item -LiteralPath (Join-Path $adapter 'stock-tools') -Destination $destination -Recurse
   foreach ($file in @('assistant-provider.cjs', 'account-provider.cjs', 'native-host-origin-grant.cjs')) {
     Copy-Item -LiteralPath (Join-Path $adapter $file) -Destination $destination
   }

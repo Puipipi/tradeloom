@@ -85,3 +85,59 @@ test('Enterprise memory reuses account profile identity and revokes on a new ses
     assert.equal(launches, 0)
   }
 })
+
+test('Owner Stock Entry reads stay in the verified account session and reject a changed scope', async t => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'tl-stock-provider-')))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  writeFileSync(path.join(root, 'release-manifest.json'), '{}')
+  const origin = 'https://account.example.invalid'
+  const signal = new AbortController().signal
+  const scope = { scope: 'a'.repeat(64), revision: 'b'.repeat(64) }
+  const calls = []
+  let current = scope, reader
+  let reply = { doctype: 'Stock Entry', records: [], next_offset: 20 }
+  const session = { async fetch(url, options) {
+    calls.push({ url: new URL(url), options })
+    if (calls.length === 3) current = { ...scope, scope: 'c'.repeat(64) }
+    return Response.json(reply)
+  } }
+  for (const edition of ['server', 'local-owner', 'personal']) {
+    const mode = edition === 'personal' ? 'personal' : 'server'
+    const provider = createAccountProvider({
+      origin, session, mode, profileBase: path.join(root, edition), runtime: { root },
+      ...(edition === 'local-owner' ? { stockTools: true } : {}),
+      ownsSession: () => true, readAccountScope: async () => current,
+      async launchHost(options) {
+        reader = options.readStock
+        return { signal, async stop() {} }
+      },
+    })
+    assert.ok(await provider.open({
+      signal, policyRevision: scope.revision,
+      authorize: async () => true, authorizeRequest: () => true, authorizeGuest: () => true,
+    }))
+    assert.equal(typeof reader, edition === 'server' ? 'undefined' : 'function')
+  }
+  assert.equal(await reader({ kind: 'list', offset: 0, url: 'https://example.invalid' }, signal), null)
+  assert.equal(await reader({ kind: 'detail', name: '' }, signal), null)
+  assert.equal(calls.length, 0)
+
+  assert.deepEqual(JSON.parse(await reader({ kind: 'list', offset: 20 }, signal)), reply)
+  assert.equal(calls[0].url.pathname, '/enterprise/business/api/erpnext/records')
+  assert.deepEqual(Object.fromEntries(calls[0].url.searchParams), { doctype: 'Stock Entry', offset: '20', limit: '20' })
+  reply = { doctype: 'Stock Entry', data: { name: 'STE #1' }, external_ref: { name: 'STE #1' } }
+  assert.deepEqual(JSON.parse(await reader({ kind: 'detail', name: 'STE #1' }, signal)), reply)
+  assert.equal(calls[1].url.pathname, '/enterprise/business/api/erpnext/record')
+  assert.equal(calls[1].url.searchParams.get('name'), 'STE #1')
+  for (const { url, options } of calls) {
+    assert.equal(url.origin, origin)
+    assert.equal(options.method, 'GET')
+    assert.equal(options.credentials, 'include')
+    assert.equal(options.redirect, 'error')
+    assert.equal(options.headers, undefined)
+    assert.equal(options.signal, signal)
+  }
+  assert.equal(await reader({ kind: 'detail', name: 'STE #1' }, signal), null)
+  assert.equal(await reader({ kind: 'detail', name: 'STE #1' }, signal), null)
+  assert.equal(calls.length, 3)
+})

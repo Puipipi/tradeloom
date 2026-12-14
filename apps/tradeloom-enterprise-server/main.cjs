@@ -221,7 +221,10 @@ async function openLocalConsole(origin, show, openWorkbench = openConfiguredWork
   }
   openMode = async mode => {
     if (!parentOwnsOrigin() || (localOwner && !localOwnerConsoleOrigin(origin + '/enterprise/console/'))) return null
-    const nativeAccountAuthority = localAccountAuthority(origin, win, wc, homeUrl, backend)
+    const accountAuthority = localAccountAuthority(origin, win, wc, homeUrl, backend)
+    const nativeAccountAuthority = accountAuthority && {
+      ...accountAuthority, stockTools: localOwner && mode === 'personal',
+    }
     const openEndpoint = openClientEndpoint && (options => openClientEndpoint({
       ...options, consoleSession: wc.session, onActivationResult,
       onActivationStart: () => { if (!win.isDestroyed()) win.destroy() },
