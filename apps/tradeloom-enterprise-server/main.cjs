@@ -662,9 +662,14 @@ async function start() {
       // Setup replaces the shell and payload, while an existing installation
       // runs its private copy of Django. Ask before any service interruption.
       const serviceHome = path.join('enterprise_portal', 'templates', 'enterprise_portal', 'service_home.html')
+      // The shell and Data/app are updated separately. An RC.42 console
+      // already has service_home.html but still serves the previous assets.
+      const assets = path.join('enterprise_portal', 'desktop-assets-v1.json')
       if (app.isPackaged && !presentation && fs.existsSync(path.join(packageRoot, serviceHome))
+          && fs.existsSync(path.join(packageRoot, assets))
           && fs.existsSync(path.join(dataRoot, 'server-config.json'))
-          && !fs.existsSync(path.join(dataRoot, 'app', serviceHome))) {
+          && (!fs.existsSync(path.join(dataRoot, 'app', serviceHome))
+            || !fs.existsSync(path.join(dataRoot, 'app', assets)))) {
         feedback.pause()
         const { response } = await dialog.showMessageBox({
           type: 'question', buttons: ['暂不升级', '保留数据并升级'], defaultId: 0, cancelId: 0,

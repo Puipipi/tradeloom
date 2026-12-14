@@ -414,6 +414,8 @@ try {
     try { $startupLock = $startupMutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $startupLock = $true }
     if (-not $startupLock) { throw '此数据目录正在由另一个启动器准备服务，请稍后刷新状态。' }
   }
+  # RC.42 already has the console but needs the updated workflow assets.
+  $assetMarker = 'enterprise_portal\desktop-assets-v1.json'
   if ($UpgradeServer) {
     if ($Action -cne 'start' -or $LocalOwnerSession -or $UpgradeLocalOwner -or $EmitStartupStages -or
         -not [Console]::IsOutputRedirected -or -not [Console]::IsInputRedirected -or
@@ -426,7 +428,9 @@ try {
     if ($root.TrimEnd('\') -ieq (Join-Path $env:LOCALAPPDATA 'TradeLoomLocalOwner\Data') -or
         (Test-Path -LiteralPath (Join-Path $root 'secrets\local-owner.dpapi')) -or
         (Test-Path -LiteralPath (Join-Path $package 'local-owner-edition.json')) -or
-        (Test-Path -LiteralPath (Join-Path $existing.app_root $module)) -or
+        ((Test-Path -LiteralPath (Join-Path $existing.app_root $module)) -and
+          (Test-Path -LiteralPath (Join-Path $existing.app_root $assetMarker))) -or
+        -not (Test-Path -LiteralPath (Join-Path $package $assetMarker) -PathType Leaf) -or
         -not (Test-Path -LiteralPath (Join-Path $existing.app_root 'enterprise_portal\console_views.py') -PathType Leaf) -or
         -not (Test-Path -LiteralPath (Join-Path $package $module) -PathType Leaf) -or
         -not (Test-Path -LiteralPath $updater -PathType Leaf)) { throw 'Not an eligible Server installation.' }
@@ -440,7 +444,9 @@ try {
     if (-not $connectorStopped) { throw 'Unable to confirm connector shutdown.' }
     & $updater -DataRoot $root *> $null
     $updated = Get-OwnedState -BatchListeners
-    if (-not $updated.healthy -or -not (Test-Path -LiteralPath (Join-Path $existing.app_root $module) -PathType Leaf)) {
+    if (-not $updated.healthy -or
+        -not (Test-Path -LiteralPath (Join-Path $existing.app_root $assetMarker) -PathType Leaf) -or
+        -not (Test-Path -LiteralPath (Join-Path $existing.app_root $module) -PathType Leaf)) {
       throw 'Server update could not be verified.'
     }
     @{ok=$true} | ConvertTo-Json -Compress
@@ -467,11 +473,14 @@ try {
       $installedOwner = Join-Path $existing.app_root 'enterprise_portal\local_owner.py'
       $installedHome = Join-Path $existing.app_root 'enterprise_portal\templates\enterprise_portal\service_home.html'
       $hasOwnerApp = Test-Path -LiteralPath $installedOwner -PathType Leaf
-      if (-not $hasOwnerApp -or -not (Test-Path -LiteralPath $installedHome -PathType Leaf)) {
+      $installedAssets = Join-Path $existing.app_root $assetMarker
+      if (-not $hasOwnerApp -or -not (Test-Path -LiteralPath $installedHome -PathType Leaf) -or
+          -not (Test-Path -LiteralPath $installedAssets -PathType Leaf)) {
         # The previous edition's installed Django code lives separately in Data\app.
         # Do not start that backend or stop a live service before consent.
         $package = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
         if ($existing.https_enabled -isnot [bool] -or $existing.https_enabled -or
+            -not (Test-Path -LiteralPath (Join-Path $package $assetMarker) -PathType Leaf) -or
             (Test-Path -LiteralPath (Join-Path $root 'cloudflare-private')) -or
             (-not $hasOwnerApp -and (Test-Path -LiteralPath (Join-Path $root 'secrets\local-owner.dpapi'))) -or
             -not (Test-Path -LiteralPath (Join-Path $package 'enterprise_portal\templates\enterprise_portal\service_home.html') -PathType Leaf) -or
@@ -497,7 +506,9 @@ try {
           & (Join-Path $PSScriptRoot 'Stop-EnterpriseServer.ps1') -DataRoot $root *> $null
         }
         & (Join-Path $package 'Update-LocalOwnerServer.ps1') *> $null
-        if (-not (Test-Path -LiteralPath $installedOwner -PathType Leaf) -or -not (Test-Path -LiteralPath $installedHome -PathType Leaf)) { throw 'Local Owner upgrade did not finish.' }
+        if (-not (Test-Path -LiteralPath $installedOwner -PathType Leaf) -or
+            -not (Test-Path -LiteralPath $installedAssets -PathType Leaf) -or
+            -not (Test-Path -LiteralPath $installedHome -PathType Leaf)) { throw 'Local Owner upgrade did not finish.' }
       } elseif ($UpgradeLocalOwner) { throw 'Local Owner installation has changed since confirmation.' }
     } elseif ($UpgradeLocalOwner) { throw 'No Local Owner installation to upgrade.' }
   }
