@@ -61,14 +61,6 @@ body.enterprise-account-visible #btn-toolbar-overflow {
 .enterprise-backup .tb-btn { width:max-content; padding:0 10px; }
 .enterprise-backup-content { flex:1; min-height:0; }
 #enterprise-return-workbench, #enterprise-publication-entry { -webkit-app-region:no-drag; width:auto; padding:0 10px; white-space:nowrap; }
-@media (min-width:1150px) {
-  body.enterprise-server #scenario-tabs .tab.tab-collapsed {
-    width:var(--tab-w,auto); padding-left:10px; padding-right:10px; gap:7px; justify-content:flex-start;
-  }
-  body.enterprise-server #scenario-tabs .tab.tab-collapsed .tab-label {
-    max-width:var(--label-w,none); opacity:1; transform:none;
-  }
-}
 `)
 
   const interactionsFile = path.join(destination, 'replica-ui/panel-interactions.js')
