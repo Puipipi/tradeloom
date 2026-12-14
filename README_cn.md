@@ -4,17 +4,19 @@
 
 ## ICT 初赛 Windows 预发行
 
-[下载 v6.18.0-rc.24](https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.24) · [三版快速入门](Windows-Quickstart-zh-CN.md)
+织贸工作台面向工贸一体团队，覆盖商品与 SKU、市场试验、客户跟进和工厂记录。Windows x64 提供三版，均可使用 Setup EXE 或解压 ZIP。
 
-| 版本 | 适用场景 | 启动入口 |
-| --- | --- | --- |
-| Server 服务端 | 部署企业台账与工作台。初赛演示可用本机回环地址。 | `Start-ServerGui.vbs` |
-| Personal 个人端 | 老板或登记员连接已启动的 Server。 | `TradeLoom 企业服务器客户端.exe` |
-| LocalOwner 老板合并版 | 在一台 Windows 电脑运行本机服务和老板工作台。 | `Start-LocalOwner.vbs` |
+[下载 v6.18.0-rc.33](https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.33) · [三版快速入门](https://github.com/Puipipi/tradeloom/releases/download/v6.18.0-rc.33/Windows-Quickstart-zh-CN.md)
 
-初赛预发行以 Windows 本机回环为验收范围。公网登录和外部集成的待验项目见 Release。
+| 版本 | 使用方式 |
+| --- | --- |
+| Server 服务端 | 运行企业服务和数据库。初赛演示可用 `127.0.0.1`。 |
+| Personal 个人端 | 老板或登记员连接已启动的 Server。 |
+| LocalOwner 老板合并版 | 在同一台 Windows 电脑运行服务及老板工作台。 |
 
-## Windows Electron 桌面版
+本机业务、角色权限和升级已分项验证。真实公网角色和外部服务的待验项目见 Release。
+
+## 历史 Windows Electron 桌面版
 
 **下载 Windows x64 完整桌面版：**[Stage 6.17 发布页](https://github.com/Puipipi/tradeloom/releases/tag/stage6.17-windows-x64) · [完整 ZIP](https://github.com/Puipipi/tradeloom/releases/download/stage6.17-windows-x64/TradeLoom-stage6.17-Windows-x64-full.zip) · [SHA-256 校验文件](https://github.com/Puipipi/tradeloom/releases/download/stage6.17-windows-x64/SHA256SUMS.txt)。
 
@@ -39,8 +41,8 @@
 | 产品资料 | 整理产品事实、发现资料缺项 | 已实现流程有分项验收记录；业务规则仍待验证。 |
 | 交付物 | 生成产品目录、样品清单并进行人工审核 | 部分生成、预览与审核流程已验证；报价与完整业务闭环仍在推进。 |
 | AI 工作台 | 连接会话、文件与任务工作流 | fresh 角色绑定与限定范围的原生附件预览已验证；业务端到端及更广文件流程仍待验收。 |
-| 持久化与执行 | 保存任务历史并恢复工作 | 真实 runner 与 PostgreSQL 重启恢复仍需端到端验收。 |
-| 生产与 ERP | 准备生产要求和执行计划 | 草稿框架；真实执行与 ERP 接入待验收。 |
+| 持久化与执行 | 保存任务历史并恢复工作 | Server 和 LocalOwner 已通过 PostgreSQL 重启与隔离备份恢复。外部执行环境仍待联测。 |
+| 生产与 ERP | 准备生产要求、执行计划和库存读回 | 库存读取已通过本机 ERPNext 协议夹具验证，真实 ERPNext 环境和外部执行仍待验收。 |
 | 华为云 | 支撑赛题1的云上应用 | CodeArts 与云部署属于参赛要求；当前适配与证据待验。 |
 
 ## 外部服务与用户数据
@@ -51,7 +53,7 @@
 
 企业服务首装、启停入口在仓库根目录：`Install-EnterpriseServer.ps1`、`Start-EnterpriseServer.ps1`、`Stop-EnterpriseServer.ps1`；客户端地址为 `http://127.0.0.1:27417/enterprise/`。详见[Windows 企业服务器安装](docs/enterprise-service.md)。
 
-GitHub 仓库提供源码；克隆源码不会自动安装或启动 Electron 桌面版。源码开发请从[快速开始](docs/quick-start.md)和[运行时准备与升级](docs/upgrade-harness.md)开始。部署包请从[Stage 6.17 Release](https://github.com/Puipipi/tradeloom/releases/tag/stage6.17-windows-x64)获取，不要将 Django 开发网页当作桌面安装入口。
+源码开发请从[快速开始](docs/quick-start.md)和[运行时准备与升级](docs/upgrade-harness.md)开始。Windows 部署包从首页的 RC.33 发布链接下载。
 
 ## 文档导航
 

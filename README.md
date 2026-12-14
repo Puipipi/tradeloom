@@ -4,17 +4,19 @@ English / [简体中文](README_cn.md)
 
 ## ICT Competition Windows preview
 
-[Download v6.18.0-rc.24](https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.24) · [Three-edition quick start](Windows-Quickstart-zh-CN.md)
+TradeLoom is a workbench for manufacturing and trade teams. It covers product catalogs, market trials, customer follow-ups, and factory records. Each Windows x64 edition is available as a Setup EXE or a portable ZIP.
 
-| Edition | Use it for | Entry point |
-| --- | --- | --- |
-| Server | Host the enterprise database and workbench. Start with the loopback address for a local evaluation. | `Start-ServerGui.vbs` |
-| Personal | Connect an owner or registrar to an existing Server. | `TradeLoom 企业服务器客户端.exe` |
-| LocalOwner | Run the service and owner's workbench together on one Windows PC. | `Start-LocalOwner.vbs` |
+[Download v6.18.0-rc.33](https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.33) · [Three-edition quick start](https://github.com/Puipipi/tradeloom/releases/download/v6.18.0-rc.33/Windows-Quickstart-zh-CN.md)
 
-The competition preview uses a Windows loopback setup. See the release notes for the public login and external integration checks still pending.
+| Edition | Use it for |
+| --- | --- |
+| Server | Run the enterprise service and database. Use `127.0.0.1` for local evaluation. |
+| Personal | Connect an owner or registrar to an existing Server. |
+| LocalOwner | Run the service and owner workspace together on one Windows PC. |
 
-## Windows Electron desktop app
+Local workflows, role boundaries, and upgrades have scoped validation. See the release notes for public sign-in and external service checks still pending.
+
+## Historical Windows Electron desktop release
 
 **Download the complete Windows x64 desktop package:** [Stage 6.17 release page](https://github.com/Puipipi/tradeloom/releases/tag/stage6.17-windows-x64) · [ZIP](https://github.com/Puipipi/tradeloom/releases/download/stage6.17-windows-x64/TradeLoom-stage6.17-Windows-x64-full.zip) · [SHA-256 file](https://github.com/Puipipi/tradeloom/releases/download/stage6.17-windows-x64/SHA256SUMS.txt).
 
@@ -39,8 +41,8 @@ TradeLoom supports manufacturing and trade work, with product catalogs and sampl
 | Product information | Organize product facts and identify missing information | Implemented flows have scoped acceptance records; business rules still need validation. |
 | Deliverables | Prepare catalogs and sample lists with human review | Selected generation, preview and review flows verified; quotations and the complete business cycle remain in progress. |
 | AI workspace | Connect conversation, files and task workflows | Fresh role binding and scoped native attachment previews are verified; business end-to-end and broader file flows remain under acceptance. |
-| Persistence and execution | Keep task history and resume work | Real runners and PostgreSQL restart recovery require further end-to-end acceptance. |
-| Production and ERP | Prepare production requirements and execution plans | Draft frameworks; real execution and ERP integration await acceptance. |
+| Persistence and execution | Keep task history and resume work | Server and LocalOwner passed PostgreSQL restart and isolated backup recovery. External runners need end-to-end validation. |
+| Production and ERP | Prepare production requirements, execution plans, and inventory reads | The inventory read path passed against a local ERPNext protocol fixture. A live ERPNext instance and external execution still need validation. |
 | Huawei Cloud | Support the Topic 1 cloud application | Competition requirements include CodeArts and cloud deployment; current adaptation and evidence remain pending. |
 
 ## External services and data
@@ -51,7 +53,7 @@ The desktop package includes the application runtime, but not an ERPNext service
 
 Enterprise server install/start/stop entry points are in the repository root: `Install-EnterpriseServer.ps1`, `Start-EnterpriseServer.ps1`, and `Stop-EnterpriseServer.ps1`; the client URL is `http://127.0.0.1:27417/enterprise/`. See the [Windows enterprise server guide](docs/enterprise-service.md).
 
-The GitHub repository contains source code; cloning it does not install or launch the Electron release. Start with [quick start](docs/quick-start.md) and [runtime preparation and upgrades](docs/upgrade-harness.md) for source-mode development. The deployment package is obtained from the [Stage 6.17 release](https://github.com/Puipipi/tradeloom/releases/tag/stage6.17-windows-x64), not from the Django development page.
+For source development, see [quick start](docs/quick-start.md) and [runtime preparation and upgrades](docs/upgrade-harness.md). Use the RC.33 release link above for the Windows deployment packages.
 
 ## Documentation
 
