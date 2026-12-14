@@ -1,6 +1,9 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { signIn, signOut, verifyCode } = require('../login.cjs')
+const { EventEmitter } = require('node:events')
+const { readFileSync } = require('node:fs')
+const { runInNewContext } = require('node:vm')
+const { browserLoginUrl, signIn, signOut, verifyCode } = require('../login.cjs')
 const { normalizeServerOrigin } = require('../security.cjs')
 const origin = 'https://trade.example.com'
 const token = 'a'.repeat(64)
@@ -16,6 +19,12 @@ function fixture(post) {
 test('bare domain/IP/IPv6 default to HTTPS; disallowed input rejected', () => {
   for (const value of ['trade.example.com', '203.0.113.12:8443', '[2001:db8::1]:8443']) assert.equal(normalizeServerOrigin(value), `https://${value}`)
   for (const value of ['http://203.0.113.12', 'user:pass@trade.example.com', 'trade.example.com/path', 'trade.example.com?x=1', 'trade.example.com\\x', '']) assert.throws(() => normalizeServerOrigin(value))
+})
+test('browser login opens a fixed path on the validated HTTPS company origin', () => {
+  assert.equal(browserLoginUrl('trade.example.com:8443'), 'https://trade.example.com:8443/accounts/login/?next=/enterprise/')
+  assert.equal(browserLoginUrl('http://127.0.0.1:41000'), null)
+  assert.throws(() => browserLoginUrl('https://trade.example.com/redirect'))
+  assert.throws(() => browserLoginUrl('https://trade.example.com@other.example.com/'))
 })
 test('Django CSRF POST requires explicit success redirect before checking existing session', async () => {
   const ses = fixture({ status: 302, headers: new Headers({ location: '/enterprise/' }) })
@@ -50,7 +59,7 @@ test('explicit Cloudflare challenge on login GET gives safe guidance and never p
     return { ok: false, status: 403, headers: new Headers({ 'cf-mitigated': 'challenge' }) }
   } }
   await assert.rejects(signIn(ses, origin, 'synthetic', 'secret', async () => { posts++; throw new Error('unexpected POST') }), {
-    message: '登录入口被 Cloudflare 网页验证拦截，请联系公司管理员检查公网连接。',
+    message: '登录入口被 Cloudflare 网页验证拦截。请通过“在浏览器登录”完成网页验证。',
   })
   assert.equal(requests.length, 1)
   assert.equal(requests[0].url, `${origin}/accounts/login/?next=/enterprise/`)
@@ -61,6 +70,35 @@ test('explicit Cloudflare challenge on login GET gives safe guidance and never p
     message: '登录入口不可用。',
   })
   assert.equal(posts, 0)
+})
+
+test('the default Electron login POST distinguishes a Cloudflare challenge from other 403 responses', async () => {
+  const module = { exports: {} }
+  let headers = { 'cf-mitigated': 'challenge' }
+  const electron = { net: { request({ redirect }) {
+    assert.equal(redirect, 'manual')
+    const request = new EventEmitter()
+    request.setHeader = () => {}
+    request.end = () => {
+      const response = Object.assign(new EventEmitter(), { statusCode: 403, headers })
+      request.emit('response', response)
+      response.emit('end')
+    }
+    return request
+  } } }
+  runInNewContext(readFileSync(require.resolve('../login.cjs'), 'utf8'), {
+    module, require: name => name === 'electron' ? electron : require('../security.cjs'),
+    AbortSignal, URL, URLSearchParams,
+  })
+
+  const challenged = fixture()
+  await assert.rejects(module.exports.verifyCode(challenged, origin, '123456'), /在浏览器登录/)
+  assert.equal(challenged.requests.length, 1)
+
+  headers = {}
+  const forbidden = fixture()
+  await assert.rejects(module.exports.verifyCode(forbidden, origin, '123456'), /登录安全校验失败/)
+  assert.equal(forbidden.requests.length, 1)
 })
 
 test('password success only starts email challenge, password-only redirect is rejected', async () => {

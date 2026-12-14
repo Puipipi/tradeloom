@@ -8,6 +8,7 @@ const root = path.resolve(__dirname, '..')
 const flush = () => new Promise(resolve => setImmediate(resolve))
 const flushRecovery = async () => { for (let turn = 0; turn < 4; turn++) await flush() }
 async function harness(edition, argv = [], openEnterpriseWorkbench, savedConfig, { stage = false, legacy = true, companyGate: initialCompanyGate } = {}) {
+  const externalUrls = []
   const paths = {}; const createdDirectories = []; const commandLineSwitches = []; let legacyWorkerArgs; let ready = false
   let companyId = '12345678-1234-4321-9876-123456789abc'; let product = 'tradeloom-enterprise'; let companyGate = initialCompanyGate; let companyOffline = false; let storageClears = 0; let cacheClears = 0
   let ownerScope
@@ -85,7 +86,8 @@ async function harness(edition, argv = [], openEnterpriseWorkbench, savedConfig,
       return { ok: true, url, json: async () => snapshot }
     } },
     protocol: { registerSchemesAsPrivileged(value) { assert.equal(ready, false); schemes = value } },
-    Menu: { buildFromTemplate: x => x, setApplicationMenu: x => { menu = x; menuBuilds++ } }, dialog: { showErrorBox() {}, async showMessageBox() { return { response: confirmation } } }, shell: { openPath: async () => { opened++; return '' } },
+    Menu: { buildFromTemplate: x => x, setApplicationMenu: x => { menu = x; menuBuilds++ } }, dialog: { showErrorBox() {}, async showMessageBox() { return { response: confirmation } } },
+    shell: { openPath: async () => { opened++; return '' }, openExternal: async url => { externalUrls.push(url) } },
   }
   const readerRoot = argv.find(value => value.startsWith('--tradeloom-legacy-layout-root='))?.slice('--tradeloom-legacy-layout-root='.length)
   const readerProfile = readerRoot && path.join(readerRoot, 'profile')
@@ -132,6 +134,7 @@ async function harness(edition, argv = [], openEnterpriseWorkbench, savedConfig,
         },
       } : name === './enterprise-dsh/legacy-layout-reader.cjs' ? { async runLegacyLayoutReader(args) { legacyWorkerArgs = args } }
         : name.endsWith('enterprise-dsh\\host.cjs') || name.endsWith('enterprise-dsh/host.cjs') ? { openEnterpriseWorkbench } : name === 'electron' ? electron : name === 'node:fs' ? fakeFs : name === './security.cjs' ? require('../security.cjs') : name === './login.cjs' ? {
+      browserLoginUrl: require('../login.cjs').browserLoginUrl,
       signIn: async () => { secretsSent.push('password'); return { step: 'email_code' } },
       async signOut(_session, origin) { if (logoutGate) await logoutGate; if (signOutError) throw signOutError; signedOutOrigins.push(origin) },
       async verifyCode() { secretsSent.push('otp'); if (otpError) throw otpError },
@@ -182,8 +185,30 @@ async function harness(edition, argv = [], openEnterpriseWorkbench, savedConfig,
     await handlers['enterprise:sign-in'](event, { serverOrigin, username: 'synthetic', password: 'synthetic' })
     await handlers['enterprise:verify-code'](event, '123456')
     await flush()
-  }, handlers, event }
+  }, handlers, event, externalUrls }
 }
+
+test('browser login only opens the confirmed settings window’s HTTPS workbench', async () => {
+  const h = await harness()
+  const { event, handlers, externalUrls } = h
+  const open = handlers['enterprise:open-browser-login']
+  const address = 'https://trade.example.test'
+  await assert.rejects(open(event), /先确认/)
+  await handlers['enterprise:check-company'](event, address)
+  await assert.rejects(open(event), /先确认/)
+  assert.equal(handlers['enterprise:confirm-company'](event, address).browserLoginAvailable, true)
+  await assert.rejects(open({ ...event, senderFrame: { url: `${address}/enterprise/` } }))
+  await open(event, 'https://untrusted.example.test')
+  assert.deepEqual(externalUrls, [`${address}/accounts/login/?next=/enterprise/`])
+
+  await handlers['enterprise:restart-login'](event)
+  await assert.rejects(open(event), /先确认/)
+  const loopback = 'http://127.0.0.1:41000'
+  await handlers['enterprise:check-company'](event, loopback)
+  assert.equal(handlers['enterprise:confirm-company'](event, loopback).browserLoginAvailable, false)
+  await assert.rejects(open(event), /HTTPS/)
+  assert.equal(externalUrls.length, 1)
+})
 
 test('saved profile presents a neutral startup surface before revalidation and restores ordinary login on failure', async () => {
   const serverOrigin = 'https://example.invalid'

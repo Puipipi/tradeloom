@@ -6,7 +6,7 @@ const { createHash, randomUUID } = require('node:crypto')
 const { pathToFileURL } = require('node:url')
 const { COMPANY_CHECK_FALLBACK, CompanyCheckError, CompanyDiscoveryUnavailableError, CompanyMismatchError, parseCompanyAddress, checkCompany, PERSONAL_OVERVIEW_PATH, isPersonalNavigation, enterpriseUrl, isSameOriginRequest, workbenchSurfaces, availableWorkbenchSurfaces } = require('./security.cjs')
 const { createLocalProviderStore } = require('./local-provider-store.cjs')
-const { signIn, signOut, verifyCode, resendCode, sessionPolicy } = require('./login.cjs')
+const { browserLoginUrl, signIn, signOut, verifyCode, resendCode, sessionPolicy } = require('./login.cjs')
 const { startupPresentation } = require('./startup-presentation.cjs')
 const presentation = startupPresentation(process.argv, () => require('electron').screen)
 if (presentation) {
@@ -876,6 +876,19 @@ ipcMain.handle('enterprise:confirm-company', (event, raw) => {
   const address = parseCompanyAddress(raw)
   if (!matchesCompanyAddress(state?.company, address)) throw new Error('请先检查当前连接地址。')
   state.confirmed = true
+  state.browserLoginUrl = browserLoginUrl(state.company.serverOrigin)
+  return { browserLoginAvailable: Boolean(state.browserLoginUrl) }
+})
+
+ipcMain.handle('enterprise:open-browser-login', async event => {
+  requireSettingsSender(event)
+  const state = companyChecks.get(event.sender)
+  if (!state?.confirmed || !state.browserLoginUrl) throw new Error('请先确认企业的 HTTPS 连接。')
+  try {
+    await shell.openExternal(state.browserLoginUrl)
+  } catch {
+    throw new Error('无法打开默认浏览器。')
+  }
 })
 
 ipcMain.handle('enterprise:sign-in' , async (event, credentials) => {

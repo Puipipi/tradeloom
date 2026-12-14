@@ -13,6 +13,7 @@ const account = document.querySelector('#account-fields')
 const companyInfo = document.querySelector('#company-info')
 const checkButton = document.querySelector('#check-company')
 const confirmButton = document.querySelector('#confirm-company')
+const browserLoginButton = document.querySelector('#open-browser-login')
 const deepSeekSettings = document.querySelector('#deepseek-settings')
 const deepSeekKey = document.querySelector('#deepseek-api-key')
 const deepSeekStatus = document.querySelector('#deepseek-key-status')
@@ -83,6 +84,7 @@ function resetCompany() {
   account.disabled = true
   companyInfo.hidden = true
   confirmButton.hidden = true
+  browserLoginButton.hidden = true
   checkButton.hidden = false
   username.value = ''
   password.value = ''
@@ -191,17 +193,23 @@ checkButton.addEventListener('click', () => perform(async () => {
 confirmButton.addEventListener('click', () => perform(async () => {
   if (!checked) return
   const address = input.value
-  await window.tradeloomEnterprise.confirmCompany(address)
+  const result = await window.tradeloomEnterprise.confirmCompany(address)
   if (address !== input.value) return
   confirmed = true
   account.hidden = false
   account.disabled = false
   confirmButton.hidden = true
+  browserLoginButton.hidden = !result?.browserLoginAvailable
   button.hidden = false
   button.disabled = false
   status.textContent = ''
   username.focus()
 }))
+browserLoginButton.addEventListener('click', () => perform(async () => {
+  if (!confirmed) return
+  await window.tradeloomEnterprise.openBrowserLogin()
+  status.textContent = '请在浏览器中完成网页验证和登录。'
+}, '正在打开浏览器…'))
 form.addEventListener('submit', async event => {
   event.preventDefault()
   const pendingMessage = emailStep

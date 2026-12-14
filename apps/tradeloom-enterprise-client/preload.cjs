@@ -3,6 +3,7 @@ const { contextBridge, ipcRenderer } = require('electron')
 contextBridge.exposeInMainWorld('tradeloomEnterprise', {
   checkCompany: address => ipcRenderer.invoke('enterprise:check-company', address),
   confirmCompany: address => ipcRenderer.invoke('enterprise:confirm-company', address),
+  openBrowserLogin: () => ipcRenderer.invoke('enterprise:open-browser-login'),
   getConfig: () => ipcRenderer.invoke('enterprise:get-config'),
   signIn: (credentials) => ipcRenderer.invoke('enterprise:sign-in', credentials),
   signOut: reason => ipcRenderer.invoke('enterprise:sign-out', reason),

@@ -1,4 +1,17 @@
 const { normalizeServerOrigin, enterpriseUrl } = require('./security.cjs')
+const loginPath = '/accounts/login/?next=/enterprise/'
+const cloudflareChallengeMessage = '登录入口被 Cloudflare 网页验证拦截。请通过“在浏览器登录”完成网页验证。'
+
+function browserLoginUrl(rawOrigin) {
+  const origin = normalizeServerOrigin(rawOrigin)
+  return origin.startsWith('https://') ? `${origin}${loginPath}` : null
+}
+
+function requireUnchallengedLogin(response) {
+  if (response.headers?.get?.('cf-mitigated') === 'challenge') {
+    throw new Error(cloudflareChallengeMessage)
+  }
+}
 
 async function sessionPolicy(ses, origin) {
   const url = `${origin}/enterprise/capabilities/?ui=1`
@@ -26,7 +39,11 @@ function postForm(ses, url, options) {
     request.on('response', response => {
       let body = ''
       response.on('data', chunk => { if (body.length < 65536) body += chunk.toString() })
-      response.on('end', () => finish({ status: response.statusCode, headers: { get: () => null }, text: async () => body }))
+      response.on('end', () => finish({
+        status: response.statusCode,
+        headers: { get: name => response.headers?.[name] ?? null },
+        text: async () => body,
+      }))
       response.on('error', () => reject(new Error('Login response failed')))
     })
     request.end(options.body)
@@ -50,13 +67,11 @@ function isKnownServerMessage(message) {
 
 async function submitLogin(ses, rawOrigin, fields, post = postForm) {
   const origin = normalizeServerOrigin(rawOrigin)
-  const loginUrl = `${origin}/accounts/login/?next=/enterprise/`
+  const loginUrl = `${origin}${loginPath}`
   try {
     const signal = AbortSignal.timeout(20000)
     const page = await ses.fetch(loginUrl, { redirect: 'error', cache: 'no-store', credentials: 'include', signal })
-    if (page.headers?.get?.('cf-mitigated') === 'challenge') {
-      throw new Error('登录入口被 Cloudflare 网页验证拦截，请联系公司管理员检查公网连接。')
-    }
+    requireUnchallengedLogin(page)
     if (!page.ok || page.redirected || (page.url && page.url !== loginUrl)) throw new Error('登录入口不可用。')
     const html = await page.text()
     if (!html.includes('<title>织贸企业服务登录</title>') || !/class=["'][^"']*\bportal-login\b/.test(html)) throw new Error('服务器未提供织贸企业服务登录入口。')
@@ -67,6 +82,7 @@ async function submitLogin(ses, rawOrigin, fields, post = postForm) {
       method: 'POST', redirect: 'manual', credentials: 'include', cache: 'no-store', signal,
       headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json', Origin: origin, Referer: loginUrl }, body: body.toString(),
     })
+    requireUnchallengedLogin(response)
     // A previous valid cookie is not proof that THIS credential submission succeeded.
     if (response.status === 400) {
       let data
@@ -124,4 +140,4 @@ async function signOut(ses, origin, post = postForm) {
   }
 }
 
-module.exports = { signIn, signOut, verifyCode, resendCode, sessionPolicy }
+module.exports = { browserLoginUrl, signIn, signOut, verifyCode, resendCode, sessionPolicy }
