@@ -152,7 +152,12 @@ async function perform(operation, pendingMessage = '正在验证…') {
   for (const item of document.querySelectorAll('button:not(#save-deepseek-key, #remove-deepseek-key)')) item.disabled = true
   input.disabled = true
   status.textContent = pendingMessage
-  try { return await operation() } catch (error) { status.textContent = error?.message || '操作失败，请重试。' }
+  try {
+    return await operation()
+  } catch (error) {
+    status.textContent = error?.message || '操作失败，请重试。'
+    status.scrollIntoView({ block: 'nearest' })
+  }
   finally { input.disabled = emailStep; busy = false; for (const item of document.querySelectorAll('button:not(#save-deepseek-key, #remove-deepseek-key)')) item.disabled = false; button.disabled = !emailStep && !confirmed }
 }
 input.addEventListener('input', () => {
