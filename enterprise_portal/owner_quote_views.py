@@ -234,6 +234,13 @@ def _context(request, *, draft=None, selected_revision=None, initial=None, new_i
              source_token="", market_origin=None, inquiry_origin=None, source_error=False,
              new_request_key=None, error="", status=200):
     drafts = list(BusinessQuoteDraft.objects.filter(owner=request.user).order_by("-updated_at", "id")[:50])
+    from django.db.models import F
+    from .models import BusinessQuoteRevision
+    names = {r.draft_id: (r.snapshot.get("customer_label",""),r.snapshot.get("item_label",""))
+             for r in BusinessQuoteRevision.objects.filter(owner=request.user,draft__in=drafts,
+                                                          revision=F("draft__latest_revision"))}
+    for item in drafts:
+        item.display_customer, item.display_product = names.get(item.pk,("", ""))
     history = []
     if draft:
         history = list(draft.revisions.filter(owner=request.user).order_by("-revision"))

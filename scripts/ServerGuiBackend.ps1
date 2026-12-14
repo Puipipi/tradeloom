@@ -415,7 +415,7 @@ try {
     if (-not $startupLock) { throw '此数据目录正在由另一个启动器准备服务，请稍后刷新状态。' }
   }
   # RC.42 already has the console but needs the updated workflow assets.
-  $assetMarker = 'enterprise_portal\desktop-assets-v4.json'
+  $assetMarker = 'enterprise_portal\desktop-assets-v5.json'
   if ($UpgradeServer) {
     if ($Action -cne 'start' -or $LocalOwnerSession -or $UpgradeLocalOwner -or $EmitStartupStages -or
         -not [Console]::IsOutputRedirected -or -not [Console]::IsInputRedirected -or

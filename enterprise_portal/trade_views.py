@@ -58,9 +58,9 @@ def make_draft(order, data, snapshot):
                     and r.details.get("item")==cost["item"] for r in snapshot["rows"]), "款式、询价或工时已更新，请选最新测算。")
     require(not any(r.details["cost"]==data["cost"] for r in snapshot["groups"]["draft"]), "这次测算已经生成过草稿。")
     today, valid = timezone.localdate().isoformat(), data["valid"].isoformat()
-    raw = dict(customer_label=order.customer, item_label=cost["item"], quote_unit="件",
+    raw = dict(customer_label=order.customer, item_label=(cost["item"]+" · "+snapshot["items"][cost["item"]].details["name"])[:200], quote_unit="件",
                quote_currency=order.currency, basis_currency=order.currency, quote_date=today,
-               valid_until=valid, basis_date=row.created.date().isoformat(), basis_valid_until=valid,
+               valid_until=valid, basis_date=timezone.localdate(row.created).isoformat(), basis_valid_until=valid,
                basis_evidence=f'内部测算 {order.number} / {row.pk} · {cost["basis"]}', price_precision="4",
                quantity_1=str(cost["qty"]), cost_1=cost["unit_cost"], margin_1=cost["margin"])
     draft, _, _ = create_quote(order.owner, raw, uuid.uuid4().hex)
