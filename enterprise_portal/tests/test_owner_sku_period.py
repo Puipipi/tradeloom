@@ -1,5 +1,6 @@
 import re
 from decimal import Decimal
+from unittest.mock import patch
 from urllib.parse import urlencode
 from uuid import uuid4
 
@@ -8,7 +9,9 @@ from django.urls import reverse
 
 from enterprise_portal.testing import EmailVerifiedClient, EmailVerifiedTestCase
 from enterprise_portal.owner_sku_period import cross_market_sku_advice
-from workbench.models import OwnerSku, OwnerSkuCostEntry, OwnerSkuPeriod, OwnerSkuPeriodEstimate, Product
+from workbench.models import (
+    OwnerSku, OwnerSkuCostEntry, OwnerSkuPeriod, OwnerSkuPeriodEstimate, OwnerTradeRun, OwnerTradeSnapshot, Product,
+)
 
 
 class OwnerSkuPeriodTests(EmailVerifiedTestCase):
@@ -258,3 +261,70 @@ class OwnerSkuPeriodTests(EmailVerifiedTestCase):
         self.assertEqual(zero["baseline"]["gross_profit_cny"], Decimal("0"))
         self.assertIsNone(zero["current_margin_percent"])
         self.assertFalse(zero["thin_current_margin"])
+
+    def _market_demand_scenario(self, target):
+        cost = OwnerSkuCostEntry.objects.create(
+            sku=self.sku, request_key="pinned-test-hs6", payload_digest="b" * 64, hs_code="5806.32",
+            price=10, price_currency="USD", cost_cny=40, freight_cny=5, commission=Decimal("0.1"),
+        )
+        for market, units in (("US", 1), (target, 5)):
+            period = OwnerSkuPeriod.objects.create(owner=self.owner, market=market, month="2026-11")
+            OwnerSkuPeriodEstimate.objects.create(
+                period=period, sku=self.sku, cost_entry=cost, units=units, duty_rate=Decimal("0.2"), fx_rate=7,
+            )
+
+    def _import_observation(self, owner, hs6, reporter, amount, *, flow="M"):
+        run = OwnerTradeRun.objects.create(owner=owner, hs6_list=[hs6], years=[2025], status="complete")
+        OwnerTradeSnapshot.objects.create(
+            owner=owner, run=run, hs6=hs6, reporter_code=reporter, flow=flow, period=2025, primary_value=amount,
+        )
+
+    def test_saved_import_demand_uses_owner_and_pinned_hs6_before_recommending_a_switch(self):
+        self._market_demand_scenario("GB")
+        OwnerSkuCostEntry.objects.create(
+            sku=self.sku, request_key="subsequent-test-hs6", payload_digest="c" * 64, hs_code="5806.31",
+        )
+        self._import_observation(self.other, "580632", 826, 0)
+        self._import_observation(self.owner, "580631", 826, 20_000_000)
+        self._import_observation(self.owner, "580632", 826, 0, flow="X")
+        client, _csrf = self.verified_client(self.owner)
+        request = {"period_market": "US", "period_month": "2026-11", "owner_sku_market_advice": "1"}
+        route = reverse("enterprise-workbench-products")
+
+        with patch("enterprise_portal.trade.client.fetch") as fetch:
+            before = client.get(route, request)
+            item = before.context["owner_sku_advice"]["comparisons"][0]
+            self.assertTrue(item["recommend_switch"])
+            self.assertIsNone(item["best_demand"])
+            self.assertContains(before, "HS6 580632 暂无可用的已保存进口额")
+
+            self._import_observation(self.owner, "580632", 826, 1_000_000)
+            low = client.get(route, request)
+            item = low.context["owner_sku_advice"]["comparisons"][0]
+            self.assertEqual(item["delta_cny"], Decimal("36"))
+            self.assertEqual(item["best_demand"]["source_year"], 2025)
+            self.assertEqual(item["best_demand"]["import_value"], 1_000_000)
+            self.assertTrue(item["demand_below_floor"])
+            self.assertFalse(item["recommend_switch"])
+            self.assertNotContains(low, "可考虑切换")
+            self.assertContains(low, "已保存的完整进口额低于需求阈值")
+
+            self._import_observation(self.owner, "580632", 826, 5_000_000)
+            enough = client.get(route, request).context["owner_sku_advice"]["comparisons"][0]
+            self.assertTrue(enough["recommend_switch"])
+            self.assertFalse(enough["demand_below_floor"])
+            fetch.assert_not_called()
+
+    def test_partial_market_zero_is_not_evidence_of_demand_below_floor(self):
+        self._market_demand_scenario("EU")
+        self._import_observation(self.owner, "580632", 251, 0)
+        client, _csrf = self.verified_client(self.owner)
+        result = client.get(reverse("enterprise-workbench-products"), {
+            "period_market": "US", "period_month": "2026-11", "owner_sku_market_advice": "1",
+        })
+        item = result.context["owner_sku_advice"]["comparisons"][0]
+        self.assertEqual(item["best_demand"]["import_value"], 0)
+        self.assertFalse(item["best_demand"]["coverage_complete"])
+        self.assertFalse(item["demand_below_floor"])
+        self.assertTrue(item["recommend_switch"])
+        self.assertContains(result, "仅含部分报告国，需求待核验")
