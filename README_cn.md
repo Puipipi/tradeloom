@@ -6,7 +6,7 @@
 
 织贸工作台面向工贸一体团队，覆盖商品与 SKU、市场试验、客户跟进和工厂记录。Windows x64 提供三版，均可使用 Setup EXE 或解压 ZIP。
 
-[下载 v6.18.0-rc.33](https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.33) · [三版快速入门](https://github.com/Puipipi/tradeloom/releases/download/v6.18.0-rc.33/Windows-Quickstart-zh-CN.md)
+[下载 v6.18.0-rc.34](https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.34) · [三版快速入门](https://github.com/Puipipi/tradeloom/releases/download/v6.18.0-rc.34/Windows-Quickstart-zh-CN.md)
 
 | 版本 | 使用方式 |
 | --- | --- |
@@ -53,7 +53,7 @@
 
 企业服务首装、启停入口在仓库根目录：`Install-EnterpriseServer.ps1`、`Start-EnterpriseServer.ps1`、`Stop-EnterpriseServer.ps1`；客户端地址为 `http://127.0.0.1:27417/enterprise/`。详见[Windows 企业服务器安装](docs/enterprise-service.md)。
 
-源码开发请从[快速开始](docs/quick-start.md)和[运行时准备与升级](docs/upgrade-harness.md)开始。Windows 部署包从首页的 RC.33 发布链接下载。
+源码开发请从[快速开始](docs/quick-start.md)和[运行时准备与升级](docs/upgrade-harness.md)开始。Windows 部署包从首页的 RC.34 发布链接下载。
 
 ## 文档导航
 

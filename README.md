@@ -6,7 +6,7 @@ English / [简体中文](README_cn.md)
 
 TradeLoom is a workbench for manufacturing and trade teams. It covers product catalogs, market trials, customer follow-ups, and factory records. Each Windows x64 edition is available as a Setup EXE or a portable ZIP.
 
-[Download v6.18.0-rc.33](https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.33) · [Three-edition quick start](https://github.com/Puipipi/tradeloom/releases/download/v6.18.0-rc.33/Windows-Quickstart-zh-CN.md)
+[Download v6.18.0-rc.34](https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.34) · [Three-edition quick start](https://github.com/Puipipi/tradeloom/releases/download/v6.18.0-rc.34/Windows-Quickstart-zh-CN.md)
 
 | Edition | Use it for |
 | --- | --- |
@@ -53,7 +53,7 @@ The desktop package includes the application runtime, but not an ERPNext service
 
 Enterprise server install/start/stop entry points are in the repository root: `Install-EnterpriseServer.ps1`, `Start-EnterpriseServer.ps1`, and `Stop-EnterpriseServer.ps1`; the client URL is `http://127.0.0.1:27417/enterprise/`. See the [Windows enterprise server guide](docs/enterprise-service.md).
 
-For source development, see [quick start](docs/quick-start.md) and [runtime preparation and upgrades](docs/upgrade-harness.md). Use the RC.33 release link above for the Windows deployment packages.
+For source development, see [quick start](docs/quick-start.md) and [runtime preparation and upgrades](docs/upgrade-harness.md). Use the RC.34 release link above for the Windows deployment packages.
 
 ## Documentation
 
