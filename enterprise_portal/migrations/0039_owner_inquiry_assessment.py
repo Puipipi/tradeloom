@@ -7,7 +7,7 @@ import django.db.models.deletion
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("enterprise_portal", "0038_owner_dns_hourly_opt_in"),
+        ("enterprise_portal", "0036_market_trial_customer_event"),
         ("workbench", "0030_owner_sku_export_rebate"),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
