@@ -6,6 +6,7 @@
   [int]$PostgresPort = 56427,
   [switch]$LocalOwnerSession,
   [switch]$UpgradeLocalOwner,
+  [switch]$UpgradeServer,
   [switch]$EmitStartupStages
 )
 $operation = $Action
@@ -412,6 +413,38 @@ try {
     $startupMutex = New-Object Threading.Mutex($false, ('Global\TradeLoomServerStartup-' + $mutexKey))
     try { $startupLock = $startupMutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $startupLock = $true }
     if (-not $startupLock) { throw '此数据目录正在由另一个启动器准备服务，请稍后刷新状态。' }
+  }
+  if ($UpgradeServer) {
+    if ($Action -cne 'start' -or $LocalOwnerSession -or $UpgradeLocalOwner -or $EmitStartupStages -or
+        -not [Console]::IsOutputRedirected -or -not [Console]::IsInputRedirected -or
+        [Console]::ReadLine() -cne '{"confirmed":true}') { throw 'Explicit Server upgrade confirmation required.' }
+    $package = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+    $updater = Join-Path $package 'Update-EnterpriseServer.ps1'
+    $module = 'enterprise_portal\people_forms.py'
+    Assert-PrivateBackupPath -RootOnly
+    $existing = Read-OwnedConfiguration
+    if ($root.TrimEnd('\') -ieq (Join-Path $env:LOCALAPPDATA 'TradeLoomLocalOwner\Data') -or
+        (Test-Path -LiteralPath (Join-Path $root 'secrets\local-owner.dpapi')) -or
+        (Test-Path -LiteralPath (Join-Path $package 'local-owner-edition.json')) -or
+        (Test-Path -LiteralPath (Join-Path $existing.app_root $module)) -or
+        -not (Test-Path -LiteralPath (Join-Path $existing.app_root 'enterprise_portal\console_views.py') -PathType Leaf) -or
+        -not (Test-Path -LiteralPath (Join-Path $package $module) -PathType Leaf) -or
+        -not (Test-Path -LiteralPath $updater -PathType Leaf)) { throw 'Not an eligible Server installation.' }
+    foreach ($item in @(Get-ChildItem -LiteralPath $root -Recurse -Force)) {
+      if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Linked installation contents are not supported.' }
+    }
+    # Hold the startup lock through verification, cold backup, update and restart.
+    $previous = Get-OwnedState -BatchListeners
+    $connectorStopped = $true
+    & (Join-Path $PSScriptRoot 'Stop-EnterpriseServer.ps1') -DataRoot $root -ConnectorStopped ([ref]$connectorStopped) *> $null
+    if (-not $connectorStopped) { throw 'Unable to confirm connector shutdown.' }
+    & $updater -DataRoot $root *> $null
+    $updated = Get-OwnedState -BatchListeners
+    if (-not $updated.healthy -or -not (Test-Path -LiteralPath (Join-Path $existing.app_root $module) -PathType Leaf)) {
+      throw 'Server update could not be verified.'
+    }
+    @{ok=$true} | ConvertTo-Json -Compress
+    exit 0
   }
   if ($UpgradeLocalOwner -and (-not $LocalOwnerSession -or $Action -cne 'start' -or -not [Console]::IsInputRedirected -or
       [Console]::ReadLine() -cne '{"confirmed":true}')) { throw 'Explicit Local Owner upgrade confirmation required.' }

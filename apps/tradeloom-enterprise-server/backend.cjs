@@ -214,6 +214,12 @@ function makeBackend(root, { ProfileRoot: _profileRoot, ...options }) {
   }
   backend.startLocalOwner = () => startOwner(false)
   backend.upgradeLocalOwner = () => startOwner(true)
+  // Main-process only. Never register this as a renderer command.
+  backend.upgradeServer = () => {
+    const args = ['-Action', 'start', '-UpgradeServer']
+    for (const [key, value] of Object.entries(options)) args.push('-' + key, value)
+    return invoke('ServerGuiBackend.ps1', args, { confirmed: true }, line => publicResult(JSON.parse(line)))
+  }
   backend.startWithProgress = onProgress => backend('start', undefined, onProgress)
   backend.statusWithConsoleTarget = () => backend('status-console-target')
   backend.databaseBackup = (action, sessionKey) => {

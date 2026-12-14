@@ -14,7 +14,9 @@ const { taskIdPattern, inboxPath, safeClaim, deliveryPrompt, fetchInbox, postDel
 const { legacyLayoutAvailable, readLegacyLayout, resolveLegacyLayoutLocalAppData } = require('./legacy-layout-import.cjs')
 
 const themedPanePaths = new Set(Object.values(originalPaneRoutes).filter(route => route !== originalPaneRoutes.credentials))
-const themedServerPaths = new Set(['/enterprise/console/', '/enterprise/console/login-security/'])
+const themedServerPaths = new Set(['/enterprise/console/', '/enterprise/console/login-security/',
+  '/enterprise/console/panes/overview/', '/enterprise/console/registrars/'])
+const peopleFormPath = /^\/enterprise\/console\/people\/(?:accounts|groups)\/(?:new|[1-9][0-9]{0,18})\/$/
 const themedPersonalPaths = new Set([
   '/enterprise/business/products/', '/enterprise/business/customers/',
   '/enterprise/business/prospecting/',
@@ -400,6 +402,7 @@ async function openEnterpriseWorkbench({
       panel.loading = false
       panel.ready = true
       panel.parkedEntry = undefined
+      void loadAccess(id, panel)
       placeView(panel)
       notifyPanelReady(id, panel)
     } catch {
@@ -1151,6 +1154,49 @@ async function openEnterpriseWorkbench({
     return null
   }
 
+  // Keep the directory mounted when a user inspects permissions. Only the
+  // authorized sibling can receive these two server-side, read-only routes.
+  function showAccess(id, panel, url) {
+    if (mode !== 'server' || !stillCurrent() || accountVisible || url.origin !== base
+        || url.username || url.password || panels.get(id) !== panel || !panel.bounds) return false
+    const group = id === 'members' && activeScene === 'groups'
+    if (!group && !(id === 'accounts' && activeScene === 'accounts')) return false
+    const key = group ? 'groups' : 'permissions'
+    const sibling = panels.get(key)
+    if (!sibling?.bounds || projection.routes.get(key) !== originalPaneRoutes[key]) return false
+    const access = url.pathname === originalPaneRoutes.permissions && projection.routes.has('permissions')
+    if (!access && !(group && url.pathname === originalPaneRoutes.groups)) return false
+    const param = access ? 'user' : 'group'
+    const value = url.searchParams.get(param)
+    if (value !== null && !/^[1-9][0-9]{0,18}$/.test(value)) return false
+    const target = new URL(url.pathname, base)
+    if (value) target.searchParams.set(param, value)
+    sibling.nextPermission = target.href
+    void loadAccess(key, sibling)
+    return true
+  }
+
+  async function loadAccess(key, panel) {
+    const target = panel.nextPermission
+    if (!target || !panel.ready || panel.loading || !panel.bounds) return
+    const wc = panel.view?.webContents
+    const current = () => stillCurrent() && !accountVisible && panels.get(key) === panel
+      && panelScene(key)?.id === activeScene && panel.bounds && wc && !wc.isDestroyed()
+    if (!current()) return
+    panel.nextPermission = null
+    const seq = panel.accessRevision = (panel.accessRevision || 0) + 1
+    try {
+      if (!await authorize() || !current() || seq !== panel.accessRevision) throw new Error('Permission scope changed')
+      await wc.loadURL(target)
+      if (!current() || seq !== panel.accessRevision) return
+      if (wc.getURL() !== target) throw new Error('Unexpected permission route')
+    } catch {
+      if (!current() || seq !== panel.accessRevision) return
+      removeView(key)
+      contents.send('enterprise-dsh:panel-unavailable', key, panel.surfaceGeneration)
+    }
+  }
+
   function applyPanelTheme(id, guest, exactURL) {
     const route = projection.routes.get(id)
     if (typeof route !== 'string' || route === originalPaneRoutes.credentials || guest.isDestroyed()) return
@@ -1159,7 +1205,7 @@ async function openEnterpriseWorkbench({
     const marketTrialEventsPage = mode === 'personal' && ownerMarketTrialEventsPath.test(pathname)
       && !current.hash && (!current.search || /^\?page=(?:[1-9][0-9]{0,3}|10000)$/.test(current.search))
     const knownPage = themedPanePaths.has(pathname) || (mode === 'server'
-      ? themedServerPaths.has(pathname)
+      ? themedServerPaths.has(pathname) || peopleFormPath.test(pathname)
       : themedPersonalPaths.has(pathname) || marketTrialEventsPage || personalUuidDetailPath.test(pathname)
         || workflowDetailPath.test(pathname) || (!current.search && batchDetailPath.test(pathname))
         || productDetailPath.test(pathname) || customerDetailPath.test(pathname) || customerOperationPath.test(pathname)
@@ -1700,6 +1746,7 @@ async function openEnterpriseWorkbench({
         url = new URL(requested)
         pathname = decodeURIComponent(url.pathname)
       } catch { event.preventDefault(); return }
+      if (showAccess(id, panel, url)) { event.preventDefault(); return }
       const logout = url.origin === base && pathname.startsWith('/accounts/')
       const management = /^\/enterprise\/(?:console|local-console)(?:\/|$)/.test(pathname)
       const panePath = projection.routes.get(id)
@@ -1710,10 +1757,23 @@ async function openEnterpriseWorkbench({
         allowedPath = pathname === panePath || sourcePaneDetailPath.test(pathname) || sourceDownloadPath.test(pathname)
       } else {
         allowedPath = (pathname.startsWith('/enterprise/') && (mode === 'server' || !management))
-          || (mode === 'server' && pathname.startsWith('/admin/'))
       }
       if (url.origin !== base || !allowedPath || url.username || url.password) event.preventDefault()
       if (logout) closeFor('signed-out')
+    }
+    if (mode === 'server' && (id === 'members' || id === 'accounts')) {
+      guest.on('did-finish-load', () => {
+        if (guest.isDestroyed()) return
+        const url = new URL(guest.getURL() || 'about:blank')
+        if (url.origin !== base || url.pathname !== route) return
+        // The initial pair uses the same defaults. Follow selections and
+        // redirects after editing without replacing either panel's identity.
+        if (panel.directoryLoaded || url.search) {
+          url.pathname = id === 'members' ? originalPaneRoutes.groups : originalPaneRoutes.permissions
+          showAccess(id, panel, url)
+        }
+        panel.directoryLoaded = true
+      })
     }
     guest.on('dom-ready', () => applyPanelTheme(id, guest))
     guest.on('will-navigate', guardNavigation)
@@ -1726,6 +1786,7 @@ async function openEnterpriseWorkbench({
       if (panels.get(id) !== panel || !stillCurrent()) return
       panel.ready = true
       panel.loading = false
+      void loadAccess(id, panel)
       placeView(panel)
       notifyPanelReady(id, panel)
     } catch {

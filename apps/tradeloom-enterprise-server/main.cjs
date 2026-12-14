@@ -493,7 +493,7 @@ function startupFeedback(localOwner = false) {
       <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
       <style>body{margin:26px;color:#17283b;background:#f8fafc;font:15px "Microsoft YaHei UI",sans-serif}
       h1{font-size:21px}progress{width:100%;height:6px}</style>
-      <h1>${upgrading ? '正在升级本机老板版' : localOwner ? '正在打开老板工作台' : '正在准备服务器'}</h1>
+      <h1>${upgrading ? (localOwner ? '正在升级本机老板版' : '正在升级企业服务端') : localOwner ? '正在打开老板工作台' : '正在准备服务器'}</h1>
       <p>${upgrading ? '正在保留恢复副本并更新本机服务，请勿关机。' : localOwner ? '正在准备本机数据库和服务，首次启动可能需要几分钟。' : '正在检查本机服务和连接配置，请稍候。'}</p><progress></progress>`
       await win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(page))
       if (mayShow && win && !win.isDestroyed()) {
@@ -639,6 +639,32 @@ async function start() {
           app.exit(1)
         } finally { feedback.finish() }
         return
+      }
+      // Setup replaces the shell and payload, while an existing installation
+      // runs its private copy of Django. Ask before any service interruption.
+      const peopleModule = path.join('enterprise_portal', 'people_forms.py')
+      if (app.isPackaged && !presentation && fs.existsSync(path.join(packageRoot, peopleModule))
+          && fs.existsSync(path.join(dataRoot, 'server-config.json'))
+          && !fs.existsSync(path.join(dataRoot, 'app', peopleModule))) {
+        feedback.pause()
+        const { response } = await dialog.showMessageBox({
+          type: 'question', buttons: ['暂不升级', '保留数据并升级'], defaultId: 0, cancelId: 0,
+          message: '需要更新这台电脑上的企业服务端',
+          detail: '请先让使用中的同事保存工作。升级将短暂停止服务和个人端连接，保留原程序、数据库和配置的恢复副本，然后启动新版。暂不升级会退出本次启动，原服务保持不变。',
+        })
+        if (response !== 1 || feedback.signal.aborted) { feedback.finish(); app.quit(); return }
+        feedback.beginUpgrade()
+        try {
+          const result = await rawBackend.upgradeServer()
+          if (!result.ok) throw new Error()
+          feedback.endUpgrade()
+        } catch {
+          feedback.finish()
+          dialog.showErrorBox('未能确认服务端升级完成',
+            '请保留数据目录和其中的 upgrade- 恢复副本，勿单独还原程序或数据库。请检查磁盘空间、服务日志和安装路径，并使用原 Windows 账号。')
+          app.exit(1)
+          return
+        }
       }
       let setupWindow = null
       let autoStartFresh = false

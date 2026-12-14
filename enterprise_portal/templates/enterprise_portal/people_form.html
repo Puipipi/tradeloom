@@ -1,0 +1,73 @@
+{% load static %}
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>{{ title }} · 织贸工作台</title>
+  <link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}">
+  <link rel="stylesheet" href="{% static 'enterprise_portal/people_form.css' %}">
+  <script src="{% static 'enterprise_portal/people_form.js' %}" defer></script>
+</head>
+<body class="console-pane people-editor">
+<main>
+  <a class="people-back" href="{{ back_url }}">← 返回{{ back_label }}列表</a>
+  <header class="page-header">
+    <h1>{{ title }}</h1>
+    <span class="muted">织贸工作台 · 服务器管理</span>
+  </header>
+  <form method="post">
+    {% csrf_token %}
+    {% if form.errors %}
+      <div class="people-error" role="alert">未保存，请检查下方标出的项目。{{ form.non_field_errors }}</div>
+    {% endif %}
+    <section aria-labelledby="people-basic">
+      <h2 id="people-basic">{% if account %}账号信息{% else %}用户组信息{% endif %}</h2>
+      <div class="people-grid">
+        {% for field in form %}
+          {% if field.name == "is_active" %}
+            <div class="people-wide">
+              <input type="hidden" name="present_is_active" value="1">
+              <label class="people-check">{{ field }} {{ field.label }}</label>
+              {{ field.errors }}
+            </div>
+          {% elif field.field.widget.input_type != "checkbox" %}
+            <div{% if field.name == "username" or field.name == "name" %} class="people-wide"{% endif %}>
+              {{ field.label_tag }}{{ field }}{{ field.errors }}
+              {% if field.name == "password1" %}<div class="muted" id="{{ field.auto_id }}_helptext">{{ field.help_text }}</div>{% endif %}
+            </div>
+          {% endif %}
+        {% endfor %}
+      </div>
+      {% if account %}
+        <p class="notice">登录邮箱须在“登录安全”中验证。{% if not editing %}新账号绑定邮箱后才能通过企业登录。{% endif %}{% if can_bind %} <a href="{% url 'enterprise-login-security' %}">登录安全</a>{% endif %}</p>
+      {% else %}
+        <p class="muted">在账号的“所属用户组”中管理成员。用户组权限会影响组内所有账号。</p>
+      {% endif %}
+    </section>
+    {% for field in form %}
+      {% if field.name == "groups" or field.name == "permissions" or field.name == "user_permissions" %}
+        <section class="people-choices" aria-labelledby="heading-{{ field.name }}">
+          <div class="section-header">
+            <h2 id="heading-{{ field.name }}">{{ field.label }}</h2>
+            <span class="badge" data-selected aria-live="polite"></span>
+          </div>
+          <input type="hidden" name="present_{{ field.name }}" value="1">
+          {% if field.name == "groups" %}<p class="muted">勾选后，账号将获得对应组的权限。登记员与工厂分配请在“工厂与登记员设置”中维护。</p>{% endif %}
+          {% if field.name == "user_permissions" %}<p class="muted">直接权限与用户组权限同时生效。取消直接权限不会移除用户组授予的权限。</p>{% endif %}
+          {{ field.errors }}
+          <label class="people-search" hidden>筛选{{ field.label }}<input type="search" autocomplete="off" placeholder="输入名称或关键词"></label>
+          <div class="people-list">{{ field }}</div>
+          <p class="muted" data-no-match hidden>没有匹配项。</p>
+        </section>
+      {% endif %}
+    {% endfor %}
+    <footer class="people-actions">
+      <a class="button" href="{{ back_url }}">取消</a>
+      <button type="submit">保存{% if account %}账号{% else %}用户组{% endif %}</button>
+    </footer>
+  </form>
+</main>
+{% include "enterprise_portal/live_permissions.html" %}
+</body>
+</html>

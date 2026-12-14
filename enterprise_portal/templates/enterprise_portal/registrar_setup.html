@@ -1,6 +1,6 @@
 {% load static %}
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>工厂与登记员设置</title><link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}"><link rel="stylesheet" href="{% static 'enterprise_portal/portal.css' %}"></head>
-<body class="portal registrar-setup"><header class="portal-header"><h1>工厂与登记员设置</h1><a href="{% url 'enterprise-console' %}">返回企业控制台</a></header><main class="portal-content">
+<body class="portal registrar-setup"><header class="portal-header"><h1>工厂与登记员设置</h1><a href="{% url 'enterprise-console-pane' 'accounts' %}">返回账号列表</a></header><main class="portal-content">
 {% for message in messages %}<p role="status">{{ message }}</p>{% endfor %}
 <p>仅用于低权限工厂登记员。老板、技术员、混合角色、直接授权或带权限的工厂组请使用原管理后台；此入口不接管它们。停用会在下一请求拒绝当前会话；变更工厂只影响此后访问范围，不移动历史记录。</p>
 <section><h2>1. 创建工厂组</h2><p>自动规范为“工厂:简称”，新组不授予任何 Django 权限。</p><form method="post">{% csrf_token %}<input type="hidden" name="action" value="factory">{{ factory_form.as_p }}<button type="submit">创建工厂组</button></form></section>

@@ -16,6 +16,7 @@ const originalPaneRoutes = Object.freeze({
   workflowPlan: '/enterprise/workbench/panes/workflow-plan/',
   runs: '/enterprise/workbench/panes/runs/',
   runReference: '/enterprise/workbench/panes/run-reference/',
+  members: '/enterprise/console/panes/members/',
   permissions: '/enterprise/console/panes/permissions/',
   accounts: '/enterprise/console/panes/accounts/',
   groups: '/enterprise/console/panes/groups/',
@@ -53,10 +54,10 @@ function customerSceneTemplate(scene) {
   }
 }
 const SERVER = {
-  console: ['服务总览', '/enterprise/console/'],
+  console: ['服务总览', '/enterprise/console/panes/overview/'],
   permissions: ['应用权限', originalPaneRoutes.permissions],
-  accounts: ['账户', originalPaneRoutes.accounts],
-  groups: ['用户组', originalPaneRoutes.groups],
+  accounts: ['账号与权限', originalPaneRoutes.accounts],
+  groups: ['用户组与成员', originalPaneRoutes.groups],
   database: ['数据库', originalPaneRoutes.database],
   credentials: ['敏感信息', originalPaneRoutes.credentials],
   'login-security': ['登录安全', '/enterprise/console/login-security/'],
@@ -108,13 +109,26 @@ function projectWorkbench(policy, mode, localOwner = false) {
     if (ids.length && Array.isArray(policy.workbench?.agents) && policy.workbench.agents.includes('server-operations')) {
       ids.push('server-operations')
     }
-    scenes = ids.map(id => {
+    const paired = ids.includes('accounts') && ids.includes('permissions')
+    const pane = (id, title, col, w) => ({
+      id, surfaceId: id, title, type: 'doc', enterpriseType: 'enterprise-surface', col, row: 1, w, h: 4,
+    })
+    scenes = ids.filter(id => !paired || id !== 'permissions').map(id => {
       const [name, route] = SERVER[id]
       routes.set(id, route)
-      return {
-        id, name, cols: 4, rows: 4,
-        panels: [{ id, surfaceId: id, title: name, type: 'doc', enterpriseType: 'enterprise-surface', col: 1, row: 1, w: 4, h: 4 }],
+      if (paired && id === 'accounts') {
+        routes.set('permissions', originalPaneRoutes.permissions)
+        return { id, name, cols: 5, rows: 4, panels: [
+          pane('accounts', '账号列表', 1, 2), pane('permissions', '账号生效权限', 3, 3),
+        ] }
       }
+      if (paired && id === 'groups') {
+        routes.set('members', originalPaneRoutes.members)
+        return { id, name, cols: 5, rows: 4, panels: [
+          pane('members', '用户组与成员', 1, 2), pane('groups', '权限详情', 3, 3),
+        ] }
+      }
+      return { id, name, cols: 4, rows: 4, panels: [pane(id, name, 1, 4)] }
     })
   }
   const assistantSeats = new Map()

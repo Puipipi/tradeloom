@@ -5,7 +5,7 @@ from django.contrib.auth.models import Group
 from django.core.exceptions import PermissionDenied
 from django.core.paginator import Paginator
 from django.db import connection
-from django.db.models import Q
+from django.db.models import Count, Q
 from django.http import Http404
 from django.shortcuts import render
 from django.views.decorators.http import require_GET
@@ -16,6 +16,8 @@ from .operations import can_use_server_operations, execute
 
 
 PANE_PERMISSIONS = {
+    "overview": "console",
+    "members": "owner",
     "accounts": "accounts",
     "groups": "owner",
     "permissions": "accounts",
@@ -165,17 +167,28 @@ def console(request, component=None):
         required = PANE_PERMISSIONS.get(component)
         if required is None:
             raise Http404
-        if not {"owner": owner, "accounts": can_view_accounts, "operations": can_operate}[required]:
+        if not {"console": True, "owner": owner, "accounts": can_view_accounts, "operations": can_operate}[required]:
             raise PermissionDenied
     if "group" in request.GET and not owner:
         raise PermissionDenied
-    show_accounts = can_view_accounts and component in (None, "accounts", "permissions")
-    show_groups = owner and component in (None, "accounts", "groups")
+    show_accounts = can_view_accounts and component in (None, "accounts", "permissions", "members")
+    show_groups = owner and component in (None, "accounts", "groups", "members")
     show_permissions = can_view_accounts and component in (None, "permissions")
     User = get_user_model()
     users = User.objects.prefetch_related("groups").order_by("username") if show_accounts else User.objects.none()
     account_search = request.GET.get("q", "").strip()[:150] if show_accounts else ""
-    account_queryset = users
+    groups = Group.objects.prefetch_related("user_set", "permissions__content_type").order_by("name") if show_groups else Group.objects.none()
+    if component == "members":
+        groups = Group.objects.annotate(member_count=Count("user")).order_by("name")
+    selected_group = groups.first() if component in (None, "accounts", "groups", "members") and owner else None
+    if owner and component in (None, "accounts", "groups", "members") and "group" in request.GET:
+        try:
+            selected_group = groups.get(pk=int(request.GET["group"]))
+        except (ValueError, OverflowError, Group.DoesNotExist):
+            raise Http404("用户组不存在")
+    all_members = component == "members" and (request.GET.get("all") == "1" or not selected_group)
+    member_group = selected_group if component == "members" and not all_members else None
+    account_queryset = users.filter(groups=member_group) if member_group else users
     if account_search:
         account_queryset = account_queryset.filter(
             Q(username__icontains=account_search) | Q(groups__name__icontains=account_search),
@@ -188,20 +201,18 @@ def console(request, component=None):
             selected = users.get(pk=int(selected_id))
         except (ValueError, User.DoesNotExist):
             raise Http404("账号不存在")
-    groups = Group.objects.prefetch_related("user_set", "permissions__content_type").order_by("name") if show_groups else Group.objects.none()
-    selected_group = groups.first() if component in (None, "accounts", "groups") and owner else None
-    if owner and component in (None, "accounts", "groups") and "group" in request.GET:
-        try:
-            selected_group = groups.get(pk=int(request.GET["group"]))
-        except (ValueError, Group.DoesNotExist):
-            raise Http404("用户组不存在")
+    from .people_forms import can_manage_account, can_manage_group
+    directory = component in ("members", "accounts")
+    if directory:
+        for account in accounts_page.object_list:
+            account.people_editable = can_manage_account(request, account)
     sources = []
     if owner and show_permissions:
         sources = [{"name": group.name, "permissions": sorted(
             f"{p.content_type.app_label}.{p.codename}" for p in group.permissions.select_related("content_type").all())}
             for group in selected.groups.all()]
     selected_permission_rows = permission_rows(selected) if show_permissions else []
-    selected_group_projection = group_permission_projection(selected_group) if selected_group else None
+    selected_group_projection = group_permission_projection(selected_group) if selected_group and component != "members" else None
     dns_monitor = None
     dns_monitor_events = []
     dns_monitor_result = ""
@@ -362,7 +373,13 @@ def console(request, component=None):
     ) if can_manage_dns_monitor else [])
     return render(request, "enterprise_portal/console.html", {
         "component": component,
-        "personal_client_origin": request.build_absolute_uri("/").rstrip("/") if component is None else None,
+        "all_members": all_members,
+        "total_accounts": users.count() if component == "members" else None,
+        "member_return": f"?from_group={member_group.pk}" if member_group else "",
+        "people_add_account": can_view_accounts and can_manage_account(request),
+        "people_add_group": owner and can_manage_group(request),
+        "people_edit_group": bool(member_group and can_manage_group(request, member_group)),
+        "personal_client_origin": request.build_absolute_uri("/").rstrip("/") if component in (None, "overview") else None,
         "database_health": execute("health", request.user)["database"] if component == "database" else None,
         "database_type": connection.vendor if component == "database" else None,
         "can_maintain_login_security": can_maintain(request),

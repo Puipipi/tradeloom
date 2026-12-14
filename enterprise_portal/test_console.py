@@ -164,7 +164,9 @@ class EnterpriseConsoleTests(TestCase):
         staff.user_permissions.add(Permission.objects.get(codename="view_user"))
         self.client.force_login(staff)
         response = self.client.get("/enterprise/console/")
-        self.assertContains(response, 'href="/admin/auth/user/">查看账号</a>')
+        self.assertContains(response, 'href="/enterprise/console/panes/accounts/">查看账号</a>')
+        self.assertNotContains(response, 'href="/admin/')
+        self.assertNotContains(response, 'href="/enterprise/console/people/accounts/new/')
         self.assertNotContains(response, 'href="/admin/auth/user/add/"')
         self.assertNotContains(response, 'href="/admin/auth/user/">查看和修改账号</a>')
         self.assertNotContains(response, 'href="/admin/auth/user/">修改账号</a>')
@@ -249,3 +251,22 @@ class EnterpriseConsoleTests(TestCase):
         self.assertEqual(self.client.get("/enterprise/console/", {"group": Group.objects.first().pk}).status_code, 403)
         self.client.force_login(self.registrar)
         self.assertEqual(self.client.get("/enterprise/console/", {"group": Group.objects.first().pk}).status_code, 403)
+
+    def test_people_directory_filters_members_and_preserves_role_boundaries(self):
+        member = get_user_model().objects.create_user("member-example")
+        group = Group.objects.create(name="sales-test")
+        member.groups.add(group)
+        base = "/enterprise/console/panes/"
+        self.client.force_login(self.owner)
+        response = self.client.get(base + "members/", {"group": group.pk})
+        self.assertContains(response, member.username)
+        self.assertNotContains(response, self.registrar.username)
+        self.assertContains(response, f'permissions/?user={member.pk}')
+        self.assertNotContains(response, '/admin/auth/')
+        self.assertNotContains(response, 'people/accounts/new/')
+        self.assertContains(self.client.get(base + "members/?all=1"), self.registrar.username)
+        self.assertContains(self.client.get(base + "overview/"), 'id="personal-client-address"')
+        self.assertNotContains(self.client.get(base + "overview/"), 'id="accounts"')
+        self.client.force_login(self.registrar)
+        for pane in ("members", "overview"):
+            self.assertEqual(self.client.get(f"{base}{pane}/").status_code, 403)

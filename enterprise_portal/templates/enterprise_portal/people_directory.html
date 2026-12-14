@@ -1,0 +1,63 @@
+{% if component == 'members' %}
+<section class="directory" aria-labelledby="groups-title">
+  <div class="directory-head">
+    <h2 id="groups-title">用户组 <small>{{ account_groups|length }}</small></h2>
+    {% if people_add_group %}<a class="button primary-action" href="{% url 'enterprise-group-add' %}">新增用户组</a>{% endif %}
+  </div>
+  <nav class="group-picker" aria-label="选择用户组">
+    {% for g in account_groups %}
+    <a href="?group={{ g.pk }}"{% if g.pk == selected_group.pk and not all_members %} aria-current="true"{% endif %}>{{ g.name }}<span>{{ g.member_count }}</span></a>
+    {% endfor %}
+    <a href="?all=1"{% if all_members %} aria-current="true"{% endif %}>全部账号<span>{{ total_accounts }}</span></a>
+  </nav>
+  {% if selected_group and not all_members %}
+  <div class="directory-head group-heading">
+    <strong>{{ selected_group.name }}</strong>
+    <div class="row-tools">
+      <a href="{% url 'enterprise-console-pane' 'groups' %}?group={{ selected_group.pk }}">查看组权限</a>
+      {% if people_edit_group %}<a href="{% url 'enterprise-group-edit' selected_group.pk %}">编辑用户组</a>{% endif %}
+    </div>
+  </div>
+  {% endif %}
+</section>
+{% endif %}
+<section class="directory" id="accounts" aria-labelledby="accounts-title">
+  <div class="directory-head">
+    <h2 id="accounts-title">{% if component == 'members' and not all_members %}组内成员{% else %}账号列表{% endif %} <small>{{ account_query_count }}</small></h2>
+    <div class="row-tools">
+    {% if can_manage_registrars %}<a class="button" href="{% url 'enterprise-registrar-setup' %}">工厂与登记员设置</a>{% endif %}
+    {% if people_add_account %}<a class="button primary-action" href="{% url 'enterprise-account-add' %}{{ member_return }}">新增账号</a>{% endif %}
+    </div>
+  </div>
+  {% for message in messages %}<p role="status" class="notice">{{ message }}</p>{% endfor %}
+  <form method="get" class="directory-filter">
+    <input type="search" aria-label="查找账号或用户组成员" name="q" value="{{ account_search }}" maxlength="150" autocomplete="off" placeholder="搜索账号或组名">
+    <input type="hidden" name="user" value="{{ selected_account.pk }}">
+    {% if all_members %}<input type="hidden" name="all" value="1">{% elif request.GET.group %}<input type="hidden" name="group" value="{{ selected_group.pk }}">{% endif %}
+    <button type="submit">查找</button>
+    {% if account_search %}<a href="?{% if all_members %}all=1{% elif selected_group %}group={{ selected_group.pk }}{% endif %}">清除搜索</a>{% endif %}
+  </form>
+  {% if component == 'accounts' %}<p class="muted">正在查看权限 · <strong data-current-account>{{ selected_account.get_username }}</strong></p>{% endif %}
+  <ul class="people-list">
+  {% for account in accounts_page.object_list %}
+    <li{% if component == 'accounts' and account.pk == selected_account.pk %} class="selected"{% endif %}>
+      <a class="person" href="{% url 'enterprise-console-pane' 'permissions' %}?user={{ account.pk }}{% if account_search %}&amp;q={{ account_search|urlencode }}{% endif %}{% if request.GET.group %}&amp;group={{ selected_group.pk }}{% endif %}#permissions">
+        <strong>{{ account.get_username }}</strong>
+        <span class="account-state{% if not account.is_active %} inactive{% endif %}">{% if account.is_active %}正常{% else %}已停用{% endif %}</span>
+        <span class="member-groups">{% for group in account.groups.all %}{{ group.name }}{% if not forloop.last %} · {% endif %}{% empty %}未加入用户组{% endfor %}</span>
+        <span class="inspect">查看权限 ›</span>
+      </a>
+      {% if account.people_editable %}<a class="button" href="{% url 'enterprise-account-edit' account.pk %}{{ member_return }}" aria-label="编辑 {{ account.get_username }}">编辑</a>{% endif %}
+    </li>
+  {% empty %}
+    <li class="empty">{% if account_search %}没有匹配账号。清空搜索可恢复全部账号。{% elif component == 'members' %}该组暂无成员。选择“全部账号”可查看未分组的账号。{% else %}暂无账号。{% endif %}</li>
+  {% endfor %}
+  </ul>
+  {% if accounts_page.paginator.num_pages > 1 %}
+  <nav class="account-pagination" aria-label="账号列表分页">
+    {% if accounts_page.has_previous %}<a href="?q={{ account_search|urlencode }}&amp;page={{ accounts_page.previous_page_number }}&amp;user={{ selected_account.pk }}{% if all_members %}&amp;all=1{% elif request.GET.group %}&amp;group={{ selected_group.pk }}{% endif %}#accounts">上一页</a>{% endif %}
+    <span>第 {{ accounts_page.number }} / {{ accounts_page.paginator.num_pages }} 页</span>
+    {% if accounts_page.has_next %}<a href="?q={{ account_search|urlencode }}&amp;page={{ accounts_page.next_page_number }}&amp;user={{ selected_account.pk }}{% if all_members %}&amp;all=1{% elif request.GET.group %}&amp;group={{ selected_group.pk }}{% endif %}#accounts">下一页</a>{% endif %}
+  </nav>
+  {% endif %}
+</section>

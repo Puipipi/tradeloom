@@ -1,0 +1,27 @@
+.people-editor main{max-width:900px;margin:0 auto;padding:22px clamp(14px,4vw,40px)}
+.people-back{display:inline-block;text-decoration:none;margin-bottom:14px}
+.people-editor .page-header{margin-bottom:18px}
+.people-editor h2{font-size:16px}
+.people-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 18px;margin:16px 0}
+.people-wide{grid-column:1/-1}
+.people-editor label{display:block;margin:0 0 5px;font-weight:500}
+.people-editor input:not([type=checkbox]){width:100%;min-width:0;background:var(--bg)}
+.people-editor input[type=checkbox]{accent-color:var(--accent);flex:none;width:16px;height:16px;margin:4px 0 0}
+.people-editor .people-check,.people-list label{display:flex;flex-direction:row;align-items:flex-start;gap:10px;overflow-wrap:anywhere;cursor:pointer}
+.people-editor .muted,.people-editor .notice{font-size:13px}
+.people-editor ul{padding-left:20px;margin:6px 0}
+.people-editor .errorlist,.people-error{color:#b42318}
+@media(prefers-color-scheme:dark){:root:not([data-color-scheme=light]) .people-editor :is(.errorlist,.people-error){color:#ffaaa3}}
+:root[data-color-scheme=dark] .people-editor :is(.errorlist,.people-error){color:#ffaaa3}
+.people-error{background:var(--panel);border-left:3px solid currentColor;padding:12px;margin-bottom:12px}
+.people-editor .people-search{margin:12px 0}
+.people-search input{margin-top:5px}
+.people-list{max-height:320px;overflow:auto}
+.people-list label{padding:7px 8px;border-radius:5px;font-weight:400;margin:0}
+.people-list label:hover{background:var(--hover)}
+.people-list label:has(:checked){background:var(--soft)}
+.people-actions{position:sticky;bottom:0;display:flex;justify-content:flex-end;gap:10px;padding:14px 0;background:var(--bg);border-top:1px solid var(--border)}
+.people-actions button{background:var(--accent);border-color:var(--accent);color:var(--panel);font-weight:600}
+.people-actions button:hover{filter:brightness(1.1)}
+.people-editor :is(input,button,a){scroll-margin-bottom:85px}
+@media(max-width:540px){.people-grid{grid-template-columns:1fr}.people-editor .section-header h2{width:auto}}

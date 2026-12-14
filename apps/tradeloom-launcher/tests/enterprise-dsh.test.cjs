@@ -506,7 +506,7 @@ test('Server scene switches park only a bounded hidden view and reload it before
     setBounds(bounds) { this.bounds = bounds }
     setVisible(visible) { this.visible = visible }
   }
-  let policy = { ...verified, workbench: { ...verified.workbench, server: ['console', 'groups'] } }
+  let policy = { ...verified, workbench: { ...verified.workbench, server: ['console', 'groups', 'accounts', 'permissions'] } }
   const session = { fetch: async () => Response.json(policy) }
   const win = await openEnterpriseWorkbench({
     BrowserWindow: Window, WebContentsView: View, origin: 'https://example.test', session, mode: 'server',
@@ -532,7 +532,7 @@ test('Server scene switches park only a bounded hidden view and reload it before
   assert.equal(place('console'), 1)
   await tick()
   const [consoleView] = win.views
-  assert.equal(consoleView.webContents.getURL(), 'https://example.test/enterprise/console/')
+  assert.equal(consoleView.webContents.getURL(), 'https://example.test/enterprise/console/panes/overview/')
   assert.ok(ready.some(([id, generation]) => id === 'console' && generation === 1))
   ipc.emit('enterprise-dsh:place', local, ['console', [0, 0, 600, 600], 1])
   assert.equal(ready.filter(([id, generation]) => id === 'console' && generation === 1).length, 1,
@@ -547,13 +547,31 @@ test('Server scene switches park only a bounded hidden view and reload it before
   await tick()
   const groupsView = win.views.find(view => view !== consoleView)
   assert.ok(groupsView)
+  place('members')
+  await tick()
+  const directory = win.views.find(view => view.webContents.getURL()?.endsWith('/panes/members/'))
+  assert.ok(directory)
+  const navigate = async (path, blocked) => {
+    let prevented = false
+    directory.webContents.emit('will-navigate', { preventDefault() { prevented = true } }, 'https://example.test' + path)
+    await tick()
+    assert.equal(prevented, blocked, path)
+  }
+  await navigate('/enterprise/console/panes/permissions/?user=4&q=private#permissions', true)
+  assert.equal(groupsView.webContents.getURL(), 'https://example.test/enterprise/console/panes/permissions/?user=4')
+  assert.ok(directory.webContents.getURL().endsWith('/panes/members/'))
+  await navigate('/enterprise/console/people/accounts/new/?from_group=2', false)
+  await navigate('/admin/auth/user/add/', true)
+  await navigate('/enterprise/console/panes/groups/', true)
+  assert.equal(groupsView.webContents.getURL(), 'https://example.test/enterprise/console/panes/groups/')
+  remove('members', 'discard')
 
   activate('console')
   remove('groups', 'scene-change')
   const consoleGeneration = place('console')
   await tick()
   assert.ok(win.views.includes(consoleView), 'the existing view container is reused')
-  assert.equal(consoleView.webContents.getURL(), 'https://example.test/enterprise/console/')
+  assert.equal(consoleView.webContents.getURL(), 'https://example.test/enterprise/console/panes/overview/')
   assert.equal(consoleView.webContents.loadCount, 3, 'return loads a fresh page after the blank park')
   assert.ok(ready.some(([id, generation]) => id === 'console' && generation === consoleGeneration))
   remove('console', 'discard', 1)
@@ -922,7 +940,7 @@ test('trusted policy selects locally fixed routes and separate edition scenes', 
   assert.equal(projectWorkbench({ ...verified, role: 'member' }, 'personal').erpnextStatus, false)
   assert.equal(projectWorkbench({ ...verified, capabilities: {} }, 'personal').erpnextStatus, false)
   assert.deepEqual([...server.routes], [
-    ['console', '/enterprise/console/'],
+    ['console', '/enterprise/console/panes/overview/'],
     ['groups', '/enterprise/console/panes/groups/'],
     ['credentials', '/enterprise/console/panes/credentials/'],
     ['login-security', '/enterprise/console/login-security/'],
@@ -2056,4 +2074,19 @@ test('enterprise surfaces yield to shell overlays and resume with current bounds
   assert.equal(bounds(), '[0,0,300,200]')
   panel.classList.add('pi-tab-inactive')
   assert.equal(bounds(), 'null')
+})
+
+test('Server pairs account and membership directories with scoped permission panels', () => {
+  const server = grants => projectWorkbench({ ...verified, workbench: { server: grants } }, 'server')
+  const paired = server(['accounts', 'permissions', 'groups'])
+  assert.deepEqual(paired.scenes.map(scene => scene.panels.map(p => p.surfaceId)),
+    [['accounts', 'permissions'], ['members', 'groups']])
+  for (const scene of paired.scenes) {
+    assert.equal(scene.panels[0].col + scene.panels[0].w, scene.panels[1].col)
+    assert.equal(scene.panels[1].col + scene.panels[1].w, scene.cols + 1)
+    assert.ok(scene.panels.every(p => paired.routes.has(p.surfaceId)))
+  }
+  assert.equal(server(['accounts', 'permissions']).routes.has('members'), false)
+  assert.equal(server(['groups']).routes.has('accounts'), false)
+  assert.equal(server(['groups']).routes.has('members'), false)
 })

@@ -23,6 +23,16 @@
 </aside>
 {% endif %}
 <main id="main">
+  {% if component == 'overview' %}
+  <section class="service-home">
+    <div class="directory-head"><h2>企业服务</h2><span class="badge">{% if request.is_secure %}HTTPS 连接{% else %}本机连接{% endif %}</span></div>
+    <p>当前登录 <strong>{{ request.user.get_username }}</strong></p>
+    <label for="personal-client-address">当前服务地址</label>
+    <input id="personal-client-address" type="text" value="{{ personal_client_origin }}" readonly>
+    <p class="muted">{% if request.is_secure %}打开顶部“公网发布”，复制包含公司标识的连接给同事。{% else %}此地址仅供本机使用。远程接入请使用顶部“公网发布”。{% endif %}</p>
+  </section>
+  {% endif %}
+  {% if component == 'accounts' or component == 'members' %}{% include "enterprise_portal/people_directory.html" %}{% endif %}
   {% if not component %}
   <header class="page-header"><div><h1>企业控制台</h1><p>查看账号、数据访问范围和服务状态。</p></div><span class="badge">只读权限总览</span></header>
   <section aria-labelledby="personal-client-address-title">
@@ -43,10 +53,12 @@
     {% endif %}
   </section>
   {% endif %}
-  {% if can_view_accounts and not component or component == 'accounts' %}<section id="accounts" aria-labelledby="accounts-title">
+  {% if can_view_accounts and not component %}<section id="accounts" aria-labelledby="accounts-title">
     <div class="section-header"><h2 id="accounts-title">用户与用户组</h2>{% if can_manage_registrars %}<a class="button" href="{% url 'enterprise-registrar-setup' %}">工厂与登记员设置</a>{% endif %}
-      {% if can_admin_users_list %}<a class="button" href="/admin/auth/user/">{% if can_admin_users_view and can_admin_users_change %}查看和修改账号{% elif can_admin_users_view %}查看账号{% else %}修改账号{% endif %}</a>{% endif %}{% if can_admin_users_add %}<a class="button" href="/admin/auth/user/add/">新增账号</a>{% endif %}
-      {% if can_admin_groups_list %}<a class="button" href="/admin/auth/group/">{% if can_admin_groups_view and can_admin_groups_change %}查看和修改用户组{% elif can_admin_groups_view %}查看用户组{% else %}修改用户组{% endif %}</a>{% endif %}{% if can_admin_groups_add %}<a class="button" href="/admin/auth/group/add/">新增用户组</a>{% endif %}
+      <a class="button" href="{% url 'enterprise-console-pane' 'accounts' %}">查看账号</a>
+      {% if people_add_account %}<a class="button" href="{% url 'enterprise-account-add' %}">新增账号</a>{% endif %}
+      {% if can_view_groups %}<a class="button" href="{% url 'enterprise-console-pane' 'members' %}">用户组与成员</a>{% endif %}
+      {% if people_add_group %}<a class="button" href="{% url 'enterprise-group-add' %}">新增用户组</a>{% endif %}
     </div>
     <form method="get" class="account-search" action="{% if component %}{% url 'enterprise-console-pane' 'accounts' %}{% else %}{% url 'enterprise-console' %}{% endif %}#accounts">
       <label for="account-search">查找账号或用户组成员</label><input id="account-search" type="search" name="q" value="{{ account_search }}" maxlength="150" autocomplete="off" placeholder="输入账号名或用户组名称">
@@ -87,9 +99,9 @@
   {% endif %}
   {% if can_view_groups and not component or component == 'groups' %}<section id="group-permissions" aria-labelledby="group-permissions-title">
     <h2 id="group-permissions-title">用户组权限预览</h2>
-    <form method="get" action="#group-permissions"><input type="hidden" name="user" value="{{ selected_account.pk }}">{% if account_search %}<input type="hidden" name="q" value="{{ account_search }}">{% endif %}{% if request.GET.page %}<input type="hidden" name="page" value="{{ request.GET.page }}">{% endif %}<label>查看用户组 <select name="group">{% for group in account_groups %}<option value="{{ group.pk }}"{% if group.pk == group_projection.group.pk %} selected{% endif %}>{{ group.name }}</option>{% endfor %}</select></label><button type="submit">查看此组权限</button></form>
+    {% if not component %}<form method="get" action="#group-permissions"><input type="hidden" name="user" value="{{ selected_account.pk }}">{% if account_search %}<input type="hidden" name="q" value="{{ account_search }}">{% endif %}{% if request.GET.page %}<input type="hidden" name="page" value="{{ request.GET.page }}">{% endif %}<label>查看用户组 <select name="group">{% for group in account_groups %}<option value="{{ group.pk }}"{% if group.pk == group_projection.group.pk %} selected{% endif %}>{{ group.name }}</option>{% endfor %}</select></label><button type="submit">查看此组权限</button></form>{% endif %}
     {% if group_projection %}<h3>{{ group_projection.group.name }}</h3><p>{{ group_projection.meaning }}</p>
-    <p class="notice">仅此组、启用的普通账号投影，不含其他组、直接授权、职员或超级管理员资格；不是该组所有成员的最终权限。{% if component %}请到<a href="{% url 'enterprise-console-pane' 'accounts' %}">账号列表</a>查看实际成员的组合结果。{% else %}实际成员请从上方选择账号查看组合结果。{% endif %}</p>
+    <p class="notice">仅此组、启用的普通账号投影，不含其他组、直接授权、职员或超级管理员资格；不是该组所有成员的最终权限。{% if component %}选择成员可查看其实际生效权限。{% else %}实际成员请从上方选择账号查看组合结果。{% endif %}</p>
     {% include "enterprise_portal/permission_table.html" with sections=group_permission_sections rows=group_projection.rows filter_id="group-permission-filter" %}
     <details><summary>该组当前显式权限声明</summary>{% for permission in group_projection.permissions %}<p><code>{{ permission }}</code></p>{% empty %}<p>没有显式权限声明。</p>{% endfor %}</details>
     {% else %}<p>暂无用户组。</p>{% endif %}
@@ -111,7 +123,7 @@
     {% if not component %}<dl class="boundaries"><div><dt>企业服务权限</dt><dd>控制业务数据的读取、写入及可见范围，在本控制台查看。</dd></div><div><dt>Windows 与 SSH 权限</dt><dd>由服务器的 Windows 账号与 OpenSSH 管理，不随业务用户组授予。工厂登记员不获得服务器登录、命令或文件管理权限。</dd></div></dl>{% endif %}
   </section>
   {% endif %}
-  {% if not component and can_operate %}
+  {% if not component and can_operate or component == 'overview' and can_operate %}
   <section id="ssh-policy" aria-labelledby="ssh-policy-title">
     <div class="section-header"><h2 id="ssh-policy-title">OpenSSH 权限与状态</h2><button id="check-ssh-policy" type="button">检查 OpenSSH 状态</button></div>
     <p>手动读取服务器服务状态与配置声明。业务账号权限与 Windows 登录权限分别管理。</p>
@@ -289,8 +301,9 @@
   </section>
   {% endif %}
 </main>
-{% if component == 'credentials' or component == 'assistant' or not component and can_operate %}
+{% if component == 'credentials' or component == 'assistant' or not component and can_operate or component == 'overview' and can_operate %}
 <script src="{% static 'enterprise_portal/console.js' %}" defer></script>
 {% endif %}
+{% if component == 'accounts' or component == 'members' %}<script src="{% static 'enterprise_portal/people_directory.js' %}" defer></script>{% endif %}
 {% if can_view_accounts %}<script src="{% static 'enterprise_portal/permission-filter.js' %}" defer></script>{% endif %}
 {% include "enterprise_portal/live_permissions.html" %}</body></html>
