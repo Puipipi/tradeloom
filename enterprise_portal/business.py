@@ -1028,7 +1028,7 @@ def _read_business(request, kind, *, embedded, import_error="", sku_error="", sk
                 "owner_market_trial_stages": [
                     {"value": key, "label": label} for key, label in OwnerMarketTrialOutcome.Stage.choices
                 ],
-                "owner_sku_trial_choices": owner_sku_rows(request.user)[0] if caps["batch_detail"] else [],
+                "owner_sku_trial_choices": owner_sku_rows_page,
                 "products": rows,
                 "product_page": page,
                 "result_count": page.paginator.count,
