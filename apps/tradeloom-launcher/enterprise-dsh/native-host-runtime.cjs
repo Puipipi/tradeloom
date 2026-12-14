@@ -24,7 +24,7 @@ async function verifyFile(file, expected, signal) {
     throw new Error('Invalid native DSH runtime asset')
   }
   const hash = createHash('sha256')
-  for await (const chunk of createReadStream(file, { signal })) hash.update(chunk)
+  for await (const chunk of createReadStream(file, { signal, highWaterMark: 512 * 1024 })) hash.update(chunk)
   if (hash.digest('hex') !== expected) throw new Error('Incompatible native DSH runtime asset')
 }
 

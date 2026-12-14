@@ -53,6 +53,15 @@
     <div class="portal-heading"><h1>ERP 库存与采购</h1></div>
   </header>
   <main id="portal-content" class="portal-content erpnext-page">
+    {% if show_order_tools %}<section aria-label="订单内库存">
+      <h2>工作台订单</h2>
+      <p>按订单查看需要采购、已经收到和剩余的物料。这里的记录保存在工作台，不会自动写入 ERPNext。</p>
+      <div class="erpnext-actions">
+        <a href="{% url 'enterprise-trade-operations' %}?step=material">按单备料与采购</a>
+        <a href="{% url 'enterprise-trade-operations' %}?step=stock">查库存与收发料</a>
+        <a href="{% url 'enterprise-trade-operations' %}?step=documents">核对采购、入库和回款单</a>
+      </div>
+    </section><h2>外部 ERPNext</h2>{% endif %}
     {% if state %}<section class="erpnext-state" aria-label="连接状态">
       <p role="status" data-state="{{ state }}">
         {% if state == "connected" %}ERPNext 已连接。

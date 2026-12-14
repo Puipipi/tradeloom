@@ -216,8 +216,9 @@ def trade_page(request, *, part):
                 field,book,step=("vendor","suppliers","offer") if request.GET.get("vendor") else ("staff","staff","plan")
                 ctx["selection"]=card=contacts.card_for(user,book,request.GET[field])
                 ctx["params"]=f"&tab={step}&{field}={card.pk}"
-            elif request.GET.get("step")=="cost":
-                ctx["params"]="&tab=cost"
+            elif request.GET.get("step") in {"cost", "material", "stock", "documents"}:
+                ctx["step"] = request.GET["step"]
+                ctx["params"] = "&tab=" + ctx["step"]
     ref = request.GET.get("order","")
     if not ref:
         if request.method=="POST":
@@ -254,6 +255,9 @@ def trade_page(request, *, part):
             order=ctx["order"]=get_object_or_404(orders,pk=uuid.UUID(ref))
         except ValueError:
             raise Http404
+        if not limited and request.GET.get("tab") == "documents":
+            from .trade_documents import documents
+            return documents(request, order)
         tabs = allowed.split()
         if limited:
             duties=set(order.assignments.filter(member=user).values_list("duty",flat=True))

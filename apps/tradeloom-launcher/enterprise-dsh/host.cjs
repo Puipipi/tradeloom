@@ -384,7 +384,13 @@ async function openEnterpriseWorkbench({
   function removeView(id, { reason } = {}) {
     const panel = panels.get(id)
     if (!panel) return
-    if (reason === 'scene-change' && park(id, panel)) return
+    if (reason === 'scene-change') {
+      // A shared assistant can be an inactive tab in the next scene. Its
+      // second removal must not destroy the original suspended guest. Keep
+      // the original expiry and run the full checks when it becomes visible.
+      if (panel.parked?.seat && !panel.bounds && !panel.loading && warm.get(id) === panel.parked) return
+      if (park(id, panel)) return
+    }
     forgetWarm(id)
     panels.delete(id)
     closeNodeEditor(panel)

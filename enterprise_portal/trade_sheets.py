@@ -6,7 +6,7 @@ from .trade_logic import require
 from .trade_forms import SECTIONS
 
 
-def preview(upload, tab):
+def workbook_rows(upload, *, strict=False):
     require(upload and upload.name.lower().endswith(".xlsx") and upload.size <= 6*1024**2,
             "请选择不超过 6 MB 的 xlsx 表格。")
     try:
@@ -22,14 +22,24 @@ def preview(upload, tab):
                     require(b"<!DOCTYPE" not in xml and b"<!ENTITY" not in xml,"请另存为普通工作表。")
         book=load_workbook(stream,read_only=True,keep_links=False,data_only=True)
         try:
-            rows=list(book.worksheets[0].iter_rows(max_row=512,max_col=35,values_only=True))
+            sheet = book.worksheets[0]
+            if strict:
+                require(sheet.max_row and sheet.max_row <= 512 and sheet.max_column and sheet.max_column <= 35,
+                        "请将要核对的列和明细复制到一张新表内，最多 35 列、512 行。")
+                rows = list(sheet.iter_rows(max_row=sheet.max_row, max_col=sheet.max_column, values_only=True))
+            else:
+                rows = list(sheet.iter_rows(max_row=512, max_col=35, values_only=True))
         finally:
             book.close()
-        return extract(rows,tab)
+        return rows
     except ValidationError:
         raise
     except Exception:
         raise ValidationError("无法读取，请使用普通未加密的工作簿，确认已重新计算并保存。") from None
+
+
+def preview(upload, tab):
+    return extract(workbook_rows(upload), tab)
 
 
 def extract(rows,tab):

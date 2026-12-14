@@ -16,6 +16,7 @@ from workbench.erpnext.drafts import (
 from workbench.models import ErpNextDraftOperation
 
 from .forms import PurchaseOrderDraftForm, PurchaseOrderItemsFormSet
+from .policy import can_view_business_workflows
 
 
 _STATUS_TEXT = {
@@ -116,6 +117,7 @@ def _render(request, *, message="", state=None, create_form=None, itemset=None,
         create_form, itemset = _new_create_forms()
     return render(request, "enterprise_portal/erpnext_status.html", {
         "state": state,
+        "show_order_tools": can_view_business_workflows(request.user),
         "message": message,
         "recent_operations": _recent(request.user),
         "create_form": create_form,

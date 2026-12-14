@@ -665,7 +665,8 @@ def products_pane(request):
                 return _read_business(request, "products", embedded=True, sku_success=sku_success,
                                       owner_sku_params=request.POST)
             if action == "save":
-                allowed = {"csrfmiddlewaretoken", "owner_sku_action", "owner_sku_id", "request_key", "sku",
+                period_keys = {"period_month", "period_market"}
+                allowed = period_keys | {"csrfmiddlewaretoken", "owner_sku_action", "owner_sku_id", "request_key", "sku",
                            "name", "series", "sub_category", "size", "material", "active", "hs_code",
                            "price", "price_currency", "cost_cny", "freight_cny", "units", "commission",
                            "export_rebate_basis_cny", "export_rebate_rate",
@@ -676,9 +677,18 @@ def products_pane(request):
                     raise OwnerSkuCatalogError("保存表单内容无效，请刷新产品资料页后重试。")
                 if len(request.POST.getlist("request_key")) != 1:
                     raise OwnerSkuCatalogError("保存表单内容无效，请刷新产品资料页后重试。")
-                save_owner_sku(request.user, request.POST)
+                values = request.POST.copy()
+                period_values = None
+                if period_keys.intersection(values):
+                    if not period_keys.issubset(values):
+                        raise OwnerSkuCatalogError("请重新选择目的市场和月份。")
+                    normalize_period(values["period_market"], values["period_month"])
+                    period_values = request.POST
+                    for key in period_keys:
+                        del values[key]
+                save_owner_sku(request.user, values)
                 return _read_business(request, "products", embedded=True, sku_success="SKU 已保存。",
-                                      owner_sku_params=request.POST)
+                                      owner_sku_params=request.POST, owner_sku_period_values=period_values)
 
             allowed = {"csrfmiddlewaretoken", "owner_sku_action", "sku_import_key",
                        "owner_sku_q", "owner_sku_active", "owner_sku_page"}

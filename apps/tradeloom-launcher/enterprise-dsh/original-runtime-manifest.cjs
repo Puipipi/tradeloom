@@ -23,7 +23,7 @@ async function verifyFile(filename, expected, signal) {
   if (!file.isFile() || file.size !== expected.bytes) incompatible(expected.path)
   const hash = createHash('sha256')
   if (file.size <= 256 * 1024) hash.update(await readFile(filename, { signal }))
-  else for await (const chunk of createReadStream(filename, { signal })) hash.update(chunk)
+  else for await (const chunk of createReadStream(filename, { signal, highWaterMark: 512 * 1024 })) hash.update(chunk)
   if (hash.digest('hex') !== expected.sha256) incompatible(expected.path)
 }
 
@@ -31,33 +31,39 @@ async function verifyTree(root, files, signal) {
   const expected = new Map(files.map(file => [file.path, file]))
 
   // Keep reads bounded. Always verify every byte on a new host launch.
-  const batch = []
-  async function flush() {
-    const pending = batch.splice(0)
-    await Promise.all(pending.map(({ filename, file }) => verifyFile(filename, file, signal)))
+  // Resolve and read different files concurrently. A directory is always
+  // checked before descending. Never cache a verdict across launches.
+  const pending = new Set()
+  let failure
+  async function check(filename, file) {
+    if (await realpath(filename) !== filename) incompatible(file.path)
+    await verifyFile(filename, file, signal)
   }
   async function walk(directory, prefix) {
     for (const item of await readdir(directory, { withFileTypes: true })) {
       signal.throwIfAborted()
+      if (failure) throw failure
       const relative = prefix + item.name
       const filename = path.join(directory, item.name)
-      if (await realpath(filename) !== filename) incompatible(relative)
       if (ordinaryDirectory(item)) {
+        if (await realpath(filename) !== filename) incompatible(relative)
         await walk(filename, relative + '/')
       } else if (item.isFile() && relative === manifestName) {
-        continue
+        if (await realpath(filename) !== filename) incompatible(relative)
       } else {
         const file = expected.get(relative)
         if (!item.isFile() || !file) incompatible(relative)
-        batch.push({ filename, file })
-        if (batch.length === 8) await flush()
         expected.delete(relative)
+        const job = check(filename, file).catch(error => { failure ??= error })
+          .finally(() => pending.delete(job))
+        pending.add(job)
+        if (pending.size >= 8) await Promise.race(pending)
       }
     }
   }
-
-  await walk(root, '')
-  await flush()
+  try { await walk(root, '') } finally { await Promise.all(pending) }
+  signal.throwIfAborted()
+  if (failure) throw failure
   if (expected.size !== 0) incompatible(expected.keys().next().value)
 }
 

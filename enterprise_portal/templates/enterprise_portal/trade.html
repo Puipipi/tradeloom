@@ -13,26 +13,27 @@
 {% if not order %}
 {% if part == "operations" %}
 <nav class="tabs"><a href="?directory=suppliers">找供应商</a><a href="?directory=buyers">找客户</a><a href="?directory=staff">人员与分工</a><a href="{% url 'enterprise-owner-quote-sourcing' %}">采购询价</a><a href="{% url 'enterprise-owner-quote-drafts' %}">客户报价</a></nav>
-{% if params %}<p class="ok">{% if selection %}已选 {{ selection.label }}，请点要带入的订单。{% else %}选择一张单据开始核算。先填供应商报价和工时，再算售价。{% endif %}</p>{% endif %}
+{% if params %}<p class="ok">{% if selection %}已选 {{ selection.label }}，请点要带入的订单。{% elif step == "material" %}选订单查看用量、备料与采购。{% elif step == "stock" %}选订单查看物料库存、收货和领料记录。{% elif step == "documents" %}选订单核对采购、入库、出货和回款单。{% else %}选择一张单据开始核算。先填供应商报价和工时，再算售价。{% endif %}</p>{% endif %}
 <datalist id="buyer-picks">{% for c in buyers %}<option value="{{ c.label }}">{{ c.area }}</option>{% endfor %}</datalist>
 <section><details {% if new_open or new.errors or not page.paginator.count %}open{% endif %}><summary>＋ 新建询盘或订单</summary>
 <p>先给询盘一个内部编号。成交后沿用这个编号，逐步补上报价、合同、采购、生产和出货。</p>
 <form method="post">{% csrf_token %}{% include "enterprise_portal/trade_fields.html" with form=new %}<button class="primary">建立单据</button></form></details></section>
 {% endif %}
-<section><form class="bar" method="get">{% if selection %}<input type="hidden" name="{% if selection.kind == 'staff' %}staff{% else %}vendor{% endif %}" value="{{ selection.pk }}">{% elif params %}<input type="hidden" name="step" value="cost">{% endif %}<input type="search" name="q" value="{{ q }}" aria-label="查找" placeholder="搜单号{% if not limited %}或客户{% endif %}"><button>查找</button>{% if q %}<a href="{{ request.path }}">清除</a>{% endif %}<small>{{ page.paginator.count }} 单</small></form>
+<section><form class="bar" method="get">{% if selection %}<input type="hidden" name="{% if selection.kind == 'staff' %}staff{% else %}vendor{% endif %}" value="{{ selection.pk }}">{% elif params %}<input type="hidden" name="step" value="{{ step }}">{% endif %}<input type="search" name="q" value="{{ q }}" aria-label="查找" placeholder="搜单号{% if not limited %}或客户{% endif %}"><button>查找</button>{% if q %}<a href="{{ request.path }}">清除</a>{% endif %}<small>{{ page.paginator.count }} 单</small></form>
 {% for o in page %}<a class="order" href="?order={{ o.pk }}{{ params }}"><strong>{{ o.number }}{% if not limited %} · {{ o.customer }}{% endif %}</strong><span>{{ o.work }}{% if o.status %} · {{ o.status }}{% endif %}</span>
 <span>交货 {{ o.due|date:"m/d" }}</span>{% if o.next %}<span>跟进 {{ o.next }}</span>{% endif %}{% if o.balance != None %}<span>待收 {{ o.balance }} {{ o.currency }}</span>{% endif %}
 {% for notice in o.notices %}<em>{{ notice }}</em>{% endfor %}</a>
 {% empty %}<p>没有找到单据。{% if part == 'shipping' %}先在「生产与采购」中建单。{% endif %}</p>{% endfor %}
-<div class="bar">{% if page.has_previous %}<a href="?q={{ q|urlencode }}{% if selection %}&{% if selection.kind == 'staff' %}staff{% else %}vendor{% endif %}={{ selection.pk }}{% elif params %}&step=cost{% endif %}&page={{ page.previous_page_number }}">上一页</a>{% endif %}
-{% if page.has_next %}<a href="?q={{ q|urlencode }}{% if selection %}&{% if selection.kind == 'staff' %}staff{% else %}vendor{% endif %}={{ selection.pk }}{% elif params %}&step=cost{% endif %}&page={{ page.next_page_number }}">下一页</a>{% endif %}</div></section>
+<div class="bar">{% if page.has_previous %}<a href="?q={{ q|urlencode }}{% if selection %}&{% if selection.kind == 'staff' %}staff{% else %}vendor{% endif %}={{ selection.pk }}{% elif params %}&step={{ step }}{% endif %}&page={{ page.previous_page_number }}">上一页</a>{% endif %}
+{% if page.has_next %}<a href="?q={{ q|urlencode }}{% if selection %}&{% if selection.kind == 'staff' %}staff{% else %}vendor{% endif %}={{ selection.pk }}{% elif params %}&step={{ step }}{% endif %}&page={{ page.next_page_number }}">下一页</a>{% endif %}</div></section>
 {% else %}
 <div class="metrics"><div>预计交货<b>{{ order.due|date:"Y-m-d" }}</b></div>
 {% if not limited %}<div>当前环节<b>{{ phase }}</b></div><div>指令核对<b>{{ approved|yesno:"已通过,待核对" }}</b></div><div>出运<b>{{ shipment }}</b></div>{% endif %}
 {% if contract %}<div>实收 · {{ order.currency }}<b>{{ paid }}</b></div><div>待收 · {{ order.currency }}<b>{{ balance }}</b></div>{% if not limited %}<div>收支净额<b>{{ net }}</b></div>{% endif %}{% endif %}
 {% if released and limited %}<div><b>已登记放单</b></div>{% endif %}</div>
 {% if alerts %}<aside>{% for note in alerts %}<div>{{ note }}</div>{% endfor %}</aside>{% endif %}
-<div class="tabs" aria-label="订单环节">{% for k,name in tabs %}<a {% if k == tab %}aria-current="page"{% endif %} href="?order={{ order.pk }}&tab={{ k }}">{{ name }}</a>{% endfor %}</div>
+<div class="tabs" aria-label="订单环节">{% for k,name in tabs %}<a {% if k == tab %}aria-current="page"{% endif %} href="?order={{ order.pk }}&tab={{ k }}">{{ name }}</a>{% endfor %}
+{% if not limited %}<a href="?order={{ order.pk }}&amp;tab=documents&amp;kind={% if tab == 'stock' %}receipt{% elif tab == 'payment' %}payment{% elif part == 'shipping' %}shipment{% else %}purchase{% endif %}">单据核对</a>{% endif %}</div>
 {% if not limited and not released and part == "operations" %}<p class="path">先录款式，再比价核算。成交后登记合同，备料并核对指令，最后安排生产和出货。{% if contract.deposit %}约定定金 {{ contract.deposit }} {{ order.currency }}。{% endif %}</p>{% endif %}
 {% if saved %}<p class="ok" role="status">已保存 · {{ heading }}。{% if history.0.details.result %}{{ history.0.details.result }}{% endif %} {% if history.0.details.draft %}<a href="{% url 'enterprise-owner-quote-drafts' %}?draft={{ history.0.details.draft }}">打开报价 →</a>{% endif %}{% if next_step %}　<a href="{% if next_shipping %}{% url 'enterprise-trade-shipping' %}{% else %}{% url 'enterprise-trade-operations' %}{% endif %}?order={{ order.pk }}&amp;tab={{ next_step }}">继续 · {{ next_title }} →</a>{% endif %}</p>{% endif %}
 {% if not limited and tab == 'offer' %}
@@ -84,7 +85,7 @@
 <script src="{% static 'enterprise_portal/trade-row.js' %}" defer></script>{% endif %}
 <form method="post" id="step-form">{% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
 {% include "enterprise_portal/trade_fields.html" %}
-<button class="primary step-save" {% if tab == 'release' and not can_release %}disabled{% endif %}>保存 · {{ heading }}</button></form></section>
+<div class="save-bar"><button class="primary step-save" {% if tab == 'release' and not can_release %}disabled{% endif %}>保存 · {{ heading }}</button></div></form></section>
 {% endif %}
 {% if history %}<section><h2>已记录 · {{ history|length }}</h2>{% for row in history %}<details {% if forloop.first %}open{% endif %}>
 <summary>{{ row.created|date:"m-d H:i" }}　{{ row.actor.username }}　{{ row.details.item }}　{{ row.details.result }}</summary>

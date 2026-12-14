@@ -17,8 +17,8 @@
 .trade .scroll{overflow:auto}.trade table{width:100%;text-align:left;min-width:620px}.trade th,.trade td{padding:10px}.trade dd{margin:0;font-weight:500}
 .trade .ok,.trade .path,.trade [data-paste] p{max-width:none}
 .trade .ok a{display:inline-block;padding:3px 10px;background:var(--panel);border:1px solid var(--border);border-radius:6px}
-.trade .step-save{position:sticky;bottom:8px;z-index:1;box-shadow:0 0 0 3px var(--panel)}
+.trade .save-bar{position:sticky;bottom:0;z-index:1;background:var(--panel);border-top:1px solid var(--border);padding:9px 0}.trade .order>div{margin-right:auto}.trade .order form.bar{margin:0}
 .trade #step-form .fields :is(input,select,textarea){scroll-margin-bottom:68px}
 .trade .order input[readonly]{cursor:text}
-@media(max-height:480px){.trade .step-save{position:static}}
+@media(max-height:480px){.trade .save-bar{position:static}}
 @media print{.trade :is(form,.tabs,header a,button){display:none}}

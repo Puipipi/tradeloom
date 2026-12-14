@@ -1,0 +1,38 @@
+{% load static %}<!doctype html>
+<html lang="zh-Hans"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>单据核对 · {{ order.number }}</title>
+<link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}">
+<link rel="stylesheet" href="{% static 'enterprise_portal/trade.css' %}">
+{% include "enterprise_portal/live_permissions.html" %}</head>
+<body><main class="trade">
+<header><div><small>单据核对　/　{{ order.number }}</small><h1>{{ order.customer }} · {{ label }}</h1></div>
+<a href="{% url 'enterprise-trade-operations' %}?order={{ order.pk }}&tab=material">备料与采购</a>
+<a href="{% url 'enterprise-trade-operations' %}?order={{ order.pk }}&tab=stock">收货与领料</a>
+<a href="{% url 'enterprise-trade-shipping' %}?order={{ order.pk }}&tab=ship">出运</a>
+<a href="{% url 'enterprise-trade-shipping' %}?order={{ order.pk }}&tab=payment">到账与支出</a></header>
+<nav class="tabs">{% for k,title in kinds %}<a {% if kind == k %}aria-current="page"{% endif %} href="?order={{ order.pk }}&tab=documents&kind={{ k }}">{{ title }}</a>{% endfor %}</nav>
+<p>先核对外来单据，再按实物和银行流水办理。这里的确认只留核对记录，不改变库存、收款或出运状态。</p>
+{% if warning %}<aside role="alert">{{ warning }}</aside>{% endif %}
+<section><details {% if warning or not pending and not checked %}open{% endif %}><summary>＋ 读入{{ label }}明细</summary>
+<form method="post" enctype="multipart/form-data">{% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
+<p>第一行填列名，列的顺序不限。可粘贴从表格复制的内容，也可选一个 xlsx 文件。只读第一张表，每次最多 200 条。</p>
+<p>{% if stock %}推荐列名　<strong>物料编号　数量　单位　日期</strong>。按本单备料中的编号或唯一名称匹配。无单位可留空。{% else %}推荐列名　<strong>单据号　金额　币种　日期</strong>。本单币种 {{ order.currency }}。{% endif %} 日期可省略，填写时用 2026-12-15 这样的格式。编号有前导零时，请先设为文本。</p>
+<div class="fields"><label>来源表号<input name="batch" value="{{ batch }}" required maxlength="60" placeholder="例如 {{ order.number }}-01"></label>
+<label>选取表格<input type="file" name="sheet" accept=".xlsx"></label>
+<label class="wide">或粘贴含列名的多行内容<textarea name="pasted" rows="4" maxlength="96000" placeholder="{% if stock %}物料编号&#9;数量&#9;单位&#10;M-01&#9;300&#9;米{% else %}单据号&#9;金额&#9;币种&#10;P-01&#9;1200&#9;{{ order.currency }}{% endif %}">{{ pasted }}</textarea></label></div>
+<button class="primary" name="action" value="read">生成待核对明细</button></form></details></section>
+<section><h2>待核对 {{ pending|length }} 条{% if count %}　<em>{{ count }} 条需更正</em>{% endif %}</h2>
+{% if count %}<p>物料未匹配时，先补齐本单备料，再回来核对。原表有误时，跳过该行，改正后换一个表号重新带入有误的行。</p>{% endif %}
+{% for p in pending %}<div class="order"><div><small>{{ p.batch }} · 第 {{ p.line }} 行　{{ p.day }}</small>
+<div><strong>{{ p.ref|default:"缺少编号" }}</strong>　{{ p.value|default:"缺少数值" }} {{ p.unit }}{% if p.code %}　对应 {{ p.code }} · {{ p.name }}{% endif %}</div>
+{% for issue in p.issues %}<em>{{ issue }}</em>　{% endfor %}</div>
+<form method="post" class="bar">{% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}"><input type="hidden" name="source" value="{{ p.pk }}">
+<button class="primary" name="action" value="confirm" {% if p.issues %}disabled{% endif %}>核对无误</button><button name="action" value="skip">跳过此行</button></form></div>
+{% empty %}<p>没有待核对的明细。</p>{% endfor %}</section>
+{% if checked %}<section><h2>处理记录 · {{ checked|length }}</h2>
+{% for p in checked %}<div class="order"><strong>{{ p.status }} · {{ p.batch }} 第 {{ p.line }} 行</strong>
+<span>{{ p.ref|default:"缺少编号" }}　{{ p.value }} {{ p.unit }}　{{ p.day }}</span>
+{% if p.code %}<span>{{ p.code }} · {{ p.name }}</span>{% endif %} {% for issue in p.issues %}<em>{{ issue }}</em>{% endfor %}
+<small>处理于 {{ p.recorded|date:"Y-m-d H:i" }}</small></div>{% endfor %}</section>{% endif %}
+</main></body></html>

@@ -66,6 +66,15 @@
   const fxButton = panel.querySelector('#sku-fx')
   const monthInput = panel.querySelector('#sku-period-month')
   let selected = dashboard.querySelector('[data-selected-market]').dataset.selectedMarket
+  // Carry the displayed market through a normal form navigation, without
+  // sharing settings or pricing details across windows or accounts.
+  panel.addEventListener('formdata', event => {
+    const form = event.target
+    if (form.elements?.owner_sku_action?.value !== 'save'
+        && form.getAttribute('aria-label') !== '筛选当前账号 SKU') return
+    event.formData.set('period_market', selected)
+    event.formData.set('period_month', currentMonth)
+  })
   if (!advice.elements.period_market.value) advice.elements.period_market.value = selected
   let dashboardVersion = 0
   let writeRate = false
