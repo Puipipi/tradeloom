@@ -185,6 +185,8 @@ def workbench_projection(caps, *, registrar, conflict, workflows, owner, console
         (caps["order_followup"] and caps["business_data"], "orders"),
         (workflows, "workflows"),
         (owner, "deliveries"),
+        (owner and workflows, "trade-operations"),
+        (caps.get("trade_tasks") and not owner, "trade-tasks"),
     ):
         if allowed:
             personal.append(surface)
@@ -194,6 +196,8 @@ def workbench_projection(caps, *, registrar, conflict, workflows, owner, console
         (owner, "groups"),
         (can_view_accounts, "permissions"),
         (caps["server_ops"], "database"),
+        (caps["server_ops"], "connections"),
+        (caps["server_ops"], "operations"),
         (owner, "credentials"),
         (can_maintain_login, "login-security"),
     ):
@@ -206,13 +210,23 @@ def workbench_projection(caps, *, registrar, conflict, workflows, owner, console
     }
 
 
+def trade_member(user):
+    return (user.is_authenticated and user.is_active and not user.is_staff
+            and not user.is_superuser and not user.has_perm("enterprise_portal.use_server_operations")
+            and not user.groups.filter(name__in=("企业老板","工厂登记员","服务运维员")).exists())
+
+
 def ui_policy_snapshot(user):
     """Authorization metadata only: no business rows, credentials or providers."""
     import hashlib
     import json
     caps = capability_policy(user)
+    from .models import TradeAssignment
+    assignments = list(TradeAssignment.objects.filter(member=user).order_by("pk").values_list(
+        "pk", flat=True)) if trade_member(user) else []
+    caps["trade_tasks"] = bool(assignments)
     groups = list(user.groups.order_by("pk").values_list("pk", "name"))
-    state = {"user": user.pk, "active": user.is_active, "staff": user.is_staff,
+    state = {"duties": assignments, "user": user.pk, "active": user.is_active, "staff": user.is_staff,
              "superuser": user.is_superuser, "groups": groups,
              "permissions": sorted(user.get_all_permissions()), "capabilities": caps}
     revision = hashlib.sha256(json.dumps(state, sort_keys=True, separators=(",", ":")).encode()).hexdigest()

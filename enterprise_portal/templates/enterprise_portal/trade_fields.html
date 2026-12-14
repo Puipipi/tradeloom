@@ -1,0 +1,1 @@
+{{ form.non_field_errors }}<div class="fields">{% for field in form %}<label {% if field.field.widget.input_type == 'checkbox' or field.field.widget.attrs.rows %}class="wide"{% endif %}>{{ field.label }}{% if not field.field.required %}（选填）{% endif %}{{ field }}{{ field.errors }}</label>{% endfor %}</div>

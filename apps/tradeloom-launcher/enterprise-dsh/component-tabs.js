@@ -2,16 +2,35 @@
   // projected grid are addressable, including panels from a previous login.
   function initialTabs(info, ids) {
     const layout = normalize(undefined, ids)
-    if (!['products', 'customers', 'order-production'].includes(info.sceneId)
-        || !ids.includes('files') || !ids.includes('preview')) return layout
+    // Group only newly projected scenes. Existing splits, closed panels and
+    // explicitly saved tab layouts must take precedence over these defaults.
+    const primary = {
+      center: 'overview', products: 'products-main', customers: 'customers-main',
+      'order-production': 'orders-main', deliverables: 'deliverables-main',
+      'agent-center': 'workflow-main', runs: 'runs-main', quotations: 'business-main',
+      'user-profile': 'business-main',
+    }[info.sceneId]
+    if (!primary || ids.length < 2) return layout
     try {
-      for (const key of ['uiPanelSplitTree:v2', 'uiClosedPanels:v1']) {
+      for (const key of ['uiPanelSplitTree:v2', 'uiClosedPanels:v1', 'uiGridTrackWeights:v1']) {
         const data = JSON.parse(window.localStorage.getItem(key))
-        if (data?.scenes?.[info.sceneId] || data?.[info.sceneId]?.length) return layout
+        if (data?.scenes?.[info.sceneId] || data?.[info.sceneId] !== undefined) return layout
       }
     } catch { return layout }
-    layout.find(group => group.slot === 'files').tabs.push('preview')
-    return layout.filter(group => group.slot !== 'preview')
+    if (!ids.includes(primary)) return layout
+    const ordered = [primary, 'workflow-plan', 'workflow-runs', ...ids]
+    const tabs = [...new Set(ordered)].filter(id => ids.includes(id))
+    if (info.sceneId === 'user-profile' && tabs.includes('files') && tabs.includes('preview')) {
+      return [{ slot: primary, active: primary, tabs: [primary] },
+        { slot: 'files', active: 'files', tabs: tabs.slice(1) }]
+    }
+    // Product handoffs and workflow execution require a mounted assistant.
+    const seat = { products: 'product-chat', 'agent-center': 'workflow-chat' }[info.sceneId]
+    if (seat && tabs.includes(seat)) {
+      return [{ slot: primary, active: primary, tabs: tabs.filter(id => id !== seat) },
+        { slot: seat, active: seat, tabs: [seat] }]
+    }
+    return [{ slot: primary, active: primary, tabs }]
   }
 
   function labelOf(panel) {
@@ -93,11 +112,18 @@
     if (!group) return []
     const available = info.panels.filter(item => item !== panel && !item.classList.contains('pi-closed'))
     const same = item => group.tabs.includes(item.dataset.panelId)
-    const result = available.filter(same).map(item => ({
-      label: '切换到 · ' + labelOf(item), componentAction: () => activate(panel, item.dataset.panelId, true),
-    }))
+    const result = [{ label: '当前 · ' + labelOf(panel), disabled: true }]
+    for (const item of available) {
+      if (same(item)) result.push({
+        label: '标签 · ' + labelOf(item), componentAction: () => activate(panel, item.dataset.panelId, true),
+      })
+      else result.push({ label: (item.classList.contains('pi-tab-inactive') ? '其他标签 · ' : '已展开 · ') + labelOf(item),
+        componentAction: () => {
+          if (activate(item)) item.querySelector('[aria-selected="true"]')?.focus()
+        } })
+    }
     if (canMove(panel)) {
-      if (result.length) result.push({ label: '拆出当前标签 · ' + labelOf(panel), componentAction: () => moveTab(panel, panel) })
+      if (available.some(same)) result.push({ label: '拆出当前标签 · ' + labelOf(panel), componentAction: () => moveTab(panel, panel) })
       for (const item of available.filter(item => !same(item) && canMove(item))) {
         result.push({ label: '并入此处 · ' + labelOf(item), componentAction: () => moveTab(panel, item) })
       }

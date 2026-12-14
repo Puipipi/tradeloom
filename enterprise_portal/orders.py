@@ -31,6 +31,7 @@ def order_search(request, *, embedded=False):
         return render(request, "workbench/orders.html", {
             "business_embed": True,
             "enterprise_business_pane": True,
+            "show_trade": caps["workbook_requirement_read"],
             "order_api_url": reverse("enterprise-orders-api"),
             "order_history_path": reverse("enterprise-workbench-orders"),
         })

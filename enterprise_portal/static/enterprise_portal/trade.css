@@ -1,0 +1,18 @@
+.trade{max-width:1460px;margin:auto;padding:clamp(12px,2vw,30px);overflow-wrap:anywhere;font-size:14px;line-height:1.6}
+.trade header,.trade .bar,.trade .tabs,.trade .order{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+.trade header>div,.trade .order strong{margin-right:auto}.trade h1{font-size:22px;margin:0}.trade h2{font-size:17px;margin:0 0 8px}
+.trade section,.trade .metrics{margin:14px 0;background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:16px;min-width:0}
+.trade .metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(134px,1fr));gap:12px}
+.trade .metrics div,.trade p,.trade dt,.trade small{color:var(--dim)}.trade b{display:block;color:var(--text);font-size:16px}
+.trade .tabs{gap:4px;margin:12px 0}.trade a{text-decoration:none;color:var(--accent)}.trade .tabs a{color:var(--text);padding:6px 11px;border-radius:7px}
+.trade .tabs a[aria-current],.trade .tabs a:hover,.trade .order:hover{background:var(--soft);color:var(--accent)}
+.trade aside,.trade .ok{padding:8px 13px;margin:8px 0;border-left:3px solid #db9428;background:#d69a2315}.trade .ok{background:#17ab8416;border-color:#17ab84;color:var(--text)}
+.trade details,.trade .order{border:0;border-top:1px solid var(--border);padding:12px 0;border-radius:0;background:transparent}
+.trade details:first-child{border:0;padding-top:0}.trade summary{cursor:pointer;font-weight:600}.trade small{display:block;font-size:13px}
+.trade form{display:block;margin:12px 0}.trade .fields,.trade dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:12px;margin-bottom:14px}
+.trade label{display:grid;align-content:start;gap:5px;min-width:0}.trade .wide{grid-column:1/-1}
+.trade input,.trade textarea,.trade select{background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;min-width:0;max-width:100%;padding:9px;font:inherit;box-sizing:border-box}
+.trade .fields :is(input,select,textarea){width:100%}.trade .fields input[type=checkbox]{width:20px;height:20px}
+.trade button.primary{background:#265cda;border-color:transparent;color:white;padding:9px 20px;border-radius:7px}.trade button:disabled{opacity:.5}.trade .errorlist,.trade em{font-style:normal;color:#c87122}
+.trade .scroll{overflow:auto}.trade table{width:100%;text-align:left;min-width:620px}.trade th,.trade td{padding:10px}.trade dd{margin:0;font-weight:500}
+@media print{.trade :is(form,.tabs,header a,button){display:none}}

@@ -14,6 +14,7 @@ from enterprise_portal.business import read as business_read
 from enterprise_portal.company_identity import connection_info
 from enterprise_portal.connection_contract import CONNECTION_INFO_PATH
 from enterprise_portal.email_login import sign_in
+from enterprise_portal.trade_views import trade_page
 from enterprise_portal.orders import erpnext_status, order_api, order_search
 from enterprise_portal import erpnext_gateway
 from enterprise_portal import prospecting as enterprise_prospecting
@@ -67,6 +68,9 @@ urlpatterns = [
          name="enterprise-erpnext-po-draft-operation"),
     path("enterprise/business/prospecting/", enterprise_prospecting.discovery,
          name="enterprise-prospect-discovery"),
+    path("enterprise/workbench/panes/trade-operations/", trade_page, {"part": "operations"}, name="enterprise-trade-operations"),
+    path("enterprise/workbench/panes/trade-shipping/", trade_page, {"part": "shipping"}, name="enterprise-trade-shipping"),
+    path("enterprise/workbench/panes/trade-tasks/", trade_page, {"part": "tasks"}, name="enterprise-trade-tasks"),
     path("enterprise/workbench/panes/overview/", views.workbench_overview, name="enterprise-workbench-overview"),
     path("enterprise/workbench/panes/orders/", order_search, {"embedded": True}, name="enterprise-workbench-orders"),
     path("enterprise/workbench/panes/erpnext-status/", erpnext_status, name="enterprise-erpnext-status"),

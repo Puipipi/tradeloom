@@ -9,6 +9,11 @@
       <h2>{{ customer.display_name }}</h2>
       <a class="button secondary" href="{{ directory_url }}">返回{{ customer_title }}</a>
     </div>
+    <div class="filter-actions" aria-label="客户资料索引">
+      <a class="button secondary" href="#customer-events-heading">往来记录</a>
+      {% if caps.customer_insights %}<a class="button secondary" href="#customer-follow-up-heading">跟进计划</a>
+      <a class="button secondary" href="#owner-customer-profile-heading">画像与依据</a>{% endif %}
+    </div>
     {% for message in messages %}<p role="status">{{ message }}</p>{% endfor %}
     {% if not caps.customer_alias_reassign %}
     <h3>已确认别名</h3>

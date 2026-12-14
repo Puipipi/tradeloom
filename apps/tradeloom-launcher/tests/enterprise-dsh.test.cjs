@@ -68,7 +68,7 @@ test('staged Server scene tabs have distinct icons when collapsed', t => {
   assert.match(source, /clearScene\(window\.enterpriseWorkbench && sceneChanged \? 'scene-change' : 'discard'\)/)
   const iconCode = source.slice(source.indexOf('const SCENE_ICONS'), source.indexOf('function tabListOf'))
   const createSceneIcon = runInNewContext(iconCode + '\ncreateSceneIcon', { createReplicaIcon: shape => shape })
-  const serverIds = ['console', 'permissions', 'accounts', 'groups', 'database', 'credentials', 'login-security', 'server-operations']
+  const serverIds = ['console', 'permissions', 'accounts', 'groups', 'database', 'credentials', 'login-security', 'server-operations', 'operations', 'connections', 'quotations', 'trade-operations', 'trade-shipping', 'trade-tasks']
   const shapes = serverIds.map(id => createSceneIcon({ id }))
   assert.equal(new Set(shapes).size, serverIds.length)
   assert.ok(!shapes.includes(createSceneIcon({ id: 'unknown-scene' })))
@@ -108,6 +108,12 @@ test('staged panel header and narrow menu share the targeted refresh action', t 
   calls.length = 0
   refreshCurrentScenePanels()
   assert.deepEqual(calls, ['clear:doc', 'render:doc'])
+  const erp = panels('erpnext-status')
+  erp.__meta.enterpriseType = 'enterprise-surface'
+  cleanups.delete('erpnext-status')
+  calls.length = 0
+  refreshSinglePanel(erp)
+  assert.deepEqual(calls, ['clear:erpnext-status', 'render:erpnext-status'])
 })
 
 test('assistant popout reports its own loading and unavailable state', () => {
@@ -916,7 +922,7 @@ test('trusted policy selects locally fixed routes and separate edition scenes', 
   const personal = projectWorkbench(verified, 'personal')
   const server = projectWorkbench(verified, 'server')
   assert.deepEqual(personal.scenes.map(scene => scene.id),
-    ['center', 'user-profile', 'products', 'order-production', 'deliverables', 'agent-center', 'runs'])
+    ['center', 'user-profile', 'products', 'order-production', 'erpnext', 'deliverables', 'agent-center', 'runs'])
   assert.equal(personal.routes.get('center/business-main'), '/enterprise/workbench/panes/overview/')
   assert.equal(personal.routes.get('products/business-main'), '/enterprise/workbench/panes/products/')
   assert.equal(personal.routes.get('user-profile/business-main'), '/enterprise/workbench/panes/sources/')
@@ -1745,6 +1751,45 @@ test('the isolated host themes fixed panes and opens authenticated previews in t
     personalFiles.destroy()
   }
 
+  const orderId = 'e2911d86-7ff4-41a2-81e4-94df0d4d6145'
+  for (const [scene, canQuote] of [['trade-tasks', false], ['trade-operations', true],
+    ['trade-shipping', true], ['trade-operations', false]]) {
+    const role = scene === 'trade-tasks' ? 'member' : 'owner'
+    const personal = role === 'owner' ? ['trade-operations'] : ['trade-tasks']
+    if (canQuote) personal.push('quotations')
+    policy = { ...verified, role, capabilities: { business_data: role === 'owner' }, workbench: { personal } }
+    const desktop = await openEnterpriseWorkbench({
+      BrowserWindow: Window, WebContentsView: View, origin: 'https://example.test', session, mode: 'personal',
+    })
+    try {
+      const { ipc, mainFrame } = desktop.webContents
+      const event = { senderFrame: mainFrame }
+      assert.equal(await ipc.handlers.get('enterprise-dsh:detach')(event, 'erpnext'), false)
+      ipc.emit('enterprise-dsh:active-local-scene', event, scene)
+      ipc.emit('enterprise-dsh:place', event, [scene + '/business-main', [0, 0, 600, 600]])
+      await new Promise(resolve => setImmediate(resolve))
+      const [panel] = desktop.views
+      assert.equal(panel.options.webPreferences.preload, undefined)
+      assert.equal(panel.webContents.getURL(), 'https://example.test/enterprise/workbench/panes/' + scene + '/')
+      for (const [target, allowed] of [
+        ['/enterprise/workbench/panes/' + scene + '/?order=12&tab=items&copy=1', true],
+        ['/enterprise/workbench/panes/' + scene + '/', true],
+        ['/enterprise/workbench/panes/trade-shipping/?order=' + orderId + '&tab=items&copy=1', role === 'owner'],
+        ['/enterprise/workbench/panes/trade-operations/?order=' + orderId, role === 'owner'],
+        ['/enterprise/workbench/panes/trade-tasks/?order=' + orderId, role === 'member'],
+        ['/enterprise/workbench/panes/orders/?order_key=1', role === 'owner'],
+        ['/enterprise/business/quotation-drafts/?draft=' + orderId, canQuote],
+        ['/enterprise/console/', false], ['https://other.test/enterprise/workbench/panes/' + scene + '/', false],
+      ]) {
+        for (const action of ['will-navigate', 'will-redirect', 'will-frame-navigate']) {
+          let prevented = false
+          panel.webContents.emit(action, { url: new URL(target, 'https://example.test').href, preventDefault() { prevented = true } })
+          assert.equal(prevented, !allowed, role + ' ' + action + ' ' + target)
+        }
+      }
+    } finally { desktop.destroy() }
+  }
+
   policy = { ...verified, workbench: { ...verified.workbench, personal: ['records'] } }
   const overviewOnly = await openEnterpriseWorkbench({
     BrowserWindow: Window, WebContentsView: View, origin: 'https://example.test', session, mode: 'personal',
@@ -2138,8 +2183,8 @@ test('component groups respect scene layout, explicit splits and permission chan
   runInNewContext(readFileSync(path.join(destination, 'replica-ui/panel-tabs.js'), 'utf8'),
     { window: scope, document: scope })
   const api = scope.sourcePanelTabs
-  const scene = { sceneId: 'products', geometry: ['main', 'files', 'preview'].map(id => ({ id })) }
-  assert.equal(api.groups(scene).length, 2)
+  const scene = { sceneId: 'products', geometry: ['products-main', 'files', 'preview'].map(id => ({ id })) }
+  assert.equal(api.groups(scene).length, 1)
   assert.equal(api.groups({ ...scene, sceneId: 'accounts' }).length, 3)
   storage.set('uiPanelSplitTree:v2', JSON.stringify({ scenes: { products: {} } }))
   assert.equal(api.groups(scene).length, 3)
@@ -2149,11 +2194,94 @@ test('component groups respect scene layout, explicit splits and permission chan
   assert.equal(api.groups(scene).length, 3)
   storage.clear()
   const grouped = api.groups(scene)
-  grouped[1].active = 'preview'
+  grouped[0].active = 'preview'
   storage.set(api.storageKey, JSON.stringify(api.nextStore(scene, grouped)))
   const restricted = { ...scene, geometry: scene.geometry.slice(0, 2) }
-  assert.equal(api.groups(restricted)[1].active, 'files')
-  assert.equal(api.groups(scene)[1].active, 'preview')
+  assert.equal(api.groups(restricted)[0].active, 'products-main')
+  assert.equal(api.groups(scene)[0].active, 'preview')
+})
+
+test('enterprise navigation projects only granted documents, with a text chooser and legible default tabs', t => {
+  const { stageRenderer } = require('../enterprise-dsh/stage-renderer.cjs')
+  const root = mkdtempSync(path.join(tmpdir(), 'tl-business-nav-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  stageRenderer(root)
+  const read = name => readFileSync(path.join(root, 'replica-ui', name), 'utf8')
+  const renderer = read('renderer.js')
+  const source = renderer.slice(renderer.indexOf('const visibleConfiguredScenes'), renderer.indexOf('function applyTrustedSceneConfiguration'))
+  const begin = renderer.indexOf("    if (config.mode === 'personal') {")
+  const render = renderer.slice(begin, renderer.indexOf("    document.getElementById('brand-tip')", begin))
+  const permissions = ['records', 'quotations', 'trade-operations', 'trade-tasks', 'products', 'customers', 'workflows', 'orders', 'deliveries']
+  function desktop(role, personal = permissions, storage = {}) {
+    const projection = projectWorkbench({ ...verified, role, workbench: { personal } }, 'personal')
+    const scope = { addEventListener() {}, localStorage: { getItem: key => storage[key] ?? null } }
+    const context = { window: scope, document: scope, data: {}, config: {
+      ...projection, routes: [...projection.routes.keys()], assistantSeats: [...projection.assistantSeats.values()],
+      localFileScenes: role === 'owner' ? projection.scenes.map(item => item.id) : [], businessFilePanels: [],
+    } }
+    runInNewContext(read('scenes-data.js'), context)
+    context.configurationTemplates = scope.__SCENES__.scenes
+    runInNewContext(source + render, context)
+    runInNewContext(read('panel-tabs.js'), context)
+    const scene = id => context.data.scenes.find(scene => scene.id === id)
+    const groups = id => JSON.parse(JSON.stringify(scope.sourcePanelTabs.groups({ sceneId: id, geometry: scene(id).panels })))
+    return { scene, groups, projection, data: context.data }
+  }
+  const owner = desktop('owner')
+  const { routes, assistantSeats } = owner.projection
+  for (const [scene, label, path] of [
+    ['erpnext', 'ERP 库存与采购', 'erpnext-status'],
+    ['trade-operations', '生产与采购', 'trade-operations'],
+    ['trade-shipping', '出货与收款', 'trade-shipping'],
+  ]) {
+    const item = owner.scene(scene)
+    assert.equal(item.name, label)
+    assert.equal(item.panels.length, 1)
+    assert.equal(item.panels[0].enterpriseType, 'enterprise-surface')
+    assert.equal(item.panels[0].w, item.cols)
+    assert.equal(item.panels[0].h, item.rows)
+    assert.equal(routes.get(scene + '/business-main'), '/enterprise/workbench/panes/' + path + '/')
+  }
+  assert.ok([...assistantSeats.values()].every(seat => !['trade-operations', 'trade-shipping', 'quotations', 'erpnext'].includes(seat.sceneId)))
+  assert.equal(owner.scene('trade-tasks'), undefined)
+  assert.equal(owner.scene('order-production').name, '订单跟进')
+  assert.equal(owner.scene('customers').panels.find(item => item.hostPanelId === 'native-chat').title, '共享商品助手')
+  assert.deepEqual(owner.groups('quotations')[0].tabs, ['business-main', 'sourcing', 'drafts'])
+  assert.deepEqual(owner.groups('agent-center')[0].tabs.slice(0, 3), ['workflow-main', 'workflow-plan', 'workflow-runs'])
+  assert.equal(owner.groups('agent-center')[1].active, 'workflow-chat')
+  assert.equal(owner.groups('products')[1].active, 'product-chat')
+  assert.equal(owner.groups('center').length, 1)
+  assert.ok(owner.groups('center')[0].tabs.includes('center-chat'))
+  assert.ok(!owner.scene('agent-center').panels.some(panel => panel.closedByDefault))
+  const saved = desktop('owner', permissions, { 'uiClosedPanels:v1': JSON.stringify({ 'agent-center': ['workflow-plan'] }) })
+  assert.ok(!saved.scene('agent-center').panels.some(panel => panel.id === 'workflow-runs'))
+  assert.equal(saved.scene('agent-center').panels.find(panel => panel.id === 'workflow-plan').h, 3)
+  assert.ok(saved.scene('runs'))
+  const member = desktop('member')
+  assert.equal(member.scene('quotations').panels.length, 1)
+  assert.equal(member.projection.routes.get('quotations/business-main'), '/enterprise/business/quotations/')
+  assert.equal(member.scene('trade-tasks').name, '工序待办')
+  assert.ok(!member.scene('trade-operations') && !member.scene('erpnext') && !member.scene('trade-shipping'))
+  assert.equal(member.projection.assistantSeats.size, 0)
+  assert.equal(desktop('registrar').scene('center').name, '工厂登记')
+  assert.ok(!desktop('member', ['records']).scene('trade-tasks'))
+  assert.ok(!projectWorkbench(verified, 'personal', false, false).routes.has('erpnext/business-main'))
+  const server = projectWorkbench({ ...verified, workbench: { server: ['connections', 'operations'] } }, 'server')
+  assert.deepEqual([...server.routes], [['connections', '/enterprise/console/panes/connections/'], ['operations', '/enterprise/console/panes/operations/']])
+  const chooser = { replaceChildren(...options) { this.options = options } }
+  const selected = []
+  const choose = renderer.slice(renderer.indexOf("  const chooser = document.getElementById('enterprise-all-scenes')"),
+    renderer.indexOf('  initScenarioTabBar({ nav, persist: saveOrder })'))
+  const sorted = member.data.scenes
+  runInNewContext(choose, { window: { enterpriseWorkbench: {} }, document: { getElementById: () => chooser },
+    sorted, byId: new Map(sorted.map(s => [s.id, s])), isSoloWindow: () => false, persistActiveScene() {},
+    Option: function (name, id) { Object.assign(this, { name, id }) }, loadScenario: id => selected.push(id) })
+  assert.equal(chooser.options[0].name, '全部场景')
+  for (const value of ['trade-operations', 'trade-tasks']) {
+    chooser.value = value
+    chooser.onchange()
+  }
+  assert.deepEqual(selected, ['trade-tasks'])
 })
 
 test('generated workbench keeps the dragged panel in place and animates only the selected tab marker', t => {

@@ -8,6 +8,12 @@
       <button type="button" class="button secondary" id="sku-fx" data-testid="sku-fx" title="向 Frankfurter 查询外币兑人民币，只发送币种对；手工汇率保留">刷新汇率</button>
     </div>
   </div>
+  <nav class="sku-toolbar" aria-label="商品登记与查询">
+    <a class="button primary" href="#owner-sku-add-heading">登记 SKU</a>
+    <a class="button secondary" href="#owner-sku-import-heading">导入 CSV</a>
+    <a class="button secondary" href="#existing-product-catalog">查看批次商品</a>
+    {% if not dashboard.all %}<span class="sku-sub">还没有 SKU，可逐条登记或从清单导入。</span>{% endif %}
+  </nav>
   <div id="sku-dashboard">{% include "workbench/owner_sku_dashboard.html" %}</div>
   {{ dashboard.results|json_script:"sku-initial-results" }}
   <p id="sku-dashboard-note" role="status"></p>
@@ -16,11 +22,6 @@
 
   <details id="sku-body" class="sku-body"{% if owner_sku_cost_sku_id or owner_sku_period_sku_id or owner_sku_filters.q or owner_sku_filters.active != "all" or owner_sku_page.number > 1 or filters.q or filters.state or filters.batch or product_page.number > 1 or owner_sku_error %} open{% endif %}>
     <summary class="sku-toggle" id="sku-collapse" data-testid="sku-collapse"><span class="when-closed">展开表格</span><span class="when-open">收起表格</span><span class="sku-toggle-count">{{ owner_sku_page.paginator.count }} 行</span></summary>
-    <div class="sku-toolbar">
-      <a class="button secondary" href="#owner-sku-add-heading">登记 SKU</a>
-      <a class="button secondary" href="#owner-sku-import-heading">导入 CSV</a>
-      <a class="button secondary" href="#existing-product-catalog">既有批次商品</a>
-    </div>
   <details class="sku-shortcuts"><summary>分区导航</summary>
   <nav class="customer-context-nav" aria-label="产品资料分区">
     <a class="customer-context-link" href="#existing-product-catalog">既有批次商品</a>

@@ -29,6 +29,7 @@
     {% if people_add_account %}<a class="button primary-action" href="{% url 'enterprise-account-add' %}{{ member_return }}">新增账号</a>{% endif %}
     </div>
   </div>
+  {% if not people_add_account %}<p class="muted">当前账号无新增账号权限。请联系有账号管理权限的管理员。</p>{% endif %}
   {% for message in messages %}<p role="status" class="notice">{{ message }}</p>{% endfor %}
   <form method="get" class="directory-filter">
     <input type="search" aria-label="查找账号或用户组成员" name="q" value="{{ account_search }}" maxlength="150" autocomplete="off" placeholder="{% if component == 'members' and not all_members %}在本组搜索账号或组名{% else %}搜索账号或组名{% endif %}">

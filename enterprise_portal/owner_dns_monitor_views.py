@@ -39,7 +39,7 @@ def register_monitor(request):
     if set(request.POST) - {"csrfmiddlewaretoken"} or request.FILES:
         return JsonResponse({"detail": "注册请求无效。"}, status=400)
     register(request.user)
-    return redirect("/enterprise/console/panes/assistant/?dns_monitor_result=registered")
+    return redirect("/enterprise/console/panes/operations/?dns_monitor_result=registered")
 
 
 @login_required
@@ -53,8 +53,8 @@ def check_monitor(request, monitor_id):
     try:
         check(request.user, monitor_id)
     except CheckFailure as exc:
-        return redirect(f"/enterprise/console/panes/assistant/?dns_monitor_result={exc.code}")
-    return redirect("/enterprise/console/panes/assistant/?dns_monitor_result=checked")
+        return redirect(f"/enterprise/console/panes/operations/?dns_monitor_result={exc.code}")
+    return redirect("/enterprise/console/panes/operations/?dns_monitor_result=checked")
 
 
 @login_required
@@ -68,5 +68,5 @@ def rebind_monitor(request, monitor_id):
     try:
         rebind(request.user, monitor_id)
     except CheckFailure as exc:
-        return redirect(f"/enterprise/console/panes/assistant/?dns_monitor_result={exc.code}")
-    return redirect("/enterprise/console/panes/assistant/?dns_monitor_result=rebound")
+        return redirect(f"/enterprise/console/panes/operations/?dns_monitor_result={exc.code}")
+    return redirect("/enterprise/console/panes/operations/?dns_monitor_result=rebound")

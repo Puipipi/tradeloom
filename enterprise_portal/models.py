@@ -842,3 +842,40 @@ class EnterpriseOwnerMailboxMonitor(models.Model):
 
     class Meta:
         indexes = [models.Index(fields=["owner", "updated_at"], name="owner_mail_monitor_recent")]
+
+
+class TradeOrder(models.Model):
+    """Internal order file. This is not a posted ERP document."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    number = models.CharField(max_length=80)
+    customer = models.CharField(max_length=160)
+    market = models.CharField(max_length=80, blank=True)
+    due = models.DateField()
+    currency = models.CharField(max_length=3)
+    revision = models.PositiveIntegerField(default=0)
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-updated", "number"]
+        constraints = [models.UniqueConstraint(fields=["owner", "number"], name="trade_number_by_owner")]
+
+
+class TradeStep(AppendOnlyModel):
+    order = models.ForeignKey(TradeOrder, related_name="steps", on_delete=models.PROTECT)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    kind = models.CharField(max_length=24)
+    details = models.JSONField()
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["id"]
+
+
+class TradeAssignment(models.Model):
+    order = models.ForeignKey(TradeOrder, related_name="assignments", on_delete=models.CASCADE)
+    member = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    duty = models.CharField(max_length=20)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["order", "member", "duty"], name="order_scoped_duty")]

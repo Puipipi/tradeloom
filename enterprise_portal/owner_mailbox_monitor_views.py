@@ -46,8 +46,8 @@ def bind(request):
                                       "username": request.POST["username"], "password": request.POST["password"]},
                        confirm_rebind=request.POST.get("confirm_rebind") == "yes")
     except CheckFailure as exc:
-        return redirect(f"/enterprise/console/panes/assistant/?mailbox_result={exc.code}")
-    return redirect("/enterprise/console/panes/assistant/?mailbox_result=baseline_created")
+        return redirect(f"/enterprise/console/panes/operations/?mailbox_result={exc.code}")
+    return redirect("/enterprise/console/panes/operations/?mailbox_result=baseline_created")
 
 
 @login_required
@@ -62,8 +62,8 @@ def check_monitor(request, monitor_id):
     try:
         check(request.user, monitor_id)
     except CheckFailure as exc:
-        return redirect(f"/enterprise/console/panes/assistant/?mailbox_result={exc.code}")
-    return redirect("/enterprise/console/panes/assistant/?mailbox_result=checked")
+        return redirect(f"/enterprise/console/panes/operations/?mailbox_result={exc.code}")
+    return redirect("/enterprise/console/panes/operations/?mailbox_result=checked")
 
 
 @login_required
@@ -88,5 +88,5 @@ def disconnect_monitor(request, monitor_id):
                             expected_binding_id=request.POST["expected_binding_id"],
                             confirmed=request.POST["confirm_disconnect"] == "yes")
     except CheckFailure as exc:
-        return redirect(f"/enterprise/console/panes/assistant/?mailbox_result={exc.code}")
-    return redirect(f"/enterprise/console/panes/assistant/?mailbox_result={result['status']}")
+        return redirect(f"/enterprise/console/panes/operations/?mailbox_result={exc.code}")
+    return redirect(f"/enterprise/console/panes/operations/?mailbox_result={result['status']}")

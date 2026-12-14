@@ -1,0 +1,1 @@
+<details><summary>{{ label }}</summary><div class="scroll"><table><tr><th>日期</th><th>班组</th><th>工序</th><th>合格</th><th>不良</th><th>人时</th><th>件/人时</th><th>合格率</th><th>损耗率</th></tr>{% for row in rows %}<tr>{% for value in row %}<td>{{ value }}</td>{% endfor %}</tr>{% endfor %}</table></div></details>

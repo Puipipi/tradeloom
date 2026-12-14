@@ -163,7 +163,7 @@ class OwnerDnsMonitorTests(EmailVerifiedTestCase):
         self.assertEqual(EnterpriseOwnerDnsChangeEvent.objects.count(), 0)
 
     def test_only_verified_owner_sees_controls_and_posts_require_csrf(self):
-        owner_pane = self.client.get("/enterprise/console/panes/assistant/")
+        owner_pane = self.client.get("/enterprise/console/panes/operations/")
         self.assertContains(owner_pane, "立即检查已配置 Zone")
         self.assertContains(self.client.get("/enterprise/console/"), "立即检查已配置 Zone")
         csrf_client = EmailVerifiedClient(enforce_csrf_checks=True)
@@ -173,12 +173,12 @@ class OwnerDnsMonitorTests(EmailVerifiedTestCase):
         session = self.client.session
         session.pop(VERIFIED, None)
         session.save()
-        unverified = self.client.get("/enterprise/console/panes/assistant/", follow=False)
+        unverified = self.client.get("/enterprise/console/panes/operations/", follow=False)
         self.assertEqual(unverified.status_code, 302)
         self.assertNotIn("立即检查已配置 Zone", unverified.content.decode())
         self.client.force_login(self.registrar)
         self.assertEqual(self.client.get("/enterprise/workbench/assistant/dns-monitors/").status_code, 403)
-        self.assertEqual(self.client.get("/enterprise/console/panes/assistant/").status_code, 403)
+        self.assertEqual(self.client.get("/enterprise/console/panes/operations/").status_code, 403)
 
     def test_explicit_rebind_resets_only_current_baseline_and_preserves_history(self):
         a = {"name": "a.invalid", "type": "A", "content": "192.0.2.1"}

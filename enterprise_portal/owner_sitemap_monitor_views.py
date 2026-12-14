@@ -43,8 +43,8 @@ def register_monitor(request):
     try:
         register(request.user, request.POST.get("site_origin", ""))
     except SitemapFailure as exc:
-        return redirect(f"/enterprise/console/panes/assistant/?sitemap_result={exc.code}")
-    return redirect("/enterprise/console/panes/assistant/?sitemap_result=registered")
+        return redirect(f"/enterprise/console/panes/operations/?sitemap_result={exc.code}")
+    return redirect("/enterprise/console/panes/operations/?sitemap_result=registered")
 
 
 @login_required
@@ -58,8 +58,8 @@ def check_monitor(request, monitor_id):
     try:
         check(request.user, monitor_id)
     except SitemapFailure as exc:
-        return redirect(f"/enterprise/console/panes/assistant/?sitemap_result={exc.code}")
-    return redirect("/enterprise/console/panes/assistant/?sitemap_result=checked")
+        return redirect(f"/enterprise/console/panes/operations/?sitemap_result={exc.code}")
+    return redirect("/enterprise/console/panes/operations/?sitemap_result=checked")
 
 
 @login_required
@@ -77,9 +77,9 @@ def automatic_checks(request, monitor_id):
     try:
         set_automatic_checks(request.user, monitor_id, enabled == "yes", int(revision))
     except SitemapFailure as exc:
-        return redirect(f"/enterprise/console/panes/assistant/?sitemap_result={exc.code}")
+        return redirect(f"/enterprise/console/panes/operations/?sitemap_result={exc.code}")
     result = "automatic_checks_enabled" if enabled == "yes" else "automatic_checks_disabled"
-    return redirect(f"/enterprise/console/panes/assistant/?sitemap_result={result}")
+    return redirect(f"/enterprise/console/panes/operations/?sitemap_result={result}")
 
 
 @login_required
@@ -94,8 +94,8 @@ def rebind_monitor(request, monitor_id):
     try:
         rebind(request.user, monitor_id, request.POST.get("site_origin", ""))
     except SitemapFailure as exc:
-        return redirect(f"/enterprise/console/panes/assistant/?sitemap_result={exc.code}")
-    return redirect("/enterprise/console/panes/assistant/?sitemap_result=rebound")
+        return redirect(f"/enterprise/console/panes/operations/?sitemap_result={exc.code}")
+    return redirect("/enterprise/console/panes/operations/?sitemap_result=rebound")
 
 
 @login_required
@@ -119,7 +119,7 @@ def review_change(request, event_id):
             event=event, defaults={"disposition": disposition})
         if review.disposition != disposition:
             return JsonResponse({"detail": "此变更已记录相反的复核状态。"}, status=409)
-    return redirect("/enterprise/console/panes/assistant/?sitemap_result=review_recorded")
+    return redirect("/enterprise/console/panes/operations/?sitemap_result=review_recorded")
 
 
 @login_required
@@ -135,9 +135,9 @@ def accept_change_task(request, event_id):
     except SitemapFailure as exc:
         if exc.code == "sitemap_event_not_found":
             return JsonResponse({"detail": "未找到此账号的站点地图变更。"}, status=404)
-        return redirect(f"/enterprise/console/panes/assistant/?sitemap_result={exc.code}")
+        return redirect(f"/enterprise/console/panes/operations/?sitemap_result={exc.code}")
     result = "task_accepted" if created else "task_acceptance_replayed"
-    return redirect(f"/enterprise/console/panes/assistant/?sitemap_result={result}")
+    return redirect(f"/enterprise/console/panes/operations/?sitemap_result={result}")
 
 
 @login_required
@@ -156,4 +156,4 @@ def complete_change_task(request, task_id):
             return JsonResponse({"detail": "未找到此账号的站点地图复核任务。"}, status=404)
         return HttpResponseBadRequest("复核记录无效。")
     result = "task_completed" if changed else "task_completion_replayed"
-    return redirect(f"/enterprise/console/panes/assistant/?sitemap_result={result}")
+    return redirect(f"/enterprise/console/panes/operations/?sitemap_result={result}")

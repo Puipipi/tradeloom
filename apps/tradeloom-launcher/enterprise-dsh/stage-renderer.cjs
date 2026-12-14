@@ -40,6 +40,8 @@ function stageRenderer(destination) {
   <script src="replica-ui/local-files-ui.js"></script>
   <script src="replica-ui/renderer.js">`)
   entry = replace(entry, '<div class="titlebar-drag">', '<div class="titlebar-drag"><button class="tb-btn" id="enterprise-return-workbench" type="button" hidden>返回工作台</button><button class="tb-btn" id="enterprise-publication-entry" type="button" hidden>公网发布</button>')
+  entry = replace(entry, '<nav id="scenario-tabs"></nav>', `<nav id="scenario-tabs"></nav>
+      <select id="enterprise-all-scenes" aria-label="全部场景" title="全部场景" hidden></select>`)
   writeFileSync(path.join(destination, 'source-entry.html'), entry)
   const styleFile = path.join(destination, 'replica-ui/style.css')
   let style = readFileSync(styleFile, 'utf8')
@@ -52,7 +54,9 @@ function stageRenderer(destination) {
     readFileSync(path.join(__dirname, 'panel-motion.css'), 'utf8') + '\n')
   writeFileSync(styleFile, style)
   appendFileSync(styleFile, `
-#enterprise-return-workbench[hidden], #enterprise-publication-entry[hidden], body.enterprise-account-visible #ui-sidebar-toggle,
+#enterprise-all-scenes { width:8em; flex:none; color:var(--text); background:var(--bg);
+  font:inherit; border:1px solid var(--border); border-radius:6px; padding:4px 6px; cursor:pointer; }
+#enterprise-all-scenes[hidden], #enterprise-return-workbench[hidden], #enterprise-publication-entry[hidden], body.enterprise-account-visible #ui-sidebar-toggle,
 body.enterprise-account-visible .titlebar-drag .brand, body.enterprise-account-visible .titlebar-ai,
 body.enterprise-account-visible #titlebar-action-controls > :not(#btn-theme),
 body.enterprise-account-visible #btn-toolbar-overflow {
@@ -124,10 +128,11 @@ body.enterprise-account-visible #btn-toolbar-overflow {
   interactions = replace(interactions, '已恢复面板 ${panelId}。', '已恢复「${target.querySelector(".panel-title")?.textContent || panelId}」。')
   interactions = replace(interactions, '    if (presetAction) {', '    if (entry.componentAction) { entry.componentAction(); return }\n    if (presetAction) {')
   interactions = replace(interactions, '    for (const entry of entries) {\n      const { label }', `    if (options.tabsOnly) {
-      element.setAttribute('aria-label', '管理组件标签')
-      entries.splice(0, entries.length, ...window.sourcePanelTabs.entries(panel),
+      element.setAttribute('aria-label', '本场景面板')
+      entries.splice(0, entries.length, { label: '本场景面板', disabled: true },
+        ...window.sourcePanelTabs.entries(panel), ...entries.filter(entry => entry.label === '添加助手'),
         ...entries.filter(entry => entry.restorePanelId))
-      if (!entries.length) entries.push({ label: '请先还原面板再合并标签', disabled: true })
+      if (entries.length === 1) entries.push({ label: '请先还原面板再合并标签', disabled: true })
     }
     for (const entry of entries) {
       const { label }`)
@@ -135,7 +140,7 @@ body.enterprise-account-visible #btn-toolbar-overflow {
       const add = document.createElement('button')
       add.type = 'button'
       add.className = 'icon-control pi-tab-add'
-      add.title = '添加或拆分组件标签'
+      add.title = '本场景面板 · 切换、恢复或拆分标签'
       add.setAttribute('aria-label', add.title)
       add.setAttribute('aria-haspopup', 'menu')
       add.setAttribute('aria-expanded', 'false')
@@ -185,7 +190,36 @@ body.enterprise-account-visible #btn-toolbar-overflow {
   source = replace(source, "  'user-profile': 'M13 6.5a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM3.5 17c.7-3.1 3.1-4.8 6.5-4.8s5.8 1.7 6.5 4.8',",
     "  'user-profile': 'M3 3h6l2 2h6v12H3zM6 11l2.5 2.5L14 8',")
   source = replace(source, "  products: 'm10 2.5 7 4v7l-7 4-7-4v-7l7-4ZM3 6.5l7 4 7-4M10 10.5v7',", `  products: 'm10 2.5 7 4v7l-7 4-7-4v-7l7-4ZM3 6.5l7 4 7-4M10 10.5v7',
+  quotations: 'M3 2.5h14v15H3zM6 6h8M6 9.5h4M6 13h8',
+  'trade-operations': 'M2 17V8l5-3v4l5-4v4l3-2V3h2v14zM6 13h1m3 0h1m3 0h1',
+  'trade-shipping': 'M2 5h10v9H7m-4 0H2V5m10 3h3l3 4v2h-2m-4 0h1M7 15a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm10 0a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z',
+  'trade-tasks': 'M3 4l2 2 3-4M3 10l2 2 3-4M3 16l2 2 3-4M11 5h6M11 11h6M11 17h6',
+  connections: 'M8 12l4-4M7 7L5 9a4 4 0 1 0 6 6l2-2M13 13l2-2a4 4 0 1 0-6-6L7 7',
+  operations: 'M3 8h4l9-4v12l-9-4H3zM6 12l1 5h3l-1-4M7 8v4',
   customers: 'M13 6.5a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM3.5 17c.7-3.1 3.1-4.8 6.5-4.8s5.8 1.7 6.5 4.8',`)
+  // The enterprise status page is a guest surface, not the legacy local ERP widget.
+  source = replace(source, "  } else if (meta.type === 'erpnext-status') {",
+    "  } else if (meta.type === 'erpnext-status' && meta.enterpriseType !== 'enterprise-surface') {")
+  source = replace(source, '    tab.append(detach)', "    if (scene.id !== 'erpnext') tab.append(detach)")
+  source = replace(source, '  initScenarioTabBar({ nav, persist: saveOrder })', `  const chooser = document.getElementById('enterprise-all-scenes')
+  if (chooser && window.enterpriseWorkbench && !isSoloWindow() && sorted.length > 1) {
+    const prompt = new Option('全部场景', '')
+    prompt.disabled = true
+    chooser.replaceChildren(prompt, ...sorted.map(scene => new Option(scene.name, scene.id)))
+    chooser.selectedIndex = 0
+    chooser.hidden = false
+    chooser.onchange = () => {
+      const scene = byId.get(chooser.value)
+      chooser.selectedIndex = 0
+      if (scene) {
+        persistActiveScene(scene.id)
+        loadScenario(scene.id)
+      }
+    }
+  } else if (chooser) chooser.hidden = true
+  initScenarioTabBar({ nav, persist: saveOrder })`)
+  source = replace(source, '  updateSidebarScene(scene)', `  updateSidebarScene(scene)
+  nav.querySelector('.tab.active')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })`)
   // Mark a commit attempt as handled before creating the panels. A thrown
   // renderer must not cause the finally block to retry in a busy loop.
   source = replace(source, '      if (scene) commitScenario(scene)\n      sceneHandledVersion = commitVersion',
@@ -448,7 +482,7 @@ function showAppearanceSettings(includeConnection = false, notice = '') {`)
       ['应用 / 编辑', '打开桌面应用和编辑菜单。', showAppsEditor],
     ] : []),
     ...(enterpriseErpNextStatus ? [
-      ['ERPNext 服务', '检查连接状态并管理采购订单草稿。', openEnterpriseErpNextStatus],
+      ['ERPNext 服务', '在独立窗口检查连接、查看库存单据和管理采购草稿。', openEnterpriseErpNextStatus],
     ] : []),`)
   source = replace(source, 'function showAppsEditor() {', `function showAppsEditor() {
   if (enterpriseApplicationMenus) {
@@ -750,6 +784,28 @@ async function showSettings() {
           })),
         })
       }
+      for (const scene of config.scenes) {
+        if (!['quotations', 'trade-operations', 'trade-shipping', 'trade-tasks'].includes(scene.id)) continue
+        configurationTemplates.push({ id: scene.id, name: scene.label, cols: scene.cols, rows: scene.rows,
+          panels: scene.panels.map(panel => ({ ...panel, type: 'doc', hostPanelId: panel.id })) })
+      }
+      const workflow = configurationTemplates.find(scene => scene.id === 'agent-center')
+      if (workflow && routes.has('agent-center/workflow-runs')) {
+        const source = config.scenes.find(scene => scene.id === 'agent-center')
+        const history = source?.panels.find(panel => panel.id === 'workflow-runs')
+        // A five-panel layout may contain saved split trees and presets. Keep
+        // its original geometry; the separate Runs scene remains available.
+        const hasLegacyLayout = () => {
+          try {
+            const stored = key => JSON.parse(window.localStorage?.getItem(key) || '{}')
+            const tabs = stored('uiScenePanelTabs:v1')['agent-center']
+            if (Array.isArray(tabs)) return !tabs.some(group => group.tabs?.includes('workflow-runs'))
+            return ['uiPanelSplitTree:v2', 'uiGridTrackWeights:v1', 'uiClosedPanels:v1', 'uiSceneLayoutPresets:v1']
+              .some(key => { const value = stored(key); return Boolean((value.scenes || value)['agent-center']) })
+          } catch { return true }
+        }
+        if (history && !hasLegacyLayout()) workflow.panels.push({ ...history, type: 'doc', hostPanelId: history.id })
+      }
       const customers = config.scenes.find(scene => scene.id === 'customers')
       if (customers && !configurationTemplates.some(scene => scene.id === customers.id)) {
         configurationTemplates.push((${customerSceneTemplate.toString()})(customers))
@@ -786,11 +842,12 @@ async function showSettings() {
     // Keep host ids and routes intact. A missing capability should not leave an
     // empty tile or a disabled action taking up a permanent part of the grid.
     const businessTitles = {
-      center: config.registrar ? '登记记录' : '待办与批次',
-      'user-profile': '来源资料与核对', products: '商品与选品', customers: '客户与跟进',
-      'order-production': '订单与生产进度', deliverables: '交付版本', runs: '任务运行记录',
+      center: config.registrar ? '工厂登记' : '待办与批次',
+      'user-profile': '已上传原件与核对结果', products: config.owner ? '商品与选品' : '产品资料库', customers: config.owner ? '客户与跟进' : '客户名录',
+      'order-production': '订单跟进', deliverables: '交付版本', runs: '任务运行记录',
     }
-    const names = { 'user-profile': '资料核对', deliverables: '交付管理', 'agent-center': '工作流', credentials: '凭证管理' }
+    const names = { 'user-profile': '资料导入与核对', deliverables: '交付管理', 'agent-center': '工作流',
+      'order-production': '订单跟进', ...(config.registrar ? { center: '工厂登记' } : {}) }
     data.scenes = data.scenes.map(scene => {
       const kept = scene.panels.filter(panel => panel.enterpriseType !== 'enterprise-unavailable')
       const panels = kept.map((panel, i) => {
@@ -798,7 +855,13 @@ async function showSettings() {
         if (panel.hostPanelId === 'business-main') title = businessTitles[scene.id] || title
         if (panel.hostPanelId === 'auxiliary' && scene.id === 'runs') title = '业务计划'
         if (panel.hostPanelId === 'reference' && scene.id === 'runs') title = '来源与交付核验'
-        if (panel.enterpriseType === 'enterprise-local-files') title = panel.hostPanelId === 'files' ? '本地文件' : '文件预览'
+        if (panel.enterpriseType === 'enterprise-local-files') title = panel.hostPanelId === 'files' ? '本机文件' : '本机预览'
+        if (scene.id === 'customers' && panel.hostPanelId === 'native-chat') {
+          title = '共享商品助手'
+          panel = { ...panel, fixedAssistant: { ...panel.fixedAssistant, label: title } }
+        }
+        if (panel.id === 'workflow-plan' && !kept.some(item => item.id === 'workflow-runs')) panel = { ...panel, h: 3 }
+        if (panel.id === 'workflow-plan' || panel.id === 'center-chat') panel = { ...panel, closedByDefault: false }
         if (kept.length === scene.panels.length) return { ...panel, title }
         if (kept.length === 1) return { ...panel, title, col: 1, row: 1, w: scene.cols, h: scene.rows }
         const side = kept.length - 1

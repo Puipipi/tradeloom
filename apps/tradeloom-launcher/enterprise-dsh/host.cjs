@@ -45,7 +45,7 @@ const productPanel = productScene + '/business-main'
 const productAssistant = productScene + '/native-chat'
 const canvasQuery = /^\?canvas=[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
 const nodeEditorQuery = /^(\?canvas=[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})&node=(?:[0-9]|[1-3][0-9])&revision=[0-9]{1,16}$/
-const erpNextStatusPath = '/enterprise/workbench/panes/erpnext-status/'
+const erpNextStatusPath = originalPaneRoutes.erpnext
 const orderScene = 'order-production'
 const orderPanel = orderScene + '/business-main'
 
@@ -101,7 +101,7 @@ function isPolicyTransportFailure(error) {
     .test(String(error?.message ?? ''))
 }
 
-async function readPolicy(session, origin, mode, signal, localOwner) {
+async function readPolicy(session, origin, mode, signal, localOwner, mainWindow) {
   const url = origin + '/enterprise/capabilities/?ui=1'
   const deadline = AbortSignal.timeout(8000)
   const requestSignal = AbortSignal.any([signal, deadline])
@@ -143,7 +143,7 @@ async function readPolicy(session, origin, mode, signal, localOwner) {
       throw error
     }
     if (requestSignal.aborted) return unavailable()
-    return projectWorkbench(policy, mode, localOwner)
+    return projectWorkbench(policy, mode, localOwner, mainWindow)
   }
   return null
 }
@@ -170,7 +170,7 @@ async function openEnterpriseWorkbench({
   const lifecycle = new AbortController()
   let projection
   if (requireOwner && !/^http:\/\/127\.0\.0\.1:[1-9]\d{3,4}$/.test(base)) return null
-  try { projection = await readPolicy(session, base, mode, lifecycle.signal, requireOwner) }
+  try { projection = await readPolicy(session, base, mode, lifecycle.signal, requireOwner, sceneId === undefined) }
   catch { return null }
   if (!projection || parent?.isDestroyed()) return null
   if (requireOwner && !projection.owner) return null
@@ -308,7 +308,7 @@ async function openEnterpriseWorkbench({
     if (seat) {
       if (!seat.fixed || !panel.suspension || href !== 'dsh-app://app/') return false
     } else {
-      if (projection.registrar) return false
+      if (projection.registrar || ['erpnext', 'trade-operations', 'trade-shipping', 'trade-tasks', 'quotations'].includes(panelScene(id)?.id)) return false
       if (mode === 'server' && !['console', 'accounts', 'permissions', 'members', 'groups', 'server-operations'].includes(id)) return false
       if (!route || !panelScene(id) || href.split('#')[0] !== new URL(route, base).href) return false
     }
@@ -405,7 +405,7 @@ async function openEnterpriseWorkbench({
   async function authorize() {
     if (!stillCurrent()) return false
     if (!policyCheck) {
-      policyCheck = readPolicy(session, base, mode, lifecycle.signal, requireOwner)
+      policyCheck = readPolicy(session, base, mode, lifecycle.signal, requireOwner, sceneId === undefined)
         .then(next => next?.revision === projection.revision
           && next.owner === projection.owner
           && next.registrar === projection.registrar
@@ -592,7 +592,7 @@ async function openEnterpriseWorkbench({
   contents.ipc.handle('enterprise-dsh:scenes', event => localSender(event) ? {
     mode, scenes: projection.scenes, routes: [...projection.routes.keys()], assistantSeats: [...assistants.values()].map(seat =>
       sharedProduct && seat.id === 'customers/native-chat' ? { ...seat, sharedSurfaceId: productAssistant } : seat),
-    registrar: projection.registrar,
+    registrar: projection.registrar, owner: projection.owner,
     nativeAccount: accountAvailable(),
     workbenchMemory: Boolean(memory && memoryAvailable()),
     pluginNavigation: accountPluginNavigation(),
@@ -653,7 +653,7 @@ async function openEnterpriseWorkbench({
   })
   const detached = new Map()
   contents.ipc.handle('enterprise-dsh:detach', async (event, id) => {
-    if (!localSender(event) || sceneId !== undefined || !projection.scenes.some(scene => scene.id === id)) return false
+    if (!localSender(event) || sceneId !== undefined || id === 'erpnext' || !projection.scenes.some(scene => scene.id === id)) return false
     let pending = detached.get(id)
     if (!pending) {
       pending = openEnterpriseWorkbench({
@@ -1767,6 +1767,16 @@ async function openEnterpriseWorkbench({
       let allowedPath
       if (panePath === null) {
         allowedPath = Boolean(previewTarget(url.href))
+      } else if (panePath === originalPaneRoutes.tasks || pathname === originalPaneRoutes.tasks) {
+        allowedPath = panePath === originalPaneRoutes.tasks && pathname === panePath
+      } else if (pathname === erpNextStatusPath) {
+        allowedPath = canOpenErpNext && panePath !== originalPaneRoutes.sources && url.href === base + erpNextStatusPath
+      } else if ((panePath === originalPaneRoutes.production || panePath === originalPaneRoutes.shipping)
+          && pathname === originalPaneRoutes.drafts) {
+        allowedPath = mode === 'personal' && projection.owner && projection.routes.get('quotations/drafts') === pathname
+      } else if (pathname === originalPaneRoutes.production || pathname === originalPaneRoutes.shipping) {
+        allowedPath = mode === 'personal' && projection.owner && projection.routes.has('trade-operations/business-main')
+          && panePath !== originalPaneRoutes.sources
       } else if (panePath === originalPaneRoutes.sources) {
         allowedPath = pathname === panePath || sourcePaneDetailPath.test(pathname) || sourceDownloadPath.test(pathname)
       } else {
@@ -1960,6 +1970,9 @@ async function openEnterpriseWorkbench({
       return
     }
     if (panel.loading || panel.view) return
+    // The quotation and workflow tabs should not read another document until selected.
+    if (!bounds && panel.tabbed && (id.startsWith('quotations/') || id === 'agent-center/business-plan'
+        || id === 'agent-center/workflow-runs')) return
     if (route) void mountPanel(id, panel, route)
     else if (panel.bounds && assistants.has(id)) mountAssistant(id, panel)
   })

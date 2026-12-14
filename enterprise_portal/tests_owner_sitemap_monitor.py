@@ -178,7 +178,7 @@ class OwnerSitemapMonitorTests(EmailVerifiedTestCase):
         self.assertEqual(refused_nested.exception.code, "sitemap_nested_index_refused")
 
     def test_authentication_owner_isolation_csrf_and_rebind_history(self):
-        self.assertContains(self.client.get("/enterprise/console/panes/assistant/"), "立即检查站点地图")
+        self.assertContains(self.client.get("/enterprise/console/panes/operations/"), "立即检查站点地图")
         self.assertContains(self.client.get("/enterprise/console/"), "站点地图变更监控")
         csrf_client = EmailVerifiedClient(enforce_csrf_checks=True)
         csrf_client.force_login(self.owner)
@@ -218,7 +218,7 @@ class OwnerSitemapMonitorTests(EmailVerifiedTestCase):
         self.checked(self.direct_responses([(product, "2026-02-01"), (ORIGIN + "/product/added", "2026-02-01")]))
         event = EnterpriseOwnerSitemapChangeEvent.objects.get(owner=self.owner, monitor=self.monitor)
         self.checked(self.direct_responses([(product, "2026-02-01")]))
-        page = self.client.get("/enterprise/console/panes/assistant/")
+        page = self.client.get("/enterprise/console/panes/operations/")
         self.assertContains(page, f"来源修订 {event.revision}")
         self.assertContains(page, "按实际页面核对相关商品资料")
         self.assertContains(page, "检查被移除页面的商品链接")
@@ -237,8 +237,8 @@ class OwnerSitemapMonitorTests(EmailVerifiedTestCase):
             owner=self.owner, monitor=self.monitor)
         removed_url = f"/enterprise/workbench/assistant/sitemap-events/{removed_event.pk}/review/"
         self.assertEqual(self.client.post(removed_url, {"disposition": "dismissed"}).status_code, 302)
-        self.assertEqual(self.client.get("/enterprise/console/panes/assistant/").status_code, 200)
-        recorded_page = self.client.get("/enterprise/console/panes/assistant/")
+        self.assertEqual(self.client.get("/enterprise/console/panes/operations/").status_code, 200)
+        recorded_page = self.client.get("/enterprise/console/panes/operations/")
         self.assertContains(recorded_page, "此变更已记录复核")
         self.assertContains(recorded_page, "此变更已记录忽略")
         self.assertContains(recorded_page, f"来源修订 {event.revision}")
@@ -261,7 +261,7 @@ class OwnerSitemapMonitorTests(EmailVerifiedTestCase):
         csrf_client = EmailVerifiedClient(enforce_csrf_checks=True)
         csrf_client.force_login(self.owner)
         self.assertEqual(csrf_client.post(accept_url).status_code, 403)
-        csrf_client.get("/enterprise/console/panes/assistant/")
+        csrf_client.get("/enterprise/console/panes/operations/")
         csrf = csrf_client.cookies["csrftoken"].value
         self.assertEqual(csrf_client.post(accept_url, {"csrfmiddlewaretoken": csrf,
                                                         "agent_id": "forged-native-actor"}).status_code, 400)
@@ -276,7 +276,7 @@ class OwnerSitemapMonitorTests(EmailVerifiedTestCase):
         replay = self.client.post(accept_url)
         self.assertEqual(replay.status_code, 302)
         self.assertEqual(OwnerSitemapReviewTask.objects.filter(event=event).count(), 1)
-        page = self.client.get("/enterprise/console/panes/assistant/")
+        page = self.client.get("/enterprise/console/panes/operations/")
         self.assertContains(page, "负责人手动复核队列")
         self.assertContains(page, f"站点地图修订 {event.revision}")
         self.assertContains(page, "系统没有变更链接清单")
@@ -284,7 +284,7 @@ class OwnerSitemapMonitorTests(EmailVerifiedTestCase):
 
         # The task uses only the frozen event revision and counts, not the monitor's mutable origin.
         sitemap.rebind(self.owner, self.monitor.pk, "https://new.example.com")
-        rebound_page = self.client.get("/enterprise/console/panes/assistant/")
+        rebound_page = self.client.get("/enterprise/console/panes/operations/")
         self.assertContains(rebound_page, "https://new.example.com")
         page_html = rebound_page.content.decode("utf-8")
         task_queue = page_html.split("负责人手动复核队列", 1)[1].split("最近站点地图变更摘要", 1)[0]
@@ -294,7 +294,7 @@ class OwnerSitemapMonitorTests(EmailVerifiedTestCase):
         self.client.force_login(self.other)
         self.assertEqual(self.client.post(accept_url).status_code, 404)
         self.assertEqual(self.client.get("/enterprise/workbench/assistant/sitemap-monitors/").json(), {"monitors": []})
-        other_page = self.client.get("/enterprise/console/panes/assistant/")
+        other_page = self.client.get("/enterprise/console/panes/operations/")
         self.assertNotContains(other_page, task.pk)
         self.assertFalse(OwnerSitemapReviewTask.objects.filter(event__owner=self.other).exists())
         self.client.force_login(self.registrar)
@@ -338,7 +338,7 @@ class OwnerSitemapMonitorTests(EmailVerifiedTestCase):
         task.refresh_from_db()
         self.assertEqual(task.completion_note, "已核对，无需修改。")
         self.assertEqual(task.completed_at, first_completed_at)
-        completed_page = self.client.get("/enterprise/console/panes/assistant/")
+        completed_page = self.client.get("/enterprise/console/panes/operations/")
         self.assertContains(completed_page, "最近已完成任务")
         self.assertContains(completed_page, "已核对，无需修改。")
 
@@ -347,7 +347,7 @@ class OwnerSitemapMonitorTests(EmailVerifiedTestCase):
 
     def test_hourly_opt_in_is_owner_only_revision_bound_and_rebind_disables_it(self):
         route = f"/enterprise/workbench/assistant/sitemap-monitors/{self.monitor.pk}/automatic-checks/"
-        self.assertContains(self.client.get("/enterprise/console/panes/assistant/"), "每小时自动检查站点地图")
+        self.assertContains(self.client.get("/enterprise/console/panes/operations/"), "每小时自动检查站点地图")
         csrf_client = EmailVerifiedClient(enforce_csrf_checks=True)
         csrf_client.force_login(self.owner)
         self.assertEqual(csrf_client.post(route, {"enabled": "yes", "revision": self.monitor.revision}).status_code, 403)

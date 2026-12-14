@@ -23,6 +23,8 @@ PANE_PERMISSIONS = {
     "groups": "owner",
     "permissions": "accounts",
     "database": "operations",
+    "operations": "operations",
+    "connections": "operations",
     "credentials": "owner",
     "assistant": "operations",
 }
@@ -153,6 +155,19 @@ def _owner_monitor_suggestions(dns_monitor, dns_events, sitemap_monitor, sitemap
     return suggestions
 
 
+def _erp_configuration_label():
+    """Validate server-side configuration without making an ERP request."""
+    from django.conf import settings
+    from workbench.erpnext.api import _client_from_settings
+    from workbench.erpnext.client import ErpNextError
+    if getattr(settings, "TRADELOOM_PACKAGED_ERPNEXT_CONFIG_STATUS", "") == "invalid_configuration":
+        return "配置无效"
+    try:
+        return "已配置，尚未检查连接" if _client_from_settings() is not None else "尚未配置"
+    except ErpNextError:
+        return "配置无效"
+
+
 @login_required
 @require_GET
 def console(request, component=None):
@@ -228,7 +243,7 @@ def console(request, component=None):
     mailbox_monitor_result = ""
     mailbox_monitor_label = ""
     can_manage_dns_monitor = False
-    if owner and component in (None, "assistant"):
+    if owner and component in (None, "operations"):
         from .email_login import is_verified_enterprise_session
         from .owner_dns_monitor import owner_projection
         dns_monitor, dns_monitor_events = owner_projection(request.user)
@@ -382,7 +397,8 @@ def console(request, component=None):
         "people_add_group": owner and can_manage_group(request),
         "people_edit_group": bool(member_group and can_manage_group(request, member_group)),
         "personal_client_origin": request.build_absolute_uri("/").rstrip("/") if component in (None, "overview") else None,
-        "database_health": execute("health", request.user)["database"] if component == "database" else None,
+        "database_health": execute("health", request.user)["database"] if can_operate and component in ("database", "overview") else None,
+        "erp_configuration": _erp_configuration_label() if component == "credentials" else None,
         "database_type": connection.vendor if component == "database" else None,
         "can_maintain_login_security": can_maintain(request),
         "can_manage_registrars": can_manage_registrars(request.user),

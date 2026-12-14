@@ -23,7 +23,16 @@
 </aside>
 {% endif %}
 <main id="main">
-  {% if component == 'overview' %}{% include 'enterprise_portal/service_home.html' %}{% endif %}
+  {% if component == 'overview' %}
+    {% include 'enterprise_portal/service_home.html' %}
+    {% if can_operate %}
+    <section aria-labelledby="health-title">
+      <div class="section-header"><h2 id="health-title">运行状态</h2><a class="button" href="{% url 'enterprise-console-pane' 'overview' %}">刷新状态</a></div>
+      <dl class="status-list"><dt>企业服务</dt><dd>运行中</dd><dt>数据库</dt><dd>{% if database_health == 'ok' %}正常{% else %}不可用{% endif %}</dd></dl>
+      {% if can_manage_credentials %}<p class="muted">在服务端桌面应用的「数据与备份」中查看本机备份与校验结果。</p>{% endif %}
+    </section>
+    {% endif %}
+  {% endif %}
   {% if component == 'accounts' or component == 'members' %}{% include "enterprise_portal/people_directory.html" %}{% endif %}
   {% if not component %}
   <header class="page-header"><h1>企业控制台</h1><span class="badge">{{ request.user.get_username }}</span></header>
@@ -108,21 +117,26 @@
   {% if not component and can_maintain_login_security %}<p><a href="/enterprise/console/login-security/">登录安全：绑定邮箱与验证码发信配置</a></p>{% endif %}
   {% if component == 'database' %}
   <section id="database" aria-labelledby="database-title">
-    <div class="section-header"><h2 id="database-title">数据库</h2><a class="button" href="{% url 'enterprise-console-pane' 'database' %}">刷新状态</a></div>
+    <div class="section-header"><h2 id="database-title">数据与备份</h2><a class="button" href="{% url 'enterprise-console-pane' 'database' %}">刷新状态</a></div>
     <dl class="status-list"><dt>数据库类型</dt><dd>{{ database_type }}</dd><dt>连接状态</dt><dd>{% if database_health == 'ok' %}正常{% else %}不可用{% endif %}</dd></dl>
   </section>
   {% endif %}
   {% if component == 'credentials' or not component and can_operate %}
   <section id="operations" aria-labelledby="operations-title">
-    <div class="section-header"><h2 id="operations-title">{% if component %}凭据{% else %}服务与凭据{% endif %}</h2><button id="refresh-status" type="button">刷新状态</button></div>
+    <div class="section-header"><h2 id="operations-title">{% if component %}集成与凭证{% else %}服务与凭据{% endif %}</h2><button id="refresh-status" type="button">刷新状态</button></div>
     <p>{% if not component %}查看网站健康、数据库类型与凭据配置状态。{% endif %}凭据仅显示是否配置，不显示密钥原文。</p>
     <p id="service-status" role="status">正在获取服务状态…</p>
+    {% if erp_configuration %}
+    <h3>ERPNext</h3>
+    <p><strong>{{ erp_configuration }}</strong> · 由维护人员在服务端配置。在老板工作台的「ERP 库存与采购」检查实际连接。</p>
+    <h3>Cloudflare 与 DeepSeek</h3>
+    {% endif %}
     <div id="credential-status"></div>
     <form id="credential-form" data-can-manage="{{ can_manage_credentials|yesno:'true,false' }}" hidden>{% csrf_token %}<label>凭据类型 <select name="slot"><option value="cloudflare_api_token">Cloudflare API Token</option><option value="cloudflare_zone_id">Cloudflare Zone ID（32 位十六进制）</option><option value="cloudflare_oauth_client_secret">Cloudflare OAuth 客户端密钥</option><option value="deepseek_api_key">DeepSeek API Key（仅服务器保存）</option></select></label><label>新凭据 <input type="password" name="secret" autocomplete="new-password" spellcheck="false" maxlength="16384"></label><button type="submit">保存凭据</button><button type="button" id="delete-credential">删除所选凭据</button><p id="credential-feedback" role="status"></p></form>
     {% if not component %}<dl class="boundaries"><div><dt>企业服务权限</dt><dd>控制业务数据的读取、写入及可见范围，在本控制台查看。</dd></div><div><dt>Windows 与 SSH 权限</dt><dd>由服务器的 Windows 账号与 OpenSSH 管理，不随业务用户组授予。工厂登记员不获得服务器登录、命令或文件管理权限。</dd></div></dl>{% endif %}
   </section>
   {% endif %}
-  {% if not component and can_operate or component == 'overview' and can_operate %}
+  {% if component == 'connections' or not component and can_operate %}
   <section id="ssh-policy" aria-labelledby="ssh-policy-title">
     <details class="diagnostic-controls">
     <summary id="ssh-policy-title">OpenSSH 权限与状态</summary>
@@ -136,16 +150,18 @@
     <div id="ssh-policy-result"></div>
   </section>
   {% endif %}
-  {% if component == 'assistant' or not component and can_operate %}
+  {% if component == 'connections' or not component and can_operate %}
   <section id="cloudflare" aria-labelledby="cloudflare-title">
     <div class="section-header"><h2 id="cloudflare-title">Cloudflare 网站状态（诊断）</h2><button id="refresh-cloudflare" type="button">查询网站状态</button></div>
     <p>手动查询已配置的网站，不更改隧道、连接器或 DNS。</p>
     <p id="cloudflare-status" role="status"></p>
     <div id="cloudflare-site" hidden><dl class="status-list"><dt>核定域名</dt><dd id="cloudflare-domain"></dd><dt>Zone 状态</dt><dd id="cloudflare-zone-status"></dd></dl></div>
-    <form id="cloudflare-form" hidden><label class="wide-label" for="cloudflare-path">单个公开 HTTPS 资源路径<input id="cloudflare-path" name="path" value="/" maxlength="2048" required spellcheck="false" autocomplete="off" placeholder="/images/example.png"></label><p>仅请求清除此域名下一个精确资源的缓存。使用字母、数字、下划线、点、短横线或波浪号组成的 / 开头路径，不支持查询参数、编码或相对目录。</p><p id="cloudflare-target" class="plain-text"></p><button type="submit">确认资源并清除缓存</button></form>
+    <form id="cloudflare-form" hidden>{% csrf_token %}<label class="wide-label" for="cloudflare-path">单个公开 HTTPS 资源路径<input id="cloudflare-path" name="path" value="/" maxlength="2048" required spellcheck="false" autocomplete="off" placeholder="/images/example.png"></label><p>仅请求清除此域名下一个精确资源的缓存。使用字母、数字、下划线、点、短横线或波浪号组成的 / 开头路径，不支持查询参数、编码或相对目录。</p><p id="cloudflare-target" class="plain-text"></p><button type="submit">确认资源并清除缓存</button></form>
     <p id="cloudflare-feedback" role="status"></p>
   </section>
-  <section id="website" aria-labelledby="website-title">
+  {% endif %}
+  {% if component == 'operations' or component == 'assistant' and can_manage_credentials or not component and can_operate %}
+  <section id="website"{% if component == 'assistant' %} hidden{% endif %} aria-labelledby="website-title">
     <div class="section-header"><h2 id="website-title">企业网站公告</h2><button id="refresh-notice" type="button">刷新公告</button><a href="/enterprise/">查看企业登记站</a></div>
     <p>公告发布在本企业登记站，登录后的各角色均可查看。</p>
     <div id="website-notice" class="notice plain-text" aria-label="当前公告">正在读取公告…</div>
@@ -154,15 +170,11 @@
     <form id="website-form" hidden>{% csrf_token %}<label class="wide-label" for="notice-text">公告正文（最多 500 字）<textarea id="notice-text" name="text" maxlength="500" rows="4"></textarea></label><button type="submit">确认发布 / 替换公告</button><button id="clear-notice" type="button">撤下公告</button><p class="muted">保存会更新所有登录用户看到的公告；撤下仅移除公告。</p></form>
     <p id="notice-feedback" role="status"></p>
   </section>
+  {% endif %}
+  {% if component == 'assistant' or not component and can_operate %}
   <section id="assistant" aria-labelledby="assistants-title">
     <div class="section-header"><h2 id="assistants-title">运营助手</h2><span class="badge">受限命令</span></div>
-    <p>选择服务检查或准备公告变更提案。网站变更仍须在上方表单明确确认。</p>
-    {% if owner_monitor_suggestions %}
-    <section aria-labelledby="monitor-suggestions-title">
-      <h3 id="monitor-suggestions-title">监控建议</h3>
-      <ul>{% for suggestion in owner_monitor_suggestions %}<li><a href="{{ suggestion.href }}">{{ suggestion.title }}</a>：{{ suggestion.text }}</li>{% endfor %}</ul>
-    </section>
-    {% endif %}
+    {% if component %}<p id="connection-help" hidden><a href="{% url 'enterprise-console-pane' 'connections' %}#cloudflare">前往连接与发布，检查 Cloudflare 网站状态</a></p>{% endif %}
     <p id="model-status" class="muted" role="status">正在核对模型配置…</p>
     {% if can_manage_credentials %}<p>输入“发布公告 正文”“替换公告 正文”（正文1–500字），或精确输入“撤下公告”，可本地准备提案，无需模型。准备不会修改网站；核对全文和版本后明确确认，也可取消。</p>{% endif %}
     <div id="assistant-chat" class="chat-log" role="log" aria-label="助手对话" aria-live="polite"></div>
@@ -176,6 +188,15 @@
     </section>
     {% endif %}
     <details open><summary>手动检查（无需模型）</summary><form id="assistant-form">{% csrf_token %}<label>检查内容 <select name="command"><option value="health">服务健康</option><option value="capabilities">已接入能力</option><option value="credentials">凭据状态</option><option value="permissions">运维权限</option><option value="websites">网站状态</option><option value="cloudflare_status">Cloudflare 网站状态</option></select></label><button type="submit" disabled>运行检查</button></form><div id="assistant-result" role="status">服务权限核对后可运行检查。</div></details>
+  </section>
+  {% endif %}
+  {% if component == 'operations' or not component and can_operate %}
+    {% if owner_monitor_suggestions %}
+    <section aria-labelledby="monitor-suggestions-title">
+      <h3 id="monitor-suggestions-title">监控建议</h3>
+      <ul>{% for suggestion in owner_monitor_suggestions %}<li><a href="{{ suggestion.href }}">{{ suggestion.title }}</a>：{{ suggestion.text }}</li>{% endfor %}</ul>
+    </section>
+    {% endif %}
     {% if can_manage_dns_monitor %}
     <section aria-labelledby="dns-monitor-title">
       <h3 id="dns-monitor-title">Cloudflare DNS 变更监控</h3>
@@ -300,10 +321,9 @@
       </form>
     </section>
     {% endif %}
-  </section>
   {% endif %}
 </main>
-{% if component == 'credentials' or component == 'assistant' or not component and can_operate or component == 'overview' and can_operate %}
+{% if component == 'credentials' or component == 'assistant' or component == 'connections' or component == 'operations' or not component and can_operate %}
 <script src="{% static 'enterprise_portal/console.js' %}" defer></script>
 {% endif %}
 {% if component == 'accounts' or component == 'members' %}<script src="{% static 'enterprise_portal/people_directory.js' %}" defer></script>{% endif %}

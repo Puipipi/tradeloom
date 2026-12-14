@@ -8,6 +8,11 @@
   {% if enterprise_business_pane and caps.customer_data %}
     {% include "workbench/enterprise_product_navigation.html" %}
   {% endif %}
+  {% if enterprise_business_pane and caps.owner_tools %}<div class="filter-actions">
+    {% if caps.records_create %}<a class="button secondary" href="#record-new">工厂登记</a>{% endif %}
+    {% if caps.records_read %}<a class="button secondary" href="#record-log">登记历史</a>{% endif %}
+    {% if caps.quotation_data %}<a class="button secondary" href="#owner-quote-entry-title">个人报价草稿</a>{% endif %}
+  </div>{% endif %}
   {% if snapshot_version %}<div data-panel-version="{{ snapshot_version }}" style="display:contents">{{ desktop_snapshot }}</div>
   {% else %}{% include "workbench/overview_snapshot.html" %}{% endif %}
   {% if enterprise_business_pane and caps.owner_tools and caps.quotation_data %}

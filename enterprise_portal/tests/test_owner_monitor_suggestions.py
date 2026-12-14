@@ -61,7 +61,7 @@ class OwnerMonitorSuggestionTests(SimpleTestCase):
         [SimpleNamespace(revision=3, summary={"added": 1, "removed": 0})],
     ))
     @patch("enterprise_portal.console_views.render")
-    def test_console_only_adds_suggestions_for_verified_owner_assistant(
+    def test_console_only_adds_suggestions_for_verified_owner_operations(
             self, render_mock, _dns, _sitemap, _tasks, _mailbox, _verified, _registrars, _security):
         render_mock.return_value = HttpResponse("ok")
 
@@ -71,12 +71,12 @@ class OwnerMonitorSuggestionTests(SimpleTestCase):
 
         user = SimpleNamespace(is_authenticated=True, is_active=True, is_staff=False, is_superuser=False,
                                groups=Groups(), get_username=lambda: "synthetic-owner")
-        request = RequestFactory().get("/enterprise/console/assistant/")
+        request = RequestFactory().get("/enterprise/console/panes/operations/")
         request.user = user
         request.session = {}
         with patch("enterprise_portal.console_views.is_enterprise_owner", return_value=True), \
              patch("enterprise_portal.console_views.can_use_server_operations", return_value=True):
-            console(request, component="assistant")
+            console(request, component="operations")
         context = render_mock.call_args.args[2]
         self.assertTrue(context["can_manage_dns_monitor"])
         self.assertEqual(len(context["owner_monitor_suggestions"]), 2)
@@ -85,13 +85,13 @@ class OwnerMonitorSuggestionTests(SimpleTestCase):
         _sitemap.return_value = (None, [])
         _mailbox.return_value = None
         request = RequestFactory().get(
-            "/enterprise/console/assistant/?dns_monitor_result=checked&sitemap_result=checked&mailbox_result=checked"
+            "/enterprise/console/panes/operations/?dns_monitor_result=checked&sitemap_result=checked&mailbox_result=checked"
         )
         request.user = user
         request.session = {}
         with patch("enterprise_portal.console_views.is_enterprise_owner", return_value=True), \
              patch("enterprise_portal.console_views.can_use_server_operations", return_value=True):
-            console(request, component="assistant")
+            console(request, component="operations")
         context = render_mock.call_args.args[2]
         self.assertEqual(context["owner_monitor_suggestions"], [])
 
@@ -101,14 +101,14 @@ class OwnerMonitorSuggestionTests(SimpleTestCase):
         with patch("enterprise_portal.console_views.is_enterprise_owner", return_value=True), \
              patch("enterprise_portal.console_views.can_use_server_operations", return_value=True), \
              patch("enterprise_portal.email_login.is_verified_enterprise_session", return_value=False):
-            console(request, component="assistant")
+            console(request, component="operations")
         context = render_mock.call_args.args[2]
         self.assertFalse(context["can_manage_dns_monitor"])
         self.assertEqual(context["owner_monitor_suggestions"], [])
 
     def test_template_renders_suggestions_as_links_to_existing_sections(self):
         html = render_to_string("enterprise_portal/console.html", {
-            "component": "assistant", "owner_monitor_suggestions": [{
+            "component": "operations", "owner_monitor_suggestions": [{
                 "title": "查看新邮件", "text": "最近一次手动检查发现 2 封新邮件。",
                 "href": "#mailbox-monitor-title",
             }],

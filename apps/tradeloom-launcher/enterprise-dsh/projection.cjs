@@ -16,6 +16,15 @@ const originalPaneRoutes = Object.freeze({
   workflowPlan: '/enterprise/workbench/panes/workflow-plan/',
   runs: '/enterprise/workbench/panes/runs/',
   runReference: '/enterprise/workbench/panes/run-reference/',
+  erpnext: '/enterprise/workbench/panes/erpnext-status/',
+  quotations: '/enterprise/business/quotations/',
+  drafts: '/enterprise/business/quotation-drafts/',
+  sourcing: '/enterprise/business/quotation-sourcing/',
+  tasks: '/enterprise/workbench/panes/trade-tasks/',
+  production: '/enterprise/workbench/panes/trade-operations/',
+  shipping: '/enterprise/workbench/panes/trade-shipping/',
+  connections: '/enterprise/console/panes/connections/',
+  operations: '/enterprise/console/panes/operations/',
   members: '/enterprise/console/panes/members/',
   permissions: '/enterprise/console/panes/permissions/',
   accounts: '/enterprise/console/panes/accounts/',
@@ -75,14 +84,16 @@ const SERVER = {
   permissions: ['应用权限', originalPaneRoutes.permissions],
   accounts: ['账号与权限', originalPaneRoutes.accounts],
   groups: ['用户组与成员', originalPaneRoutes.groups],
-  database: ['数据库', originalPaneRoutes.database],
-  credentials: ['敏感信息', originalPaneRoutes.credentials],
-  'login-security': ['登录安全', '/enterprise/console/login-security/'],
-  'server-operations': ['服务端助手', originalPaneRoutes.assistant],
+  connections: ['连接与发布', originalPaneRoutes.connections],
+  operations: ['运营管理', originalPaneRoutes.operations],
+  database: ['数据与备份', originalPaneRoutes.database],
+  credentials: ['集成与凭证', originalPaneRoutes.credentials],
+  'login-security': ['身份与登录', '/enterprise/console/login-security/'],
+  'server-operations': ['运营助手', originalPaneRoutes.assistant],
 }
 
 
-function projectWorkbench(policy, mode, localOwner = false) {
+function projectWorkbench(policy, mode, localOwner = false, mainWindow = true) {
   const authenticated = localOwner
     ? policy?.role === 'owner' && policy.authentication?.windows_local_owner === true
     : policy?.authentication?.email_verified === true
@@ -92,6 +103,8 @@ function projectWorkbench(policy, mode, localOwner = false) {
   const allowed = policy.workbench?.[mode]
   const registrar = policy.role === 'registrar'
   if (!Array.isArray(allowed) || (registrar && mode === 'server')) return null
+  const owner = policy.role === 'owner'
+  const erpnextStatus = mainWindow && mode === 'personal' && owner && policy.capabilities?.erpnext_status === true
   const routes = new Map()
   let scenes
   if (mode === 'personal') {
@@ -115,12 +128,47 @@ function projectWorkbench(policy, mode, localOwner = false) {
       if (keys.includes('deliveries') && scene.panels.some(panel => panel.id === 'preview')) {
         routes.set(id + '/preview', null)
       }
-      if (id === 'agent-center') routes.set(id + '/business-plan', originalPaneRoutes.workflowPlan)
+      if (id === 'agent-center') {
+        routes.set(id + '/business-plan', originalPaneRoutes.workflowPlan)
+        routes.set(id + '/workflow-runs', originalPaneRoutes.runs)
+      }
       if (id === 'runs') {
         routes.set(id + '/auxiliary', originalPaneRoutes.workflowPlan)
         routes.set(id + '/reference', originalPaneRoutes.runReference)
       }
     }
+    // These are fixed, permission-derived pages, never assistant workspaces.
+    const documents = []
+    function addScene(id, label, entries) {
+      const panels = entries.map(([panelId, title, route], i) => {
+        routes.set(id + '/' + panelId, route)
+        return { id: panelId, title, type: id === 'erpnext' ? 'erpnext-status' : 'business-iframe',
+          path: route, col: 1, row: i + 1, w: 4, h: 1 }
+      })
+      documents.push({ id, label, cols: 4, rows: panels.length, panels })
+    }
+    if (keys.includes('quotations')) {
+      addScene('quotations', '询价与报价', [
+        ['business-main', '来源报价', originalPaneRoutes.quotations],
+        ...(owner ? [['sourcing', '供应商询价', originalPaneRoutes.sourcing],
+          ['drafts', '客户报价与版本', originalPaneRoutes.drafts]] : []),
+      ])
+    }
+    if (policy.role === 'member' && keys.includes('trade-tasks')) {
+      addScene('trade-tasks', '工序待办', [['business-main', '工序待办', originalPaneRoutes.tasks]])
+    }
+    if (owner && keys.includes('trade-operations')) {
+      addScene('trade-operations', '生产与采购', [['business-main', '生产与采购', originalPaneRoutes.production]])
+      addScene('trade-shipping', '出货与收款', [['business-main', '出货与收款', originalPaneRoutes.shipping]])
+    }
+    if (erpnextStatus) addScene('erpnext', 'ERP 库存与采购', [['business-main', 'ERP 库存与采购', originalPaneRoutes.erpnext]])
+    const afterOrders = scenes.findIndex(scene => scene.id === 'order-production')
+    scenes.splice(afterOrders < 0 ? scenes.length : afterOrders + 1, 0, ...documents)
+    scenes = scenes.map(scene => scene.id !== 'agent-center' ? scene : { ...scene, panels: [
+      ...scene.panels.map(panel => panel.id === 'business-plan' ? { ...panel, h: 2 } : panel),
+      { id: 'workflow-runs', type: 'business-iframe', title: '运行记录',
+        path: originalPaneRoutes.runs, col: 3, row: 3, w: 1, h: 1 },
+    ] })
   } else {
     const ids = Object.keys(SERVER).filter(id => id !== 'server-operations' && allowed.includes(id))
     if (ids.length && Array.isArray(policy.workbench?.agents) && policy.workbench.agents.includes('server-operations')) {
@@ -142,7 +190,7 @@ function projectWorkbench(policy, mode, localOwner = false) {
       if (paired && id === 'groups') {
         routes.set('members', originalPaneRoutes.members)
         return { id, name, cols: 5, rows: 4, panels: [
-          pane('members', '用户组与成员', 1, 2), pane('groups', '权限详情', 3, 3),
+          pane('members', '用户组与成员', 1, 2), pane('groups', '用户组与个人权限', 3, 3),
         ] }
       }
       return { id, name, cols: 4, rows: 4, panels: [pane(id, name, 1, 4)] }
@@ -158,7 +206,7 @@ function projectWorkbench(policy, mode, localOwner = false) {
       }
     }
     for (const scene of scenes) {
-      if (scene.id === 'customers' && !scene.panels.some(panel => panel.id === 'native-chat' && panel.type === 'native-chat')) continue
+      if (!scene.panels.some(panel => panel.id === 'native-chat' && panel.type === 'native-chat')) continue
       const seatedRoles = new Set()
       for (const panel of scene.panels) {
         const roleId = panel.optional ? panel.roleId : scene.roleId
@@ -181,8 +229,6 @@ function projectWorkbench(policy, mode, localOwner = false) {
       }
     }
   }
-  const owner = policy.role === 'owner'
-  const erpnextStatus = mode === 'personal' && owner && policy.capabilities?.erpnext_status === true
   return scenes.length ? { mode, revision: policy.ui_revision, scenes, routes, assistantSeats, owner, registrar, erpnextStatus } : null
 }
 

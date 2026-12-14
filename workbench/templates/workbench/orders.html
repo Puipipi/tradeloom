@@ -5,6 +5,7 @@
 {% block content %}
 <section class="panel orders-page" aria-labelledby="orders-heading" data-testid="orders-page">
   <div class="panel-heading orders-heading"><div><p class="eyebrow">订单跟进</p><h2 id="orders-heading">查找一笔订单</h2><p>输入完整订单编号，查看来源、生产进度与出货回款记录。</p></div></div>
+  {% if show_trade %}<p class="count-note">找本机新建的单据，请从场景栏进入「生产与采购」，按客户或内部单号查看。出运与到账在同一单号下登记。</p>{% endif %}
   <form id="order-followup-form" class="filter-form orders-search" role="search"{% if order_api_url %} data-api-url="{{ order_api_url }}" data-history-path="{{ order_history_path }}"{% endif %}>
     <label for="order-key">订单编号</label>
     <input id="order-key" name="order_key" maxlength="140" required autocomplete="off" placeholder="输入销售订单或来源订单编号" data-testid="order-key-input">

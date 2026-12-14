@@ -35,7 +35,7 @@
     if (body) {
       options.method = "POST";
       options.headers["Content-Type"] = "application/json";
-      options.headers["X-CSRFToken"] = (assistantForm || credentialForm).querySelector('[name="csrfmiddlewaretoken"]').value;
+      options.headers["X-CSRFToken"] = (assistantForm || credentialForm || websiteForm || cloudflareForm).querySelector('[name="csrfmiddlewaretoken"]').value;
       options.body = JSON.stringify(body);
     }
     const response = await fetch(`/api/enterprise/operations/${endpoint}/${query}`, options);
@@ -84,9 +84,10 @@
   }
   byId("cancel-withdraw-proposal")?.addEventListener("click", () => {
     setWithdrawal(null); byId("notice-feedback").textContent = "已取消撤下提案；网站未修改。";
-    byId("assistant-message").focus();
+    byId("assistant-message")?.focus();
   });
   function renderNotice(data, fillDraft) {
+    byId("website").hidden = false;
     const notice = data.notice;
     noticeRevision = notice.revision;
     byId("website-notice").textContent = notice.text || "当前没有公告。";
@@ -264,7 +265,7 @@
       const data = await request("assistant", {message, consent:messageForm.elements.consent.checked === true});
       chatLine("运营助手", data.result);
       renderRegistrar(data);
-      if (message === "撤下公告" && data.effect === "read" && data.proposal === null && data.notice) {
+      if (websiteForm && message === "撤下公告" && data.effect === "read" && data.proposal === null && data.notice) {
         setWithdrawal(null);
         renderNotice({notice:data.notice, can_write:true}, false);
         byId("notice-feedback").textContent = "当前没有公告，旧撤下提案已取消；无需提交。";
@@ -284,9 +285,19 @@
         byId("withdraw-proposal").scrollIntoView({behavior:"smooth"});
       }
       if (data.proposal?.action === "open_cloudflare_instructions") {
-        byId("refresh-cloudflare").focus(); byId("cloudflare").scrollIntoView({behavior:"smooth"});
+        if (cloudflareForm) {
+          byId("refresh-cloudflare").focus(); byId("cloudflare").scrollIntoView({behavior:"smooth"});
+        } else {
+          byId("connection-help").hidden = false;
+          byId("connection-help").querySelector("a").focus();
+        }
       }
-      if (data.proposal?.action === "open_website_notice_form" && !websiteForm.hidden) {
+      if (data.proposal?.action === "open_website_notice_form" && websiteForm) {
+        if (!noticeLoaded) {
+          byId("website").hidden = false;
+          await refreshNotice();
+        }
+        if (websiteForm.hidden) return;
         byId("notice-text").focus(); byId("website").scrollIntoView({behavior:"smooth"});
       }
     } catch (error) { chatLine("运营助手", error.message); }
@@ -321,7 +332,9 @@
   }
   credentialForm?.addEventListener("submit", event => { event.preventDefault(); credentialAction("set"); });
   byId("delete-credential")?.addEventListener("click", () => credentialAction("delete"));
-  window.addEventListener('enterprise-policy-ready', refresh);
-  refresh();
-  if (websiteForm) refreshNotice();
+  if (credentialForm || assistantForm) {
+    window.addEventListener('enterprise-policy-ready', refresh);
+    refresh();
+  }
+  if (websiteForm && !byId("website").hidden) refreshNotice();
 })();

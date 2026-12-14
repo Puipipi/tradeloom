@@ -204,7 +204,7 @@ class OwnerMailboxMonitorTests(EmailVerifiedTestCase):
                 response = self.client.post(
                     f"/enterprise/workbench/assistant/mailbox-monitor/{monitor.pk}/disconnect/", post_data)
             self.assertEqual(len(callbacks), 1)
-            self.assertRedirects(response, "/enterprise/console/panes/assistant/?mailbox_result=disconnect_cleanup_pending",
+            self.assertRedirects(response, "/enterprise/console/panes/operations/?mailbox_result=disconnect_cleanup_pending",
                                  fetch_redirect_response=False)
             monitor.refresh_from_db()
             self.assertEqual((monitor.binding_id, monitor.uid_fingerprints, monitor.message_count,
@@ -213,13 +213,13 @@ class OwnerMailboxMonitorTests(EmailVerifiedTestCase):
             self.assertFalse(bundle.exists())
             response = self.client.post(
                 f"/enterprise/workbench/assistant/mailbox-monitor/{monitor.pk}/disconnect/", post_data)
-            self.assertRedirects(response, "/enterprise/console/panes/assistant/?mailbox_result=already_disconnected",
+            self.assertRedirects(response, "/enterprise/console/panes/operations/?mailbox_result=already_disconnected",
                                  fetch_redirect_response=False)
             self.client.force_login(self.other)
             response = self.client.post(
                 f"/enterprise/workbench/assistant/mailbox-monitor/{monitor.pk}/disconnect/", post_data)
             self.assertRedirects(response,
-                                 "/enterprise/console/panes/assistant/?mailbox_result=monitor_not_found",
+                                 "/enterprise/console/panes/operations/?mailbox_result=monitor_not_found",
                                  fetch_redirect_response=False)
 
     def test_disconnect_requires_csrf_and_exact_binding_revision(self):
@@ -246,7 +246,7 @@ class OwnerMailboxMonitorTests(EmailVerifiedTestCase):
             {"expected_revision": str(monitor.revision), "expected_binding_id": new_binding,
              "confirm_disconnect": "no"})
         self.assertRedirects(response,
-                             "/enterprise/console/panes/assistant/?mailbox_result=disconnect_confirmation_required",
+                             "/enterprise/console/panes/operations/?mailbox_result=disconnect_confirmation_required",
                              fetch_redirect_response=False)
         csrf_client = EmailVerifiedClient(enforce_csrf_checks=True)
         csrf_client.force_login(self.owner)
