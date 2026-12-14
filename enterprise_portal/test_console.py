@@ -77,6 +77,26 @@ class EnterpriseConsoleTests(TestCase):
         self.assertNotContains(http_response, "当前控制台的 HTTPS 地址")
         self.assertNotContains(http_response, "如果公司已启用 HTTPS")
 
+    @override_settings(ALLOWED_HOSTS=["127.0.0.1", "trade.fixture.test"])
+    def test_server_overview_separates_connection_status_from_publication_setup(self):
+        self.client.force_login(self.owner)
+        overview = "/enterprise/console/panes/overview/"
+        local = self.client.get(overview, HTTP_HOST="127.0.0.1:27849")
+        secure = self.client.get(overview, secure=True, HTTP_HOST="trade.fixture.test")
+        self.assertContains(local, "此地址仅供本机使用")
+        self.assertNotContains(local, "公网发布")
+        self.assertContains(secure, "包含公司标识的完整链接")
+        for response in (local, secure):
+            self.assertNotContains(response, "Cloudflare 一键发布")
+            self.assertNotContains(response, "填写令牌")
+        base = "/enterprise/console/"
+        self.assertContains(self.client.get(base, HTTP_HOST="127.0.0.1:27849"), '<details class="connection-guide">')
+        self.assertNotContains(self.client.get(base, secure=True, HTTP_HOST="trade.fixture.test"), "connection-guide")
+        staff = get_user_model().objects.create_user("synthetic-readonly", is_staff=True)
+        staff.user_permissions.add(Permission.objects.get(codename="view_user"))
+        self.client.force_login(staff)
+        self.assertNotContains(self.client.get(base, HTTP_HOST="127.0.0.1:27849"), "connection-guide")
+
     def test_pane_navigation_preserves_account_selection_and_group_controls(self):
         base = "/enterprise/console/panes/"
         factory = Group.objects.create(name="工厂:组件合成")

@@ -97,3 +97,28 @@ textarea{font:inherit;background:var(--bg);color:var(--text);border:1px solid va
  .directory-filter input[type=search]{flex-basis:55%}
  .people-list li{padding-inline:6px}
 }
+
+/* Connection and directory panels share the host theme and remain usable at narrow widths. */
+.service-home .connection-identity{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 14px;margin:16px 0 12px}
+.service-home :is(.connection-identity span,label,.muted){color:var(--dim);font-size:var(--wb-font-compact,13px)}
+.service-home strong,.service-home .badge{overflow-wrap:anywhere}
+.service-home input[readonly]{font-family:Consolas,monospace;width:100%;padding:10px 12px}
+.service-home .muted{margin:8px 0 0}
+.connection-guide{margin-top:14px;border-top:1px solid var(--border);padding-top:12px}
+.connection-guide summary,.diagnostic-controls>summary{font-weight:600;cursor:pointer;overflow-wrap:anywhere}
+.diagnostic-controls[open]>summary{margin-bottom:10px}
+#cloudflare-status:empty,#cloudflare-feedback:empty,#ssh-policy-status:empty{display:none}
+.console-pane .directory-filter{flex-wrap:wrap}
+.console-pane .directory-filter input[type=search]{flex:1 1 11rem}
+.console-pane .directory-head .row-tools{min-width:0;gap:6px}
+.group-picker a{border-radius:6px;min-width:0}
+.group-picker a[aria-current=true]{font-weight:600}
+.group-picker span{display:inline-block;min-width:2em;border-radius:12px;background:var(--bg);padding:1px 6px;text-align:center}
+.group-picker a[aria-current=true] span{color:var(--accent);background:var(--panel)}
+.directory .empty a{white-space:normal}
+@media(max-width:380px){
+  .console-pane .people-list li{align-items:flex-start;flex-wrap:wrap;gap:4px}
+  .console-pane .person{grid-template-columns:minmax(0,1fr);gap:4px;flex-basis:100%}
+  .console-pane .account-state{justify-self:start}
+  .console-pane .people-list li>.button{margin-bottom:6px}
+}

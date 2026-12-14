@@ -2,8 +2,13 @@
   <section class="panel intro-panel">
     <div class="panel-heading">
       <div>
+        {% if enterprise_business_pane %}
+        <h2>批次与任务</h2>
+        {% if not batch_count %}<p>还没有批次。先核对来源资料和生产要求，再跟进批次与交付进度。</p>{% endif %}
+        {% else %}
         <h2>从来源核对到交付检查</h2>
         <p>核对来源、确认要求、检查交付。</p>
+        {% endif %}
       </div>
       {% if enterprise_business_pane %}<span class="tag">企业业务数据</span>{% else %}<span class="tag demo-tag">本地演示数据</span>{% endif %}
     </div>
@@ -30,7 +35,7 @@
       </article>
     </div>
     {% if pending_count %}<progress class="business-confirmation-progress" value="{{ actionable_count }}" max="{{ pending_count }}" aria-label="待确认批次中资料齐全的比例">{{ actionable_count }} / {{ pending_count }}</progress>{% endif %}
-    <p class="count-note"><span class="mono" data-testid="stat-actionable">{{ actionable_count }}</span> 个待确认批次资料齐全{% if not enterprise_business_pane %}，可打开批次人工确认{% endif %}。</p>
+    {% if pending_count or not enterprise_business_pane %}<p class="count-note"><span class="mono" data-testid="stat-actionable">{{ actionable_count }}</span> 个待确认批次资料齐全{% if not enterprise_business_pane %}，可打开批次人工确认{% endif %}。</p>{% endif %}
     <div class="button-row intro-actions" aria-label="业务协作入口">
       {% if enterprise_business_pane %}
       <a class="button primary" href="{% url 'enterprise-workbench-sources' %}">核对来源与生产要求</a>

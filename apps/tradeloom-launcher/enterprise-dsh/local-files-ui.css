@@ -85,3 +85,59 @@
 .enterprise-local-companion { display:flex; flex:1 1 auto; flex-direction:column; min-height:0; height:100%; }
 .enterprise-local-companion[hidden], .enterprise-local-route-active .tl-workflow-file-head-actions { display:none; }
 .enterprise-local-route { flex:0 0 auto; white-space:nowrap; -webkit-app-region:no-drag; }
+
+/* Group components without squeezing the working area into ever smaller tiles. */
+#grid .panel-header:has(.pi-component-tabs) { gap:4px; }
+#grid .panel-header .pi-component-tabs { flex:1 1 0; gap:3px; align-items:center; }
+#grid .pi-component-tabs button {
+  border-radius:6px; padding:3px 8px; border:1px solid transparent;
+  max-width:min(14em,100%); color:var(--muted,var(--text)); line-height:1.2;
+}
+#grid .pi-component-tabs button:hover, #grid .pi-tab-add:hover { background:color-mix(in srgb,var(--accent) 9%,transparent); color:var(--accent); }
+#grid .pi-component-tabs button[aria-selected=true] {
+  color:var(--text); font-weight:600; background:color-mix(in srgb,var(--accent) 12%,var(--bg-panel));
+  border-color:color-mix(in srgb,var(--accent) 30%,transparent);
+}
+#grid .pi-component-tabs button:only-child { background:transparent; border-color:transparent; padding-inline:4px; }
+#grid .pi-component-tabs button:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+#grid .pi-tab-add { cursor:pointer; flex:none; color:var(--accent); border-radius:5px; }
+#grid:has(.pi-tab-dragging) .snap-target .panel-header { box-shadow:inset 0 0 0 2px var(--accent); }
+#grid .panel-header.tl-file-companion-header:has(.tl-workflow-file-head-actions,.enterprise-local-route) {
+  display:grid; grid-template-columns:auto auto minmax(0,1fr) auto auto;
+  grid-template-areas:"grip identity tabs add controls" "tools tools tools tools route";
+  height:auto; flex:0 0 auto; padding-block:3px; row-gap:4px;
+}
+#grid .tl-file-companion-header > .grip { grid-area:grip; }
+#grid .tl-file-companion-header > .panel-identity { grid-area:identity; }
+#grid .tl-file-companion-header > .pi-component-tabs { grid-area:tabs; }
+#grid .tl-file-companion-header > .pi-tab-add { grid-area:add; }
+#grid .tl-file-companion-header > .panel-controls { grid-area:controls; }
+#grid .panel-header .tl-workflow-file-head-actions { grid-area:tools; min-width:0; }
+#grid .panel-header .enterprise-local-route { grid-area:route; justify-self:end; }
+#grid .tl-file-companion-header:not(.tl-workflow-file-header) .enterprise-local-route { grid-column:1 / -1; }
+#grid .tl-workflow-file-header:not(:has(.enterprise-local-route)) .tl-workflow-file-head-actions { grid-column:1 / -1; }
+@container (max-width:310px) {
+  #grid .panel-header .panel-controls > :is(.pi-fullscreen,[aria-label="刷新面板"]) { display:none; }
+  #grid .panel-header .pi-component-tabs button { padding-inline:4px; }
+}
+@container (max-width:246px) {
+  #grid .tl-file-companion-header .panel-identity { display:none; }
+  #grid .panel-header .pi-component-tabs button { padding-inline:2px; font-size:10px; }
+}
+#grid .panel-header:has(.business-assistant-tab-row):has(.pi-component-tabs button + button) {
+  flex-wrap:wrap; height:auto; flex:0 0 auto; padding-block:3px;
+}
+#grid .panel-header:has(.business-assistant-tab-row):has(.pi-component-tabs button + button) .panel-identity {
+  order:5; flex-basis:100%;
+}
+#grid .tl-workflow-directory-preview-empty button { margin-top:8px; color:var(--accent); padding:6px 12px; }
+#grid .tl-workflow-directory-bar[hidden], #grid .tl-workflow-directory-pathbar[hidden] { display:none; }
+@media (min-width:820px) {
+  #scenario-tabs .tab.tab-collapsed { width:calc(var(--tab-w,110px) - 18px); gap:6px; }
+  #scenario-tabs .tab.tab-collapsed .tab-label { max-width:var(--label-w,9em); opacity:1; transform:none; }
+}
+
+@media (min-width:820px) and (max-width:1099px) {
+  #scenario-tabs .tab.tab-collapsed .tab-ico { display:none; }
+  #scenario-tabs .tab.tab-collapsed { width:calc(var(--label-w,68px) + 20px); }
+}

@@ -23,7 +23,7 @@
 {% endif %}
 <section class="directory" id="accounts" aria-labelledby="accounts-title">
   <div class="directory-head">
-    <h2 id="accounts-title">{% if component == 'members' and not all_members %}组内成员{% else %}账号列表{% endif %} <small>{{ account_query_count }}</small></h2>
+    <h2 id="accounts-title">{% if component == 'members' and not all_members %}组内成员{% elif component == 'members' %}全部账号{% else %}账号列表{% endif %} <small>{{ account_query_count }}</small></h2>
     <div class="row-tools">
     {% if can_manage_registrars %}<a class="button" href="{% url 'enterprise-registrar-setup' %}">工厂与登记员设置</a>{% endif %}
     {% if people_add_account %}<a class="button primary-action" href="{% url 'enterprise-account-add' %}{{ member_return }}">新增账号</a>{% endif %}
@@ -31,7 +31,7 @@
   </div>
   {% for message in messages %}<p role="status" class="notice">{{ message }}</p>{% endfor %}
   <form method="get" class="directory-filter">
-    <input type="search" aria-label="查找账号或用户组成员" name="q" value="{{ account_search }}" maxlength="150" autocomplete="off" placeholder="搜索账号或组名">
+    <input type="search" aria-label="查找账号或用户组成员" name="q" value="{{ account_search }}" maxlength="150" autocomplete="off" placeholder="{% if component == 'members' and not all_members %}在本组搜索账号或组名{% else %}搜索账号或组名{% endif %}">
     <input type="hidden" name="user" value="{{ selected_account.pk }}">
     {% if all_members %}<input type="hidden" name="all" value="1">{% elif request.GET.group %}<input type="hidden" name="group" value="{{ selected_group.pk }}">{% endif %}
     <button type="submit">查找</button>
@@ -50,7 +50,7 @@
       {% if account.people_editable %}<a class="button" href="{% url 'enterprise-account-edit' account.pk %}{{ member_return }}" aria-label="编辑 {{ account.get_username }}">编辑</a>{% endif %}
     </li>
   {% empty %}
-    <li class="empty">{% if account_search %}没有匹配账号。清空搜索可恢复全部账号。{% elif component == 'members' %}该组暂无成员。选择“全部账号”可查看未分组的账号。{% else %}暂无账号。{% endif %}</li>
+    <li class="empty">{% if account_search %}没有匹配账号。清空搜索可恢复全部账号。{% elif component == 'members' %}{% if all_members %}暂无账号。{% else %}该组暂无成员。<a href="?all=1">查看全部账号</a>{% endif %}{% else %}暂无账号。{% endif %}</li>
   {% endfor %}
   </ul>
   {% if accounts_page.paginator.num_pages > 1 %}

@@ -46,7 +46,7 @@ class Element {
 function createRenderer(initialState = {}, autoStartFresh = false, initialSetupState = null, localOwner = false) {
   const ids = [
     'setup-title', 'setup-subtitle', 'notice', 'overview', 'mail', 'admin', 'binding', 'server-state', 'database-state', 'health-state',
-    'start', 'install-note', 'open-console', 'admin-status', 'mail-tab', 'smtp-saved', 'smtp-unreadable',
+    'start', 'install-note', 'open-console', 'admin-status', 'mail-tab', 'smtp-saved', 'smtp-guide', 'smtp-unreadable',
     'sender-address', 'smtp-edit', 'smtp-cancel', 'smtp-form', 'smtp-back', 'smtp-first-admin-next', 'smtp-title',
     'inactive-note', 'binding-form', 'resend-binding', 'code-form', 'refresh', 'send-admin-code', 'admin-form',
   ]
@@ -133,6 +133,18 @@ function createRenderer(initialState = {}, autoStartFresh = false, initialSetupS
     },
   }
 }
+
+test('saved SMTP sender stays compact until explicitly editing', async () => {
+  const { elements } = createRenderer()
+  await drainMicrotasks()
+  elements.get('mail-tab').click()
+  assert.equal(elements.get('smtp-guide').hidden, true)
+  assert.equal(elements.get('smtp-form').hidden, true)
+  assert.equal(elements.get('sender-address').value, 'sender@example.test')
+  elements.get('smtp-edit').click()
+  assert.equal(elements.get('smtp-guide').hidden, false)
+  assert.equal(elements.get('smtp-form').hidden, false)
+})
 
 test('refresh and start keep fields and navigation usable without duplicate service actions', async () => {
   const renderer = createRenderer()

@@ -10,7 +10,7 @@ function enterpriseSurfaceBounds(viewport, content) {
       || viewport.classList.contains('pi-tab-inactive')) return null
   if (enterpriseOverlayIds.some(id => enterpriseOverlayVisible(document.getElementById(id)))
       || document.body.classList.contains('titlebar-overflow-open')
-      || document.querySelector('#grid .panel.dragging')) return null
+      || document.querySelector('#grid .panel.dragging') || document.querySelector('#grid .pi-tab-dragging')) return null
 
   const rect = content.getBoundingClientRect()
   const menus = document.querySelectorAll('body > .theme-menu, .pi-menu')
@@ -240,10 +240,11 @@ window.enterprisePanelRenderers = {
       frame = undefined
       if (!content.isConnected || unavailable) return
       const bounds = enterpriseSurfaceBounds(viewport, surface)
-      const key = JSON.stringify(bounds)
+      const tabbed = viewport.classList.contains('pi-tab-inactive') && !viewport.classList.contains('pi-closed')
+      const key = JSON.stringify([bounds, tabbed])
       if (key === previous) return
       previous = key
-      enterprise.placePanel(panel.surfaceId, bounds, generation)
+      enterprise.placePanel(panel.surfaceId, bounds, generation, tabbed)
     }
     const schedule = () => { frame ??= requestAnimationFrame(place) }
     const resize = new ResizeObserver(schedule)
@@ -264,6 +265,10 @@ window.enterprisePanelRenderers = {
     const removeReadyListener = suppressPendingCopy ? enterprise.onPanelReady((id, readyGeneration) => {
       if (id === panel.surfaceId && readyGeneration === generation && content.isConnected) status.hidden = true
     }) : undefined
+    const removeFocus = enterprise.onAccessTab?.((id, version) => {
+      if (id === panel.surfaceId && version === generation && content.isConnected && !unavailable)
+        window.sourcePanelTabs?.activate?.(viewport)
+    })
     const removeFailureListener = enterprise.onPanelUnavailable((id, failedGeneration) => {
       if (id !== panel.surfaceId || failedGeneration !== generation) return
       unavailable = true
@@ -278,6 +283,7 @@ window.enterprisePanelRenderers = {
       cancelAnimationFrame(frame)
       resize.disconnect()
       changes.disconnect()
+      removeFocus?.()
       removeReadyListener?.()
       removeFailureListener()
       removeWorkflowControl?.()

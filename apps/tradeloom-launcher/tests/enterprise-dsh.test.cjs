@@ -121,7 +121,7 @@ test('assistant popout reports its own loading and unavailable state', () => {
 test('native business pane hides only its matching mounted pending copy', () => {
   const source = readFileSync(path.join(__dirname, '../enterprise-dsh/panel-renderers.js'), 'utf8')
   assert.match(source, /let nextEnterpriseSurfaceGeneration = 0/)
-  assert.match(source, /enterprise\.placePanel\(panel\.surfaceId, bounds, generation\)/)
+  assert.match(source, /enterprise\.placePanel\(panel\.surfaceId, bounds, generation, tabbed\)/)
   assert.match(source, /enterprise\.onPanelReady\(\(id, readyGeneration\) => \{\s*if \(id === panel\.surfaceId && readyGeneration === generation && content\.isConnected\) status\.hidden = true/)
   assert.match(source, /enterprise\.onPanelUnavailable\(\(id, failedGeneration\) => \{\s*if \(id !== panel\.surfaceId \|\| failedGeneration !== generation\) return\s*unavailable = true\s*status\.hidden = false/)
   assert.match(source, /const suppressPendingCopy = !panel\.assistantPopout && !panel\.workflowPopout\s*&& panel\.type !== 'canvas' && panel\.hostPanelId !== 'preview'/)
@@ -2122,4 +2122,32 @@ test('Server pairs account and membership directories with scoped permission pan
   assert.equal(server(['accounts', 'permissions']).routes.has('members'), false)
   assert.equal(server(['groups']).routes.has('accounts'), false)
   assert.equal(server(['groups']).routes.has('members'), false)
+})
+
+test('component groups respect scene layout, explicit splits and permission changes', t => {
+  const { stageRenderer } = require('../enterprise-dsh/stage-renderer.cjs')
+  const destination = mkdtempSync(path.join(tmpdir(), 'tl-component-tabs-'))
+  t.after(() => rmSync(destination, { recursive: true, force: true }))
+  stageRenderer(destination)
+  const storage = new Map()
+  const scope = { addEventListener() {}, localStorage: { getItem: key => storage.get(key) ?? null } }
+  runInNewContext(readFileSync(path.join(destination, 'replica-ui/panel-tabs.js'), 'utf8'),
+    { window: scope, document: scope })
+  const api = scope.sourcePanelTabs
+  const scene = { sceneId: 'products', geometry: ['main', 'files', 'preview'].map(id => ({ id })) }
+  assert.equal(api.groups(scene).length, 2)
+  assert.equal(api.groups({ ...scene, sceneId: 'accounts' }).length, 3)
+  storage.set('uiPanelSplitTree:v2', JSON.stringify({ scenes: { products: {} } }))
+  assert.equal(api.groups(scene).length, 3)
+  storage.clear()
+  const separate = api.normalize(undefined, scene.geometry.map(item => item.id))
+  storage.set(api.storageKey, JSON.stringify(api.nextStore(scene, separate)))
+  assert.equal(api.groups(scene).length, 3)
+  storage.clear()
+  const grouped = api.groups(scene)
+  grouped[1].active = 'preview'
+  storage.set(api.storageKey, JSON.stringify(api.nextStore(scene, grouped)))
+  const restricted = { ...scene, geometry: scene.geometry.slice(0, 2) }
+  assert.equal(api.groups(restricted)[1].active, 'files')
+  assert.equal(api.groups(scene)[1].active, 'preview')
 })

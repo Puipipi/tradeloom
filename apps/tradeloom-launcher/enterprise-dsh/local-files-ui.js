@@ -135,7 +135,12 @@ function mountWorkflowFiles(app, workflow, content, view, isCurrent) {
       const value = await app.workflowFiles(id ? { operation, id } : { operation })
       if (!canApply() || !workflow.panes.size || (operation === 'pick' && value === null)) return
       if (operation === 'download') download(value)
-      else if (operation === 'preview') { workflow.selected = { ...value, id }; workflow.previewOpen = true }
+      else if (operation === 'preview') {
+        workflow.selected = { ...value, id }
+        workflow.previewOpen = true
+        workflow.showLocalPreview?.()
+        window.sourcePanelTabs?.activate?.(content.closest('.panel'), 'preview')
+      }
       else if (operation === 'open') announce('已请求系统打开所选文件。')
       else if (operation === 'open-directory') announce('已在资源管理器中打开当前授权目录。')
       else if (operation === 'reveal') announce('已在文件夹中定位所选文件。')
@@ -179,8 +184,7 @@ function mountWorkflowFiles(app, workflow, content, view, isCurrent) {
     status.textContent = workflow.error || (workflow.busy ? '正在读取…' : '')
     status.hidden = !status.textContent
     if (fileHeaderGroup) {
-      const drive = /^([a-z]):[\\/]/i.exec(directory?.path || '')
-      if (panelTitle) panelTitle.textContent = drive ? `素材管理 · ${drive[1].toUpperCase()}盘` : '素材管理'
+      if (panelTitle) panelTitle.textContent = '本地文件'
       fileHeaderPath.textContent = directory?.path || '尚未打开本地目录'
       fileHeaderPath.title = directory?.path || '等待通过系统目录选择器授权'
       fileHeaderOpen.disabled = workflow.busy
@@ -189,8 +193,8 @@ function mountWorkflowFiles(app, workflow, content, view, isCurrent) {
     header.replaceChildren()
     pathBar.replaceChildren()
     body.replaceChildren()
-    header.hidden = files && Boolean(fileHeaderGroup)
-    pathBar.hidden = files
+    header.hidden = files ? Boolean(fileHeaderGroup) : !workflow.selected
+    pathBar.hidden = files || !showLocal
     body.dataset.listView = files ? (showLocal ? 'files' : 'files-empty') : !showLocal ? 'preview-empty' : selected ? 'preview' : 'cards'
 
     const title = document.createElement('span')
@@ -207,7 +211,8 @@ function mountWorkflowFiles(app, workflow, content, view, isCurrent) {
       if (directory) actions.append(button('重读', () => void request('refresh'), workflow.busy))
       if (directory) actions.append(button('关闭目录', () => void request('revoke'), workflow.busy))
     } else {
-      const close = button('× 关闭', () => { workflow.previewOpen = false; refresh() }, workflow.busy)
+      const close = button('× 关闭', () => { workflow.selected = undefined; refresh()
+        window.sourcePanelTabs?.activate?.(content.closest('.panel'), 'files') }, workflow.busy)
       close.title = '关闭预览'
       close.setAttribute('aria-label', '关闭预览')
       actions.append(close)
@@ -236,14 +241,20 @@ function mountWorkflowFiles(app, workflow, content, view, isCurrent) {
     }
     if (!showLocal) {
       disposePdfMount()
-      if (files) body.textContent = '打开本地目录以查看素材。'
-      else {
+      if (files) {
+        const empty = document.createElement('div')
+        empty.className = 'tl-workflow-directory-preview-empty'
+        const note = document.createElement('p')
+        note.textContent = '选择本机文件夹，点击文件即可预览。'
+        empty.append(note, button('选择文件夹', () => void request('pick'), workflow.busy))
+        body.append(empty)
+      } else {
         const empty = document.createElement('div')
         empty.className = 'tl-workflow-directory-preview-empty'
         const title = document.createElement('strong')
         title.textContent = '尚未选择文件'
         const note = document.createElement('p')
-        note.textContent = '在文件面板选择条目后查看可用预览。'
+        note.textContent = '在「本地文件」中选择要预览的文件。'
         empty.append(title, note)
         body.append(empty)
       }
@@ -417,8 +428,12 @@ function mountWorkflowFiles(app, workflow, content, view, isCurrent) {
 
     toggle.addEventListener('click', () => displayRemote(remote.hidden))
     const remoteCleanup = renderers['enterprise-surface'](panel, remote)
+    if (view === 'preview') workflow.showLocalPreview = () => displayRemote(false)
     const stopDelivery = view === 'preview' && bridge.onDeliveryPreview(id => {
-      if (id === panel.surfaceId && live) displayRemote(true)
+      if (id === panel.surfaceId && live) {
+        displayRemote(true)
+        window.sourcePanelTabs?.activate?.(content.closest('.panel'))
+      }
     })
     const stopFolderDisplay = bridge.onWorkflowFolderChanged(id => {
       if (id === sceneId && live) displayRemote(false)
@@ -426,6 +441,7 @@ function mountWorkflowFiles(app, workflow, content, view, isCurrent) {
 
     function dispose() {
       live = false
+      if (view === 'preview') delete workflow.showLocalPreview
       cleanup()
       local.remove()
       if (!workflow.panes.size) {

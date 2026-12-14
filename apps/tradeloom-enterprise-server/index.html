@@ -29,7 +29,7 @@
     </section>
     <section id="mail" aria-labelledby="smtp-title" hidden>
       <h2 id="smtp-title">配置验证码发信</h2>
-      <details class="smtp-guide">
+      <details id="smtp-guide" class="smtp-guide">
         <summary>如何获取 SMTP 配置</summary>
         <h3>阿里企业邮箱</h3>
         <ol>
@@ -44,15 +44,10 @@
         <legend>SMTP 已配置</legend>
         <div class="fields">
           <label>发件邮箱<input id="sender-address"></label>
-          <label>SMTP 主机<input value="••••••••"></label>
-          <label>端口<input value="••••••••"></label>
-          <label>加密方式<input value="••••••••"></label>
-          <label>SMTP 账号<input value="••••••••"></label>
-          <label>SMTP 授权密码<input value="••••••••"></label>
         </div>
       </fieldset>
       <p id="smtp-unreadable" hidden>已保存的配置无法读取，请重新配置 SMTP。</p>
-      <p id="smtp-first-admin-next" hidden>SMTP 已保存。点击「继续设置首位管理员」，填写你想使用的织贸账号和能收信的邮箱，再点击「发送验证码」。保存发信配置时不会发送邮件。请用收到的八位验证码创建管理员。</p>
+      <p id="smtp-first-admin-next" hidden>发信配置已保存，尚未发送邮件。下一步填写管理员账号和收件邮箱。</p>
       <div class="secondary-actions">
         <button id="smtp-edit" type="button" hidden>重置 SMTP</button>
         <button id="smtp-back" type="button" hidden>返回管理员设置</button>
@@ -74,7 +69,7 @@
     </section>
     <section id="admin" aria-labelledby="admin-title" hidden>
       <h2 id="admin-title">创建首个管理员</h2>
-      <p>SMTP 已保存。填写你想使用的织贸账号和能收信的邮箱，点击「发送验证码」。收到八位验证码后，填写验证码和密码，再点击「验证并创建管理员」。收不到邮件时请检查垃圾邮件，或点击「SMTP 已配置 · 查看或重置」核对发件配置。</p>
+      <p>填写管理员账号和能收信的邮箱，点击「发送验证码」，再输入八位验证码并设置密码。</p>
       <form id="admin-form">
         <div class="fields">
           <label>管理员账号<input name="username" maxlength="150" autocomplete="off" required></label>
@@ -86,6 +81,10 @@
         </div>
         <div class="actions"><button class="primary" data-server-action="create" type="submit">验证并创建管理员</button></div>
       </form>
+      <details class="mail-troubleshooting">
+        <summary>没有收到验证码？</summary>
+        <p>检查收件邮箱和垃圾邮件。仍未收到时，可在下方「SMTP 已配置 · 查看或重置」核对发件邮箱。</p>
+      </details>
     </section>
     <section id="binding" aria-labelledby="binding-title" hidden>
       <h2 id="binding-title">恢复管理员登录</h2>

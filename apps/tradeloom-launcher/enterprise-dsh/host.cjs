@@ -1167,14 +1167,14 @@ async function openEnterpriseWorkbench({
 
   // Keep the directory mounted when a user inspects permissions. Only the
   // authorized sibling can receive these two server-side, read-only routes.
-  function showAccess(id, panel, url) {
+  function showAccess(id, panel, url, followTab = false) {
     if (mode !== 'server' || !stillCurrent() || accountVisible || url.origin !== base
         || url.username || url.password || panels.get(id) !== panel || !panel.bounds) return false
     const group = id === 'members' && activeScene === 'groups'
     if (!group && !(id === 'accounts' && activeScene === 'accounts')) return false
     const key = group ? 'groups' : 'permissions'
     const sibling = panels.get(key)
-    if (!sibling?.bounds || projection.routes.get(key) !== originalPaneRoutes[key]) return false
+    if ((!sibling?.bounds && !(followTab && sibling?.tabbed)) || projection.routes.get(key) !== originalPaneRoutes[key]) return false
     const access = url.pathname === originalPaneRoutes.permissions && projection.routes.has('permissions')
     if (!access && !(group && url.pathname === originalPaneRoutes.groups)) return false
     const param = access ? 'user' : 'group'
@@ -1183,7 +1183,8 @@ async function openEnterpriseWorkbench({
     const target = new URL(url.pathname, base)
     if (value) target.searchParams.set(param, value)
     sibling.nextPermission = target.href
-    void loadAccess(key, sibling)
+    if (sibling.bounds) void loadAccess(key, sibling)
+    else contents.send('enterprise-dsh:access-tab', key, sibling.surfaceGeneration)
     return true
   }
 
@@ -1759,7 +1760,7 @@ async function openEnterpriseWorkbench({
         url = new URL(requested)
         pathname = decodeURIComponent(url.pathname)
       } catch { event.preventDefault(); return }
-      if (showAccess(id, panel, url)) { event.preventDefault(); return }
+      if (showAccess(id, panel, url, true)) { event.preventDefault(); return }
       const logout = url.origin === base && pathname.startsWith('/accounts/')
       const management = /^\/enterprise\/(?:console|local-console)(?:\/|$)/.test(pathname)
       const panePath = projection.routes.get(id)
@@ -1923,7 +1924,7 @@ async function openEnterpriseWorkbench({
 
   contents.ipc.on('enterprise-dsh:place', (event, placement) => {
     if (!Array.isArray(placement)) return
-    const [id, rect, generation] = placement
+    const [id, rect, generation, tabbed] = placement
     if (!localSender(event) || (!projection.routes.has(id)
         && (!assistants.has(id) || !activeSeat(id)))) return
     const route = projection.routes.get(id)
@@ -1945,6 +1946,8 @@ async function openEnterpriseWorkbench({
     const bounds = panelBounds(rect, win)
     if (id === orderPanel && panel.bounds && !bounds) orderVisibility++
     panel.bounds = bounds
+    panel.tabbed = tabbed === true && rect === null
+    if (panel.bounds && panel.nextPermission && !panel.parked) void loadAccess(id, panel)
     if (id === workflowPanel && !panel.bounds && !workflowWindow) startingWorkflow?.abort()
     placeView(panel)
     notifyPanelReady(id, panel)

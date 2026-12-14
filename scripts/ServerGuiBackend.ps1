@@ -420,7 +420,7 @@ try {
         [Console]::ReadLine() -cne '{"confirmed":true}') { throw 'Explicit Server upgrade confirmation required.' }
     $package = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
     $updater = Join-Path $package 'Update-EnterpriseServer.ps1'
-    $module = 'enterprise_portal\owner_sku_ledger.py'
+    $module = 'enterprise_portal\templates\enterprise_portal\service_home.html'
     Assert-PrivateBackupPath -RootOnly
     $existing = Read-OwnedConfiguration
     if ($root.TrimEnd('\') -ieq (Join-Path $env:LOCALAPPDATA 'TradeLoomLocalOwner\Data') -or
@@ -465,16 +465,16 @@ try {
       $existing = Read-OwnedConfiguration
       if (Get-EnterpriseHttpsEnabled -Configuration $existing) { throw 'Local Owner requires private HTTP.' }
       $installedOwner = Join-Path $existing.app_root 'enterprise_portal\local_owner.py'
-      $installedLedger = Join-Path $existing.app_root 'enterprise_portal\owner_sku_ledger.py'
+      $installedHome = Join-Path $existing.app_root 'enterprise_portal\templates\enterprise_portal\service_home.html'
       $hasOwnerApp = Test-Path -LiteralPath $installedOwner -PathType Leaf
-      if (-not $hasOwnerApp -or -not (Test-Path -LiteralPath $installedLedger -PathType Leaf)) {
+      if (-not $hasOwnerApp -or -not (Test-Path -LiteralPath $installedHome -PathType Leaf)) {
         # The previous edition's installed Django code lives separately in Data\app.
         # Do not start that backend or stop a live service before consent.
         $package = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
         if ($existing.https_enabled -isnot [bool] -or $existing.https_enabled -or
             (Test-Path -LiteralPath (Join-Path $root 'cloudflare-private')) -or
             (-not $hasOwnerApp -and (Test-Path -LiteralPath (Join-Path $root 'secrets\local-owner.dpapi'))) -or
-            -not (Test-Path -LiteralPath (Join-Path $package 'enterprise_portal\owner_sku_ledger.py') -PathType Leaf) -or
+            -not (Test-Path -LiteralPath (Join-Path $package 'enterprise_portal\templates\enterprise_portal\service_home.html') -PathType Leaf) -or
             -not (Test-Path -LiteralPath (Join-Path $existing.app_root 'enterprise_portal\email_login.py') -PathType Leaf) -or
             -not (Test-Path -LiteralPath (Join-Path $package 'enterprise_portal\local_owner.py') -PathType Leaf) -or
             -not (Test-Path -LiteralPath (Join-Path $package 'Update-LocalOwnerServer.ps1') -PathType Leaf)) {
@@ -497,7 +497,7 @@ try {
           & (Join-Path $PSScriptRoot 'Stop-EnterpriseServer.ps1') -DataRoot $root *> $null
         }
         & (Join-Path $package 'Update-LocalOwnerServer.ps1') *> $null
-        if (-not (Test-Path -LiteralPath $installedOwner -PathType Leaf) -or -not (Test-Path -LiteralPath $installedLedger -PathType Leaf)) { throw 'Local Owner upgrade did not finish.' }
+        if (-not (Test-Path -LiteralPath $installedOwner -PathType Leaf) -or -not (Test-Path -LiteralPath $installedHome -PathType Leaf)) { throw 'Local Owner upgrade did not finish.' }
       } elseif ($UpgradeLocalOwner) { throw 'Local Owner installation has changed since confirmation.' }
     } elseif ($UpgradeLocalOwner) { throw 'No Local Owner installation to upgrade.' }
   }

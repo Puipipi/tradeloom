@@ -66,7 +66,12 @@ contextBridge.exposeInMainWorld('enterpriseWorkbench', {
   },
   windowAction: action => ipcRenderer.invoke('enterprise-dsh:window', action),
   setPanelTheme: theme => ipcRenderer.send('enterprise-dsh:theme', theme),
-  placePanel: (id, rect, generation) => ipcRenderer.send('enterprise-dsh:place', [id, rect, generation]),
+  placePanel: (id, rect, generation, tabbed) => ipcRenderer.send('enterprise-dsh:place', [id, rect, generation, tabbed]),
+  onAccessTab: handler => {
+    const receive = (_event, id, version) => handler(id, version)
+    ipcRenderer.on('enterprise-dsh:access-tab', receive)
+    return () => ipcRenderer.removeListener('enterprise-dsh:access-tab', receive)
+  },
   removePanel: (id, reason, generation) => ipcRenderer.send('enterprise-dsh:remove', id, reason, generation),
   onPanelReady: handler => {
     const receive = (_event, id, generation) => handler(id, generation)

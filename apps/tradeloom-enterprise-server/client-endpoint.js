@@ -14,6 +14,7 @@ const retry = document.getElementById('retry-read')
 const endpoint = window.clientEndpoint
 let ready = false
 let canCopy = false
+let localSetup = false
 let pending = null
 let probing = false
 
@@ -21,17 +22,20 @@ function renderControls() {
   const frozen = !ready || pending === publish || pending === activate
   draft.disabled = frozen || pending === save
   company.disabled = frozen || pending === saveCompany
-  publishToken.disabled = frozen
-  zoneRetry.disabled = frozen || discovering
+  publishToken.disabled = frozen || !localSetup
+  zoneRetry.disabled = frozen || !localSetup || discovering
   zoneSelect.disabled = frozen || zones.length < 2
+  document.getElementById('zone-fields').hidden = !zones.length
+  document.getElementById('host-fields').hidden = !zones.includes(zoneSelect.value)
   publishHost.disabled = frozen || !zones.includes(zoneSelect.value)
   for (const button of [copy, save, saveCompany, activate, publish]) {
     button.disabled = frozen || Boolean(pending) || (button === copy && !canCopy)
-      || (probing && (button === activate || button === publish))
+      || ((!localSetup || probing) && (button === activate || button === publish))
   }
   publish.disabled = publish.disabled || !validHost() || !publishToken.value?.trim()
   probe.disabled = frozen || probing
   retry.hidden = ready || Boolean(pending)
+  result.hidden = !ready
 }
 
 async function run(button, message, operation, update) {
@@ -43,6 +47,7 @@ async function run(button, message, operation, update) {
     const response = await operation()
     if (response.ok) update?.(response)
     result.textContent = response.message || ''
+    if (response.ok === false && ready) result.scrollIntoView?.({ block: 'nearest' })
   } catch { result.textContent = '操作未确认完成，请核对服务器状态后重试。' }
   finally {
     pending = null
@@ -73,7 +78,10 @@ copy.addEventListener('click', () => {
 })
 saveCompany.addEventListener('click', () => {
   void run(saveCompany, '正在保存公司名称…', () => endpoint.saveCompany(company.value),
-    response => { company.value = response.company.companyName })
+    response => {
+      company.value = response.company.companyName
+      document.getElementById('company-display').textContent = company.value
+    })
 })
 save.addEventListener('click', () => {
   void run(save, '正在保存草稿…', () => endpoint.save(draft.value), response => {
@@ -136,12 +144,13 @@ function resetZones() {
   zoneRetry.hidden = true
 }
 function scheduleRead(now = false) {
+  if (!localSetup || publishToken.disabled) return
   resetZones()
   const revision = generation
   feedback.hidden = true
   const length = publishToken.value.trim().length
   const complete = /^[a-zA-Z0-9_-]{35,128}$/.test(publishToken.value.trim())
-  zoneMessage.textContent = complete ? '即将读取域名…' : length ? '请填写完整的 API 令牌。' : '等待读取域名'
+  zoneMessage.textContent = complete ? '即将读取域名…' : length ? '请填写完整的 API 令牌。' : ''
   renderControls()
   if (!complete) return
   debounce = setTimeout(async () => {
@@ -205,37 +214,40 @@ async function submitPublish() {
 }
 publish.addEventListener('click', submitPublish)
 function displaySettings(response) {
-  canCopy = response.origin.startsWith('https:')
-  copy.textContent = response.reusePublished ? '验证并复用已发布连接' : '复制公司连接'
-  company.value = response.company.companyName
-  activate.hidden = !response.canActivate
-  document.getElementById('publish-controls').hidden = !response.canActivate
   const isHttps = response.origin.startsWith('https:')
-  const serviceStatus = response.serviceStatus
-  const databaseSummary = serviceStatus?.databaseRunning === true ? '运行中'
-    : serviceStatus?.databaseRunning === false ? '已停止' : '状态未提供'
-  const serviceSummary = serviceStatus
-    ? `本机产品状态：${serviceStatus.running && serviceStatus.healthy ? '运行正常' : '需要检查'}；数据库：${databaseSummary}。`
+  localSetup = !isHttps && response.canActivate === true
+  canCopy = isHttps
+  copy.hidden = !isHttps
+  company.value = response.company.companyName
+  document.getElementById('company-display').textContent = company.value
+  activate.hidden = !localSetup
+  document.getElementById('publish-controls').hidden = !localSetup
+  const service = response.serviceStatus
+  const database = service?.databaseRunning === true ? '运行中'
+    : service?.databaseRunning === false ? '已停止' : '状态未提供'
+  const summary = service
+    ? `本机服务${service.running && service.healthy ? '运行正常' : '需要检查'} · 数据库${database}。`
     : '无法读取本机产品状态。'
-  const publicSummary = response.reusePublished
-    ? '发布记录：本安装已记录此 HTTPS 地址；复制公司连接时仍会重新检查服务健康与公司身份。'
-    : isHttps
-      ? '当前通过 HTTPS 访问，但未找到本安装对应的 Cloudflare 发布记录；这不代表发布已核验。'
-      : '当前为本机 HTTP 地址，尚未建立可供其他电脑使用的公网连接。'
-  publicationStatus.textContent = serviceSummary + publicSummary
-  publicationHelp.textContent = response.canActivate
-    ? '本机管理员可选择 Cloudflare 一键发布，或填写维护人员已经准备好的 HTTPS 地址。保存草稿不会发布；只有明确点击发布或验证并启用后才会变更连接。'
-    : isHttps
-      ? '此 HTTPS 会话不提供 Cloudflare 发布或重配。需要首次发布或修改隧道、连接器、DNS 时，请在服务器本机以有权限的管理员登录后打开「公网发布」。'
-      : 'Cloudflare 一键发布仅在服务器本机以有权限的管理员登录后提供。'
-  document.getElementById('instructions').textContent = response.origin.startsWith('https:')
-    ? '当前连接使用 HTTPS。若要更换或关闭已启用地址，请由维护人员使用服务器维护脚本。'
-    : '填写维护人员为这套服务器准备的 HTTPS 地址。验证通过后才会启用该地址。'
+  const connection = isHttps
+    ? response.reusePublished ? '本机有此 HTTPS 地址的发布记录。' : '当前通过 HTTPS 访问，未找到对应的本机发布记录。'
+    : '当前使用本机 HTTP 地址。'
+  publicationStatus.textContent = summary + connection
+  publicationHelp.textContent = localSetup
+    ? '选择 Cloudflare 一键发布，或验证维护人员已准备好的 HTTPS 地址。只保存草稿不会更改当前连接。'
+    : isHttps ? '此 HTTPS 会话不提供 Cloudflare 发布或重配。更换或停用地址请联系服务器维护人员。'
+      : '本次连接只能检查和保存草稿。启用 HTTPS 需要服务器本机管理员权限。'
+  document.getElementById('access-title').textContent = localSetup ? '为其他电脑启用 HTTPS' : '地址维护与连通检查'
+  document.getElementById('manual-https-title').textContent = localSetup ? '使用已有 HTTPS 地址' : '检查地址或保存草稿'
+  document.getElementById('instructions').textContent = localSetup
+    ? '填写为本机服务准备的地址。启用前会再次验证并请求确认。'
+    : '检查或保存草稿不会替换当前连接。'
+  document.getElementById('connection-title').textContent = isHttps ? '分享公司连接' : '同一台电脑连接'
   document.getElementById('current').textContent = response.origin
-  document.getElementById('handoff').textContent = response.origin.startsWith('https://')
-    ? '复制公司连接后，将整条链接发给使用个人端的同事。'
-    : '个人端也装在这台电脑上时，在个人端的「服务器地址」中填写当前地址。其他电脑需要单独启用 HTTPS。'
+  document.getElementById('handoff').textContent = isHttps
+    ? '复制前会核验服务和公司身份。请将复制的完整链接发给个人端同事。'
+    : '把上方地址填入本机个人端的「服务器地址」。此地址仅在这台电脑上有效。'
   draft.value = response.draft
+  document.getElementById('connection-settings').hidden = false
   ready = true
 }
 function readSettings() {

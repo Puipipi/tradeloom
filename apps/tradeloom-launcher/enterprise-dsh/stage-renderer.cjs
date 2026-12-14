@@ -73,12 +73,100 @@ body.enterprise-account-visible #btn-toolbar-overflow {
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true })
   else start()
 })()`)
+  const tabsFile = path.join(destination, 'replica-ui/panel-tabs.js')
+  let tabs = readFileSync(tabsFile, 'utf8').replaceAll('\r\n', '\n')
+  tabs = replace(tabs, 'const saved = store()[info.sceneId]', `const saved = store()[info.sceneId]
+    if (saved === undefined) return initialTabs(info, ids)`)
+  tabs = replace(tabs, 'if (!value || value.every(group => group.tabs.length === 1 && group.tabs[0] === group.slot))', 'if (!value)')
+  tabs = replace(tabs, 'const layout = groups(info)\n    const active = visible(info, layout)', `const layout = groups(info)
+    if (layout.length < info.panels.length && store()[info.sceneId] === undefined) {
+      try { window.localStorage.setItem(storageKey, JSON.stringify(nextStore(info, layout))) } catch {}
+    }
+    const active = visible(info, layout)`)
+  tabs = replace(tabs, "header.insertBefore(bar, header.querySelector('.workflow-header-actions')", "header.insertBefore(bar, header.querySelector('.pi-tab-add') || header.querySelector('.workflow-header-actions')")
+  tabs = replace(tabs, "button.textContent = byId.get(tabId).querySelector('.panel-title')?.textContent || tabId", `button.textContent = labelOf(byId.get(tabId))
+          button.tabIndex = tabId === selected ? 0 : -1
+          button.title = button.textContent + ' · 拖到其他面板标题栏合并，左右拖动排序'`)
+  tabs = replace(tabs, '        }))\n      }\n    }\n    return active', `        }))
+        if (id === selected) requestAnimationFrame(() => showSelected(panel, false))
+      }
+    }
+    return active`)
+  tabs = replace(tabs, "const bar = hit?.closest('.pi-component-tabs')", `const bar = hit?.closest('.pi-component-tabs') ||
+      (!hit?.closest('button, input, .panel-controls') && hit?.closest('.panel-header'))`)
+  tabs = replace(tabs, 'drag.moved = true', "drag.button.closest('.panel')?.classList.add('pi-tab-dragging')\n    drag.moved = true")
+  tabs = replace(tabs, 'if (drag?.moved) suppressClick', "drag?.button.closest('.panel')?.classList.remove('pi-tab-dragging')\n    if (drag?.moved) suppressClick")
+  tabs = replaceBetween(tabs, "    if (!panel || button.getAttribute('aria-selected')", '  window.sourcePanelTabs =', `    if (panel && button.getAttribute('aria-selected') !== 'true') activate(panel, button.dataset.componentTab, true)
+  })
+
+` + readFileSync(path.join(__dirname, 'component-tabs.js'), 'utf8') + '\n')
+  writeFileSync(tabsFile, replace(tabs, 'window.sourcePanelTabs = { storageKey', 'window.sourcePanelTabs = { activate, entries, storageKey'))
+
+  interactions = interactions.replaceAll('\r\n', '\n')
+  interactions = replace(interactions, '已关闭面板 ${panelId}；右键点击场景栏或面板标题即可恢复。',
+    '已关闭「${panel.querySelector(".panel-title")?.textContent || panelId}」。点击面板上的 ＋ 可恢复。')
+  interactions = replace(interactions, '已恢复面板 ${panelId}。', '已恢复「${target.querySelector(".panel-title")?.textContent || panelId}」。')
+  interactions = replace(interactions, '    if (presetAction) {', '    if (entry.componentAction) { entry.componentAction(); return }\n    if (presetAction) {')
+  interactions = replace(interactions, '    for (const entry of entries) {\n      const { label }', `    if (options.tabsOnly) {
+      element.setAttribute('aria-label', '管理组件标签')
+      entries.splice(0, entries.length, ...window.sourcePanelTabs.entries(panel),
+        ...entries.filter(entry => entry.restorePanelId))
+      if (!entries.length) entries.push({ label: '请先还原面板再合并标签', disabled: true })
+    }
+    for (const entry of entries) {
+      const { label }`)
+  interactions = replace(interactions, '    controls.append(fullButton, moreButton, closeButton)', `    if (panel.closest('#grid')?.querySelectorAll(':scope > .panel').length > 1) {
+      const add = document.createElement('button')
+      add.type = 'button'
+      add.className = 'icon-control pi-tab-add'
+      add.title = '添加或拆分组件标签'
+      add.setAttribute('aria-label', add.title)
+      add.setAttribute('aria-haspopup', 'menu')
+      add.setAttribute('aria-expanded', 'false')
+      add.append(createReplicaIcon('M5 12h14M12 5v14'))
+      add.addEventListener('click', event => {
+        event.preventDefault(); event.stopPropagation()
+        if (menu?.button === add) closeMenu()
+        else openMenu(add, panel, { tabsOnly: true })
+      })
+      controls.before(add)
+    }
+    controls.append(fullButton, moreButton, closeButton)`)
+  interactions = replace(interactions, 'recordClosedPanel(sceneKey, panelId, false)\n    applyClosedPanels(grid)', `recordClosedPanel(sceneKey, panelId, false)
+    applyClosedPanels(grid)
+    window.sourcePanelTabs?.activate?.(target)`)
+  interactions = replace(interactions, 'slotRects: releasedSlotRects', `slotRects: releasedSlotRects,
+      switchMaximized(from, target, change) {
+        const state = states.get(from)
+        if (!state || state.pending || from.classList.contains('panel-anim')) return false
+        finishRestore(from, state)
+        const changed = change()
+        const panel = changed ? target : from
+        void maximize(panel, panel.querySelector('.pi-fullscreen'))
+        return changed
+      }`)
   writeFileSync(interactionsFile, interactions)
 
   const file = path.join(destination, 'replica-ui/renderer.js')
   let source = readFileSync(file, 'utf8').replaceAll('\r\n', '\n')
+  source = replace(source, "  'user-profile': 'M13 6.5a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM3.5 17c.7-3.1 3.1-4.8 6.5-4.8s5.8 1.7 6.5 4.8',",
+    "  'user-profile': 'M3 3h6l2 2h6v12H3zM6 11l2.5 2.5L14 8',")
   source = replace(source, "  products: 'm10 2.5 7 4v7l-7 4-7-4v-7l7-4ZM3 6.5l7 4 7-4M10 10.5v7',", `  products: 'm10 2.5 7 4v7l-7 4-7-4v-7l7-4ZM3 6.5l7 4 7-4M10 10.5v7',
   customers: 'M13 6.5a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM3.5 17c.7-3.1 3.1-4.8 6.5-4.8s5.8 1.7 6.5 4.8',`)
+  // Mark a commit attempt as handled before creating the panels. A thrown
+  // renderer must not cause the finally block to retry in a busy loop.
+  source = replace(source, '      if (scene) commitScenario(scene)\n      sceneHandledVersion = commitVersion',
+    `      sceneHandledVersion = commitVersion
+      try {
+        if (scene) commitScenario(scene)
+      } catch {
+        clearScene('discard')
+        setStatus('场景打开失败，请重新点击场景名称。', true)
+        if (initialSceneCommit) {
+          initialSceneCommit.reject({ firstPaintStage: 'scene' })
+          initialSceneCommit = undefined
+        }
+      }`)
   source = replace(source, 'function clearScene() {', 'function clearScene(reason) {')
   source = replace(source, 'cleanup?.() } catch { /* ignore */ }', 'cleanup?.(reason) } catch { /* ignore */ }')
   source = replace(source, `  currentTab = scene.id
@@ -662,10 +750,35 @@ async function showSettings() {
         ...scene, panels: scene.panels.map(panel => panel.surfaceId === 'database' ? { ...panel, databaseBackup: true } : panel),
       }))
     }
+    // Keep host ids and routes intact. A missing capability should not leave an
+    // empty tile or a disabled action taking up a permanent part of the grid.
+    const businessTitles = {
+      center: config.registrar ? '登记记录' : '待办与批次',
+      'user-profile': '来源资料与核对', products: '商品与选品', customers: '客户与跟进',
+      'order-production': '订单与生产进度', deliverables: '交付版本', runs: '任务运行记录',
+    }
+    const names = { 'user-profile': '资料核对', deliverables: '交付管理', 'agent-center': '工作流', credentials: '凭证管理' }
+    data.scenes = data.scenes.map(scene => {
+      const kept = scene.panels.filter(panel => panel.enterpriseType !== 'enterprise-unavailable')
+      const panels = kept.map((panel, i) => {
+        let title = panel.title
+        if (panel.hostPanelId === 'business-main') title = businessTitles[scene.id] || title
+        if (panel.hostPanelId === 'auxiliary' && scene.id === 'runs') title = '业务计划'
+        if (panel.hostPanelId === 'reference' && scene.id === 'runs') title = '来源与交付核验'
+        if (panel.enterpriseType === 'enterprise-local-files') title = panel.hostPanelId === 'files' ? '本地文件' : '文件预览'
+        if (kept.length === scene.panels.length) return { ...panel, title }
+        if (kept.length === 1) return { ...panel, title, col: 1, row: 1, w: scene.cols, h: scene.rows }
+        const side = kept.length - 1
+        const offset = n => Math.floor(n * scene.rows / side)
+        if (i === 0) return { ...panel, title, col: 1, row: 1, w: scene.cols - 1, h: scene.rows }
+        return { ...panel, title, col: scene.cols, row: 1 + offset(i - 1), w: 1, h: offset(i) - offset(i - 1) }
+      })
+      return { ...scene, name: names[scene.id] || scene.name, panels }
+    }).filter(scene => scene.panels.length)
     document.getElementById('brand-tip').textContent = '织贸工作台 · 企业工作区'
     document.querySelector('.ui-sidebar-note').textContent = '当前场景由企业账户权限提供'
     document.querySelector('.ui-sidebar-foot').textContent = ''
-    for (const button of document.querySelectorAll('[data-sidebar-action]:not([data-sidebar-action="settings"])')) button.disabled = true
+    for (const button of document.querySelectorAll('[data-sidebar-action]:not([data-sidebar-action="settings"])')) { button.disabled = true; button.hidden = true }
   } else if (typeof window.app?.sourceConfig === 'function') {`)
   source = replace(source, "  } else {\n    setStatus('界面预览 · 不连接业务服务', false)", "  } else if (window.enterpriseWorkbench) {\n    setStatus('企业工作区', false)\n  } else {\n    setStatus('界面预览 · 不连接业务服务', false)")
   writeFileSync(file, source)

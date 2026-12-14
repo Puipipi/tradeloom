@@ -92,3 +92,44 @@ fieldset input:disabled { opacity:.65; }
 #publish-feedback { position:sticky; bottom:8px; margin-top:12px; border:1px solid var(--border); border-inline-start:3px solid var(--accent); border-radius:6px; padding:10px 12px; background:var(--panel); overflow-wrap:anywhere; }
 #publish-progress { display:block; width:100%; height:6px; margin-bottom:8px; accent-color:var(--accent); }
 #publish-time:not(:empty) { display:block; margin-top:4px; font-variant-numeric:tabular-nums; }
+
+/* Endpoint: keep the current address separate from unconfirmed drafts. */
+main.endpoint { max-width:560px; }
+.endpoint h1 { margin-bottom:18px; }
+.endpoint h2 { margin-bottom:5px; }
+.endpoint p:empty, .endpoint .zone-status:has(#zone-message:empty):has(#zone-retry[hidden]) { display:none; }
+.endpoint .current-connection {
+  background:var(--bg); border:1px solid var(--border); border-radius:8px;
+  margin:16px 0; padding:16px;
+}
+.endpoint .current-connection output {
+  display:block; color:var(--text); font-weight:600; user-select:all; overflow-wrap:anywhere;
+}
+.endpoint .current-connection p { margin-bottom:0; }
+.endpoint #copy { margin-top:14px; }
+.endpoint summary {
+  cursor:pointer; color:var(--text); font-weight:600;
+  padding:12px 0; overflow-wrap:anywhere;
+}
+.endpoint .endpoint-option, .endpoint #manual-settings { border-top:1px solid var(--border); }
+.endpoint details[open] { padding-bottom:12px; }
+.endpoint > section p, #access-options p { margin:0 0 12px; }
+.endpoint .endpoint-option:last-child[open] { padding-bottom:0; }
+#company-display { color:var(--dim); font-weight:400; margin-inline-start:8px; }
+#result:not(:empty), #probe-result:not(:empty) {
+  padding:10px 12px; background:var(--bg); border-left:3px solid var(--accent);
+  margin:12px 0; color:var(--text);
+}
+#result:not(:empty) { position:sticky; top:0; z-index:1; }
+#access-options #publish-controls { padding-top:0; margin:0; }
+#access-options #publish-token-help, #access-options #host-help { margin:6px 0 12px; }
+#access-options #publish-feedback { z-index:2; }
+#smtp-saved input:disabled { color:var(--text); opacity:1; }
+#smtp-back { font-weight:600; color:var(--accent); }
+#admin .mail-troubleshooting { margin:12px 0 0; }
+#admin .mail-troubleshooting summary { color:var(--dim); cursor:pointer; }
+#admin .fields { gap:12px; }
+@media(max-width:440px) {
+  main.endpoint { padding:16px; }
+  .endpoint .current-connection { padding:12px; }
+}

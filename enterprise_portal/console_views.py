@@ -12,6 +12,7 @@ from django.views.decorators.http import require_GET
 
 from .policy import is_enterprise_owner, permission_rows, group_permission_projection
 from .registrar_setup import can_manage_registrars
+from .local_owner import LOCAL_OWNER
 from .operations import can_use_server_operations, execute
 
 
@@ -373,6 +374,7 @@ def console(request, component=None):
     ) if can_manage_dns_monitor else [])
     return render(request, "enterprise_portal/console.html", {
         "component": component,
+        "windows_owner_session": LOCAL_OWNER in request.session,
         "all_members": all_members,
         "total_accounts": users.count() if component == "members" else None,
         "member_return": f"?from_group={member_group.pk}" if member_group else "",

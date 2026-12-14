@@ -36,16 +36,17 @@ function paint() {
   show('start', state.ok === true && !state.running)
   show('install-note', state.installed === false)
   show('open-console', ready())
-  show('admin-status', state.has_admin === true && state.running === true)
+  show('admin-status', state.has_admin === true && state.running === true && visible !== 'mail' && state.admin_email_state !== 'inactive')
   const adminState = {
     ready: state.admin_email_verified === true ? '管理员邮箱已验证。' : '已有登录邮箱，历史验证状态未知。',
     pending: '管理员邮箱待验证，请完成邮箱绑定。',
     unbound: '管理员尚未绑定邮箱，请完成邮箱绑定。',
     inactive: '没有已启用的密码管理员，请恢复原有账号。',
   }
-  $('admin-status').textContent = state.has_admin ? '首位管理员已创建。' + (adminState[state.admin_email_state] || '') : ''
+  $('admin-status').textContent = adminState[state.admin_email_state] || ''
   show('mail-tab', ['admin', 'binding'].includes(visible) && smtpReady())
   show('smtp-saved', smtpReady() && !editing)
+  show('smtp-guide', !state.smtp_configured || editing)
   show('smtp-unreadable', state.smtp_configured === true && !smtpReady())
   $('sender-address').value = state.smtp_from_email || ''
   show('smtp-edit', state.smtp_configured === true && !editing)

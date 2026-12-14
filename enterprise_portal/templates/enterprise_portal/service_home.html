@@ -1,0 +1,14 @@
+<section class="service-home" aria-labelledby="service-home-title">
+  <div class="directory-head">
+    <h2 id="service-home-title">企业服务</h2>
+    <span class="badge">{% if request.is_secure %}HTTPS 连接{% elif windows_owner_session %}Windows 本机账号{% else %}本机连接{% endif %}</span>
+  </div>
+  <div class="connection-identity">
+    <span>当前登录</span><strong>{{ request.user.get_username }}</strong>
+  </div>
+  <label for="personal-client-address">当前服务地址</label>
+  <input id="personal-client-address" type="text" value="{{ personal_client_origin }}" readonly>
+  {% if request.is_secure and can_manage_credentials %}
+  <p class="muted">给同事分享时，请在「公网发布」中复制包含公司标识的完整链接。</p>
+  {% elif not request.is_secure %}<p class="muted">此地址仅供本机使用。</p>{% endif %}
+</section>
