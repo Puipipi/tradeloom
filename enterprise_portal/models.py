@@ -396,6 +396,26 @@ class OwnerCustomerEvidenceReview(AppendOnlyModel):
                                 name="owner_cust_evidence_recent")]
 
 
+class OwnerInquiryAssessment(AppendOnlyModel):
+    """An owner-saved assessment and the cited lines of one private inquiry."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+                              related_name="saved_inquiry_assessments")
+    event = models.ForeignKey("workbench.CustomerEvent", on_delete=models.PROTECT,
+                              related_name="saved_inquiry_assessments")
+    request_key = models.UUIDField()
+    source_binding = models.JSONField()
+    result = models.JSONField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["owner", "request_key"], name="owner_inquiry_assessment_key"),
+        ]
+        indexes = [models.Index(fields=["owner", "event", "-created_at"], name="owner_inquiry_assess_recent")]
+
+
 class OwnerCustomerProfileEvidence(AppendOnlyModel):
     """Owner-private, versioned buyer-profile signal tied to an exact workbook event."""
 

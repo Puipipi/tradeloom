@@ -1,3 +1,4 @@
+import re
 from io import BytesIO
 from datetime import date
 from hashlib import sha256
@@ -18,7 +19,7 @@ from enterprise_portal.models import (
     BusinessQuoteDraft, BusinessQuoteRevision, OwnerCustomerEvidenceReview,
     OwnerCustomerInquiryFollowup, OwnerCustomerProfileEvidence, OwnerCustomerFollowupAction,
     OwnerCustomerFollowupActionDecision, OwnerCustomerFollowupOutcome, OwnerCustomerFollowupPrediction, OwnerQuoteSourcing,
-    WorkbookCustomerCandidate,
+    OwnerInquiryAssessment, WorkbookCustomerCandidate,
 )
 from enterprise_portal.customer_followups import (
     evaluate_owner_silence_followup, owner_followup_backtest, reconcile_owner_followup_outcomes,
@@ -216,6 +217,7 @@ class PrivateCustomerEvidenceReviewTests(EmailVerifiedTestCase):
         self.assertContains(response, "摘录第 3 行")
         self.assertNotContains(response, "SYNTHETIC-PRIVATE-CELL")
         audit_info.assert_not_called()
+        self.assertFalse(OwnerInquiryAssessment.objects.exists())
         self.assertEqual((
             OwnerCustomerEvidenceReview.objects.count(), OwnerCustomerInquiryFollowup.objects.count(),
             BusinessQuoteDraft.objects.count(), BusinessQuoteRevision.objects.count(),
@@ -255,6 +257,73 @@ class PrivateCustomerEvidenceReviewTests(EmailVerifiedTestCase):
         self.assertNotContains(unverified_response, 'data-testid="owner-inquiry-assessment-preview"', status_code=unverified_response.status_code)
         self.assertNotContains(unverified_response, excerpt, status_code=unverified_response.status_code)
         analyzer.assert_not_called()
+
+    def _inquiry_preview_confirmation(self, detail_url, event):
+        response = self._post(self.client, detail_url, {
+            "operation": "preview_owner_inquiry_assessment", "event_id": event.pk,
+            "buyer_label": "Buyer", "seller_label": "Seller", "topic": "SKU-EVIDENCE",
+            "excerpt_text": (
+                "Buyer: SKU-EVIDENCE 用于礼盒包装，100 米定制样品下周要。\n"
+                "Seller: SKU-EVIDENCE 最低起订量 500 米，我们可以定制。\n"
+                "Observer: NOT-CITED-SYNTHETIC-LINE"
+            ),
+        })
+        self.assertContains(response, "保存这份评估与引用行")
+        self.assertNotContains(response, "NOT-CITED-SYNTHETIC-LINE")
+        value = re.search(rb'name="confirmation" value="([^"]+)"', response.content)
+        self.assertIsNotNone(value)
+        return value.group(1).decode("ascii")
+
+    def test_owner_can_save_signed_inquiry_findings_and_reopen_without_reposting_the_excerpt(self):
+        customer, candidate, event = self._owned_inquiry()
+        detail_url = reverse("enterprise-workbench-customer-detail", args=[customer.pk])
+        confirmation = self._inquiry_preview_confirmation(detail_url, event)
+        self.assertFalse(OwnerInquiryAssessment.objects.exists())
+        counts = (OwnerCustomerEvidenceReview.objects.count(), OwnerCustomerInquiryFollowup.objects.count(),
+                  BusinessQuoteDraft.objects.count(), BusinessQuoteRevision.objects.count())
+        submission = {"operation": "save_owner_inquiry_assessment", "event_id": event.pk,
+                      "confirmation": confirmation}
+        self.assertRedirects(self._post(self.client, detail_url, submission), detail_url, fetch_redirect_response=False)
+        self.assertRedirects(self._post(self.client, detail_url, submission), detail_url, fetch_redirect_response=False)
+        saved = OwnerInquiryAssessment.objects.get()
+        self.assertEqual((saved.owner_id, saved.event_id), (self.owner.pk, event.pk))
+        self.assertEqual(saved.source_binding["candidate_id"], str(candidate.pk))
+        self.assertEqual(saved.result["axes"]["fit"]["status"], "conflict")
+        self.assertNotIn("NOT-CITED-SYNTHETIC-LINE", str(saved.result))
+        self.assertNotIn("excerpt_text", saved.result)
+        page = self.client.get(detail_url)
+        self.assertIn("no-store", page.headers["Cache-Control"])
+        self.assertContains(page, 'data-testid="owner-inquiry-assessment-saved"')
+        self.assertContains(page, '摘录第 2 行：“SKU-EVIDENCE 最低起订量 500 米')
+        self.assertNotContains(page, "NOT-CITED-SYNTHETIC-LINE")
+        self.assertEqual((OwnerCustomerEvidenceReview.objects.count(), OwnerCustomerInquiryFollowup.objects.count(),
+                          BusinessQuoteDraft.objects.count(), BusinessQuoteRevision.objects.count()), counts)
+
+    def test_rejects_tampered_or_reassigned_inquiry_confirmation_and_keeps_old_findings_private(self):
+        customer, _candidate, event = self._owned_inquiry()
+        detail_url = reverse("enterprise-workbench-customer-detail", args=[customer.pk])
+        confirmation = self._inquiry_preview_confirmation(detail_url, event)
+        submission = {"operation": "save_owner_inquiry_assessment", "event_id": event.pk,
+                      "confirmation": confirmation}
+        tampered = self._post(self.client, detail_url, {**submission, "confirmation": confirmation + "x"})
+        self.assertContains(tampered, "请重新预览", status_code=400)
+        wrong_event = self._post(self.client, detail_url, {**submission, "event_id": uuid4().hex})
+        self.assertEqual(wrong_event.status_code, 404)
+        peer = EmailVerifiedClient()
+        peer.force_login(self.peer)
+        self.assertEqual(self._post(peer, detail_url, submission).status_code, 404)
+        self.assertFalse(OwnerInquiryAssessment.objects.exists())
+        self.assertEqual(self._post(self.client, detail_url, submission).status_code, 302)
+        self.assertNotContains(peer.get(detail_url), 'data-testid="owner-inquiry-assessment-saved"')
+
+        replacement = self._inquiry_preview_confirmation(detail_url, event)
+        CustomerAlias.objects.filter(pk=event.alias_id).update(
+            decision=CustomerAlias.Decision.SUGGESTED, customer=None,
+        )
+        stale = self._post(self.client, detail_url, {**submission, "confirmation": replacement})
+        self.assertEqual(stale.status_code, 404)
+        self.assertEqual(OwnerInquiryAssessment.objects.count(), 1)
+        self.assertNotContains(self.client.get(detail_url), 'data-testid="owner-inquiry-assessment-saved"')
 
     def test_owner_inquiry_analysis_keeps_seller_proposals_separate_and_rejects_topic_collisions(self):
         proposal = analyze_owner_inquiry_excerpt(
