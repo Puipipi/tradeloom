@@ -282,6 +282,8 @@ def _detail_context(record, candidate, view_version, note_id, line):
     note_lines = []
     if note:
         note_lines = list(enumerate(note.text.splitlines()[line - 1:line + 29], line))
+    from workbench.materials.catalog import CATALOG_DISCLAIMER, material_items
+    from workbench.materials.rules import material_check
     groups = []
     for title, fields in GROUPS:
         entries = []
@@ -335,6 +337,8 @@ def _detail_context(record, candidate, view_version, note_id, line):
         "delegated_fields": revision.delegated_fields,
         "confirm_unresolved": bool(confirm_unresolved),
         "material_summary": material_summary(material_revision),
+        "reference_items": material_items(), "reference_disclaimer": CATALOG_DISCLAIMER,
+        "reference_check": material_check(revision.fields),
     }
 
 

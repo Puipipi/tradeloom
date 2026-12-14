@@ -31,6 +31,7 @@ CATALOG_ALIAS = {
 
 COST_ALIASES = {
     "price": "price", "售价": "price", "售价USD": "price", "售价EUR": "price",
+    "售价JPY": "price", "售价GBP": "price", "售价AUD": "price", "售价HKD": "price",
     "售价CNY": "price", "price_currency": "price_currency", "币种": "price_currency",
     "cost_cny": "cost_cny", "采购价CNY": "cost_cny", "采购成本CNY": "cost_cny",
     "freight_cny": "freight_cny", "头程CNY": "freight_cny", "头程运费CNY": "freight_cny",
@@ -94,7 +95,7 @@ def parse_csv(text: str) -> tuple[list[dict], int]:
         price_header_currency = None
         for column, key in zip(rows.fieldnames, headers):
             header = str(column or "").strip().upper()
-            if key == "price" and header.startswith("售价") and header[-3:] in {"USD", "EUR", "CNY"}:
+            if key == "price" and header.startswith("售价") and header[-3:] in {"USD", "EUR", "CNY", "JPY", "GBP", "AUD", "HKD"}:
                 price_header_currency = header[-3:]
                 break
         for raw in rows:

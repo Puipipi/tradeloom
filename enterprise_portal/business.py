@@ -40,6 +40,8 @@ from workbench.views import SOURCE_LABELS, STATUS_LABELS
 from .email_login import is_verified_enterprise_session
 from .policy import can_view_business_workflows, capability_policy
 from .product_import import new_import_token, validate_import
+from .owner_sku_rates import market_dashboard
+from .owner_sku_ledger import COLUMNS as LEDGER_COLUMNS, ledger_action, prepare_row
 from .owner_sku_catalog import (
     OwnerSkuCatalogError,
     import_owner_skus,
@@ -474,12 +476,20 @@ def read(request, kind, *, embedded=False):
 @csrf_protect
 @never_cache
 def products_pane(request):
+    if request.method == "GET" and request.GET.get("ledger_export") == "csv":
+        if not is_verified_enterprise_session(request) or not capability_policy(request.user)["batch_detail"]:
+            raise PermissionDenied
+        from .owner_sku_transfer import export_ledger_csv
+        return export_ledger_csv(request)
     if request.method == "GET":
         return read(request, "products", embedded=True)
     if not is_verified_enterprise_session(request) or not capability_policy(request.user)["batch_detail"]:
         raise PermissionDenied
     duty_reference_submit = request.POST.get("owner_sku_duty_action", "")
     action = "duty_reference_lookup" if duty_reference_submit == "lookup" else request.POST.get("owner_sku_action", "")
+    if action in {"ledger_cell", "ledger_advice", "ledger_refresh", "ledger_market", "ledger_rate", "ledger_fx",
+                  "ledger_period", "ledger_expenses", "ledger_groups", "ledger_hs"}:
+        return ledger_action(request, action)
     if action in {"period_expenses_save", "period_estimate_save"}:
         period_keys = {"period_market", "period_month"}
         owner_keys = {"owner_sku_q", "owner_sku_active", "owner_sku_page"}
@@ -645,10 +655,15 @@ def products_pane(request):
                               owner_sku_duty_reference_error=error,
                               owner_sku_duty_reference_origin=request.POST.get("origin", "")[:2],
                               status=400 if error else 200)
-    if action in {"save", "import"}:
+    if action in {"save", "import", "ledger_catalog", "ledger_costs"}:
         if request.GET:
             raise PermissionDenied
         try:
+            if action in {"ledger_catalog", "ledger_costs"}:
+                from .owner_sku_transfer import import_ledger_csv
+                sku_success = import_ledger_csv(request)
+                return _read_business(request, "products", embedded=True, sku_success=sku_success,
+                                      owner_sku_params=request.POST)
             if action == "save":
                 allowed = {"csrfmiddlewaretoken", "owner_sku_action", "owner_sku_id", "request_key", "sku",
                            "name", "series", "sub_category", "size", "material", "active", "hs_code",
@@ -954,6 +969,7 @@ def _read_business(request, kind, *, embedded, import_error="", sku_error="", sk
                 row["period_estimate_matches_current"] = bool(
                     row["period_estimate"] and row["cost_history"]
                     and row["period_estimate"]["cost_entry_id"] == row["cost_history"][0].pk)
+                prepare_row(row, period_market, period_month)
             owner_sku_period["expense_rows"] = [
                 {"field": field, "label": owner_sku_period["expense_labels"][field],
                  "value": owner_sku_period["expenses"][field],
@@ -988,6 +1004,10 @@ def _read_business(request, kind, *, embedded, import_error="", sku_error="", sk
                 "product_import_token": new_import_token(request.user) if caps["batch_detail"] else "",
                 "product_import_error": import_error,
                 "caps": caps,
+                "dashboard": market_dashboard(request.user, period_market, period_month,
+                                              {row["sku"].pk for row in owner_sku_rows_page})
+                if caps["batch_detail"] else None,
+                "ledger_columns": LEDGER_COLUMNS,
                 "owner_sku_rows": owner_sku_rows_page,
                 "owner_sku_page": owner_sku_page,
                 "owner_sku_filters": owner_sku_filter_values,

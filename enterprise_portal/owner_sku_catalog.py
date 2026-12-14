@@ -157,10 +157,10 @@ def _prepare_csv(content):
     return prepared, skipped
 
 
-def import_owner_skus(owner, content, request_key):
+def import_owner_skus(owner, content, request_key, *, mode="combined"):
     """Validate the whole CSV first, then atomically upsert only this owner's SKUs."""
     request_key = _request_key(request_key)
-    payload_digest = sha256(content).hexdigest()
+    payload_digest = sha256(content if mode == "combined" else mode.encode() + b":" + content).hexdigest()
     prepared, skipped = _prepare_csv(content)
     added = updated = cost_entries = 0
     try:
@@ -177,7 +177,12 @@ def import_owner_skus(owner, content, request_key):
             for index, row in enumerate(prepared, start=2):
                 fields, costs = row["fields"], row["costs"]
                 sku = OwnerSku.objects.select_for_update().filter(owner=owner, sku__iexact=fields["sku"]).first()
-                if sku is None:
+                if mode == "ledger_costs":
+                    if sku is None:
+                        raise OwnerSkuCatalogError(f"CSV 第 {index} 行 SKU 不在当前清单，请先导入商品清单。")
+                    if not _cost_supplied(costs):
+                        raise OwnerSkuCatalogError(f"CSV 第 {index} 行没有可登记的成本或售价字段。")
+                elif sku is None:
                     sku = OwnerSku.objects.create(owner=owner, sku=fields["sku"],
                         name=fields["name"] or "", series=fields["series"] or "",
                         sub_category=fields["sub_category"] or "", size=fields["size"] or "",
@@ -198,7 +203,7 @@ def import_owner_skus(owner, content, request_key):
                         sku.source = "csv_import"
                         sku.save()
                         updated += 1
-                if _cost_supplied(costs):
+                if mode != "ledger_catalog" and _cost_supplied(costs):
                     row_digest = _digest({"sku": sku.sku, "costs": costs})
                     _snapshot(sku, costs, request_key=f"{request_key}:{index}", source="csv_import",
                               payload_digest=row_digest)

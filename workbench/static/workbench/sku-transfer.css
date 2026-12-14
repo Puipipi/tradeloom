@@ -1,0 +1,24 @@
+#sku-catalog { order: 1 }
+#sku-import { order: 3 }
+#sku-export { order: 4 }
+dialog.sku-transfer {
+  margin: auto;
+  width: min(600px, 92vw);
+  max-height: 90vh;
+  padding: 24px;
+  border-radius: 14px;
+  background: Canvas;
+  color: CanvasText;
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  white-space: normal;
+}
+dialog.sku-transfer::backdrop { background: rgb(5 18 43 / 42%) }
+.sku-transfer form, .sku-transfer label { display: grid; gap: 12px; text-align: left }
+.sku-transfer textarea { font: 14px/1.6 monospace; resize: vertical; width: 100% }
+.sku-transfer form > div { display: flex; gap: 8px; justify-content: flex-end }
+
+#trade-settings-dlg { width: min(880px, 93vw); color: var(--ink); background: var(--surface); }
+#trade-settings-dlg [data-trade-error] { color: var(--danger); }
+#trade-progress { width: 100%; accent-color: var(--accent); }
+#trade-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(10rem,100%),1fr)); gap: .65rem; }
+#owner-trade-demand > .panel-heading { flex-wrap: wrap; gap: .75rem; }

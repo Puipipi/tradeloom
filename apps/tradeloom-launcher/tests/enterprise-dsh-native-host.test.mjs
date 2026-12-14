@@ -345,6 +345,19 @@ test('role grant requires the owned frame, exact role seat, endpoint and origina
   assert.equal((await host.forward(protectedRequest(grant.token))).status, 403)
 })
 
+test('parking a role revokes both issued and pending origin grants even after returning', async t => {
+  const { pending } = setup(t, { seat: roleSeat, allowRequest: () => fixture.seat })
+  const host = await pending
+  const accepted = host.issueSceneMemoryOriginGrant(roleEvent, grantRequest())
+  mockGrant(fixture.child, fixture.sent[0])
+  const grant = await accepted
+  const waiting = host.issueSceneMemoryOriginGrant(roleEvent, grantRequest())
+  host.invalidateGrants()
+  mockGrant(fixture.child, fixture.sent[1])
+  await assert.rejects(waiting)
+  assert.equal((await host.forward(protectedRequest(grant.token))).status, 403)
+})
+
 test('role change while awaiting Host reply invalidates that grant', async t => {
   const { pending } = setup(t, {
     seat: roleSeat, allowRequest: () => fixture.seat,

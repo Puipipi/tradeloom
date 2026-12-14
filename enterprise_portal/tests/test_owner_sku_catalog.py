@@ -54,6 +54,163 @@ class OwnerSkuCatalogRouteTests(EmailVerifiedTestCase):
     def csv_upload(content):
         return SimpleUploadedFile("owner-skus.csv", content, content_type="text/csv")
 
+
+    def test_ledger_tabs_save_one_cell_reject_stale_and_refresh_only_changes(self):
+        route = reverse("enterprise-workbench-products")
+        sku = OwnerSku.objects.create(owner=self.owner, sku="ROW-1", name="Ribbon", material="Cotton")
+        second = OwnerSku.objects.create(owner=self.owner, sku="ROW-2")
+        client, csrf = self.verified_client(self.owner)
+        page = client.get(route, {"period_month": "2026-12", "period_market": "US"})
+        for tab in ("sku", "trade", "advice"):
+            self.assertContains(page, f'data-pd-tab="{tab}"')
+            self.assertContains(page, f'data-pd-view="{tab}"')
+        self.assertContains(page, 'data-testid="sku-table"')
+        self.assertContains(page, 'data-f="cost_cny"')
+        self.assertContains(page, '/static/workbench/products-tabs.js')
+        self.assertContains(page, '/static/workbench/sku-ledger.js')
+        self.assertContains(page, 'id="existing-product-catalog"')
+        self.assertContains(page, 'id="owner-market-trials"')
+        rows = page.context["owner_sku_rows"]
+        policy = page.context["enterprise_policy_revision"]
+        common = {"policy_revision": policy, "owner_sku_q": "", "owner_sku_active": "all", "owner_sku_page": "1",
+                  "period_market": "US", "period_month": "2026-12"}
+        stamps = ",".join(f'{row["sku"].pk}:{row["revision"]}:{row["estimate_stamp"]}' for row in rows)
+        refresh = {**common, "owner_sku_action": "ledger_refresh", "revisions": stamps}
+        self.assertEqual(self.post_form(client, route, csrf, refresh).json()["changes"], [])
+        patch = {**common, "owner_sku_action": "ledger_cell", "field": "cost_cny", "value": "0",
+                 "request_key": rows[0]["request_key"], "revision": rows[0]["revision"], "owner_sku_id": sku.pk}
+        self.assertEqual(self.post_form(client, route, csrf, {**patch, "policy_revision": "0"*64}).status_code, 403)
+        result = self.post_form(client, route, csrf, patch)
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.json()["value"], "0")
+        self.assertIn("成本记录", result.json()["details"])
+        self.assertNotContains(result, "ROW-2")
+        self.assertEqual(self.post_form(client, route, csrf, patch).status_code, 409)
+        self.assertEqual(sku.cost_entries.count(), 1)
+        changed = self.post_form(client, route, csrf, refresh).json()["changes"]
+        self.assertEqual([item["id"] for item in changed], [sku.pk])
+        self.assertIn('data-f="cost_cny"', changed[0]["row"])
+        self.assertIn(result.json()["revision"], changed[0]["row"])
+        patch.update(field="hs_code", value="5806.32", request_key=result.json()["request_key"],
+                     revision=result.json()["revision"])
+        self.assertEqual(self.post_form(client, route, csrf, patch).status_code, 200)
+        sku.refresh_from_db()
+        self.assertEqual((sku.name, sku.material), ("Ribbon", "Cotton"))
+        self.assertEqual(sku.cost_entries.count(), 2)
+        self.assertEqual(sku.cost_entries.first().cost_cny, Decimal(0))
+        self.assertEqual(sku.cost_entries.first().hs_code, "5806.32")
+        self.assertFalse(second.cost_entries.exists())
+        suggestion = self.post_form(client, route, csrf, {"owner_sku_action": "ledger_advice", "policy_revision": policy,
+                                        "period_market": "US", "period_month": "2026-12"})
+        self.assertIn("跨市场选品建议", suggestion.json()["html"])
+
+    def test_dashboard_explicit_tariffs_fx_recalculation_and_owner_scope(self):
+        from unittest.mock import patch
+        from workbench.models import OwnerSkuMarketRate
+        from workbench.sku.fx_reference import FxReferenceError
+
+        sku = OwnerSku.objects.create(owner=self.owner, sku="SKU-TEST")
+        OwnerSkuCostEntry.objects.create(sku=sku, hs_code="5806.32", price=10, price_currency="USD",
+                                         cost_cny=40, freight_cny=5, units=3, commission=Decimal("0.10"),
+                                         request_key=uuid4().hex, payload_digest="e" * 64)
+        route = reverse("enterprise-workbench-products")
+        client, csrf = self.verified_client(self.owner)
+        page = client.get(route)
+        self.assertContains(page, 'class="sku-stat"', count=6)
+        self.assertContains(page, 'class="sku-fxchip"', count=7)
+        self.assertContains(page, 'id="sku-fx"')
+        self.assertContains(page, 'id="sku-duty-open"')
+        self.assertContains(page, 'id="sku-period-month"')
+        self.assertContains(page, "5806.32（1 个 SKU）")
+        self.assertEqual(page.context["dashboard"]["pending"], 1)
+        common = {"policy_revision": page.context["enterprise_policy_revision"], "period_market": "US",
+                  "period_month": "2026-12", "visible": sku.pk}
+        rate = {**common, "owner_sku_action": "ledger_rate", "kind": "fx", "rate": "7",
+                "hs_code": "", "rate_revision": "new"}
+        self.assertEqual(self.post_form(client, route, csrf, rate).json()["results"], {})
+        duty = {**rate, "kind": "duty", "rate": "20%", "hs_code": "580632"}
+        response = self.post_form(client, route, csrf, duty)
+        self.assertEqual(response.json()["results"][sku.pk]["profit"], "9.00")
+        self.assertIn("27.00 元", response.json()["html"])
+        self.assertEqual(self.post_form(client, route, csrf, duty).status_code, 400)
+        self.assertEqual(self.post_form(client, route, csrf, {**duty, "rate": ""}).status_code, 400)
+        japan = self.post_form(client, route, csrf, {**common, "period_market": "JP",
+                                                  "owner_sku_action": "ledger_market"})
+        self.assertEqual(japan.json()["results"], {})
+        self.assertIn("还没配税率", japan.json()["html"])
+
+        def fixture(base, quote):
+            self.assertNotEqual(base, "USD")  # Keep the explicit manual rate.
+            if base != "JPY":
+                raise FxReferenceError("unavailable")
+            return {"rate": Decimal("0.041494"), "date": "2026-01-02", "source": "fixture"}
+
+        with patch("enterprise_portal.owner_sku_rates.fetch_reference_rate", side_effect=fixture):
+            refreshed = self.post_form(client, route, csrf, {**common, "owner_sku_action": "ledger_fx"})
+        self.assertIn("4.1494", refreshed.json()["html"])
+        self.assertIn("fixture", refreshed.json()["html"])
+        self.assertEqual(OwnerSkuMarketRate.objects.filter(owner=self.owner).count(), 3)
+        japan_rate = self.post_form(client, route, csrf, {**duty, "period_market": "JP", "rate": "0"})
+        self.assertEqual(japan_rate.json()["results"], {})  # USD must not silently become JPY.
+        self.assertEqual(sku.cost_entries.count(), 1)
+        other, _ = self.verified_client(self.other_owner)
+        self.assertNotContains(other.get(route), "4.1494")
+
+    def test_bulk_hs_stamps_exact_active_owner_subseries_and_preserves_history(self):
+        route = reverse("enterprise-workbench-products")
+        fields = {"owner": self.owner, "series": "Ribbon", "sub_category": "Velvet Ribbon"}
+        first = OwnerSku.objects.create(sku="R1", **fields)
+        second = OwnerSku.objects.create(sku="R2", **fields)
+        inactive = OwnerSku.objects.create(sku="R3", active=False, **fields)
+        other = OwnerSku.objects.create(sku="R4", **{**fields, "owner": self.other_owner})
+        sibling = OwnerSku.objects.create(sku="R5", **{**fields, "series": "Trim"})
+        OwnerSkuCostEntry.objects.create(sku=first, cost_cny=12, price=30, price_currency="CNY",
+                                         request_key=uuid4().hex, payload_digest="a" * 64)
+        OwnerSkuCostEntry.objects.create(sku=second, hs_code="111111", cost_cny=10,
+                                         request_key=uuid4().hex, payload_digest="b" * 64)
+        client, csrf = self.verified_client(self.owner)
+        page = client.get(route)
+        self.assertContains(page, "建议 5806.32（未确认）")
+        self.assertFalse(first.cost_entries.first().hs_code)
+        common = {"policy_revision": page.context["enterprise_policy_revision"], "period_market": "US",
+                  "period_month": "2026-12"}
+        preview = self.post_form(client, route, csrf, {**common, "owner_sku_action": "ledger_groups"})
+        group = preview.json()["groups"][0]
+        self.assertEqual((group["series"], group["count"], group["blank"]), ("Ribbon", 2, 1))
+        patch = {**common, "owner_sku_action": "ledger_hs", "series": "Ribbon", "sub": "Velvet Ribbon",
+                 "mode": "blank", "stamp": group["stamp"], "hs_code": "5806.32"}
+        self.assertEqual(self.post_form(client, route, csrf, patch).json()["changed"], 1)
+        self.assertEqual(first.cost_entries.count(), 2)
+        current = first.cost_entries.first()
+        self.assertEqual((current.hs_code, current.cost_cny, current.price, current.price_currency),
+                         ("5806.32", Decimal(12), Decimal(30), "CNY"))
+        self.assertEqual(second.cost_entries.first().hs_code, "111111")
+        self.assertEqual(self.post_form(client, route, csrf, {**patch, "mode": "all"}).status_code, 409)
+        for sku in (inactive, other, sibling):
+            self.assertFalse(sku.cost_entries.exists())
+
+    def test_ledger_patch_requires_csrf_owner_and_strict_fields(self):
+        route = reverse("enterprise-workbench-products")
+        sku = OwnerSku.objects.create(owner=self.owner, sku="FOREIGN-SKU")
+        client, csrf = self.verified_client(self.owner)
+        context = client.get(route).context
+        row = context["owner_sku_rows"][0]
+        payload = {"policy_revision": context["enterprise_policy_revision"],
+                   "owner_sku_action": "ledger_cell", "field": "cost_cny", "value": "8.55",
+                   "owner_sku_id": sku.pk, "request_key": row["request_key"], "revision": row["revision"],
+                   "owner_sku_q": "", "owner_sku_active": "all", "owner_sku_page": "1",
+                   "period_market": "", "period_month": "2026-12"}
+        self.assertEqual(self.post_form(client, route, "", payload).status_code, 403)
+        self.assertEqual(self.post_form(client, route, csrf, {**payload, "field": "owner"}).status_code, 400)
+        self.assertEqual(self.post_form(client, route, csrf, {**payload, "value": ""}).status_code, 400)
+        self.assertEqual(self.post_form(client, route, csrf, {**payload, "force": "1"}).status_code, 403)
+        other, other_csrf = self.verified_client(self.other_owner)
+        foreign = {**payload, "policy_revision": other.get(route).context["enterprise_policy_revision"]}
+        self.assertEqual(self.post_form(other, route, other_csrf, foreign).status_code, 403)
+        self.owner.groups.clear()
+        self.assertEqual(self.post_form(client, route, csrf, payload).status_code, 403)
+        self.assertFalse(sku.cost_entries.exists())
+
     def test_owner_csv_import_reads_back_persisted_costs_and_preserves_existing_catalog(self):
         now = timezone.now()
         task = Task.objects.create(title="既有批次哨兵", mode="test", status="completed",

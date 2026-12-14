@@ -1,0 +1,44 @@
+<div class="sku-togglebar">
+  <span id="sku-save-status" role="status" aria-live="polite">直接改写单元格，按 Enter 或离开该格保存。Esc 撤销本次输入。</span>
+</div>
+<div class="sku-grid">
+  <div class="sku-toolbar">
+    <input type="search" id="sku-q" data-testid="sku-search" aria-label="在本页查找" placeholder="本页查找 SKU / 商品名称">
+    <select id="sku-series" data-testid="sku-series" aria-label="按系列筛选"><option value="">全部系列</option></select>
+    <select id="sku-state" data-testid="sku-state" aria-label="按核算状态筛选">
+      <option value="">全部状态</option><option value="ok">仅可算</option><option value="pend">仅待补</option><option value="loss">仅亏损</option>
+    </select>
+    <button type="button" class="button secondary" id="sku-hs-open" data-testid="sku-hs-open">按系列设 HS…</button>
+    <dialog id="sku-hs-dialog" aria-labelledby="sku-hs-title">
+      <form id="sku-hs-form">
+        <h3 id="sku-hs-title">按子系列设置 HS 编码</h3>
+        <p>范围为本人完整在售清单，包含当前页以外的商品。每个变更会追加成本快照，其他成本字段保留。</p>
+        <label>系列 / 子系列<select required name="group"></select></label>
+        <label>HS 编码<input name="hs_code" maxlength="40" required placeholder="例如 5806.32"></label>
+        <label>应用范围<select name="mode">
+          <option value="blank">只填空白</option>
+          <option value="all">更新本子系列全部在售 SKU（含已有编码）</option>
+        </select></label>
+        <p role="status" data-bulk-status></p>
+        <button type="button" class="button secondary" data-bulk-close>取消</button>
+        <button type="submit" class="button primary">确认应用</button>
+      </form>
+    </dialog>
+    <span id="sku-count" class="sku-sub"></span>
+  </div>
+  <div class="sku-table-wrap" tabindex="0" aria-label="SKU 成本明细，左右滚动查看">
+    <table class="sku-table" data-testid="sku-table">
+      <thead><tr>
+        <th>SKU</th><th>商品名称</th><th>系列</th>
+        {% for field,label in ledger_columns %}<th>{{ label }}</th>{% endfor %}
+        <th>到岸成本</th><th>佣金 CNY</th><th>商品毛利</th><th>商品毛利率</th><th>状态</th>
+      </tr></thead>
+      <tbody>
+        {% for row in owner_sku_rows %}
+        {% include "workbench/owner_sku_row.html" %}
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="sku-sub">单件结果仅按当前市场设置的汇率和完整 HS 税率测算，售价币种不匹配时请在明细中同时填写新售价和币种。月销栏为成本记录中的预估值；月度估算在明细中单独保存。留空不会清除历史。</p>
+</div>

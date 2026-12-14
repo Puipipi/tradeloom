@@ -1,0 +1,39 @@
+    {% if owner_sku_period.market %}
+    <form id="sku-expenses" data-revision="{{ owner_sku_period.expense_revision }}" method="post" action="{{ product_pane_url }}#owner-sku-period-summary" class="filter-form" aria-label="保存月度实际费用">
+      {% csrf_token %}
+      <input type="hidden" name="owner_sku_action" value="period_expenses_save">
+      <input type="hidden" name="period_market" value="{{ owner_sku_period.market }}">
+      <input type="hidden" name="period_month" value="{{ owner_sku_period.month }}">
+      <input type="hidden" name="owner_sku_q" value="{{ owner_sku_filters.q }}">
+      <input type="hidden" name="owner_sku_active" value="{{ owner_sku_filters.active }}">
+      <input type="hidden" name="owner_sku_page" value="{{ owner_sku_page.number }}">
+      <strong>费用归属 · {{ owner_sku_period.market }} · {{ owner_sku_period.month }}</strong>
+      {% for item in owner_sku_period.expense_rows %}
+      <label>{{ item.label }}（CNY；空白表示未提供） <input data-p="{{ item.field }}" name="{{ item.field }}" inputmode="decimal" value="{{ item.form_value|default_if_none:'' }}"></label>
+      {% endfor %}
+      <button class="button secondary" type="submit">保存本市场本月费用</button>
+    </form>
+    <div id="owner-sku-period-summary" class="period-summary" aria-live="polite">
+      <h4>{{ owner_sku_period.month }} · {{ owner_sku_period.market }} 月度摘要</h4>
+      {% if owner_sku_period.has_estimates %}
+        <p>已登记 SKU 预估销售额：{{ owner_sku_period.revenue_cny|floatformat:2 }} CNY</p>
+        <p>已登记 SKU 商品毛利预测：{{ owner_sku_period.gross_profit_cny|floatformat:2 }} CNY</p>
+        <p>成本快照中登记的出口退税估算抵减：{{ owner_sku_period.export_rebate_cny|floatformat:2 }} CNY（按登记销量汇总，不代表实际取得）。</p>
+        <p>已登记 SKU 预估销量：{{ owner_sku_period.units|floatformat:2 }}</p>
+      {% else %}<p>待录入至少一个 SKU 的本月预估销量；空缺不按零处理。</p>{% endif %}
+      <h5>期间实际费用</h5>
+      <ul>{% for item in owner_sku_period.expense_rows %}
+        <li>{{ item.label }}：{% if item.value is None %}未填写{% else %}{{ item.value|floatformat:2 }} CNY{% endif %}</li>
+      {% endfor %}</ul>
+      <p>已填写费用合计：{% if owner_sku_period.known_expense_total is None %}未提供{% else %}{{ owner_sku_period.known_expense_total|floatformat:2 }} CNY{% endif %}</p>
+      {% if owner_sku_period.has_estimates %}
+        {% if owner_sku_period.missing_expenses %}
+          <p><strong>经营结果上限：≤ {{ owner_sku_period.net_upper_bound_cny|floatformat:2 }} CNY</strong>（费用尚缺：{{ owner_sku_period.missing_expenses|join:"、" }}；估算毛利减已填写的实际费用）。</p>
+        {% else %}<p><strong>经营结果估算：{{ owner_sku_period.net_estimate_cny|floatformat:2 }} CNY</strong>（商品毛利预测减本月实际费用）。</p>{% endif %}
+      {% endif %}
+      <p>本摘要只汇总已录入的 SKU 估算。未录入的商品不视为零销量。</p>
+      {% if owner_sku_period.estimates %}<details open><summary>本月已登记 SKU 估算明细</summary><ul>
+        {% for estimate in owner_sku_period.estimates %}<li>{{ estimate.sku.sku }} · {{ estimate.units|floatformat:2 }} 件 · {{ estimate.revenue_cny|floatformat:2 }} CNY 预估销售额 · {{ estimate.export_rebate_cny|floatformat:2 }} CNY 出口退税估算抵减 · {{ estimate.gross_profit_cny|floatformat:2 }} CNY 预测商品毛利 · 成本快照 {{ estimate.snapshot_at|date:"Y-m-d H:i" }}</li>{% endfor %}
+      </ul></details>{% endif %}
+    </div>
+    {% endif %}

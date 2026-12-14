@@ -98,7 +98,7 @@ test('staged Original assistant menu mounts and switches granted role tabs, incl
   const window = {
     enterprisePanelRenderers: { 'enterprise-surface': panel => {
       calls.push(['mount', panel.surfaceId])
-      return () => calls.push(['remove', panel.surfaceId])
+      return reason => calls.push(['remove', panel.surfaceId, ...(reason ? [reason] : [])])
     } },
     enterpriseWorkbench: { closeAssistantTab: id => calls.push(['close', id]) },
     sourcePanelInteractions: { adoptMenu() {}, dismissMenu: menu => menu.remove() },
@@ -152,8 +152,8 @@ test('staged Original assistant menu mounts and switches granted role tabs, incl
     click(tabs.querySelector('.business-assistant-tab-current').querySelector('.business-assistant-tab-close'))
     assert.equal(selected(), fixed.label)
     assert.equal(tabs.querySelector('.business-assistant-tab-close'), undefined)
-    dispose()
+    dispose('scene-change')
     assert.equal(window.enterpriseAssistantTabs.has(panel), false)
-    assert.deepEqual(calls.at(-1), ['remove', fixed.id])
+    assert.deepEqual(calls.at(-1), ['remove', fixed.id, 'scene-change'])
   }
 })

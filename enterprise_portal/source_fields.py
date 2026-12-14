@@ -320,7 +320,7 @@ def source_detail(request, import_id):
                         raise MappingError("stale_mapping")
                     source = get_object_or_404(WorkbookPlanSourceCandidate, mapping=latest)
                     send_to_customers(record, snapshot, latest, source)
-                    messages.success(request, "已送往客户候选。请在商品 → 客户洞察中确认别名并登记。")
+                    messages.success(request, "已送往客户候选。请在客户 → 处理商业候选中确认别名并登记。")
                     return redirect(_mapping_url(record, latest.revision, candidate_type))
                 if action == "save":
                     mapping, message = _save_mapping(record, snapshot, latest, expected, values, candidate_type, semantics)

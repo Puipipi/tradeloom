@@ -1,5 +1,6 @@
 """Owner-private monthly actual expenses and snapshot-pinned SKU forecasts."""
 from datetime import date
+from hashlib import sha256
 from decimal import Decimal, localcontext
 import re
 
@@ -15,7 +16,7 @@ from .trade.metrics import DEMAND_FLOOR_USD, money_text
 from .trade.service import saved_market_matrix
 
 PERIOD_MARKETS = (("US", "美国"), ("EU", "欧盟五国"), ("GB", "英国"), ("JP", "日本"),
-                  ("AU", "澳大利亚"), ("HK", "中国香港"))
+                  ("AU", "澳大利亚"), ("HK", "中国香港"), ("CN", "中国内地"))
 PERIOD_FIELDS = ("ad_spend_cny", "returns_cny", "shop_fee_cny", "other_cny")
 PERIOD_REQUIRED = ("ad_spend_cny", "returns_cny", "shop_fee_cny")
 PERIOD_LABELS = {"ad_spend_cny": "广告花费", "returns_cny": "退货损失",
@@ -62,11 +63,20 @@ def _amount(raw, label, *, required=False, positive=False, percent=False):
     return value
 
 
-def save_period_expenses(owner, payload):
+def expense_revision(period):
+    if not period:
+        return "new"
+    return sha256(f"{period.pk}:{period.updated_at.isoformat()}".encode()).hexdigest()
+
+
+def save_period_expenses(owner, payload, *, expected=None):
     market, month = normalize_period(payload.get("period_market"), payload.get("period_month"))
     patch = {field: _amount(payload.get(field), PERIOD_LABELS[field]) for field in PERIOD_FIELDS}
     with transaction.atomic():
-        period, _ = OwnerSkuPeriod.objects.get_or_create(owner=owner, market=market, month=month)
+        period, created = OwnerSkuPeriod.objects.select_for_update().get_or_create(
+            owner=owner, market=market, month=month)
+        if expected is not None and expense_revision(None if created else period) != expected:
+            raise OwnerSkuCatalogError("期间费用已在其他窗口更新。请先保留当前输入，刷新后核对。")
         for field, value in patch.items():
             setattr(period, field, value)
         period.save(update_fields=[*PERIOD_FIELDS, "updated_at"])
@@ -158,6 +168,7 @@ def period_context(owner, market, month):
         upper_bound = (gross_total - known_expense_total) if estimates else None
     net = upper_bound if estimates and not missing else None
     return {"market": market, "month": month, "period": period, "expenses": expense,
+            "expense_revision": expense_revision(period),
             "expense_labels": PERIOD_LABELS, "units": units_total,
             "estimates": estimates, "revenue_cny": revenue_total, "gross_profit_cny": gross_total,
             "export_rebate_cny": rebate_total,

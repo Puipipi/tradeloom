@@ -52,6 +52,29 @@ class OwnerSkuPeriodTests(EmailVerifiedTestCase):
                 "period_month": month, "ad_spend_cny": ad, "returns_cny": returns,
                 "shop_fee_cny": shop, "other_cny": other}
 
+    def test_expense_autosave_optimistic_revision_keeps_period_and_owner_isolated(self):
+        client, csrf = self.verified_client(self.owner)
+        route = reverse("enterprise-workbench-products")
+        policy = client.get(route).context["enterprise_policy_revision"]
+        read = {"policy_revision": policy, "owner_sku_action": "ledger_period",
+                "period_market": "US", "period_month": "2026-03"}
+        initial = self.post(client, csrf, read).json()
+        self.assertEqual(initial["revision"], "new")
+        self.assertIn('data-p="ad_spend_cny"', initial["html"])
+        change = {**self.expense_fields("US", "2026-03", ad="0", shop="20"), "policy_revision": policy,
+                  "owner_sku_action": "ledger_expenses", "expense_revision": initial["revision"]}
+        saved = self.post(client, csrf, change).json()
+        self.assertNotEqual(saved["revision"], "new")
+        self.assertEqual(self.post(client, csrf, {**change, "shop_fee_cny": "40"}).status_code, 400)
+        self.assertEqual(self.post(client, csrf, {**read, "period_month": "2026-04"}).json()["revision"], "new")
+        self.assertEqual(self.post(client, csrf, {**read, "period_market": "EU"}).json()["revision"], "new")
+        self.assertEqual(self.post(client, csrf, read).json()["revision"], saved["revision"])
+        expense = OwnerSkuPeriod.objects.get(owner=self.owner)
+        self.assertEqual(expense.ad_spend_cny, Decimal(0))
+        self.assertIsNone(expense.returns_cny)
+        self.assertEqual(expense.shop_fee_cny, Decimal("20"))
+        self.assertFalse(OwnerSkuPeriod.objects.filter(owner=self.other).exists())
+
     def test_actual_expenses_are_owner_market_month_scoped_and_blank_differs_from_zero(self):
         owner_client, owner_csrf = self.verified_client(self.owner)
         other_client, other_csrf = self.verified_client(self.other)
@@ -110,6 +133,18 @@ class OwnerSkuPeriodTests(EmailVerifiedTestCase):
                                                    period__month="2026-03", sku=self.sku)
         self.assertEqual(saved.cost_entry_id, self.cost.pk)
         self.assertEqual(saved.units, Decimal("3"))
+        ledger = estimate.context["owner_sku_rows"][0]
+        check = {"owner_sku_action": "ledger_refresh", "period_market": "US", "period_month": "2026-03",
+                 "policy_revision": estimate.context["enterprise_policy_revision"], **filters,
+                 "revisions": f'{self.sku.pk}:{ledger["revision"]}:{ledger["estimate_stamp"]}'}
+        self.assertEqual(self.post(client, csrf, check).json()["changes"], [])
+        # Rate-only changes must update the displayed margin without invalidating a cost edit.
+        OwnerSkuPeriodEstimate.objects.filter(pk=saved.pk).update(fx_rate=8, duty_rate=0)
+        refreshed = self.post(client, csrf, check).json()["changes"][0]["row"]
+        self.assertIn(ledger["revision"], refreshed)
+        self.assertNotIn(ledger["estimate_stamp"], refreshed)
+        self.assertIn('data-status="ok"', refreshed)
+        OwnerSkuPeriodEstimate.objects.filter(pk=saved.pk).update(fx_rate=saved.fx_rate, duty_rate=saved.duty_rate)
         summary = estimate.context["owner_sku_period"]
         self.assertEqual(summary["revenue_cny"], Decimal("210"))
         self.assertEqual(summary["gross_profit_cny"], Decimal("27.0"))

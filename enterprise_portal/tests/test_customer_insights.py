@@ -92,6 +92,25 @@ class EnterpriseCustomerInsightsTests(EmailVerifiedTestCase):
             )
         Customer.objects.bulk_create([Customer(display_name=f"分页客户 {index:02d}") for index in range(28)])
 
+    def test_return_to_directory_and_overview_revalidates_same_scope_only(self):
+        from enterprise_portal.policy import ui_policy_snapshot
+        self.client.force_login(self.owner)
+        for name in ("enterprise-workbench-customers", "enterprise-workbench-overview"):
+            page = reverse(name)
+            initial = self.client.get(page)
+            self.assertContains(initial, "data-panel-version=")
+            self.assertNotContains(initial, "&lt;section class=")
+            headers = {"HTTP_X_TRADELOOM_PANEL": ui_policy_snapshot(self.owner)["ui_revision"],
+                       "HTTP_X_TRADELOOM_VERSION": initial.context["snapshot_version"]}
+            self.assertEqual(self.client.get(page, **headers).status_code, 204)
+            headers["HTTP_X_TRADELOOM_VERSION"] = "0" * 64
+            changed = self.client.get(page, **headers)
+            self.assertEqual(changed.status_code, 200)
+            self.assertNotIn("<form", changed.json()["html"])
+            self.assertIn("no-store", changed["Cache-Control"])
+            headers["HTTP_X_TRADELOOM_PANEL"] = "incorrect-scope"
+            self.assertEqual(self.client.get(page, **headers).status_code, 403)
+
     def test_owner_reads_only_registered_facts_and_preserves_historical_attribution(self):
         self.client.force_login(self.owner)
         directory = reverse("enterprise-workbench-customers")

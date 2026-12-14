@@ -50,6 +50,13 @@ test('customer scene projects only the existing customer grant and keeps registr
   const full = projectWorkbench(policy('owner', ['records', 'products', 'orders', 'customers', 'workflows', 'deliveries']), 'personal')
   assert.deepEqual(full.scenes.map(scene => scene.id),
     ['center', 'user-profile', 'products', 'order-production', 'customers', 'deliverables', 'agent-center', 'runs'])
+  const customers = full.scenes.find(scene => scene.id === 'customers')
+  assert.deepEqual(customers.panels.map(p => [p.id,p.col,p.row,p.w,p.h]), [
+    ['business-main',1,1,3,3],['files',4,1,1,2],['preview',4,3,1,2],['native-chat',1,4,3,1],
+  ])
+  assert.equal(full.routes.get('customers/files'), '/enterprise/workbench/panes/files/')
+  assert.equal(full.routes.get('customers/preview'), null)
+  assert.equal(full.assistantSeats.get('customers/native-chat').nativeTarget.sceneId, 'products')
   assert.equal(full.scenes.find(scene => scene.id === 'center').label, '工作总览')
   assert.equal(full.scenes.find(scene => scene.id === 'deliverables').label, '资料与交付')
   assert.deepEqual(full.scenes.find(scene => scene.id === 'order-production').panels

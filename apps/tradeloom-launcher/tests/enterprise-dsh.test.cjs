@@ -456,7 +456,7 @@ test('staged DSH tools expose Local Owner mode switches only when the authentica
   assert.match(source, /window\.enterpriseWorkbench\.switchLocalOwnerEdition\(target\)/)
 })
 
-test('Server scene switches park only a bounded hidden view and reload it before reuse', async t => {
+test('Server scene switches restore a verified overview and reject stale views before exposure', async t => {
   const Module = require('node:module')
   const load = Module._load
   t.mock.method(Module, '_load', function (id, parent, isMain) {
@@ -541,7 +541,8 @@ test('Server scene switches park only a bounded hidden view and reload it before
   activate('groups')
   remove('console', 'scene-change')
   await tick()
-  assert.equal(consoleView.webContents.getURL(), 'about:blank', 'park clears the previous page state')
+  assert.ok(!win.views.includes(consoleView) && !consoleView.visible, 'detached during inactivity')
+  assert.ok(consoleView.webContents.getURL().endsWith('/panes/overview/'))
   assert.equal(consoleView.webContents.isDestroyed(), false)
   place('groups')
   await tick()
@@ -572,17 +573,19 @@ test('Server scene switches park only a bounded hidden view and reload it before
   await tick()
   assert.ok(win.views.includes(consoleView), 'the existing view container is reused')
   assert.equal(consoleView.webContents.getURL(), 'https://example.test/enterprise/console/panes/overview/')
-  assert.equal(consoleView.webContents.loadCount, 3, 'return loads a fresh page after the blank park')
+  assert.equal(consoleView.webContents.loadCount, 1, 'authorized return avoids a second document load')
   assert.ok(ready.some(([id, generation]) => id === 'console' && generation === consoleGeneration))
+  ipc.emit('enterprise-dsh:place', local, ['console', [0,0,200,200], 1])
+  assert.equal(consoleView.bounds.width, 600, 'a stale placement cannot hijack a restored surface')
   remove('console', 'discard', 1)
   assert.equal(consoleView.webContents.isDestroyed(), false, 'a stale removal cannot discard the remounted generation')
 
   activate('groups')
   place('groups')
   await tick()
-  assert.ok(win.views.includes(groupsView), 'the parked group view reloads after fresh authorization')
+  assert.ok(win.views.includes(groupsView), 'fresh authorization restores the group view')
   activate('console')
-  groupsView.webContents.failNextBlank = true
+  groupsView.webContents.mainFrame.url = 'https://example.test/enterprise/console/people/accounts/new/'
   remove('groups', 'scene-change')
   place('console')
   await tick()
@@ -590,7 +593,7 @@ test('Server scene switches park only a bounded hidden view and reload it before
   place('groups')
   await tick()
   const replacementGroupsView = win.views.find(view => view !== consoleView)
-  assert.notEqual(replacementGroupsView, groupsView, 'failed blank navigation discards the old WebContentsView')
+  assert.notEqual(replacementGroupsView, groupsView, 'an editor is never restored as a group permission view')
   assert.equal(groupsView.webContents.isDestroyed(), true)
   assert.equal(replacementGroupsView.webContents.getURL(), 'https://example.test/enterprise/console/panes/groups/')
 
@@ -606,7 +609,7 @@ test('Server scene switches park only a bounded hidden view and reload it before
   await tick()
   await tick()
   assert.equal(win.isDestroyed(), true, 'changed authorization closes before the parked page is shown')
-  assert.equal(replacementGroupsView.webContents.loadCount, 2, 'changed authorization blocks the protected route reload')
+  assert.equal(replacementGroupsView.webContents.loadCount, 1, 'changed authorization prevents any return navigation')
   assert.equal(replacementGroupsView.webContents.isDestroyed(), true)
   assert.equal(win.views.includes(replacementGroupsView), false)
 })
@@ -1853,6 +1856,7 @@ test('owner Product handoff mounts its restricted preload and records an exact a
   const partitions = []
   const makePartition = () => {
     const partition = new EventEmitter()
+    partition.closeAllConnections = async () => { disconnected++ }
     partition.protocol = { handle() {}, unhandle() {} }
     partition.webRequest = { onBeforeRequest() {}, onBeforeSendHeaders() {} }
     partition.setPermissionRequestHandler = () => {}
@@ -1918,12 +1922,13 @@ test('owner Product handoff mounts its restricted preload and records an exact a
     setBounds() {}
     setVisible() {}
   }
-  let assistantOpens = 0
+  let assistantOpens = 0, disconnected = 0, invalidations = 0, bindingValid = true
   const win = await openEnterpriseWorkbench({
     BrowserWindow: Window, WebContentsView: View, origin, mode: 'personal', session,
     nativeAssistant: { async open({ signal }) {
       assistantOpens++
       const transport = {
+        invalidateGrants() { invalidations++ },
         signal,
         async issueSceneMemoryOriginGrant(event, request) {
           assert.equal(event.sender.getURL(), 'dsh-app://app/')
@@ -1941,7 +1946,7 @@ test('owner Product handoff mounts its restricted preload and records an exact a
       }
       return { sessionId: 'owner-product-session', bindingRevision: '4', transport,
         isCurrent: () => !signal.aborted,
-        verifyWorkflowBinding: async current => current(),
+        verifyWorkflowBinding: async current => bindingValid && current(),
         frontendRoot: __dirname, preloadPath: path.join(__dirname, 'fixture-preload.cjs') }
     } },
     sessionFromPartition: makePartition,
@@ -2028,6 +2033,34 @@ test('owner Product handoff mounts its restricted preload and records an exact a
   assert.doesNotMatch(prompt, /[a-f0-9]{32}|https?:\/\//)
   assert.deepEqual(await send(event, taskId), { status: 'denied' }, 'queued delivery cannot be sent twice')
   assert.equal(forwards.length, 1)
+
+  const emit = (name, ...args) => win.webContents.ipc.emit('enterprise-dsh:' + name, local, ...args)
+  const settle = async () => { await new Promise(resolve => setImmediate(resolve)) }
+  function leave() {
+    emit('active-local-scene', 'center')
+    emit('remove', 'products/native-chat', 'scene-change')
+    assert.ok(!win.views.some(view => view.webContents === assistantGuest))
+  }
+  function enter(generation) {
+    emit('active-local-scene', 'products')
+    emit('place', ['products/native-chat', [610, 0, 1200, 700], generation])
+  }
+  leave()
+  assert.equal(invalidations, 1)
+  assert.equal(disconnected, 1)
+  const descriptor = assistantGuest.ipc.handlers.get('dsh-desktop:native-surface-descriptor')
+  await assert.rejects(descriptor({ sender: assistantGuest, senderFrame: assistantGuest.mainFrame }))
+  enter(2)
+  enter(3)
+  await settle()
+  assert.equal(assistantOpens, 1)
+  assert.equal(win.views.filter(view => view.webContents === assistantGuest).length, 1)
+  leave()
+  bindingValid = false
+  enter(4)
+  await settle()
+  assert.equal(assistantGuest.isDestroyed(), true)
+  assert.ok(!win.views.some(view => view.webContents === assistantGuest))
 })
 
 test('enterprise surfaces yield to shell overlays and resume with current bounds', () => {

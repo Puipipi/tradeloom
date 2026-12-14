@@ -66,10 +66,22 @@
 
   function updateState(payload) {
     const coverage = payload.coverage || {}
-    coverageBox.textContent = `HS6 覆盖 ${coverage.hs6_with_data || 0}/${coverage.hs6_total || 0}；` +
-      `部分市场覆盖 ${coverage.partial_market_cells || 0} 格；保存原始观测 ${payload.snapshot_count || 0} 条` +
-      (payload.synced_at ? `；最近读回 ${new Date(payload.synced_at).toLocaleString()}` : '；尚无同步记录')
-
+    coverageBox.replaceChildren()
+    for (const [label, value] of [
+      ['HS6 覆盖', [coverage.hs6_with_data || 0, coverage.hs6_total || 0].join('/')],
+      ['部分市场覆盖', coverage.partial_market_cells || 0],
+      ['保存原始观测', payload.snapshot_count || 0],
+      ['最近读回', payload.synced_at ? new Date(payload.synced_at).toLocaleDateString() : '尚无同步记录'],
+    ]) {
+      const stat = document.createElement('div')
+      stat.className = 'sku-stat'
+      const caption = document.createElement('span')
+      caption.textContent = label
+      const number = document.createElement('strong')
+      number.textContent = value
+      stat.append(caption, number)
+      coverageBox.append(stat)
+    }
     invalidBox.replaceChildren()
     if (payload.invalid?.length) {
       const heading = document.createElement('p')
@@ -182,19 +194,38 @@
     return readJson(response)
   }
 
+  const settings = root.querySelector('#trade-settings-dlg')
+  const settingsButton = root.querySelector('#trade-settings')
+  const settingError = root.querySelector('[data-trade-error]')
+  const progress = root.querySelector('#trade-progress')
+  function openSettings(message = '') {
+    settingError.textContent = message
+    if (!settings.open) settings.showModal()
+  }
+  settingsButton.addEventListener('click', () => openSettings())
+  root.querySelector('[data-trade-close]').addEventListener('click', () => settings.close())
+  root.querySelector('[data-trade-confirm]').addEventListener('click', () => refreshButton.click())
   refreshButton.addEventListener('click', async () => {
     const skuIds = [...root.querySelectorAll('[data-trade-sku]:checked')].map(input => input.value)
     const selectedMarkets = [...root.querySelectorAll('[data-trade-market]:checked')].map(input => input.value)
-    if (!skuIds.length || skuIds.length > 20) return status('请选择 1–20 个自有 SKU。', 'error')
-    if (!selectedMarkets.length) return status('请至少明确选择一个市场；系统不会替你猜目的市场。', 'error')
+    if (!skuIds.length || skuIds.length > 20) return openSettings('请选择 1–20 个自有 SKU。')
+    if (!selectedMarkets.length) return openSettings('请至少明确选择一个市场；系统不会替你猜目的市场。')
     const lookback = Number(root.querySelector('[data-trade-lookback]').value)
     const base = { sku_ids: skuIds, markets: selectedMarkets, lookback_years: lookback }
+    ++readVersion
+    if (settings.open) settings.close()
     refreshButton.disabled = true
+    settingsButton.disabled = true
+    progress.hidden = false
+    progress.removeAttribute('value')
+    status('正在同步所选市场数据…', 'working')
     for (const input of root.querySelectorAll('[data-trade-sku], [data-trade-market], [data-trade-lookback]')) input.disabled = true
     try {
       let result = await sendSync(base)
       updateState(result.state)
       while (!result.done) {
+        progress.max = result.total
+        progress.value = result.cursor
         status(`正在同步 ${result.cursor}/${result.total}，本轮读回 ${result.observations} 条…`, 'working')
         result = await sendSync({ ...base, run_id: result.run_id, cursor: result.cursor })
         updateState(result.state)
@@ -207,13 +238,39 @@
     } catch (error) {
       status(`查询未完成：${error.message || '请求失败'}。已有原始观测会保留，可重新选择后重试。`, 'error')
     } finally {
+      progress.hidden = true
+      settingsButton.disabled = false
       refreshButton.disabled = false
+      document.dispatchEvent(new Event('trade:updated'))
+      if (dirty) readSaved()
       for (const input of root.querySelectorAll('[data-trade-sku], [data-trade-market], [data-trade-lookback]')) input.disabled = false
     }
   })
 
-  loadState().then(payload => {
-    updateState(payload)
-    status(payload.snapshot_count ? '已读回当前账号保存的贸易快照；选择市场后可显式刷新。' : '尚无贸易快照；选择 SKU 和市场后可显式查询。')
-  }).catch(error => status(`读取已保存数据失败：${error.message || '请求失败'}`, 'error'))
+  let dirty = true
+  let readVersion = 0
+  async function readSaved() {
+    if (!dirty || refreshButton.disabled) return
+    const version = ++readVersion
+    dirty = false
+    try {
+      const payload = await loadState()
+      if (version !== readVersion) return
+      updateState(payload)
+      status(payload.snapshot_count ? '已读回当前账号保存的贸易快照；选择市场后可显式刷新。' : '尚无贸易快照；选择 SKU 和市场后可显式查询。')
+    } catch (error) {
+      if (version !== readVersion) return
+      dirty = true
+      status(`读取已保存数据失败：${error.message || '请求失败'}`, 'error')
+    }
+  }
+  document.addEventListener('sku:hs-updated', () => {
+    ++readVersion
+    dirty = true
+    if (!root.closest('[hidden]')) readSaved()
+  })
+  document.addEventListener('pd:show', event => {
+    if (event.detail.tab === 'trade') readSaved()
+  })
+  if (!root.closest('[data-pd-view]')) readSaved()
 })()

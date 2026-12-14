@@ -1,0 +1,21 @@
+<dialog class="sku-transfer" id="sku-{{ kind }}-dlg" aria-labelledby="sku-{{ kind }}-title">
+  <form method="post" enctype="multipart/form-data" action="{{ product_pane_url }}">
+    {% csrf_token %}
+    <input type="hidden" name="owner_sku_action" value="{{ action }}">
+    <input type="hidden" name="sku_import_key" value="{{ owner_sku_import_key }}">
+    <input type="hidden" name="owner_sku_q" value="{{ owner_sku_filters.q }}">
+    <input type="hidden" name="owner_sku_active" value="{{ owner_sku_filters.active }}">
+    <h3 id="sku-{{ kind }}-title">{{ title }}</h3>
+    <p>{{ hint }}</p>
+    <label>粘贴含表头的 CSV
+      <textarea id="sku-{{ kind }}-text" name="csv_text" rows="7" placeholder="{{ sample }}" maxlength="1048576"></textarea>
+    </label>
+    <label>或选择 UTF-8 文件（最多 1 MB、1000 行）
+      <input type="file" name="sku_csv" accept=".csv,text/csv">
+    </label>
+    <div>
+      <button type="button" class="button secondary" id="sku-{{ kind }}-cancel" data-cancel-transfer>取消</button>
+      <button type="submit" class="button primary" id="sku-{{ kind }}-ok">确认导入</button>
+    </div>
+  </form>
+</dialog>

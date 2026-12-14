@@ -74,16 +74,20 @@ function createRoleGrantTransport(child, signal, authorizeGuest) {
   let nextRequest = 1
   const unavailable = () => new Error('Native DSH role request is unavailable')
   const current = event => signal.aborted ? null : roleSeat(authorizeGuest?.('grant', event))
-  signal.addEventListener('abort', () => {
+  let epoch = 0
+  function invalidate() {
+    epoch++
     for (const complete of pending.values()) complete()
     issued.clear()
-  }, { once: true })
+  }
+  signal.addEventListener('abort', invalidate, { once: true })
 
   function accept(message) {
     pending.get(message.requestId)?.(message.grant)
   }
 
   async function issue(event, request) {
+    const generation = epoch
     const seat = current(event)
     if (!seat || request?.httpMethod !== 'POST' || !(request.bodyBytes instanceof Uint8Array)
         || !scopedBody(request.endpoint, request.bodyBytes, seat) || !child.connected) throw unavailable()
@@ -113,7 +117,7 @@ function createRoleGrantTransport(child, signal, authorizeGuest) {
         complete()
       }
     })
-    if (!sameSeat(seat, current(event)) || typeof grant?.token !== 'string'
+    if (generation !== epoch || !sameSeat(seat, current(event)) || typeof grant?.token !== 'string'
         || !/^[A-Za-z0-9_-]{43}$/u.test(grant.token) || !Number.isSafeInteger(grant.expiresAt)
         || grant.expiresAt <= Date.now() || grant.expiresAt > Date.now() + 15000
         || typeof grant.hostEpoch !== 'string' || !grant.hostEpoch || issued.has(grant.token)) throw unavailable()
@@ -128,7 +132,7 @@ function createRoleGrantTransport(child, signal, authorizeGuest) {
     if (!record || !sameSeat(record.seat, seat) || record.endpoint !== endpoint
         || record.allowUntil <= Date.now()) return null
     const bytes = await boundedBytes(request)
-    if (bytes === null || digest(bytes) !== record.digest || signal.aborted
+    if (issued.get(token) !== record || bytes === null || digest(bytes) !== record.digest || signal.aborted
         || !sameSeat(seat, current(record.event)) || !sameSeat(seat, roleSeat(authorized()))
         || record.allowUntil <= Date.now()) return null
     // RC3 allows a bounded repeat of the identical RPC body for its response replay.
@@ -136,11 +140,11 @@ function createRoleGrantTransport(child, signal, authorizeGuest) {
       record.used = true
       record.allowUntil = Date.now() + 30000
     }
-    return { token, bytes, endpoint, sessionId: seat.sessionId, isCurrent: () => !signal.aborted
+    return { token, bytes, endpoint, sessionId: seat.sessionId, isCurrent: () => issued.get(token) === record && !signal.aborted
       && sameSeat(seat, current(record.event)) && sameSeat(seat, roleSeat(authorized())) }
   }
 
-  return { issue, accept, authorize }
+  return { issue, accept, authorize, invalidate }
 }
 
 module.exports = { createRoleGrantTransport, grantHeader, boundedBytes }

@@ -1,0 +1,46 @@
+<div class="sku-stats" title="按当前账号的在售清单测算。月商品毛利仅计入明确填写销量的可算 SKU，缺失项不按零处理。">
+  <div class="sku-stat"><span>SKU 总数</span><strong id="sku-k-total">{{ dashboard.total }}</strong></div>
+  <div class="sku-stat"><span>已可算</span><strong id="sku-k-ok">{{ dashboard.ok }}</strong></div>
+  <div class="sku-stat"><span>待补字段</span><strong id="sku-k-pending">{{ dashboard.pending }}</strong></div>
+  <div class="sku-stat"><span>平均商品毛利率</span><strong id="sku-k-margin">{{ dashboard.average }}</strong></div>
+  <div class="sku-stat"><span>亏损 SKU</span><strong id="sku-k-loss">{{ dashboard.loss }}</strong></div>
+  <div class="sku-stat"><span>月商品毛利</span><strong id="sku-k-gross">{{ dashboard.monthly }}</strong></div>
+</div>
+<div class="sku-fxbar" id="sku-fxbar" data-testid="sku-fxbar" data-selected-market="{{ dashboard.market }}">
+  <span>目的市场</span>
+  {% for tile in dashboard.tiles %}
+  <button type="button" class="sku-fxchip" data-market="{{ tile.code }}" data-currency="{{ tile.currency }}" aria-pressed="{{ tile.selected|yesno:'true,false' }}"
+          data-testid="sku-market-{{ tile.code }}" title="{{ tile.scale }} {{ tile.currency }} 兑人民币 · {{ tile.source }}">
+    <b>{{ tile.label }}{% if tile.selected %} <i>✓</i>{% endif %}</b>
+    <strong>{{ tile.shown }}</strong>
+    <small>{% if tile.scale == 100 %}100 {% endif %}{{ tile.currency }} · {% if tile.ready %}关税已配{% else %}<b>关税未配</b>{% endif %}</small>
+  </button>
+  {% endfor %}
+  <button type="button" class="button secondary" id="sku-duty-open" data-testid="sku-duty-open">关税率…</button>
+  <span class="sku-sub">点一个市场，汇率与关税同时按该目的地重算</span>
+</div>
+{% if dashboard.missing %}
+<div id="sku-duty-missing" role="status"><b>{{ dashboard.label }}</b> 这些 HS 编码还没配税率：{{ dashboard.missing }}，缺少明确税率的 SKU 暂不计算毛利率（不按 0 估算）。点上面的「关税率…」，按编码逐条录入。</div>
+{% endif %}
+<dialog id="sku-duty-dialog" aria-labelledby="sku-duty-title">
+  <div class="panel-heading">
+    <h3 id="sku-duty-title">{{ dashboard.label }} · 关税与汇率</h3>
+    <button type="button" class="button secondary" data-rate-close>关闭</button>
+  </div>
+  <p>按完整 HS 编码匹配。税率填 15、0.15 或 15% 均表示 15%，免税请明确填 0。设置仅用于本人台账测算，不改已保存的历史估算。</p>
+  <p role="status" data-rate-status></p>
+  {% if dashboard.market != "CN" %}
+  <form data-kind="fx" data-code="" data-revision="{{ dashboard.fx_revision }}">
+    <label>1 {{ dashboard.currency }} 兑人民币<input required inputmode="decimal" name="rate" maxlength="32" value="{{ dashboard.fx }}"></label>
+    <button class="button secondary" type="submit">保存手工汇率</button>
+    <small>刷新汇率不会覆盖手工输入。</small>
+  </form>
+  {% endif %}
+  {% for rate in dashboard.duties %}
+  <form data-kind="duty" data-code="{{ rate.code }}" data-revision="{{ rate.revision }}">
+    <label>{{ rate.label }} · {{ rate.count }} 个 SKU<input required inputmode="decimal" maxlength="32" name="rate" placeholder="税率" value="{{ rate.value }}"></label>
+    <button class="button secondary" type="submit">保存税率</button>
+    <small>{{ rate.source }}</small>
+  </form>
+  {% empty %}<p>请先在表格中登记有效 HS 编码（6 到 12 位数字）。</p>{% endfor %}
+</dialog>

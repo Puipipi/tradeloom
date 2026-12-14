@@ -1,0 +1,28 @@
+    <div class="table-wrap">
+      <table class="product-table" aria-label="{{ customer_title }}" data-testid="customers-table">
+        <thead><tr><th scope="col">客户名称</th>{% if caps.customer_insights %}<th scope="col">事件</th><th scope="col">开放建议</th><th scope="col">最近已登记订单</th>{% endif %}<th scope="col">创建时间</th><th scope="col">更新时间</th></tr></thead>
+        <tbody>
+          {% for customer in customers %}
+          <tr>
+            <td>{% if customer.detail_url %}<a class="task-link" href="{{ customer.detail_url }}">{{ customer.display_name }}</a>{% else %}{{ customer.display_name }}{% endif %}</td>
+            {% if caps.customer_insights %}
+            <td class="mono">{{ customer.event_count }}</td>
+            <td class="mono">{{ customer.open_actions }}</td>
+            <td class="mono">{{ customer.last_order|date:"Y-m-d"|default:"—" }}</td>
+            {% endif %}
+            <td class="mono">{{ customer.created_at|date:"Y-m-d H:i" }}</td>
+            <td class="mono">{{ customer.updated_at|date:"Y-m-d H:i" }}</td>
+          </tr>
+          {% empty %}
+          <tr><td colspan="{% if caps.customer_insights %}6{% else %}3{% endif %}">{% if query %}没有匹配的客户。{% else %}暂无客户资料。{% endif %}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% if page.has_other_pages %}
+    <nav class="pagination" aria-label="客户列表分页">
+      {% if page.has_previous %}<a class="button secondary" href="{% url 'enterprise-workbench-customers' %}?{% if page_query %}{{ page_query }}&amp;{% endif %}page={{ page.previous_page_number }}">上一页</a>{% endif %}
+      <span>第 {{ page.number }} / {{ page.paginator.num_pages }} 页</span>
+      {% if page.has_next %}<a class="button secondary" href="{% url 'enterprise-workbench-customers' %}?{% if page_query %}{{ page_query }}&amp;{% endif %}page={{ page.next_page_number }}">下一页</a>{% endif %}
+    </nav>
+    {% endif %}

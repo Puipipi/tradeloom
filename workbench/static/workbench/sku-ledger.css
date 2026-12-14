@@ -1,0 +1,132 @@
+/* Three in-place product views, using the same theme tokens as the host. */
+.pd-tabs, .sku-toolbar, .sku-actions, .sku-fxbar, .sku-togglebar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: .5rem;
+}
+.pd-tabs {
+  width: fit-content; max-width: 100%; gap: .25rem; padding: .25rem;
+  border-radius: .7rem; background: var(--surface-soft); border: 1px solid var(--line);
+}
+.pd-tab, .sku-toggle, .sku-fxchip {
+  padding: .45rem .9rem; border-radius: .5rem; color: var(--muted); font: inherit;
+  background: transparent; border: 1px solid transparent; cursor: pointer;
+}
+.pd-tab:hover, .sku-fxchip:hover, .sku-toggle:hover { color: var(--ink); background: var(--surface); }
+.pd-tab.is-on, .sku-fxchip[aria-pressed="true"] {
+  color: var(--accent-strong); background: var(--surface); border-color: var(--line);
+  font-weight: 650; box-shadow: 0 1px 3px rgb(0 0 0 / .09);
+}
+.pd-view { min-width: 0; display: grid; gap: 1rem; grid-template-columns: minmax(0,1fr); }
+.pd-view[hidden], .sku-body[hidden], .sku-table tr[hidden] { display: none !important; }
+.sku-shortcuts { font-size: .85rem; color: var(--muted); }
+.pd-view summary { cursor: pointer; }
+.sku-panel .sku-head { flex-wrap: wrap; gap: .65rem; }
+.sku-panel .sku-sub, .sku-togglebar { font-size: .84rem; color: var(--muted); }
+.sku-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr)); gap: .6rem; }
+.sku-stat, .sku-fxbar, .sku-details, #sku-advice-output li {
+  border: 1px solid var(--line); padding: .75rem; border-radius: .65rem; background: var(--surface);
+}
+.sku-stat span { display: block; font-size: .8rem; color: var(--muted); }
+.sku-stat strong { display: block; font-size: 1.35rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+#sku-k-ok { color: var(--teal); }
+#sku-k-loss, .sku-table [data-loss="1"] [data-c="profit"] { color: var(--danger); }
+.sku-fxbar { background: var(--surface-soft); padding: .4rem; margin: .7rem 0; }
+.sku-fxchip, .sku-toggle { border-color: var(--line); color: var(--ink); }
+.sku-toolbar, .sku-togglebar { margin: .65rem 0; }
+.sku-toolbar :is(input,select) { width: auto; max-width: 100%; }
+.sku-table-wrap { max-height: 60vh; overflow: auto; border: 1px solid var(--line); border-radius: .55rem; }
+.sku-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: .84rem; font-variant-numeric: tabular-nums; }
+.sku-table :is(th,td) {
+  text-align: right; padding: .35rem .45rem; border-bottom: 1px solid var(--line);
+  background: var(--surface); white-space: nowrap; color: var(--ink);
+}
+.sku-table thead th { position: sticky; top: 0; z-index: 2; background: var(--surface-soft); }
+.sku-table tr > :first-child { position: sticky; left: 0; z-index: 1; text-align: left; border-right: 1px solid var(--line); }
+.sku-table thead tr > :first-child { z-index: 3; }
+.sku-table tr:is(:hover,:focus-within) > * { background: var(--surface-soft); }
+.sku-table :is(.sku-name,.sku-series,.sku-id) { text-align: left; max-width: 13rem; overflow: hidden; text-overflow: ellipsis; }
+.sku-table .sku-archived td { color: var(--muted); }
+.sku-table input[data-f] {
+  font: inherit; min-height: 1.8rem; padding: .18rem .3rem; width: 5.6rem; min-width: 0;
+  text-align: right; background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: .3rem;
+}
+.sku-table input[data-f="hs_code"] { width: 7.5rem; text-align: left; }
+.sku-table input[data-f="price_currency"] { width: 3.8rem; text-transform: uppercase; }
+.sku-table input[data-dirty] { border-color: var(--warning); }
+.sku-table input:focus { outline: 2px solid var(--accent); }
+.sku-table a, .sku-badge { color: var(--accent-strong); }
+.sku-table [data-status="pend"] .sku-badge { color: var(--warning); }
+.sku-detail-list { gap: .35rem; margin-top: 1rem; }
+.sku-details { padding: .5rem .7rem; }
+.sku-details[open] > summary { padding-bottom: .65rem; font-weight: 600; }
+.trade-options, #sku-advice-output { margin-block: .9rem; }
+.trade-options > summary { color: var(--accent-strong); margin-bottom: .6rem; }
+.trade-demand .trade-sku-choices { max-height: 15rem; overflow: auto; }
+.trade-demand .trade-demand-matrix-wrap { max-height: 58vh; overflow: auto; }
+.trade-demand .trade-demand-matrix thead th { position: sticky; top: 0; z-index: 1; }
+#sku-advice-output ul { padding: 0; list-style: none; display: grid; gap: .65rem; }
+#sku-advice-output li { border-left: .2rem solid var(--accent); }
+
+/* Compact market dashboard. Only dimensions and theme tokens are shared with the grid. */
+#owner-sku-cost-ledger { padding: .85rem; }
+#owner-sku-cost-ledger .sku-head { margin: 0 0 1.05rem; align-items: center; justify-content: space-between; }
+#owner-sku-cost-ledger .sku-head h2 { margin: 0 0 .2rem; font-size: 1.08rem; }
+#owner-sku-cost-ledger .sku-sub { margin: 0; color: var(--muted); }
+#sku-fx { order: 2; }
+#sku-dashboard-note:empty { display: none; }
+.sku-stats { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: .65rem; }
+.sku-stat { padding: .65rem .8rem; }
+.sku-stat strong { margin-top: .14rem; color: var(--ink); font-size: 1.18rem; line-height: 1.22; }
+#sku-k-pending { color: var(--warning); }
+#sku-k-ok { color: var(--ink); }
+#sku-fxbar { gap: .45rem; border: 0; padding: 0; background: transparent; font-size: .82rem; margin-block: .8rem; color: var(--muted); }
+#sku-fxbar .sku-fxchip {
+  display: grid; text-align: left; justify-content: start; line-height: 1.25; gap: .05rem;
+  padding: .3rem .65rem; border-radius: .6rem; background: var(--surface);
+}
+#sku-fxbar .sku-fxchip[aria-pressed="true"], #sku-fxbar .sku-fxchip:hover {
+  border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent);
+  background: color-mix(in srgb, var(--accent) 7%, var(--surface)); color: var(--ink);
+}
+.sku-fxchip i { font-style: normal; color: var(--accent); }
+.sku-fxchip strong { font-size: .95rem; font-variant-numeric: tabular-nums; }
+.sku-fxchip small { color: var(--muted); font-weight: 400; white-space: nowrap; }
+.sku-fxchip small b { color: var(--warning); }
+#sku-duty-missing {
+  padding: .65rem .8rem; border-radius: .55rem; border: 1px solid var(--wb-theme-warningBorder);
+  border-left: .18rem solid var(--warning); color: var(--warning);
+  background: color-mix(in srgb, var(--warning) 6%, var(--surface)); font-size: .9rem; overflow-wrap: anywhere;
+}
+#sku-duty-dialog {
+  margin: auto; width: min(36rem, 92vw); max-height: 85vh; padding: 1rem;
+  border-radius: .8rem; border: 1px solid var(--line); background: var(--surface); color: var(--ink);
+}
+#sku-duty-dialog::backdrop { background: rgb(5 18 43 / 42%); }
+#sku-duty-dialog form { display: flex; flex-wrap: wrap; align-items: end; gap: .6rem; padding-block: .55rem; border-top: 1px solid var(--line); }
+#sku-duty-dialog label { display: grid; gap: .25rem; }
+#sku-duty-dialog small { color: var(--muted); }
+#sku-duty-dialog [data-rate-status] { position: sticky; top: 0; background: var(--surface); color: var(--accent); }
+#sku-body { margin: .8rem 0 1rem; }
+#sku-body > summary { display: list-item; width: fit-content; font-size: .82rem; padding: .25rem .75rem; color: var(--muted); }
+#sku-body[open] .when-closed, #sku-body:not([open]) .when-open { display: none; }
+.sku-toggle-count { margin-left: .6rem; padding-left: .6rem; border-left: 1px solid var(--line); }
+#sku-period { border: 1px solid var(--line); border-radius: .8rem; padding: .8rem 1rem; background: color-mix(in srgb, var(--surface-soft) 55%, var(--surface)); }
+#sku-period > summary { display: flow-root list-item; line-height: 2.4rem; font-weight: 650; }
+#sku-period > summary label { float: right; display: flex; gap: .5rem; align-items: center; color: var(--muted); font-weight: 400; font-size: .82rem; }
+#sku-period-month { width: auto; min-height: 2.3rem; padding-block: .22rem; font: inherit; color-scheme: inherit; }
+#sku-period[open] > summary { margin-bottom: .8rem; }
+@media (max-width: 990px) { .sku-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 520px) {
+  .sku-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #sku-period > summary label { float: none; }
+}
+
+#sku-hs-dialog {
+  width: min(32rem, 92vw); max-height: 90vh; margin: auto; padding: 1.2rem;
+  background: var(--surface); color: var(--ink); border-radius: .8rem; border: 1px solid var(--line);
+}
+#sku-hs-dialog::backdrop { background: rgb(5 18 43 / 42%); }
+#sku-hs-dialog label { display: grid; gap: .3rem; margin: .65rem 0; }
+#sku-hs-dialog select { min-width: 0; max-width: 100%; }
+.sku-table input[data-f="hs_code"][placeholder] { width: 11rem; }
+.sku-table input.mismatch { color: var(--warning); border-color: var(--warning); }
+#sku-expense-status { color: var(--accent-strong); }

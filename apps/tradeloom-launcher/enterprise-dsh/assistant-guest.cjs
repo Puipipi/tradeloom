@@ -25,6 +25,7 @@ function staticFile(pathname) {
 async function attachAssistantGuest({
   WebContentsView, sessionFromPartition, nativeAssistant, binding, current, authorize, addView,
   bounds, embedded = () => true, mounted, failed, signal, account = false, accountOverlay, closeOverlay,
+  registerSuspension, recallAllowed = () => true,
   accountSettings = false, accountPluginNavigation = false, publishAccountTheme, assistantTheme,
 }) {
   const lifetime = new AbortController()
@@ -71,10 +72,12 @@ async function attachAssistantGuest({
     return promise
   }
   const ownsPartition = () => current() && !guestSignal.aborted && !!guest && !guest.isDestroyed()
-  const active = () => {
+  let suspended = false, exposure = 0
+  const alive = () => {
     try { return ownsPartition() && resolved?.isCurrent() === true && !resolved.transport.signal.aborted }
     catch { return false }
   }
+  const active = () => !suspended && alive()
   const exactFrame = frame => typeof frame?.url === 'string' && frame === guest?.mainFrame
     && (account ? frame.url.split('#')[0] : frame.url) === guestURL
   const authorizeFrame = event => active() && event?.sender === guest && exactFrame(event.senderFrame)
@@ -105,7 +108,8 @@ async function attachAssistantGuest({
   const expire = () => { if (!guestSignal.aborted) failed() }
   let scopeCheck
   async function authorized() {
-    if (!await authorize()) return false
+    const version = exposure
+    if (!active() || !await authorize() || version !== exposure || !active()) return false
     if (!account) return true
     scopeCheck ??= resolved.verify().catch(() => false).finally(() => { scopeCheck = null })
     const valid = await scopeCheck
@@ -152,7 +156,7 @@ async function attachAssistantGuest({
   try {
     resolved = await nativeAssistant.open({
       ...binding, signal: guestSignal, authorizeRequest, authorizeGuest,
-      isRecallCurrent: () => active() && exactFrame(guest?.mainFrame),
+      isRecallCurrent: () => active() && recallAllowed() && exactFrame(guest?.mainFrame),
     })
     if (!resolved || (account && typeof resolved.verify !== 'function') || !current() || guestSignal.aborted || resolved.isCurrent() !== true
         || resolved.transport.signal.aborted || !path.isAbsolute(resolved.frontendRoot)
@@ -229,7 +233,7 @@ async function attachAssistantGuest({
     guest.once('render-process-gone', expire)
     guest.once('destroyed', expire)
     resolved.transport.signal.addEventListener('abort', expire, { once: true, signal: guestSignal })
-    checkOwner = setInterval(() => { if (!active()) expire() }, 1000)
+    checkOwner = setInterval(() => { if (!alive()) expire() }, 1000)
     checkOwner.unref()
     if (account) {
       checkScope = setInterval(() => { if (active()) void authorized().catch(expire) }, 5000)
@@ -332,12 +336,40 @@ async function attachAssistantGuest({
         accountPluginNavigation ? requestPluginNavigation : undefined,
         account ? undefined : startSitemapDelivery)
     })
+    // A retained role guest owns a private partition. Disconnect its sockets
+    // and invalidate outstanding grants before allowing the scene to sleep.
+    if (!account && registerSuspension && typeof partition.closeAllConnections === 'function'
+        && typeof resolved.transport.invalidateGrants === 'function'
+        && typeof resolved.verifyWorkflowBinding === 'function') {
+      registerSuspension({
+        suspend() {
+          suspended = true
+          ++exposure
+          resolved.transport.invalidateGrants()
+          return partition.closeAllConnections()
+        },
+        async verify(eligible) {
+          const version = exposure
+          const valid = () => suspended && exposure === version && eligible()
+            && alive() && exactFrame(guest.mainFrame)
+          return valid() && await resolved.verifyWorkflowBinding(valid, AbortSignal.any([
+            guestSignal, AbortSignal.timeout(8000),
+          ])) && valid()
+        },
+        resume() {
+          if (!suspended || !alive() || !exactFrame(guest.mainFrame)) return false
+          ++exposure
+          suspended = false
+          return true
+        },
+      })
+    }
     view.setVisible(false)
     addView(view, () => {
       if (active()) guest.send('dsh-desktop:native-surface-changed', descriptor)
     }, accountTheme ? { setPreference: setAccountTheme, needsReattach: accountTheme.needsReattach } : undefined)
     await guest.loadURL(guestURL)
-    if (!active() || !await authorized() || !active()) throw new Error('Assistant guest authority expired')
+    if (!alive() || (!suspended && !await authorized() && !suspended)) throw new Error('Assistant guest authority expired')
   } catch {
     try { if (!guestSignal.aborted) failed() } finally { close() }
   }

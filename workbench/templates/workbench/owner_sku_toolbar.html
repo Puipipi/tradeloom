@@ -1,0 +1,8 @@
+{% load business_urls %}
+<button class="button secondary" type="button" id="sku-catalog" data-ledger-dialog="sku-catalog-dlg">导入商品清单</button>
+<button class="button secondary" type="button" id="sku-import" data-ledger-dialog="sku-import-dlg">导入成本 CSV</button>
+<a class="button secondary" id="sku-export" download href="{{ product_pane_url }}?ledger_export=csv&amp;owner_sku_q={{ owner_sku_filters.q|urlencode }}&amp;owner_sku_active={{ owner_sku_filters.active }}">导出 CSV</a>
+{% include "workbench/owner_sku_import_dialog.html" with kind="catalog" action="ledger_catalog" title="导入商品清单" sample="SKU,商品名称,系列,子系列,规格,材质,在售" hint="按 SKU 新增或更新商品，保留已有成本和未列出的商品。" %}
+{% include "workbench/owner_sku_import_dialog.html" with kind="import" action="ledger_costs" title="导入成本 CSV" sample="SKU,售价,币种,采购价CNY,头程CNY,预估月销,佣金%,HS编码" hint="只更新清单中已有商品的成本。空白保留原值，填写 0 表示已确认数值为零。" %}
+<link rel="stylesheet" href="{{ '/static/workbench/sku-transfer.css?v=rc41'|business_url }}">
+<script defer src="{{ '/static/workbench/sku-transfer.js?v=rc41'|business_url }}"></script>

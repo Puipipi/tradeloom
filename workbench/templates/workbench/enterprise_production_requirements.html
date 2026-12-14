@@ -66,9 +66,25 @@
             {% if field.multiline %}
             <textarea class="intake-requirement-input" name="field_{{ field.name }}"{% if not can_edit or not is_current %} readonly{% endif %}>{{ field.value|default_if_none:"" }}</textarea>
             {% else %}
-            <input class="intake-requirement-input" name="field_{{ field.name }}" value="{{ field.value|default_if_none:'' }}" type="{% if field.kind == 'date' %}date{% else %}text{% endif %}"{% if field.kind == "decimal" %} inputmode="decimal"{% endif %}{% if not can_edit or not is_current %} readonly{% endif %}>
+            <input class="intake-requirement-input" name="field_{{ field.name }}"{% if field.name == "item_ref" and can_edit and is_current %} list="material-reference-items"{% endif %} value="{{ field.value|default_if_none:'' }}" type="{% if field.kind == 'date' %}date{% else %}text{% endif %}"{% if field.kind == "decimal" %} inputmode="decimal"{% endif %}{% if not can_edit or not is_current %} readonly{% endif %}>
             {% endif %}
           </label>
+          {% if field.name == "item_ref" %}
+          {% if can_edit and is_current %}
+          <datalist id="material-reference-items">
+            {% for item in reference_items %}
+            <option value="{{ item.item_name }}">{{ item.item_code }} · {{ item.aliases|join:" / " }} · {{ item.stock_uom }}{% if item.disabled %} · 已停用{% endif %}</option>
+            {% endfor %}
+          </datalist>
+          <small>可选择物料或手工填写。{{ reference_disclaimer }}</small>
+          {% endif %}
+          {% if field.value %}
+          <div data-testid="material-reference-check"{% if reference_check.state == "blocked" %} class="form-error"{% endif %}>
+            演示目录核对（已保存版本） · {% if reference_check.state == "passed" %}通过{% elif reference_check.state == "blocked" %}有阻断项{% else %}待核实{% endif %}
+            {% for issue in reference_check.issues %}<div>{{ issue.question }}</div>{% endfor %}
+          </div>
+          {% endif %}
+          {% endif %}
           {% if field.source_url %}
           <small class="intake-requirement-source">
             {% if field.source_note %}说明摘录（待核实） · {{ field.source_note.display_name }} 第 {{ field.source.line_start }}–{{ field.source.line_end }} 行{% else %}原始单元格 · 工作表 {{ field.source.sheet_index }}!{{ field.source.coordinate }}{% endif %}

@@ -1,0 +1,33 @@
+      <section id="owner-sku-market-advice-result" aria-labelledby="owner-sku-market-advice-heading">
+        <h4 id="owner-sku-market-advice-heading">跨市场选品建议</h4>
+        <p>仅比较当前账号、同一月份、同一 SKU 已保存且可计算的各市场销量与毛利情景。建议是模型估算，不代表实际销量或实际净利润，不会自动停售任何 SKU。</p>
+        {% if owner_sku_advice %}
+          <p>预测月毛利至少提高 30 CNY 时提供切换提示；目标市场的完整年度进口额低于 {{ owner_sku_advice.demand_floor_text }}时，先核验需求。当前毛利率低于 15% 时标为偏薄。</p>
+          {% if owner_sku_advice.comparisons %}<ul>
+            {% for item in owner_sku_advice.comparisons %}<li>
+              <strong>{{ item.sku.sku }}</strong>：
+              {% if not item.baseline %}<span>当前市场 {{ owner_sku_advice.market }} 缺少可计算基准（{{ item.baseline_unavailable_reason }}）；不提供切换建议。</span>
+              {% else %}
+                当前 {{ owner_sku_advice.market }} 预测月毛利 {{ item.baseline.gross_profit_cny|floatformat:2 }} CNY；
+                {% if item.baseline.units == 0 %}销量为 0，毛利率无法计算。{% elif item.current_margin_percent is None %}销售额非正，毛利率无法计算。{% else %}毛利率 {{ item.current_margin_percent|floatformat:2 }}%。{% endif %}
+                {% if item.thin_current_margin %}<strong>当前毛利率偏薄（低于 15%）。</strong>{% endif %}
+              {% endif %}
+              {% if item.best %}对比最高的已保存市场为 {{ item.best.market }}，预测月毛利 {{ item.best.gross_profit_cny|floatformat:2 }} CNY（{{ item.best.units|floatformat:2 }} 件）。
+                {% if item.demand_below_floor %}
+                  <strong>已保存的完整进口额低于需求阈值，先核验需求。</strong>
+                  {% if item.delta_cny is not None %}预测月毛利差 {{ item.delta_cny|floatformat:2 }} CNY。{% endif %}
+                {% elif item.recommend_switch %}<strong>可考虑切换，预测月毛利差 {{ item.delta_cny|floatformat:2 }} CNY。</strong>
+                {% elif item.delta_cny is not None %}预测月毛利差 {{ item.delta_cny|floatformat:2 }} CNY，未达到切换提示门槛。{% endif %}
+                {% if item.best_demand and item.best_demand.import_value is not None %}
+                  {{ item.best_demand.source_year }} 年已保存进口额 {{ item.best_demand.import_value_text }}（HS6 {{ item.best.hs6 }}）。
+                  {% if not item.best_demand.coverage_complete %}仅含部分报告国，需求待核验。{% endif %}
+                {% elif item.best.hs6 %}HS6 {{ item.best.hs6 }} 暂无可用的已保存进口额，需求待核验。
+                {% else %}该成本快照缺少有效 HS6，需求待核验。{% endif %}
+              {% elif item.baseline %}没有其他已保存且可计算的市场情景可比较。{% endif %}
+              {% if item.loss_scenarios %}<span>预测毛利亏损情景：{% for scenario in item.loss_scenarios %}{{ scenario.market }} {{ scenario.gross_profit_cny|floatformat:2 }} CNY{% if not forloop.last %}；{% endif %}{% endfor %}。</span>{% endif %}
+              {% if item.missing_markets %}<span>缺少可比估算的市场：{{ item.missing_markets|join:"、" }}。</span>{% endif %}
+            </li>{% endfor %}
+          </ul>{% else %}<p>当前月份尚无可比较的自有 SKU 已保存情景。</p>{% endif %}
+          <p>每个 SKU 最多展示一条最高毛利候选，最多显示 8 个 SKU；未保存的月份/市场不按零销量或零毛利处理。数值为毛利预测，未扣除期间经营费用，也不是实际净利润。</p>
+        {% else %}<p>先选择有效市场与月份，再查看已保存情景的跨市场建议。</p>{% endif %}
+      </section>

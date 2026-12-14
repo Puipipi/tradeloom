@@ -642,10 +642,10 @@ async function start() {
       }
       // Setup replaces the shell and payload, while an existing installation
       // runs its private copy of Django. Ask before any service interruption.
-      const peopleModule = path.join('enterprise_portal', 'people_forms.py')
-      if (app.isPackaged && !presentation && fs.existsSync(path.join(packageRoot, peopleModule))
+      const ledgerModule = path.join('enterprise_portal', 'owner_sku_ledger.py')
+      if (app.isPackaged && !presentation && fs.existsSync(path.join(packageRoot, ledgerModule))
           && fs.existsSync(path.join(dataRoot, 'server-config.json'))
-          && !fs.existsSync(path.join(dataRoot, 'app', peopleModule))) {
+          && !fs.existsSync(path.join(dataRoot, 'app', ledgerModule))) {
         feedback.pause()
         const { response } = await dialog.showMessageBox({
           type: 'question', buttons: ['暂不升级', '保留数据并升级'], defaultId: 0, cancelId: 0,

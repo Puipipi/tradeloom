@@ -176,7 +176,8 @@ def directory(request):
         if caps["customer_alias_data"] and CUSTOMER_ID.fullmatch(customer["id"]):
             url = reverse("enterprise-workbench-customer-detail", args=[customer["id"]])
             customer["detail_url"] = url + ("?" + detail_query if detail_query else "")
-    return render(request, "workbench/enterprise_customer_directory.html", {
+    from .panel_snapshot import render_snapshot
+    return render_snapshot(request, "workbench/enterprise_customer_directory.html", "workbench/customer_snapshot.html", {
         **_projection_context(caps),
         "customers": customers,
         "page": page,

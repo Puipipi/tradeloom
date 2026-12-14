@@ -150,7 +150,8 @@ def workbench_overview(request: HttpRequest) -> HttpResponse:
             workflow_count=WorkflowTask.objects.count(),
         )
         tasks = Task.objects.values("id", "title")[:20]
-        return render(request, "workbench/home.html", {
+        from .panel_snapshot import render_snapshot
+        return render_snapshot(request, "workbench/home.html", "workbench/overview_snapshot.html", {
             **context,
             **_registration_context(request, caps, tasks),
             "business_embed": True,

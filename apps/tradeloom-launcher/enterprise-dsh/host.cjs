@@ -19,13 +19,14 @@ const themedServerPaths = new Set(['/enterprise/console/', '/enterprise/console/
 const peopleFormPath = /^\/enterprise\/console\/people\/(?:accounts|groups)\/(?:new|[1-9][0-9]{0,18})\/$/
 const themedPersonalPaths = new Set([
   '/enterprise/business/products/', '/enterprise/business/customers/',
-  '/enterprise/business/prospecting/',
+  '/enterprise/business/prospecting/', '/enterprise/business/quotation-sourcing/',
   '/enterprise/business/quotations/', '/enterprise/business/quotation-drafts/', '/enterprise/business/orders/',
   '/enterprise/deliveries/', '/enterprise/workbooks/', '/enterprise/workflows/',
   '/enterprise/workflow-runs/', '/enterprise/portable-canvas/',
   '/enterprise/workbench/panes/customers/',
   '/enterprise/workbench/panes/customers/candidates/',
 ])
+const ownerSourcingPath = /^\/enterprise\/business\/quotation-sourcing\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\/$/
 const ownerMarketTrialEventsPath = /^\/enterprise\/business\/market-trials\/[a-f0-9]{32}\/customer-events\/$/
 const personalUuidDetailPath = /^\/enterprise\/(?:workbooks|portable-canvas)\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\/$/
 const workflowDetailPath = /^\/enterprise\/workflows\/[A-Za-z0-9_-]{1,64}\/$/
@@ -47,8 +48,6 @@ const nodeEditorQuery = /^(\?canvas=[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})
 const erpNextStatusPath = '/enterprise/workbench/panes/erpnext-status/'
 const orderScene = 'order-production'
 const orderPanel = orderScene + '/business-main'
-const serverParkedPanelLimit = 4
-const serverParkedPanelTtlMs = 15_000
 
 function currentOrderKey(source, base, route) {
   try {
@@ -213,7 +212,6 @@ async function openEnterpriseWorkbench({
   parent?.once('closed', closeWithParent)
 
   const panels = new Map()
-  const parkedServerPanels = new Map()
   const canDetachWorkflow = mode === 'personal' && (sceneId === undefined || sceneId === workflowScene)
     && projection.scenes.some(scene => scene.id === workflowScene
       && scene.panels.some(panel => panel.id === 'business-main'))
@@ -280,18 +278,111 @@ async function openEnterpriseWorkbench({
   function panelScene(id) {
     return projection.scenes.find(scene => scene.panels.some(panel => panel.id === id || `${scene.id}/${panel.id}` === id))
   }
-  function destroyParkedServerPanel(id, entry) {
-    if (parkedServerPanels.get(id) !== entry) return
-    parkedServerPanels.delete(id)
+  // A warm view never leaves this window/session. Park only a canonical
+  // business root or a fixed role that can suspend all of its authorities.
+  const warm = new Map()
+  const sharedProduct = assistants.has(productAssistant)
+    && assistants.get('customers/native-chat')?.nativeTarget?.sceneId === productScene
+  function activeSeat(id) {
+    return assistants.get(id)?.sceneId === activeScene
+      || (id === productAssistant && sharedProduct && activeScene === 'customers')
+  }
+  function activePanel(id) {
+    return assistants.has(id) ? activeSeat(id) : panelScene(id)?.id === activeScene
+  }
+  function forgetWarm(id) {
+    const entry = warm.get(id)
+    if (!entry) return
     clearTimeout(entry.timer)
-    const view = entry.panel.view
-    if (!view) return
-    if (!win.isDestroyed()) win.contentView.removeChildView(view)
-    if (!view.webContents.isDestroyed()) view.webContents.close({ waitForBeforeUnload: false })
+    warm.delete(id)
+  }
+  function park(id, panel) {
+    const guest = panel.view?.webContents
+    const seat = assistants.get(id)
+    if (!stillCurrent() || !guest || guest.isDestroyed() || guest.isLoadingMainFrame?.()
+        || panel.nodeEditor || panel.assistantWindow || panel.accessLoading
+        || id === workflowPanel || id === orderPanel || id.endsWith('/preview')
+        || !panel.ready || panel.loading || panel.parked) return false
+    const route = projection.routes.get(id)
+    const href = guest.getURL()
+    if (seat) {
+      if (!seat.fixed || !panel.suspension || href !== 'dsh-app://app/') return false
+    } else {
+      if (projection.registrar) return false
+      if (mode === 'server' && !['console', 'accounts', 'permissions', 'members', 'groups', 'server-operations'].includes(id)) return false
+      if (!route || !panelScene(id) || href.split('#')[0] !== new URL(route, base).href) return false
+    }
+    const entry = { href, frame: guest.mainFrame, scene: panelScene(id)?.id, seat }
+    panel.ready = false
+    panel.parked = entry
+    panel.bounds = null
+    panel.readyGenerationNotified = undefined
+    panel.view.setVisible(false)
+    win.contentView.removeChildView(panel.view)
+    panel.onSitemapDeliveryVisibility?.(false)
+    if (!seat && mode === 'personal') {
+      void guest.executeJavaScript("window.dispatchEvent(new Event('tradeloom:suspend'))").catch(() => {})
+    }
+    if (seat) {
+      try { entry.disconnected = Promise.resolve(panel.suspension.suspend()).then(() => true, () => false) }
+      catch { return false }
+    }
+    warm.set(id, entry)
+    entry.timer = setTimeout(() => {
+      if (warm.get(id) === entry) removeView(id)
+    }, seat ? 300000 : 120000)
+    entry.timer.unref?.()
+    const sameKind = [...warm.entries()].filter(([, e]) => Boolean(e.seat) === Boolean(seat))
+    if (sameKind.length > (seat ? 3 : 6)) removeView(sameKind[0][0])
+    return true
+  }
+
+  async function resume(id, panel) {
+    const entry = panel.parked
+    const guest = panel.view.webContents
+    const generation = panel.surfaceGeneration
+    const current = () => stillCurrent() && panels.get(id) === panel && panel.parked === entry
+      && panel.surfaceGeneration === generation && activePanel(id)
+    const sameDocument = () => current() && !guest.isDestroyed() && !guest.isLoadingMainFrame?.()
+      && guest.mainFrame === entry.frame && guest.getURL() === entry.href && !entry.navigated
+    panel.loading = true
+    // Share the in-flight policy read with sibling panels, never reuse the
+    // result from before hiding. Both must finish before exposing any pixels.
+    try {
+      const [allowed, valid] = await Promise.all([authorize(), entry.seat
+        ? entry.disconnected.then(ok => ok && sameDocument() && panel.suspension.verify(sameDocument))
+        : true])
+      if (!current()) return
+      if (!allowed || !valid) throw new Error('Suspended scope unavailable')
+      if (!sameDocument() || (entry.seat && !panel.suspension.resume())) throw new Error('Document changed')
+      panel.parked = null
+      panel.loading = false
+      panel.ready = true
+      win.contentView.addChildView(panel.view)
+      placeView(panel)
+      if (entry.seat) {
+        panel.notifyLayout?.()
+        notifyAssistantPlacement(id, panel)
+      } else {
+        applyPanelTheme(id, guest)
+        void loadAccess(id, panel)
+        notifyPanelReady(id, panel)
+        // Revalidate only opted-in, read-only fragments. Never replace edits.
+        if (mode === 'personal') void guest.executeJavaScript(
+          "window.dispatchEvent(new Event('tradeloom:resume'))").catch(() => {})
+      }
+    } catch {
+      if (!current()) return
+      removeView(id)
+      if (entry.seat) notifyAssistantPlacement(id)
+      else contents.send('enterprise-dsh:panel-unavailable', id, generation)
+    }
   }
   function removeView(id, { reason } = {}) {
     const panel = panels.get(id)
     if (!panel) return
+    if (reason === 'scene-change' && park(id, panel)) return
+    forgetWarm(id)
     panels.delete(id)
     closeNodeEditor(panel)
     const assistantWindow = panel.assistantWindow
@@ -303,34 +394,6 @@ async function openEnterpriseWorkbench({
     panel.lifetime?.abort()
     const view = panel.view
     if (!view) return
-    const route = projection.routes.get(id)
-    const ownerScene = panelScene(id)
-    let safeUrl = false
-    try {
-      const url = new URL(view.webContents.getURL())
-      safeUrl = url.origin === base && url.pathname === route && !url.username && !url.password
-        && !url.search && !url.hash
-    } catch { /* Discard surfaces with an unexpected current URL. */ }
-    const canPark = mode === 'server' && reason === 'scene-change' && panel.ready && !panel.loading
-      && id !== workflowPanel && id !== orderPanel && !panel.nodeEditor && !panel.assistantWindow
-      && ownerScene && ownerScene.id !== activeScene && route && safeUrl
-    if (canPark) {
-      if (!win.isDestroyed()) win.contentView.removeChildView(view)
-      panel.bounds = null
-      panel.ready = false
-      panel.parking = true
-      panel.parkedNavigation = view.webContents.loadURL('about:blank')
-        .then(() => view.webContents.getURL() === 'about:blank', () => false)
-      const entry = { panel, route, sceneId: ownerScene.id }
-      entry.timer = setTimeout(() => destroyParkedServerPanel(id, entry), serverParkedPanelTtlMs)
-      entry.timer.unref?.()
-      parkedServerPanels.set(id, entry)
-      while (parkedServerPanels.size > serverParkedPanelLimit) {
-        const [oldestId, oldest] = parkedServerPanels.entries().next().value
-        destroyParkedServerPanel(oldestId, oldest)
-      }
-      return
-    }
     if (id === workflowPanel && workflowWindow) {
       const child = workflowWindow
       workflowWindow = undefined
@@ -360,58 +423,6 @@ async function openEnterpriseWorkbench({
     if (!valid) closeFor('authorization-changed')
     return valid && stillCurrent()
   }
-  async function resumeParkedServerPanel(id, panel, entry) {
-    const view = panel.view
-    const guest = view?.webContents
-    const current = () => stillCurrent() && panels.get(id) === panel && activeScene === entry.sceneId
-      && projection.routes.get(id) === entry.route && Boolean(panel.bounds) && !accountVisible
-      && guest && !guest.isDestroyed()
-    panel.loading = true
-    panel.ready = false
-    view?.setVisible(false)
-    const keepPending = () => {
-      if (panels.get(id) !== panel || guest?.isDestroyed()) return
-      panel.loading = false
-      panel.parkedEntry = entry
-    }
-    const replaceWithFreshView = () => {
-      const bounds = panel.bounds
-      if (!current() || !bounds) { keepPending(); return }
-      removeView(id)
-      if (!stillCurrent() || activeScene !== entry.sceneId) return
-      const fresh = { bounds, surfaceGeneration: panel.surfaceGeneration }
-      panels.set(id, fresh)
-      void mountPanel(id, fresh, entry.route)
-    }
-    try {
-      if (!current()) { keepPending(); return }
-      const cleared = await panel.parkedNavigation
-      if (!current()) { keepPending(); return }
-      if (cleared !== true || guest.getURL() !== 'about:blank') { replaceWithFreshView(); return }
-      panel.parkedNavigation = undefined
-      panel.parking = false
-      if (!await authorize()) throw new Error('Panel authorization unavailable')
-      if (!current()) { keepPending(); return }
-      const target = new URL(entry.route, base).href
-      await guest.loadURL(target)
-      if (!current()) { keepPending(); return }
-      if (guest.getURL() !== target) throw new Error('Parked view did not return to its scoped route.')
-      if (!await authorize()) throw new Error('Panel authorization unavailable')
-      if (!current()) { keepPending(); return }
-      win.contentView.addChildView(view)
-      panel.loading = false
-      panel.ready = true
-      panel.parkedEntry = undefined
-      void loadAccess(id, panel)
-      placeView(panel)
-      notifyPanelReady(id, panel)
-    } catch {
-      if (panels.get(id) === panel && !win.isDestroyed()) {
-        removeView(id)
-        contents.send('enterprise-dsh:panel-unavailable', id, panel.surfaceGeneration)
-      }
-    }
-  }
   // A tray restore is a new exposure of business data, not a new login.
   win.recheckBeforeRestore = authorize
   const recheck = setInterval(() => { void authorize() }, 15000)
@@ -426,7 +437,6 @@ async function openEnterpriseWorkbench({
     memory?.close()
     parent?.removeListener('closed', closeWithParent)
     for (const id of panels.keys()) removeView(id)
-    for (const [id, entry] of parkedServerPanels) destroyParkedServerPanel(id, entry)
     if (temporary) {
       try { rmSync(temporary, { recursive: true, force: true }) } catch { /* Chromium may still be closing file handles. */ }
     }
@@ -580,7 +590,8 @@ async function openEnterpriseWorkbench({
     }
   })
   contents.ipc.handle('enterprise-dsh:scenes', event => localSender(event) ? {
-    mode, scenes: projection.scenes, routes: [...projection.routes.keys()], assistantSeats: [...assistants.values()],
+    mode, scenes: projection.scenes, routes: [...projection.routes.keys()], assistantSeats: [...assistants.values()].map(seat =>
+      sharedProduct && seat.id === 'customers/native-chat' ? { ...seat, sharedSurfaceId: productAssistant } : seat),
     registrar: projection.registrar,
     nativeAccount: accountAvailable(),
     workbenchMemory: Boolean(memory && memoryAvailable()),
@@ -754,7 +765,7 @@ async function openEnterpriseWorkbench({
     panel.syncNodeEditorVisibility?.(accountVisible || (!panel.bounds && !detachedCanvas))
     if (panel.assistantWindow || (workflowWindow && panels.get(workflowPanel) === panel)) return
     if (panel.bounds) panel.view.setBounds(panel.bounds)
-    const visible = !accountVisible && Boolean(panel.bounds) && panel.ready
+    const visible = !panel.parked && !accountVisible && Boolean(panel.bounds) && panel.ready
     panel.view.setVisible(visible)
     panel.onSitemapDeliveryVisibility?.(visible)
   }
@@ -800,7 +811,7 @@ async function openEnterpriseWorkbench({
       notifyAssistantPlacement(id, panel)
       if (panel.bounds && !accountVisible) setImmediate(() => {
         if (!stillCurrent() || panels.get(id) !== panel || panel.assistantWindow
-            || assistants.get(id).sceneId !== activeScene
+            || !activeSeat(id)
             || !panel.bounds || accountVisible || panel.view.webContents.isDestroyed()) return
         if (win.isMinimized()) win.restore()
         win.show()
@@ -821,7 +832,7 @@ async function openEnterpriseWorkbench({
     if (action === 'status') return assistantPlacement(panels.get(id))
     if (!['open', 'return', 'refresh'].includes(action) || !await authorize() || !localSender(event)) return null
     const panel = panels.get(id)
-    const active = assistants.get(id).sceneId === activeScene
+    const active = activeSeat(id)
     if (action === 'refresh') {
       if (!active || accountVisible) return null
       if (panel?.ready && !panel.view.webContents.isDestroyed()) {
@@ -1185,6 +1196,7 @@ async function openEnterpriseWorkbench({
     if (!current()) return
     panel.nextPermission = null
     const seq = panel.accessRevision = (panel.accessRevision || 0) + 1
+    panel.accessLoading = true
     try {
       if (!await authorize() || !current() || seq !== panel.accessRevision) throw new Error('Permission scope changed')
       await wc.loadURL(target)
@@ -1194,7 +1206,7 @@ async function openEnterpriseWorkbench({
       if (!current() || seq !== panel.accessRevision) return
       removeView(key)
       contents.send('enterprise-dsh:panel-unavailable', key, panel.surfaceGeneration)
-    }
+    } finally { if (seq === panel.accessRevision) panel.accessLoading = false }
   }
 
   function applyPanelTheme(id, guest, exactURL) {
@@ -1206,7 +1218,7 @@ async function openEnterpriseWorkbench({
       && !current.hash && (!current.search || /^\?page=(?:[1-9][0-9]{0,3}|10000)$/.test(current.search))
     const knownPage = themedPanePaths.has(pathname) || (mode === 'server'
       ? themedServerPaths.has(pathname) || peopleFormPath.test(pathname)
-      : themedPersonalPaths.has(pathname) || marketTrialEventsPage || personalUuidDetailPath.test(pathname)
+      : themedPersonalPaths.has(pathname) || ownerSourcingPath.test(pathname) || marketTrialEventsPage || personalUuidDetailPath.test(pathname)
         || workflowDetailPath.test(pathname) || (!current.search && batchDetailPath.test(pathname))
         || productDetailPath.test(pathname) || customerDetailPath.test(pathname) || customerOperationPath.test(pathname)
         || sourcePaneDetailPath.test(pathname) || referencePaneDetailPath.test(pathname))
@@ -1218,6 +1230,7 @@ async function openEnterpriseWorkbench({
           && location.pathname === ${JSON.stringify(pathname)}
           && (${JSON.stringify(exactURL || '')} === '' || location.href === ${JSON.stringify(exactURL || '')})
           && document.contentType === 'text/html') {
+        document.documentElement.dataset.tradeloomDesktop = '1'
         document.documentElement.dataset.colorScheme = ${JSON.stringify(panelThemeState.colorScheme)}
         for (const [key, value] of Object.entries(${JSON.stringify(panelThemeState.variables)})) {
           document.documentElement.style.setProperty(key, value)
@@ -1740,7 +1753,7 @@ async function openEnterpriseWorkbench({
     }
     function guardNavigation(event, target) {
       const requested = typeof target === 'string' ? target : event.url
-      if (panel.parking && requested === 'about:blank') return
+      if (panel.parked) { panel.parked.navigated = true; event.preventDefault(); return }
       let url, pathname
       try {
         url = new URL(requested)
@@ -1775,6 +1788,9 @@ async function openEnterpriseWorkbench({
         panel.directoryLoaded = true
       })
     }
+    guest.on('did-start-navigation', details => {
+      if (panel.parked && details.isMainFrame !== false) panel.parked.navigated = true
+    })
     guest.on('dom-ready', () => applyPanelTheme(id, guest))
     guest.on('will-navigate', guardNavigation)
     guest.on('will-redirect', guardNavigation)
@@ -1801,7 +1817,7 @@ async function openEnterpriseWorkbench({
     for (const [id, panel] of panels) {
       if (panel.blockedBy !== previous) continue
       panel.blockedBy = undefined
-      if (panel.bounds && assistants.get(id).sceneId === activeScene) mountAssistant(id, panel)
+      if (panel.bounds && activeSeat(id)) mountAssistant(id, panel)
     }
   }
 
@@ -1848,6 +1864,8 @@ async function openEnterpriseWorkbench({
       return attachAssistantGuest({
         WebContentsView, sessionFromPartition, nativeAssistant, current, authorize, failed,
         signal: panel.lifetime.signal,
+        registerSuspension(controller) { panel.suspension = controller },
+        recallAllowed: () => Boolean(panel.assistantWindow || (panel.bounds && activeScene === seat.sceneId)),
         binding: {
           sceneId: seat.sceneId, panelId: seat.panelId,
           roleId: seat.roleId, origin: base, session, mode, policyRevision: projection.revision,
@@ -1907,26 +1925,22 @@ async function openEnterpriseWorkbench({
     if (!Array.isArray(placement)) return
     const [id, rect, generation] = placement
     if (!localSender(event) || (!projection.routes.has(id)
-        && (!assistants.has(id) || assistants.get(id).sceneId !== activeScene))) return
+        && (!assistants.has(id) || !activeSeat(id)))) return
     const route = projection.routes.get(id)
     let panel = panels.get(id)
-    let parked = panel?.parkedEntry
-    if (!panel) {
-      parked = parkedServerPanels.get(id)
-      if (parked && mode === 'server' && parked.route === route && parked.sceneId === activeScene) {
-        clearTimeout(parked.timer)
-        parkedServerPanels.delete(id)
-        panel = parked.panel
-        panel.parkedEntry = parked
-        panels.set(id, panel)
-      } else if (parked) destroyParkedServerPanel(id, parked)
-    }
+    if (Number.isSafeInteger(generation) && generation < panel?.surfaceGeneration) return
+    if (panel?.parked && (!activePanel(id) || (panel.surfaceGeneration && !generation))) return
     if (!panel) {
       panel = {}
       panels.set(id, panel)
     }
     const nextGeneration = Number.isSafeInteger(generation) && generation > 0 ? generation : undefined
-    if (panel.surfaceGeneration !== nextGeneration) panel.readyGenerationNotified = undefined
+    if (panel.surfaceGeneration !== nextGeneration) {
+      panel.readyGenerationNotified = undefined
+      // A newer renderer generation must start its own validation. Any
+      // completion belonging to the replaced generation is ignored.
+      if (panel.parked) panel.loading = false
+    }
     panel.surfaceGeneration = nextGeneration
     const bounds = panelBounds(rect, win)
     if (id === orderPanel && panel.bounds && !bounds) orderVisibility++
@@ -1934,10 +1948,10 @@ async function openEnterpriseWorkbench({
     if (id === workflowPanel && !panel.bounds && !workflowWindow) startingWorkflow?.abort()
     placeView(panel)
     notifyPanelReady(id, panel)
-    parked = panel.parkedEntry ?? parked
-    if (parked && panel.view) {
+    if (panel.parked) {
       if (panel.loading || !panel.bounds) return
-      void resumeParkedServerPanel(id, panel, parked)
+      forgetWarm(id)
+      void resume(id, panel)
       return
     }
     if (panel.loading || panel.view) return

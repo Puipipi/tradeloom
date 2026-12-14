@@ -1,0 +1,79 @@
+  <section id="owner-trade-demand" class="trade-demand" aria-labelledby="owner-trade-demand-heading"
+           data-state-url="{{ trade_state_url }}" data-sync-url="{{ trade_sync_url }}">
+    <div class="panel-heading">
+      <div>
+        <h2 id="owner-trade-demand-heading">UN Comtrade 需求侧</h2>
+        <p>按 HS 编码比较进口规模和趋势，核对商品在目标市场的需求。</p>
+      </div>
+      <div class="sku-actions">
+        <button class="button primary" type="button" id="trade-sync" data-testid="trade-sync" data-trade-refresh>同步数据</button>
+        <button class="button secondary" type="button" id="trade-settings" data-testid="trade-settings">接入设置</button>
+      </div>
+    </div>
+    <dialog id="trade-settings-dlg" class="sku-transfer" aria-labelledby="trade-settings-title">
+      <div class="panel-heading"><h3 id="trade-settings-title">接入设置</h3>
+        <button class="button secondary" type="button" data-trade-close>关闭</button>
+      </div>
+      <p>使用 UN Comtrade 免密钥公共预览。只读取当前老板账号选定的自有 SKU 与最近 HS 编码成本记录。不会修改既有批次、产品版本或原始资料。</p>
+      <p>市场选择初始为空。每次点击后才向 UN Comtrade 公共预览接口发送 HS6、年份、报告国、伙伴国和进口流向；不发送 SKU、名称、售价或成本。</p>
+    <div class="trade-demand-controls">
+      <fieldset>
+        <legend>选择查询 SKU（最多 20 个）</legend>
+        <div class="trade-sku-choices">
+          {% for row in owner_sku_rows %}
+            {% if row.sku.active %}
+              {% with latest=row.cost_history.0 %}
+              <label class="trade-choice">
+                <input type="checkbox" value="{{ row.sku.pk }}" data-trade-sku>
+                <span><strong>{{ row.sku.sku }}</strong>{% if row.sku.name %} · {{ row.sku.name }}{% endif %}
+                  <small>HS 编码：{{ latest.hs_code|default:"未登记" }}</small></span>
+              </label>
+              {% endwith %}
+            {% endif %}
+          {% empty %}<p>当前账号没有可查询的自有 SKU。请先在本页登记 SKU 和 HS 编码。</p>{% endfor %}
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend>明确选择目的市场（至少一个）</legend>
+        <div class="trade-market-choices">
+          <label class="trade-choice"><input type="checkbox" value="US" data-trade-market><span>美国</span></label>
+          <label class="trade-choice"><input type="checkbox" value="EU" data-trade-market><span>欧盟五国（德、法、意、西、荷）</span></label>
+          <label class="trade-choice"><input type="checkbox" value="GB" data-trade-market><span>英国</span></label>
+          <label class="trade-choice"><input type="checkbox" value="JP" data-trade-market><span>日本</span></label>
+          <label class="trade-choice"><input type="checkbox" value="AU" data-trade-market><span>澳大利亚</span></label>
+          <label class="trade-choice"><input type="checkbox" value="HK" data-trade-market><span>中国香港</span></label>
+        </div>
+      </fieldset>
+      <div class="trade-query-actions">
+        <label>回看年度数
+          <select data-trade-lookback>
+            <option value="1">1 年</option><option value="2">2 年</option>
+            <option value="3" selected>3 年</option><option value="5">5 年</option>
+          </select>
+        </label>
+        <button class="button primary" type="button" data-trade-confirm>查询所选市场</button>
+      </div>
+    </div>
+      <p role="alert" data-trade-error></p>
+    </dialog>
+    <progress id="trade-progress" hidden aria-label="贸易数据同步进度"></progress>
+    <p class="trade-demand-status" data-trade-status role="status" aria-live="polite">正在读取当前账号已保存的需求数据…</p>
+    <div class="trade-demand-coverage sku-stats" id="trade-stats" data-trade-coverage></div>
+    <div class="trade-demand-invalid" data-trade-invalid></div>
+    <div class="trade-demand-matrix-wrap">
+      <table class="trade-demand-matrix" data-trade-matrix data-testid="trade-table">
+        <caption>仅显示已保存快照的需求指标；缺少数据或金额不会按零处理。</caption>
+        <thead><tr><th scope="col">HS6 / 当前账号 SKU</th>
+          <th scope="col">美国</th><th scope="col">欧盟五国</th><th scope="col">英国</th>
+          <th scope="col">日本</th><th scope="col">澳大利亚</th><th scope="col">中国香港</th>
+        </tr></thead>
+        <tbody data-trade-matrix-rows><tr><td colspan="7">读取中…</td></tr></tbody>
+      </table>
+    </div>
+    <section class="trade-demand-advice" aria-labelledby="trade-advice-heading">
+      <h4 id="trade-advice-heading">需求侧提示</h4>
+      <p>按完整报告国覆盖的进口额展示事实；部分覆盖、金额缺失和未查询都不会被当成零或完整市场容量。这里不计算利润，也不单独建议进入或退出市场。</p>
+      <ul data-trade-advice><li>读取中…</li></ul>
+    </section>
+    <details class="trade-run-history"><summary>查询记录</summary><ul data-trade-runs><li>读取中…</li></ul></details>
+  </section>

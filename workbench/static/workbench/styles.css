@@ -1,3 +1,5 @@
+html[data-tradeloom-desktop] .customer-context-nav[aria-label="产品与客户"] { display: none; }
+
 :root {
   --wb-ui-scale: 1;
   color: var(--ink);
@@ -4995,4 +4997,4 @@ html[data-business-iframe="true"][data-business-browser-mode] .file-preview-empt
   min-width: 0;
   padding-top: var(--wb-space-2);
   border-top: 1px solid var(--line);
-}`n
+}

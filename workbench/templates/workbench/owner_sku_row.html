@@ -1,0 +1,18 @@
+        <tr data-sku="{{ row.sku.sku }}" data-id="{{ row.sku.pk }}" data-revision="{{ row.revision }}" data-estimate="{{ row.estimate_stamp }}"
+            data-key="{{ row.request_key }}" data-series="{{ row.sku.sub_category|default:row.sku.series }}"
+            data-status="{% if row.calculated %}ok{% else %}pend{% endif %}" data-loss="{% if row.calculated.profit < 0 %}1{% else %}0{% endif %}"
+            {% if not row.sku.active %}class="sku-archived"{% endif %}>
+          <th scope="row" class="sku-id"><a href="#sku-details-{{ row.sku.pk }}">{{ row.sku.sku }}</a>{% if not row.sku.active %} · 停售{% endif %}</th>
+          <td class="sku-name" title="{{ row.sku.name }}">{{ row.sku.name }}</td>
+          <td class="sku-series">{{ row.sku.sub_category|default:row.sku.series|default:"—" }}</td>
+          {% for cell in row.cells %}
+          <td><input data-f="{{ cell.field }}" aria-label="{{ row.sku.sku }} {{ cell.label }}" value="{{ cell.value }}" disabled
+            {% if cell.field == "hs_code" %}maxlength="40"{% if row.suggest_hs and not cell.value %} placeholder="建议 5806.32（未确认）" title="建议 5806.32（未确认），不自动写入或计税"{% endif %}{% elif cell.field == "price_currency" %}maxlength="3"{% else %}inputmode="decimal" maxlength="32"{% endif %}
+            {% if cell.field == "commission" %} title="15、0.15 或 15% 均表示 15%" {% endif %}></td>
+          {% endfor %}
+          <td data-c="landed">{{ row.calculated.landed_cost|floatformat:2|default:"—" }}</td>
+          <td data-c="commission_cny">{{ row.calculated.commission_cny|floatformat:2|default:"—" }}</td>
+          <td data-c="profit">{{ row.calculated.profit|floatformat:2|default:"—" }}</td>
+          <td data-c="margin">{% if row.margin_percent != None %}{{ row.margin_percent|floatformat:2 }}%{% else %}—{% endif %}</td>
+          <td><a class="sku-badge" data-c="status" href="#sku-details-{{ row.sku.pk }}">{% if row.calculated %}可算{% else %}待补{% endif %} · 明细</a></td>
+        </tr>

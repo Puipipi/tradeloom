@@ -46,7 +46,7 @@
       tabs.active = seat
       if (changed || !cleanupSurface) {
         cleanupSurface?.()
-        cleanupSurface = window.enterprisePanelRenderers['enterprise-surface']({ ...panel, surfaceId: seat.id, assistantPopout: true }, content)
+        cleanupSurface = window.enterprisePanelRenderers['enterprise-surface']({ ...panel, surfaceId: seat.sharedSurfaceId ?? seat.id, assistantPopout: true }, content)
       }
       renderBar()
       if (focus) tabBar.querySelector('[aria-selected="true"]')?.focus()
@@ -133,10 +133,10 @@
     })
 
     select(active)
-    const dispose = () => {
+    const dispose = reason => {
       openChoosers.delete(viewport)
       dismissChooser()
-      cleanupSurface?.()
+      cleanupSurface?.(reason)
       componentObserver.disconnect()
       tabRow.remove()
       title.removeAttribute('aria-hidden')

@@ -22,13 +22,20 @@ async function verifyFile(filename, expected, signal) {
   const file = await lstat(filename)
   if (!file.isFile() || file.size !== expected.bytes) incompatible(expected.path)
   const hash = createHash('sha256')
-  for await (const chunk of createReadStream(filename, { signal })) hash.update(chunk)
+  if (file.size <= 256 * 1024) hash.update(await readFile(filename, { signal }))
+  else for await (const chunk of createReadStream(filename, { signal })) hash.update(chunk)
   if (hash.digest('hex') !== expected.sha256) incompatible(expected.path)
 }
 
 async function verifyTree(root, files, signal) {
   const expected = new Map(files.map(file => [file.path, file]))
 
+  // Keep reads bounded. Always verify every byte on a new host launch.
+  const batch = []
+  async function flush() {
+    const pending = batch.splice(0)
+    await Promise.all(pending.map(({ filename, file }) => verifyFile(filename, file, signal)))
+  }
   async function walk(directory, prefix) {
     for (const item of await readdir(directory, { withFileTypes: true })) {
       signal.throwIfAborted()
@@ -42,13 +49,15 @@ async function verifyTree(root, files, signal) {
       } else {
         const file = expected.get(relative)
         if (!item.isFile() || !file) incompatible(relative)
-        await verifyFile(filename, file, signal)
+        batch.push({ filename, file })
+        if (batch.length === 8) await flush()
         expected.delete(relative)
       }
     }
   }
 
   await walk(root, '')
+  await flush()
   if (expected.size !== 0) incompatible(expected.keys().next().value)
 }
 

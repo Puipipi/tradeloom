@@ -588,6 +588,7 @@ async function startNativeHost({ runtime, profileRoot, authorizeRequest, authori
   }
 
   return Object.freeze({
+    invalidateGrants: grants.invalidate,
     forward, boot, webSocketHeaders, resolveRoleBinding, issueSceneMemoryOriginGrant: account ? undefined : grants.issue, stop, signal: lifetime.signal,
   })
 }

@@ -43,12 +43,29 @@ const customerScene = Object.freeze({
   })]),
 })
 
+// PR #27's four-panel customer scene. Limited users keep a full-size
+// read-only directory and never receive a seat or file routes by inference.
+function customerLayout(keys, withAssistant) {
+  const files = keys.includes('deliveries')
+  if (!withAssistant && !files) return customerScene
+  const width = files ? 3 : 4
+  return { ...customerScene, panels: [
+    { ...customerScene.panels[0], w: width, h: withAssistant ? 3 : 4 },
+    ...(files ? [
+      { id: 'files', title: '素材管理', type: 'files', col: 4, row: 1, w: 1, h: 2 },
+      { id: 'preview', title: '预览', type: 'preview', col: 4, row: 3, w: 1, h: 2 },
+    ] : []),
+    ...(withAssistant ? [{ id: 'native-chat', title: '商品助手', type: 'native-chat',
+      col: 1, row: 4, w: width, h: 1 }] : []),
+  ] }
+}
+
 function customerSceneTemplate(scene) {
   return {
     id: scene.id, name: scene.label, cols: scene.cols, rows: scene.rows,
     panels: scene.panels.filter(panel => panel.optional !== true).map(panel => ({
-      id: 'customer-' + panel.id, title: panel.title,
-      type: panel.type === 'native-chat' ? 'chat' : 'doc', path: panel.path || '/customers',
+      id: ({ 'business-main': 'customers-main', 'native-chat': 'customers-chat' })[panel.id] || panel.id, title: panel.title,
+      type: panel.type === 'native-chat' ? 'chat' : ['files', 'preview'].includes(panel.type) ? panel.type : 'doc', path: panel.path || '/customers',
       hostPanelId: panel.id, col: panel.col, row: panel.row, w: panel.w, h: panel.h,
     })),
   }
@@ -86,7 +103,7 @@ function projectWorkbench(policy, mode, localOwner = false) {
         : scene)
     if (keys.includes('customers') && !scenes.some(scene => scene.id === customerScene.id)) {
       const orderIndex = scenes.findIndex(scene => scene.id === 'order-production')
-      scenes.splice(orderIndex < 0 ? scenes.length : orderIndex + 1, 0, customerScene)
+      scenes.splice(orderIndex < 0 ? scenes.length : orderIndex + 1, 0, customerLayout(policy.role === 'owner' ? keys : [], productAssistantAllowed))
     }
     for (const scene of scenes) {
       const id = scene.id
@@ -149,7 +166,9 @@ function projectWorkbench(policy, mode, localOwner = false) {
             || !fixedRoles.has(roleId) || (panel.optional && roleId === scene.roleId)) continue
         const id = scene.id + '/' + panel.id
         assistantSeats.set(id, { id, sceneId: scene.id, panelId: panel.id, roleId,
-          label: panel.title, fixed: !panel.optional })
+          label: panel.title, fixed: !panel.optional,
+          ...(scene.id === 'customers' && !panel.optional && roleId === 'product'
+            ? { nativeTarget: { sceneId: 'products', panelId: 'native-chat' } } : {}) })
         seatedRoles.add(roleId)
       }
       for (const [roleId, target] of fixedRoles) {

@@ -1626,6 +1626,23 @@ class OwnerSkuCostEntry(AppendOnlyModel):
         ]
 
 
+class OwnerSkuMarketRate(models.Model):
+    """One owner's latest market assumptions. Empty HS denotes the currency quote."""
+
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="sku_market_rates")
+    market = models.CharField(max_length=2)
+    hs_code = models.CharField(max_length=12, blank=True, default="")
+    rate = models.DecimalField(max_digits=18, decimal_places=6)
+    source = models.CharField(max_length=80)
+    observed = models.DateField()
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["owner", "market", "hs_code"], name="uniq_owner_sku_market_rate"),
+        ]
+
+
 class OwnerSkuPeriod(models.Model):
     """One owner's actual expense inputs for a market and calendar month."""
 
