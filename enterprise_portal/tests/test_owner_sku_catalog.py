@@ -376,5 +376,6 @@ class OwnerSkuCatalogRouteTests(EmailVerifiedTestCase):
                                        "state": "draft", "page": "1"})
         self.assertEqual(next_page.status_code, 200, next_page.content[:500])
         self.assertEqual(next_page.context["owner_sku_page"].number, 2)
-        self.assertContains(next_page, "PAGE-025")
+        sku = OwnerSku.objects.get(owner=self.owner, sku="PAGE-025")
+        self.assertContains(next_page, f'<option value="{sku.pk}">PAGE-025 · Page item 25</option>', html=True)
         self.assertNotContains(next_page, "PAGE-000")

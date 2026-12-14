@@ -15,10 +15,11 @@
       <legend>试验范围</legend>
       <div class="market-trial-field-grid">
         <label>我的 SKU
-          <select name="sku_id" required>
+          <select name="sku_id" aria-describedby="market-trial-sku-scope" required>
             <option value="">请选择</option>
             {% for row in owner_sku_trial_choices %}<option value="{{ row.sku.pk }}">{{ row.sku.sku }} · {{ row.sku.name }}</option>{% endfor %}
           </select>
+          <small id="market-trial-sku-scope">可选项来自上方 SKU 清单的当前筛选与页码。</small>
         </label>
         <label>国家/地区代码 <input name="country" required maxlength="2" pattern="[A-Za-z]{2}" placeholder="US"></label>
         <label>本地分组备注 <input name="cohort" maxlength="120" placeholder="可留空"></label>
