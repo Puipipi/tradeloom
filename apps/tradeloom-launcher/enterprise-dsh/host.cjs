@@ -982,8 +982,10 @@ async function openEnterpriseWorkbench({
       showAccount(false)
       return true
     }
-    if (!await authorize() || !localSender(event) || !accountAvailable()) return false
-    if (account?.theme?.needsReattach()) closeAccount()
+    if (!account || account.theme?.needsReattach()) {
+      if (!await authorize() || !localSender(event) || !accountAvailable()) return false
+      if (account?.theme?.needsReattach()) closeAccount()
+    }
     if (!account) {
       const pending = Promise.withResolvers()
       const candidate = { signal: new AbortController(), finish: pending.resolve, ready: pending.promise }
