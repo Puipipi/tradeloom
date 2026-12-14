@@ -30,10 +30,10 @@
 <div class="metrics"><div>预计交货<b>{{ order.due|date:"Y-m-d" }}</b></div>
 {% if not limited %}<div>当前环节<b>{{ phase }}</b></div><div>指令核对<b>{{ approved|yesno:"已通过,待核对" }}</b></div><div>出运<b>{{ shipment }}</b></div>{% endif %}
 {% if contract %}<div>实收 · {{ order.currency }}<b>{{ paid }}</b></div><div>待收 · {{ order.currency }}<b>{{ balance }}</b></div>{% if not limited %}<div>收支净额<b>{{ net }}</b></div>{% endif %}{% endif %}
-{% if released %}<div><b>已登记放单</b></div>{% endif %}</div>
+{% if released and limited %}<div><b>已登记放单</b></div>{% endif %}</div>
 {% if alerts %}<aside>{% for note in alerts %}<div>{{ note }}</div>{% endfor %}</aside>{% endif %}
 <div class="tabs" aria-label="订单环节">{% for k,name in tabs %}<a {% if k == tab %}aria-current="page"{% endif %} href="?order={{ order.pk }}&tab={{ k }}">{{ name }}</a>{% endfor %}</div>
-{% if not limited and part == "operations" %}<p class="path">先录款式，再比价核算。成交后登记合同，备料并核对指令，最后安排生产和出货。{% if contract.deposit %}约定定金 {{ contract.deposit }} {{ order.currency }}。{% endif %}</p>{% endif %}
+{% if not limited and not released and part == "operations" %}<p class="path">先录款式，再比价核算。成交后登记合同，备料并核对指令，最后安排生产和出货。{% if contract.deposit %}约定定金 {{ contract.deposit }} {{ order.currency }}。{% endif %}</p>{% endif %}
 {% if saved %}<p class="ok" role="status">已保存 · {{ heading }}。{% if history.0.details.result %}{{ history.0.details.result }}{% endif %} {% if history.0.details.draft %}<a href="{% url 'enterprise-owner-quote-drafts' %}?draft={{ history.0.details.draft }}">打开报价 →</a>{% endif %}{% if next_step %}　<a href="{% if next_shipping %}{% url 'enterprise-trade-shipping' %}{% else %}{% url 'enterprise-trade-operations' %}{% endif %}?order={{ order.pk }}&amp;tab={{ next_step }}">继续 · {{ next_title }} →</a>{% endif %}</p>{% endif %}
 {% if not limited and tab == 'offer' %}
 <div class="bar"><a href="?directory=suppliers&order={{ order.pk }}">从供应商名录选择</a>

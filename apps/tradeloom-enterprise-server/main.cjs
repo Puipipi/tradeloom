@@ -636,7 +636,7 @@ async function start() {
             const { response } = await dialog.showMessageBox({
               type: 'question', buttons: ['暂不升级', '保留数据并升级'], defaultId: 0, cancelId: 0,
               message: '需要更新这台电脑上的老板版服务',
-              detail: '请先保存工作并关闭其他老板版窗口。升级会短暂停止本机服务，保留原程序、数据库和配置的恢复副本，再启动新版。取消会保留当前服务和数据。',
+              detail: '请先保存工作并关闭其他老板版窗口。升级会短暂停止本机服务，保留原程序、数据库和配置的恢复副本。升级成功后，工作台会自动重新打开。取消会保留当前服务和数据。',
             })
             if (response !== 1 || feedback.signal.aborted) return false
             feedback.beginUpgrade()
@@ -644,7 +644,15 @@ async function start() {
           })
           if (feedback.signal.aborted) return
           if (!owner) { feedback.finish(); app.quit(); return }
-          feedback.endUpgrade()
+          if (feedback.isUpgrading()) {
+            // Start the workbench with a fresh window tree after the Windows
+            // upgrade dialog. Never relay a session or retry an upgrade.
+            if (owner.upgraded !== true) throw new Error()
+            app.relaunch()
+            feedback.finish()
+            app.exit(0)
+            return
+          }
           await openLocalConsole(owner.origin, false, openWorkbench, undefined, undefined, backend, edition, owner.sessionKey, owner.companyId)
         } catch {
           if (feedback.signal.aborted) return
@@ -664,7 +672,7 @@ async function start() {
       const serviceHome = path.join('enterprise_portal', 'templates', 'enterprise_portal', 'service_home.html')
       // The shell and Data/app are updated separately. An RC.42 console
       // already has service_home.html but still serves the previous assets.
-      const assets = path.join('enterprise_portal', 'desktop-assets-v6.json')
+      const assets = path.join('enterprise_portal', 'desktop-assets-v7.json')
       if (app.isPackaged && !presentation && fs.existsSync(path.join(packageRoot, serviceHome))
           && fs.existsSync(path.join(packageRoot, assets))
           && fs.existsSync(path.join(dataRoot, 'server-config.json'))

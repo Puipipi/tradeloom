@@ -415,7 +415,7 @@ try {
     if (-not $startupLock) { throw '此数据目录正在由另一个启动器准备服务，请稍后刷新状态。' }
   }
   # RC.42 already has the console but needs the updated workflow assets.
-  $assetMarker = 'enterprise_portal\desktop-assets-v6.json'
+  $assetMarker = 'enterprise_portal\desktop-assets-v7.json'
   if ($UpgradeServer) {
     if ($Action -cne 'start' -or $LocalOwnerSession -or $UpgradeLocalOwner -or $EmitStartupStages -or
         -not [Console]::IsOutputRedirected -or -not [Console]::IsInputRedirected -or
@@ -635,6 +635,12 @@ try {
   if ($LocalOwnerSession) {
     Assert-PrivateBackupPath -RootOnly
     if (-not (Test-WarmLocalHttpReuse $state $root)) { throw 'Local Owner service identity unavailable.' }
+    # The upgrade process exits before opening a window. Only the relaunched
+    # desktop should create a session, after it verifies the installation again.
+    if ($UpgradeLocalOwner) {
+      @{ok=$true; upgraded=$true} | ConvertTo-Json -Compress
+      exit 0
+    }
     $sessionResult = Invoke-AdminHelper $state 'local-owner-session'
     if (-not $sessionResult.ok -or $sessionResult.sessionKey -cnotmatch '^[a-z0-9]{32}$') { throw 'Local Owner identity unavailable.' }
     @{ok=$true; sessionKey=$sessionResult.sessionKey; companyId=$sessionResult.companyId; port=[int]$state.config.http_port} | ConvertTo-Json -Compress

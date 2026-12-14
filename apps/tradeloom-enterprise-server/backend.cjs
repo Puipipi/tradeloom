@@ -203,7 +203,11 @@ function makeBackend(root, { ProfileRoot: _profileRoot, ...options }) {
     for (const [key, value] of Object.entries(options)) args.push('-' + key, value)
     return invoke('ServerGuiBackend.ps1', args, upgrade ? { confirmed: true } : null, line => {
       const result = JSON.parse(line)
-      if (!upgrade && result.ok === false && result.reason === 'local-owner-upgrade-required') {
+      if (upgrade) {
+        if (result.ok !== true || result.upgraded !== true) throw new Error()
+        return { upgraded: true }
+      }
+      if (result.ok === false && result.reason === 'local-owner-upgrade-required') {
         return { upgradeRequired: true }
       }
       const origin = localConsoleOrigin('http://127.0.0.1:' + result.port + '/enterprise/console/')
