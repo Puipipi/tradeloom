@@ -694,7 +694,8 @@ def products_pane(request):
                 raise MarketTrialError("市场试验表单无效，请刷新产品资料页后重试。")
             if action == "market_trial_create":
                 required = common | {"sku_id", "country", "cohort", "window_start", "window_end"}
-                optional = {"owner_moq_confirmed", "owner_moq_quantity", "owner_moq_unit", "margin_period_month"}
+                optional = {"owner_moq_confirmed", "owner_moq_quantity", "owner_moq_unit", "margin_period_month",
+                            "reviewed_product_sku", "reviewed_product_version"}
                 if not required.issubset(request.POST) or set(request.POST) - required - optional:
                     raise MarketTrialError("市场试验表单内容无效，请刷新产品资料页后重试。")
                 create_trial(request.user, request.POST)
@@ -1027,7 +1028,7 @@ def _read_business(request, kind, *, embedded, import_error="", sku_error="", sk
                 "owner_market_trial_stages": [
                     {"value": key, "label": label} for key, label in OwnerMarketTrialOutcome.Stage.choices
                 ],
-                "owner_sku_trial_choices": owner_sku_rows(request.user) if caps["batch_detail"] else [],
+                "owner_sku_trial_choices": owner_sku_rows(request.user)[0] if caps["batch_detail"] else [],
                 "products": rows,
                 "product_page": page,
                 "result_count": page.paginator.count,

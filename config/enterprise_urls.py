@@ -56,6 +56,8 @@ urlpatterns = [
          name="enterprise-owner-quote-market-start"),
     path("enterprise/business/market-trials/<str:trial_id>/customer-events/", owner_market_trial_events,
          name="enterprise-owner-market-trial-events"),
+    path("enterprise/business/market-trials/<str:trial_id>/prospecting/", enterprise_prospecting.market_trial_search,
+         name="enterprise-owner-market-trial-prospecting"),
     path("enterprise/business/orders/", order_search, name="enterprise-orders"),
     path("enterprise/business/api/orders", order_api, name="enterprise-orders-api"),
     path("enterprise/business/api/erpnext/records", erpnext_gateway.records, name="enterprise-erpnext-records"),

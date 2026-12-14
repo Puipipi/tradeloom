@@ -1,15 +1,17 @@
 from datetime import timedelta
 from decimal import Decimal
 import re
+from unittest.mock import patch
 from urllib.parse import urlencode
 from uuid import uuid4
 
 from django.contrib.auth.models import Group, Permission, User
+from django.core import signing
 from django.urls import reverse
 from django.utils import timezone
 
 from enterprise_portal.models import BusinessQuoteDraft, BusinessQuoteRevision, OwnerMarketTrial
-from enterprise_portal.owner_quotes import OwnerQuoteError, normalize_quote
+from enterprise_portal.owner_quotes import OwnerQuoteError, create_quote, normalize_quote
 from enterprise_portal.testing import EmailVerifiedClient, EmailVerifiedTestCase
 from workbench.models import OwnerSku, ProspectCompany, ProspectSearch
 
@@ -65,6 +67,23 @@ class OwnerQuoteTests(EmailVerifiedTestCase):
     def post(client, fields):
         return client.post(reverse("enterprise-owner-quote-drafts"), urlencode(fields),
                            content_type="application/x-www-form-urlencoded")
+
+    def test_market_trial_form_lists_owned_sku_and_can_create_trial(self):
+        client, csrf = self.verified_client(self.owner)
+        route = reverse("enterprise-workbench-products")
+        page = client.get(route)
+        option = f'<option value="{self.sku.pk}">{self.sku.sku} · {self.sku.name}</option>'
+        self.assertContains(page, option)
+        self.assertNotContains(page, f'<option value="{self.other_sku.pk}">')
+
+        today = timezone.localdate()
+        fields = {"csrfmiddlewaretoken": csrf, "owner_sku_action": "market_trial_create",
+                  "request_key": uuid4().hex, "sku_id": str(self.sku.pk), "country": "CA",
+                  "cohort": "Form verification", "window_start": today.isoformat(),
+                  "window_end": (today + timedelta(days=7)).isoformat()}
+        response = client.post(route, urlencode(fields), content_type="application/x-www-form-urlencoded")
+        trial = OwnerMarketTrial.objects.get(owner=self.owner, sku=self.sku, cohort="Form verification")
+        self.assertContains(response, reverse("enterprise-owner-market-trial-prospecting", args=[trial.pk]))
 
     def test_workbench_entry_create_readback_append_only_revision_and_idempotence(self):
         route = reverse("enterprise-owner-quote-drafts")
@@ -146,6 +165,57 @@ class OwnerQuoteTests(EmailVerifiedTestCase):
         candidate = ProspectCompany.objects.create(search=search, identity=uuid4().hex, name=name, evidence=facts)
         return trial, search, candidate
 
+    def test_trial_search_stays_bound_through_a_batch_and_quote_save(self):
+        trial, _, _ = self._market_source()
+        other_trial, _, _ = self._market_source()
+        client, csrf = self.verified_client(self.owner)
+        route = reverse("enterprise-owner-market-trial-prospecting", args=[trial.pk])
+        self.assertContains(client.get(reverse("enterprise-workbench-products")), route)
+        self.assertEqual(client.get(route).status_code, 405)
+        self.assertEqual(client.post(route, {"mode": "retailer"}).status_code, 403)
+        with patch("enterprise_portal.prospecting.service.advance") as advance:
+            fields = {"csrfmiddlewaretoken": csrf, "mode": "retailer"}
+            started = client.post(route, fields)
+            self.assertEqual(started.status_code, 302)
+            search = ProspectSearch.objects.get(market_trial=trial, mode="retailer")
+            self.assertEqual((search.owner_key, search.product, search.market), (str(self.owner.pk), "Owner ribbon", "US"))
+            self.assertRedirects(client.post(route, fields), started.url, fetch_redirect_response=False)
+            self.assertEqual(client.post(route, {**fields, "mode": "intermediary"}).status_code, 302)
+            self.assertEqual(set(trial.prospect_searches.values_list("mode", flat=True)), {"intermediary", "retailer"})
+            advance.assert_not_called()
+            continued = client.post(started.url, {"csrfmiddlewaretoken": csrf, "action": "continue_trial"})
+            self.assertRedirects(continued, started.url, fetch_redirect_response=False)
+            advance.assert_called_once_with(search.pk, owner=self.owner)
+
+        prospect = ProspectCompany.objects.create(search=search, identity=uuid4().hex, name="Linked buyer",
+            evidence=[{"kind": "catalog", "url": "https://buyer.example.test/catalog", "quote": "Ribbon catalog"}])
+        quote = reverse("enterprise-owner-quote-market-start", args=[trial.pk]) + f"?candidate={prospect.pk}"
+        other_quote = reverse("enterprise-owner-quote-market-start", args=[other_trial.pk]) + f"?candidate={prospect.pk}"
+        self.assertContains(client.get(started.url), quote)
+        self.assertEqual(client.get(other_quote).status_code, 404)
+        self.assertNotContains(client.get(reverse("enterprise-owner-quote-market-start", args=[other_trial.pk])), "Linked buyer")
+        preview = client.get(quote)
+        self.assertContains(preview, 'value="Linked buyer"')
+        token = re.search(rb'name="source_token" value="([^"]+)"', preview.content)[1].decode("ascii")
+        submitted = self.post(client, {"csrfmiddlewaretoken": csrf, "action": "create", "source_token": token,
+                                       "request_key": uuid4().hex, **self.payload(customer_label="Linked buyer")})
+        self.assertEqual(submitted.status_code, 302)
+        origin = BusinessQuoteRevision.objects.get(owner=self.owner).snapshot["origin"]
+        self.assertEqual((origin["trial_id"], origin["search_trial_id"], origin["search_id"]), (trial.pk, trial.pk, search.pk))
+
+    def test_trial_search_rejects_foreign_trial_and_registrar(self):
+        trial, _, _ = self._market_source()
+        foreign, _, _ = self._market_source(self.other_owner)
+        client, csrf = self.verified_client(self.owner)
+        foreign_route = reverse("enterprise-owner-market-trial-prospecting", args=[foreign.pk])
+        self.assertEqual(client.post(foreign_route, {"csrfmiddlewaretoken": csrf, "mode": "retailer"}).status_code, 404)
+        registrar = EmailVerifiedClient()
+        registrar.force_login(self.registrar)
+        route = reverse("enterprise-owner-market-trial-prospecting", args=[trial.pk])
+        self.assertEqual(registrar.post(route, {"mode": "retailer"}).status_code, 403)
+        self.assertEqual(client.post(route, {"csrfmiddlewaretoken": csrf, "mode": "unsupported"}).status_code, 400)
+        self.assertFalse(ProspectSearch.objects.filter(market_trial__isnull=False).exists())
+
     def test_market_trial_click_select_prefill_save_readback_revision_and_replay(self):
         trial, search, candidate = self._market_source()
         client, csrf = self.verified_client(self.owner)
@@ -186,7 +256,8 @@ class OwnerQuoteTests(EmailVerifiedTestCase):
         self.assertContains(readback, "ribbon / US")
 
         candidate.name = "Changed later"
-        candidate.save(update_fields=["name"])
+        candidate.evidence = [{"kind": "directory", "quote": "another private source"}]
+        candidate.save(update_fields=["name", "evidence"])
         replay = self.post(client, create_fields)
         self.assertEqual(replay.status_code, 302, replay.content[:500])
         self.assertEqual(BusinessQuoteDraft.objects.filter(owner=self.owner).count(), 1)
@@ -199,6 +270,54 @@ class OwnerQuoteTests(EmailVerifiedTestCase):
         second = draft.revisions.get(revision=2)
         self.assertEqual(second.snapshot["origin"], origin)
         self.assertEqual(first.snapshot["item_label"], "Owner ribbon")
+
+    def test_market_quote_rejects_replaced_evidence_before_save(self):
+        trial, _, candidate = self._market_source()
+        client, csrf = self.verified_client(self.owner)
+        start = reverse("enterprise-owner-quote-market-start", args=[trial.pk]) + f"?candidate={candidate.pk}"
+        first_preview = client.get(start)
+        first_token = re.search(rb'name="source_token" value="([^"]+)"', first_preview.content)[1].decode("ascii")
+        fields = {"csrfmiddlewaretoken": csrf, "action": "create", "request_key": uuid4().hex,
+                  "source_token": first_token, **self.payload()}
+
+        candidate.evidence = [{"kind": "directory", "quote": "replacement private evidence"}]
+        candidate.save(update_fields=["evidence"])
+        stale = self.post(client, fields)
+        self.assertContains(stale, "重新选择", status_code=400)
+        self.assertFalse(BusinessQuoteDraft.objects.exists())
+
+        new_preview = client.get(start)
+        self.assertNotContains(new_preview, "replacement private evidence")
+        new_token = re.search(rb'name="source_token" value="([^"]+)"', new_preview.content)[1].decode("ascii")
+        self.assertNotEqual(first_token, new_token)
+        self.assertEqual(self.post(client, {**fields, "source_token": new_token}).status_code, 302)
+        origin = BusinessQuoteRevision.objects.get(owner=self.owner, revision=1).snapshot["origin"]
+        self.assertRegex(origin["candidate_evidence_digest"], r"^[0-9a-f]{64}$")
+        self.assertNotIn("evidence", origin)
+        self.assertNotIn("replacement private evidence", str(origin))
+
+    def test_market_quote_replays_a_saved_draft_without_an_evidence_digest(self):
+        trial, _, candidate = self._market_source()
+        client, csrf = self.verified_client(self.owner)
+        start = reverse("enterprise-owner-quote-market-start", args=[trial.pk]) + f"?candidate={candidate.pk}"
+        preview = client.get(start)
+        token = re.search(rb'name="source_token" value="([^"]+)"', preview.content)[1].decode("ascii")
+        salt = "tradeloom.owner-quote.market-prospect.v1"
+        origin = signing.loads(token, salt=salt)
+        origin.pop("candidate_evidence_digest")
+        old_token = signing.dumps(origin, salt=salt, compress=True)
+        payload = self.payload()
+        request_key = uuid4().hex
+        draft, _, _ = create_quote(self.owner, payload, request_key, origin=origin)
+        candidate.evidence = [{"kind": "directory", "quote": "replacement private evidence"}]
+        candidate.save(update_fields=["evidence"])
+
+        response = self.post(client, {"csrfmiddlewaretoken": csrf, "action": "create", "request_key": request_key,
+                                      "source_token": old_token, **payload})
+        expected = f"{reverse('enterprise-owner-quote-drafts')}?draft={draft.pk}&revision=1"
+        self.assertRedirects(response, expected, fetch_redirect_response=False)
+        self.assertEqual(draft.revisions.get(revision=1).snapshot["origin"], origin)
+        self.assertEqual(BusinessQuoteDraft.objects.filter(owner=self.owner).count(), 1)
 
     def test_market_quote_selector_and_source_token_enforce_owner_and_preserve_retry(self):
         trial, _, candidate = self._market_source()

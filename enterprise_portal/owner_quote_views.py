@@ -7,6 +7,7 @@ from django.contrib.auth.decorators import login_required
 from django.core import signing
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
+from django.db.models import Q
 from django.core.paginator import Paginator
 from django.http import Http404, HttpResponseForbidden
 from django.shortcuts import get_object_or_404, redirect, render
@@ -21,7 +22,7 @@ from .models import BusinessQuoteDraft, OwnerCustomerEvidenceReview, OwnerMarket
 from .customer_evidence import (
     CustomerEvidenceError, owner_inquiry_quote_seed, verify_owner_inquiry_quote_source,
 )
-from .owner_quotes import OwnerQuoteError, create_quote, revise_quote
+from .owner_quotes import OwnerQuoteError, create_quote, quote_snapshot_digest, revise_quote
 from .owner_quote_erp import (
     OwnerQuoteErpError,
     create_or_reconcile_owner_quote_draft,
@@ -50,7 +51,7 @@ _PROSPECTS_PER_PAGE = 50
 def _market_source_snapshot(owner, trial, search, candidate):
     sku = trial.sku
     saved_sku = (trial.basis or {}).get("sku") or {}
-    return {
+    snapshot = {
         "type": "owner_market_trial_selected_prospect.v1",
         "owner_id": str(owner.pk),
         "trial_id": trial.pk,
@@ -68,7 +69,11 @@ def _market_source_snapshot(owner, trial, search, candidate):
         "candidate_id": candidate.pk,
         "candidate_label": candidate.name,
         "candidate_evidence_present": True,
+        "candidate_evidence_digest": quote_snapshot_digest(candidate.evidence),
     }
+    if search.market_trial_id is not None:
+        snapshot["search_trial_id"] = search.market_trial_id
+    return snapshot
 
 
 def _verified_market_source(owner, token):
@@ -79,10 +84,11 @@ def _verified_market_source(owner, token):
     if not isinstance(source, dict) or source.get("owner_id") != str(owner.pk):
         raise OwnerQuoteError("市场来源不属于当前账号，请重新选择来源。")
     trial = OwnerMarketTrial.objects.filter(owner=owner, pk=source.get("trial_id"), sku__owner=owner).select_related("sku").first()
-    search = ProspectSearch.objects.filter(pk=source.get("search_id"), owner_key=str(owner.pk)).first()
-    if trial is None or search is None or search.criteria != source.get("search_criteria"):
+    search = ProspectSearch.objects.select_for_update().filter(pk=source.get("search_id"), owner_key=str(owner.pk)).first()
+    if (trial is None or search is None or search.criteria != source.get("search_criteria")
+            or search.market_trial_id not in (None, trial.pk)):
         raise OwnerQuoteError("市场或搜索来源已变化，请重新选择来源。")
-    candidate = ProspectCompany.objects.filter(pk=source.get("candidate_id"), search=search).first()
+    candidate = ProspectCompany.objects.select_for_update().filter(pk=source.get("candidate_id"), search=search).first()
     if candidate is None or not isinstance(candidate.evidence, list) or not candidate.evidence:
         raise OwnerQuoteError("所选潜在客户已没有可用来源依据，请重新选择。")
     current = _market_source_snapshot(owner, trial, search, candidate)
@@ -124,11 +130,16 @@ def _inquiry_source_for_create(owner, token, request_key):
         raise OwnerQuoteError("询盘复核或工作簿来源已变化，请返回客户资料页重新确认。", status=409) from exc
 
 
-def _market_quote_context(request, trial, *, candidate=None, page_number=1, error="", status=200):
-    prospects = ProspectCompany.objects.filter(
-        search__owner_key=str(request.user.pk),
+def _market_prospects(owner, trial):
+    return ProspectCompany.objects.filter(
+        Q(search__market_trial__isnull=True) | Q(search__market_trial=trial),
+        search__owner_key=str(owner.pk),
         evidence__0__isnull=False,
-    ).exclude(evidence=[]).select_related("search").only(
+    ).exclude(evidence=[])
+
+
+def _market_quote_context(request, trial, *, candidate=None, page_number=1, error="", status=200):
+    prospects = _market_prospects(request.user, trial).select_related("search").only(
         "pk", "name", "search_id", "search__mode", "search__product",
         "search__market", "search__updated",
     ).order_by(
@@ -195,9 +206,7 @@ def owner_quote_market_start(request, trial_id):
     if candidate_id:
         if not candidate_id.isascii() or not candidate_id.isdecimal() or len(candidate_id) > 18 or int(candidate_id) < 1:
             raise Http404
-        candidate = ProspectCompany.objects.filter(
-            pk=candidate_id, search__owner_key=str(request.user.pk), evidence__0__isnull=False,
-        ).exclude(evidence=[]).select_related("search").first()
+        candidate = _market_prospects(request.user, trial).filter(pk=candidate_id).select_related("search").first()
         if candidate is None or not isinstance(candidate.evidence, list) or not candidate.evidence:
             raise Http404
     return _market_quote_context(request, trial, candidate=candidate, page_number=page_number)
@@ -375,10 +384,11 @@ def owner_quote_drafts(request):
                             request.user, payload, request.POST["request_key"], origin=origin,
                         )
                 else:
-                    origin = _market_source_for_create(request.user, token, request.POST["request_key"])
-                    draft, revision, _ = create_quote(
-                        request.user, payload, request.POST["request_key"], origin=origin,
-                    )
+                    with transaction.atomic():
+                        origin = _market_source_for_create(request.user, token, request.POST["request_key"])
+                        draft, revision, _ = create_quote(
+                            request.user, payload, request.POST["request_key"], origin=origin,
+                        )
         else:
             draft, revision, _ = revise_quote(request.user, request.POST["draft_id"], payload,
                                                request.POST["expected_revision"], request.POST["request_key"],
