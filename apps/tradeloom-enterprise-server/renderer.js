@@ -29,6 +29,7 @@ function stage() {
 
 function paint() {
   const visible = stage()
+  show('startup-motion', pendingAction === 'start')
   for (const id of panels) show(id, id === visible)
   $('server-state').textContent = state.running === true ? '运行中' : state.running === false ? '未启动' : '待检查'
   $('database-state').textContent = state.database_running === true ? '运行中' : state.database_running === false ? '已停止' : '待检查'

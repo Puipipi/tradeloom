@@ -133,6 +133,7 @@ if (new URLSearchParams(location.search).get('startup') === '1') {
   form.hidden = true
   actions.hidden = true
   deepSeekSettings.hidden = true
+  document.querySelector('#startup-motion').hidden = false
   status.textContent = '正在验证公司与登录会话。'
 } else {
   window.tradeloomEnterprise.getConfig().then(config => {

@@ -9,8 +9,7 @@ function enterpriseSurfaceBounds(viewport, content) {
   if (!enterpriseOverlayVisible(viewport) || viewport.classList.contains('pi-closed')
       || viewport.classList.contains('pi-tab-inactive')) return null
   if (enterpriseOverlayIds.some(id => enterpriseOverlayVisible(document.getElementById(id)))
-      || document.body.classList.contains('titlebar-overflow-open')
-      || document.querySelector('#grid .panel.dragging') || document.querySelector('#grid .pi-tab-dragging')) return null
+      || document.body.classList.contains('titlebar-overflow-open')) return null
 
   const rect = content.getBoundingClientRect()
   const menus = document.querySelectorAll('body > .theme-menu, .pi-menu')

@@ -45,7 +45,7 @@ class Element {
 
 function createRenderer(initialState = {}, autoStartFresh = false, initialSetupState = null, localOwner = false) {
   const ids = [
-    'setup-title', 'setup-subtitle', 'notice', 'overview', 'mail', 'admin', 'binding', 'server-state', 'database-state', 'health-state',
+    'setup-title', 'setup-subtitle', 'startup-motion', 'notice', 'overview', 'mail', 'admin', 'binding', 'server-state', 'database-state', 'health-state',
     'start', 'install-note', 'open-console', 'admin-status', 'mail-tab', 'smtp-saved', 'smtp-guide', 'smtp-unreadable',
     'sender-address', 'smtp-edit', 'smtp-cancel', 'smtp-form', 'smtp-back', 'smtp-first-admin-next', 'smtp-title',
     'inactive-note', 'binding-form', 'resend-binding', 'code-form', 'refresh', 'send-admin-code', 'admin-form',
@@ -174,6 +174,7 @@ test('fresh uninstalled startup uses its owned probe result without repeating st
   assert.deepEqual(renderer.calls.map(call => call.action), ['start'])
   assert.equal(renderer.elements.get('install-note').hidden, false)
   assert.match(renderer.elements.get('notice').textContent, /正在准备本机数据库和服务/)
+  assert.equal(renderer.elements.get('startup-motion').hidden, false)
   renderer.emitStartupProgress('runtime-files')
   assert.equal(renderer.elements.get('notice').textContent, '正在准备本机运行文件…')
   renderer.emitStartupProgress('untrusted-error-path')
@@ -184,6 +185,7 @@ test('fresh uninstalled startup uses its owned probe result without repeating st
   })
   await drainMicrotasks()
   assert.equal(renderer.elements.get('notice').textContent, '启动准备完成。')
+  assert.equal(renderer.elements.get('startup-motion').hidden, true)
   assert.equal(renderer.startupProgressListenerCount(), 0)
   renderer.emitStartupProgress('web-service')
   assert.equal(renderer.elements.get('notice').textContent, '启动准备完成。', 'late progress must not overwrite the settled result')

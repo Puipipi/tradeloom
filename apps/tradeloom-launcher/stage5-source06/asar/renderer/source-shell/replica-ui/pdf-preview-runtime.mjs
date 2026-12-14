@@ -84,17 +84,20 @@ export function mountPdfPreview(container, base64, name) {
       if (disposed || generation !== renderGeneration) return
       const natural = pdfPage.getViewport({ scale: 1 })
       const naturalArea = natural.width * natural.height
-      const scale = Math.min(1, MAX_LONG_EDGE / Math.max(natural.width, natural.height), Math.sqrt(MAX_CANVAS_PIXELS / naturalArea))
+      // CSS width follows the document. Only the backing store grows with DPI.
+      const cap = Math.min(MAX_LONG_EDGE / Math.max(natural.width, natural.height), Math.sqrt(MAX_CANVAS_PIXELS / naturalArea))
+      const logicalWidth = Math.ceil(natural.width * Math.min(1, cap))
+      const scale = Math.min(Math.max(1, window.devicePixelRatio || 1), cap)
       const pageViewport = pdfPage.getViewport({ scale })
-      const width = Math.ceil(pageViewport.width)
-      const height = Math.ceil(pageViewport.height)
+      const width = Math.ceil(Math.min(MAX_LONG_EDGE, pageViewport.width))
+      const height = Math.ceil(Math.min(MAX_LONG_EDGE, pageViewport.height))
       if (!Number.isFinite(width) || !Number.isFinite(height) || width < 1 || height < 1
         || width > MAX_LONG_EDGE || height > MAX_LONG_EDGE || width * height > MAX_CANVAS_PIXELS) {
         throw new Error('page dimensions exceed preview limits')
       }
       canvas.width = width
       canvas.height = height
-      canvas.style.width = `${width}px`
+      canvas.style.width = `${logicalWidth}px`
       canvas.style.height = 'auto'
       const context = canvas.getContext('2d', { alpha: false })
       if (!context) throw new Error('canvas unavailable')
@@ -114,6 +117,13 @@ export function mountPdfPreview(container, base64, name) {
     }
   }
 
+  let density = window.devicePixelRatio
+  const onDensityChange = () => {
+    if (density === window.devicePixelRatio) return
+    density = window.devicePixelRatio
+    void renderPage()
+  }
+  window.addEventListener('resize', onDensityChange)
   previous.addEventListener('click', () => {
     const nextPage = Math.max(1, Number(page.value) - 1)
     page.value = String(nextPage)
@@ -178,6 +188,7 @@ export function mountPdfPreview(container, base64, name) {
   return () => {
     if (disposed) return
     disposed = true
+    window.removeEventListener('resize', onDensityChange)
     renderGeneration++
     renderTask?.cancel()
     renderTask = null

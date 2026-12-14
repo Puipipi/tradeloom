@@ -48,6 +48,8 @@ function stageRenderer(destination) {
     `--ui-titlebar-height:${titlebar}; --ui-titlebar-leading:${titlebarLeading}; --ui-scenebar-height:${scenebar};`)
   style = replace(style, '--ui-panel-header-height:25px; --ui-control-size:18px;',
     `--ui-panel-header-height:${panelHeader}; --ui-control-size:${control};`)
+  style = replaceBetween(style, '.panel.dragging{', '.drop-ghost{',
+    readFileSync(path.join(__dirname, 'panel-motion.css'), 'utf8') + '\n')
   writeFileSync(styleFile, style)
   appendFileSync(styleFile, `
 #enterprise-return-workbench[hidden], #enterprise-publication-entry[hidden], body.enterprise-account-visible #ui-sidebar-toggle,
@@ -100,6 +102,20 @@ body.enterprise-account-visible #btn-toolbar-overflow {
   })
 
 ` + readFileSync(path.join(__dirname, 'component-tabs.js'), 'utf8') + '\n')
+  tabs = replace(tabs, '    drag?.preview?.remove()', `    drag?.edge?.removeAttribute('data-drop-edge')
+    drag?.preview?.remove()`)
+  tabs = replaceBetween(tabs, "    drag.target?.panel?.classList.remove('snap-target')", '    if (drag.target?.rect)', `    const next = dropTarget(drag, event.clientX, event.clientY)
+    if (next?.panel !== drag.target?.panel || next?.index !== drag.target?.index) {
+      drag.target?.panel?.classList.remove('snap-target')
+      drag.edge?.removeAttribute('data-drop-edge')
+      next?.panel?.classList.add('snap-target')
+      const buttons = next?.panel?.querySelectorAll('[data-component-tab]')
+      drag.edge = buttons?.[next.index] || buttons?.[buttons.length - 1]
+      if (drag.edge) drag.edge.dataset.dropEdge = buttons[next.index] ? 'before' : 'after'
+    }
+    drag.target = next
+`)
+  tabs += '\n' + readFileSync(path.join(__dirname, 'panel-motion.js'), 'utf8')
   writeFileSync(tabsFile, replace(tabs, 'window.sourcePanelTabs = { storageKey', 'window.sourcePanelTabs = { activate, entries, storageKey'))
 
   interactions = interactions.replaceAll('\r\n', '\n')
@@ -145,6 +161,23 @@ body.enterprise-account-visible #btn-toolbar-overflow {
         void maximize(panel, panel.querySelector('.pi-fullscreen'))
         return changed
       }`)
+  interactions = replace(interactions, 'slotRects: releasedSlotRects,', 'slotRects: releasedSlotRects, previewInsertion,')
+  interactions = replace(interactions, '  function insertPanelSlot(event) {', `  function previewInsertion(source, target, { axis, side }) {
+    const grid = source.closest('#grid')
+    const info = grid && sceneGridInfo(grid)
+    if (!info) return
+    const sourceId = source.dataset.panelId, targetId = target.dataset.panelId
+    const full = treeFor(info)?.tree
+    if (!full || !insertTreeLeaf(full, targetId, sourceId, axis, side)) return
+    const tree = closedPanelProjectionFor(info)?.tree || full
+    const next = insertTreeLeaf(tree, targetId, sourceId, axis, side)
+    if (!next) return
+    return treeRects(next, gridContentBounds(grid), {
+      x: sceneGridGap(grid, 'x'), y: sceneGridGap(grid, 'y'),
+    }).get(sourceId)
+  }
+
+  function insertPanelSlot(event) {`)
   writeFileSync(interactionsFile, interactions)
 
   const file = path.join(destination, 'replica-ui/renderer.js')
@@ -781,6 +814,30 @@ async function showSettings() {
     for (const button of document.querySelectorAll('[data-sidebar-action]:not([data-sidebar-action="settings"])')) { button.disabled = true; button.hidden = true }
   } else if (typeof window.app?.sourceConfig === 'function') {`)
   source = replace(source, "  } else {\n    setStatus('界面预览 · 不连接业务服务', false)", "  } else if (window.enterpriseWorkbench) {\n    setStatus('企业工作区', false)\n  } else {\n    setStatus('界面预览 · 不连接业务服务', false)")
+  // Keep web contents in their original slots while dragging. Translating
+  // the HTML alone would separate the header from its native child view.
+  source = replaceBetween(source, '    dropHint.element.remove()', '  const cancel = () => end({ pointerId: pending?.pointerId }', `    dropHint.element.remove()
+    dropHint.preview.remove()
+    dropHint.panel.classList.remove('snap-target')
+    dropHint = null
+  }
+  const applyPoint = point => {
+    if (!panel.isConnected || !dragging || !point) return
+    const target = findSnapTarget(point.x, point.y, panel)
+    const key = target ? [target.panel.dataset.panelId, target.insert && target.directionKey].join('/') : ''
+    if ((dropHint?.key || '') === key) return
+    clearDropHint()
+    const hint = target && window.enterprisePanelMotion.showDrop(panel, target)
+    if (hint) dropHint = { key, ...hint }
+  }
+`)
+  source = replaceBetween(source, '    const rect = panel.getBoundingClientRect()\n    const layoutWidth = panel.offsetWidth', '    try { handle.setPointerCapture', `    pending = { pointerId: e.pointerId, x: e.clientX, y: e.clientY }
+`)
+  source = replace(source, "      panel.style.zIndex = '10000'\n      panel.style.transition = 'none'", '')
+  source = replace(source, 'function findSnapTarget(x, y, self) {', `function findSnapTarget(x, y, self) {
+  const origin = self.getBoundingClientRect()
+  if (x >= origin.left && x < origin.right && y >= origin.top && y < origin.bottom) return null`)
+  source = replace(source, '    restoreStyle(state)\n', '')
   writeFileSync(file, source)
 }
 

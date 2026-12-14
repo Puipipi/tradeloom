@@ -347,32 +347,59 @@ if (editor) {
   })
 }
 
-function paint() {
-  layer.style.transform = 'translate(' + view.x + 'px, ' + view.y + 'px) scale(' + view.scale + ')'
+function paint(resting = true) {
+  // Snap only the rendered offsets. Keep the zoom pivot and drag math unrounded.
+  const ratio = root.ownerDocument.defaultView.devicePixelRatio || 1
+  const pixel = value => resting ? Math.round(value * ratio) / ratio : value
+  layer.style.transform = 'translate(' + pixel(view.x) + 'px, ' + pixel(view.y) + 'px) scale(' + view.scale + ')'
   const percentage = Math.round(view.scale * 100) + '%'
   zoomReset.textContent = percentage
   counts.textContent = '节点 ' + nodes.length + ' · 连线 ' + edges.length + ' · ' + percentage
 }
 
-function fit() {
+let initialObserver
+function cancelInitialFit() {
+  initialObserver?.disconnect()
+  initialObserver = undefined
+}
+
+function fit(initial = false) {
+  if (!initial || !nodes.length) cancelInitialFit()
+  if (!nodes.length) return
   const { width, height } = surface.getBoundingClientRect()
-  if (!nodes.length || !width || !height) return
+  if (width <= 0 || height <= 0) {
+    if (initial && !initialObserver) {
+      initialObserver = new ResizeObserver(() => { if (initialObserver) fit(true) })
+      initialObserver.observe(surface)
+    }
+    return
+  }
+  cancelInitialFit()
   const left = Math.min(...nodes.map(node => node.x)) - 8
   const right = Math.max(...nodes.map(node => node.x)) + NODE_W + 8
   const top = Math.min(...nodes.map(node => node.y)) - 8
   // The original backward edge travels below same-row nodes.
   const hasBackwardEdges = edges.some(([a, b]) => nodes[b].x < nodes[a].x + NODE_W)
   const bottom = Math.max(...nodes.map(node => node.y)) + NODE_H + (hasBackwardEdges ? 48 : 8)
-  const scale = Math.min(1.6, Math.max(.05, Math.min((width - 32) / (right - left), (height - 32) / (bottom - top))))
+  const available = Math.min((width - 32) / (right - left), (height - 32) / (bottom - top))
+  // Open at reading size. Explicit Fit remains the full-graph overview.
+  const scale = initial ? Math.min(1, Math.max(.9, available)) : Math.min(1.6, Math.max(.05, available))
+  const entry = nodes.find(node => node.kind === 'input') || nodes[0]
+  function offset(size, start, end, anchor) {
+    if (!initial || (end - start) * scale <= size - 32) return (size - (end + start) * scale) / 2
+    // A sparse graph may have nothing at its midpoint. Keep a real node in view.
+    return Math.max(size - 16 - end * scale, Math.min(16 - start * scale, size / 2 - anchor * scale))
+  }
   Object.assign(view, {
-    x: (width - (right - left) * scale) / 2 - left * scale,
-    y: (height - (bottom - top) * scale) / 2 - top * scale,
+    x: offset(width, left, right, entry.x + NODE_W / 2),
+    y: offset(height, top, bottom, entry.y + NODE_H / 2),
     scale,
   })
   paint()
 }
 
 function zoom(scale, x = surface.clientWidth / 2, y = surface.clientHeight / 2) {
+  cancelInitialFit()
   const next = Math.min(2, Math.max(.05, scale))
   view.x = x - (x - view.x) * next / view.scale
   view.y = y - (y - view.y) * next / view.scale
@@ -425,9 +452,10 @@ surface.addEventListener('pointermove', event => {
     })
     return
   }
+  cancelInitialFit()
   view.x = event.clientX - drag.offsetX
   view.y = event.clientY - drag.offsetY
-  paint()
+  paint(false)
 })
 surface.addEventListener('pointerup', async event => {
   if (linkDrag?.id === event.pointerId) {
@@ -446,6 +474,7 @@ surface.addEventListener('pointerup', async event => {
   if (drag?.id !== event.pointerId) return
   const { index, original, moved } = drag
   drag = null
+  if (!original) return paint()
   if (!moved) return
   const { x, y } = nodes[index]
   if (x === original.x && y === original.y) return
@@ -457,6 +486,7 @@ surface.addEventListener('lostpointercapture', event => {
     selectOutput(null)
   }
   if (drag?.id !== event.pointerId) return
+  if (!drag.original) paint()
   if (drag.moved) updateNode(drag.index, drag.original)
   drag = null
 })
@@ -476,6 +506,7 @@ surface.addEventListener('keydown', event => {
   const offset = { ArrowLeft: [32, 0], ArrowRight: [-32, 0], ArrowUp: [0, 32], ArrowDown: [0, -32] }[event.key]
   if (!offset) return
   event.preventDefault()
+  cancelInitialFit()
   view.x += offset[0]
   view.y += offset[1]
   paint()
@@ -593,7 +624,7 @@ if (renameTab) {
 } else {
   reload.addEventListener('click', () => { if (canReload()) location.reload() })
 }
-root.querySelector('[data-fit]').addEventListener('click', fit)
+root.querySelector('[data-fit]').addEventListener('click', () => fit())
 root.querySelector('[data-arrange]')?.addEventListener('click', () => saveGraph('arrange'))
 root.querySelector('[data-copy-markdown]').addEventListener('click', copyWorkflowMarkdown)
 root.querySelectorAll('[data-add-node]').forEach(button => {
@@ -609,4 +640,4 @@ root.querySelector('[data-zoom="in"]').addEventListener('click', () => zoom(view
 root.querySelector('[data-zoom="out"]').addEventListener('click', () => zoom(view.scale / 1.1))
 zoomReset.addEventListener('click', () => zoom(1))
 renderGraph()
-if (root.querySelector('.tl-wf-tabs a[aria-current="page"]')) fit()
+if (root.querySelector('.tl-wf-tabs a[aria-current="page"]')) fit(true)

@@ -1,0 +1,35 @@
+/* A drawn outline and a location thumbnail stay visible around native views. */
+.panel.dragging,.panel.pi-tab-dragging{
+  border-color:var(--accent);box-shadow:0 0 0 1px var(--accent-soft);cursor:grabbing;
+}
+.panel.dragging .panel-header,.panel.pi-tab-dragging .panel-header{
+  background:color-mix(in srgb,var(--accent) 10%,var(--panel-header));
+}
+.panel.snap-target{border-color:var(--accent);box-shadow:none}
+.panel.snap-target .panel-header{position:relative}
+.panel.snap-target .panel-header:has(.panel-drop-hint){z-index:10002}
+.panel.snap-target .panel-header:has(.panel-drop-hint)>:not(.panel-drop-hint){visibility:hidden}
+.panel-drop-hint{
+  position:absolute;inset:0;z-index:5;pointer-events:none;display:flex;
+  align-items:center;justify-content:center;gap:7px;overflow:hidden;
+  background:color-mix(in srgb,var(--accent) 13%,var(--panel-header));
+  color:var(--text);font:600 12px/1.2 var(--ui-font,sans-serif);white-space:nowrap;
+}
+.tl-drop-map{
+  position:relative;width:26px;height:16px;overflow:hidden;flex:none;
+  background:var(--panel-header);border:1px solid color-mix(in srgb,var(--accent) 65%,var(--line));border-radius:3px;
+}
+.tl-drop-map span{position:absolute;min-width:2px;min-height:2px;background:var(--accent)}
+.tl-drop-preview,.pi-tab-split-preview{
+  position:fixed;z-index:10001;pointer-events:none;border:0;border-radius:var(--radius);
+  outline:2px solid var(--accent);background:color-mix(in srgb,var(--accent) 9%,transparent);
+}
+.pi-component-tabs{position:relative}
+.pi-component-tabs:has(.tl-tab-line) button[aria-selected="true"]{border-bottom-color:transparent}
+.tl-tab-line{position:absolute;bottom:0;height:2px;pointer-events:none;background:var(--accent);transform-origin:left center}
+.pi-component-tabs [data-drop-edge="before"]{box-shadow:inset 2px 0 var(--accent)}
+.pi-component-tabs [data-drop-edge="after"]{box-shadow:inset -2px 0 var(--accent)}
+@media (prefers-reduced-motion:no-preference) {
+  html:not(.reduce-motion) :is(.tl-drop-preview,.panel-drop-hint,.pi-tab-split-preview){animation:tl-drop-in 100ms ease-out}
+}
+@keyframes tl-drop-in{from{opacity:.55}to{opacity:1}}

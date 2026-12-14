@@ -492,9 +492,28 @@ function startupFeedback(localOwner = false) {
       const page = `<!doctype html><meta charset="utf-8">
       <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
       <style>body{margin:26px;color:#17283b;background:#f8fafc;font:15px "Microsoft YaHei UI",sans-serif}
-      h1{font-size:21px}progress{width:100%;height:6px}</style>
+      :root{--border:#d7dde7;--accent:#2563eb}
+      h1{font-size:21px;margin:0 0 10px}
+      p{margin:0 0 16px;line-height:1.5}
+      .startup-track { height:5px; border-radius:5px; overflow:hidden; background:var(--border); }
+      .startup-track::after {
+        content:""; display:block; width:25%; height:100%; border-radius:inherit;
+        background:var(--accent); transform:translateX(150%);
+      }
+      @media (prefers-reduced-motion:no-preference) {
+        .startup-track::after { animation:startup-sweep 1.15s ease-in-out infinite alternate; }
+      }
+      @keyframes startup-sweep {
+        from { transform:translateX(0); }
+        to { transform:translateX(300%); }
+      }
+      @media (forced-colors:active) {
+        .startup-track::after { background:Highlight; forced-color-adjust:none; }
+      }
+      </style>
       <h1>${upgrading ? (localOwner ? '正在升级本机老板版' : '正在升级企业服务端') : localOwner ? '正在打开老板工作台' : '正在准备服务器'}</h1>
-      <p>${upgrading ? '正在保留恢复副本并更新本机服务，请勿关机。' : localOwner ? '正在准备本机数据库和服务，首次启动可能需要几分钟。' : '正在检查本机服务和连接配置，请稍候。'}</p><progress></progress>`
+      <p>${upgrading ? '正在保留恢复副本并更新本机服务，请勿关机。' : localOwner ? '正在准备本机数据库和服务，首次启动可能需要几分钟。' : '正在检查本机服务和连接配置，请稍候。'}</p>
+      <div class="startup-track" role="progressbar" aria-label="${upgrading ? '正在升级本机服务' : '正在准备本机服务'}"></div>`
       await win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(page))
       if (mayShow && win && !win.isDestroyed()) {
         if (presentation) presentation.show(win)

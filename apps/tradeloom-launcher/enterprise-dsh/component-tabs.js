@@ -42,9 +42,11 @@
     if (current === id) return true
     const from = info.panels.find(item => item.dataset.panelId === current)
     const change = () => {
+      const before = window.enterprisePanelMotion.tabRect(from)
       group.active = id
       if (!replace(info, layout)) return false
       showSelected(target, focus)
+      window.enterprisePanelMotion.switchTab(before, target)
       return true
     }
     if (from?.classList.contains('pi-maximized')) return window.sourcePanelTabs.switchMaximized(from, target, change)

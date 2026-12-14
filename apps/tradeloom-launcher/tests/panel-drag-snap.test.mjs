@@ -42,13 +42,15 @@ test('panel drop selects a neighboring edge for insertion and the center for slo
 
 test('split-tree insertion moves a leaf beside its target without losing panel identities', async () => {
   const interactions = await readFile(interactionsPath, 'utf8')
-  const helpers = sourceBetween(interactions, 'function withoutTreeLeaf(node, id) {', 'function insertPanelSlot(event) {')
+  const engine = interactions.slice(0, interactions.indexOf('})());') + '})());'.length)
+  const helpers = sourceBetween(interactions, 'function insertTreeLeaf(', 'function insertPanelSlot(event) {')
   const validator = sourceBetween(interactions, 'function validSplitTree(tree, panelIds) {', 'function saveSplitTree(')
-  const { move, valid } = runInNewContext(`${validator}
+  const { move, valid } = runInNewContext(`const window = {};
+  ${engine}
+  ${validator}
   ${helpers}
   ({ valid: validSplitTree, move: (tree, sourceId, targetId, axis, side) => {
-    const remainder = withoutTreeLeaf(tree, sourceId)
-    return setTreePaths(insertTreeLeaf(remainder, targetId, sourceId, axis, side))
+    return setTreePaths(insertTreeLeaf(tree, targetId, sourceId, axis, side))
   } })`)
   const moved = move({
     kind: 'split', axis: 'x', boundary: 1, ratio: 0.5, path: 'r',

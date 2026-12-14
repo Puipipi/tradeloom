@@ -2080,7 +2080,8 @@ test('enterprise surfaces yield to shell overlays and resume with current bounds
     document: {
       body: element([]),
       getElementById: id => id === 'modal-mask' ? modal : null,
-      querySelector: selector => selector === '#grid .panel.dragging' && state.drag,
+      querySelector: selector => selector === '#grid .panel.dragging' && state.drag === 'panel'
+        || selector === '#grid .pi-tab-dragging' && state.drag === 'tab',
       querySelectorAll: selector => selector === 'body > .theme-menu, .pi-menu' ? state.menus : state.expanded,
     },
   }
@@ -2088,8 +2089,11 @@ test('enterprise surfaces yield to shell overlays and resume with current bounds
   runInNewContext(readFileSync(require.resolve('../enterprise-dsh/panel-renderers.js'), 'utf8'), context)
   const bounds = () => JSON.stringify(context.enterpriseSurfaceBounds(panel, content))
   assert.equal(bounds(), '[0,0,300,200]')
-  state.drag = true
-  assert.equal(bounds(), 'null')
+  // Moving either grip must never blank native content under the stationary shell.
+  for (const type of ['panel', 'tab']) {
+    state.drag = type
+    assert.equal(bounds(), '[0,0,300,200]')
+  }
   state.drag = false
   state.menus = [menu]
   assert.equal(bounds(), 'null')
@@ -2150,4 +2154,44 @@ test('component groups respect scene layout, explicit splits and permission chan
   const restricted = { ...scene, geometry: scene.geometry.slice(0, 2) }
   assert.equal(api.groups(restricted)[1].active, 'files')
   assert.equal(api.groups(scene)[1].active, 'preview')
+})
+
+test('generated workbench keeps the dragged panel in place and animates only the selected tab marker', t => {
+  const { stageRenderer } = require('../enterprise-dsh/stage-renderer.cjs')
+  const root = mkdtempSync(path.join(tmpdir(), 'tl-panel-motion-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  stageRenderer(root)
+  const read = name => readFileSync(path.join(root, 'replica-ui', name), 'utf8')
+  const renderer = read('renderer.js')
+  const snap = renderer.slice(renderer.indexOf('function findSnapTarget('), renderer.indexOf('function swapGeom('))
+  const panel = left => ({ getBoundingClientRect: () => ({ left, right: left + 100, top: 0, bottom: 80,
+    width: 100, height: 80 }), classList: { contains: () => false } })
+  const a = panel(0), b = panel(110)
+  const find = runInNewContext(snap + '\nfindSnapTarget', { grid: { querySelectorAll: () => [a, b] } })
+  assert.equal(find(85, 30, a), null)
+  assert.equal(find(111, 30, a).directionKey, 'left')
+  assert.equal(find(150, 30, a).insert, false)
+
+  let reduced = false
+  let marker, animation
+  const scope = { addEventListener() {}, localStorage: { getItem: () => 'on' } }
+  const document = {
+    addEventListener() {}, documentElement: { classList: { contains: () => reduced } },
+    createElement: () => ({ style: {}, setAttribute() {}, remove() { marker = null },
+      animate(frames, options) { animation = { frames, options }; return animation } }),
+  }
+  runInNewContext(read('panel-tabs.js'), { window: scope, document })
+  const bar = { ...panel(100), scrollLeft: 0, append(span) { marker = span } }
+  const target = { querySelectorAll: () => [],
+    querySelector: selector => selector === '.pi-component-tabs' ? bar : panel(190) }
+  const before = { left: 100, width: 75 }
+  scope.enterprisePanelMotion.switchTab(before, target)
+  assert.equal(marker.style.left, '90px')
+  assert.equal(animation.options.id, 'tl-tab-slide')
+  assert.equal(animation.frames[0].transform, 'translateX(-90px) scaleX(0.75)')
+  animation.onfinish()
+  assert.equal(marker, null)
+  reduced = true
+  scope.enterprisePanelMotion.switchTab(before, target)
+  assert.equal(marker, null)
 })

@@ -1,0 +1,70 @@
+// Native child views are composited above HTML. Keep their content and bounds
+// stable until pointerup. The destination also appears in the unobscured header.
+;(() => {
+  function motionEnabled() {
+    if (document.documentElement.classList.contains('reduce-motion')) return false
+    // The workbench has its own motion setting, shared with panel expansion.
+    try {
+      const setting = window.localStorage.getItem('uiPreviewMotion')
+      if (setting) return setting === 'on'
+    } catch { /* use system preference */ }
+    return !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  }
+
+  function tabRect(panel) {
+    return panel?.querySelector('.pi-component-tabs [aria-selected="true"]')?.getBoundingClientRect()
+  }
+
+  function switchTab(before, target) {
+    target.querySelectorAll('.tl-tab-line').forEach(line => line.remove())
+    const bar = target.querySelector('.pi-component-tabs')
+    const after = tabRect(target)
+    if (!before?.width || !after?.width || !bar || !motionEnabled()) return
+    const line = document.createElement('span')
+    line.className = 'tl-tab-line'
+    line.setAttribute('aria-hidden', 'true')
+    const box = bar.getBoundingClientRect()
+    line.style.left = (after.left - box.left + bar.scrollLeft) + 'px'
+    line.style.width = after.width + 'px'
+    bar.append(line)
+    const animation = line.animate([
+      { transform: 'translateX(' + (before.left - after.left) + 'px) scaleX(' + before.width / after.width + ')' },
+      { transform: 'none' },
+    ], { duration: 175, easing: 'cubic-bezier(.2,.75,.2,1)', id: 'tl-tab-slide' })
+    animation.onfinish = animation.oncancel = () => line.remove()
+  }
+
+  function showDrop(source, target) {
+    const panel = target.panel
+    const grid = panel.closest('#grid')
+    const header = panel.querySelector('.panel-header')
+    if (!header || !grid) return
+    const slots = window.sourcePanelTabs
+    const insert = target.insert && slots.previewInsertion?.(slots.slotPanel(source), slots.slotPanel(panel), target)
+    const rect = insert || panel.getBoundingClientRect()
+    const region = grid.getBoundingClientRect()
+    const preview = document.createElement('div')
+    preview.className = 'tl-drop-preview'
+    preview.setAttribute('aria-hidden', 'true')
+    Object.assign(preview.style, { left: rect.left + 'px', top: rect.top + 'px',
+      width: rect.width + 'px', height: rect.height + 'px' })
+    document.body.append(preview)
+    const element = document.createElement('span')
+    element.className = 'panel-drop-hint'
+    element.setAttribute('role', 'status')
+    const map = document.createElement('span')
+    map.className = 'tl-drop-map'
+    map.setAttribute('aria-hidden', 'true')
+    const tile = document.createElement('span')
+    Object.assign(tile.style, { left: 100 * (rect.left - region.left) / region.width + '%',
+      top: 100 * (rect.top - region.top) / region.height + '%',
+      width: 100 * rect.width / region.width + '%', height: 100 * rect.height / region.height + '%' })
+    map.append(tile)
+    element.append(map, insert ? target.direction + '插入' : '交换位置')
+    header.append(element)
+    panel.classList.add('snap-target')
+    return { element, panel, preview }
+  }
+
+  window.enterprisePanelMotion = { tabRect, switchTab, showDrop }
+})()

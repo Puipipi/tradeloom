@@ -3,27 +3,34 @@ import test from 'node:test'
 
 const canvasModule = new URL('../static/enterprise_portal/workbench-workflow-canvas.js', import.meta.url)
 
-async function mountCanvas(t, title, graph, clipboard) {
+async function mountCanvas(t, title, graph, clipboard, viewport) {
   const message = { hidden: true }
   const edgeLayer = { replaceChildren() {}, append() {} }
   const layer = { querySelector: () => edgeLayer, append() {}, style: {} }
   const controller = { addEventListener() {} }
+  const controls = () => ({ addEventListener(type, callback) { this[type] = callback } })
+  const surface = {
+    ...controls(), getBoundingClientRect: () => viewport,
+    get clientWidth() { return viewport.width }, get clientHeight() { return viewport.height },
+    focus() {}, setPointerCapture() {},
+  }
   let click
   const selectors = new Map([
     ['.tl-wf-tabs [aria-current="page"]', { title }],
-    ['.tl-wf-surface', controller],
+    ['.tl-wf-surface', surface],
     ['.tl-wf-layer', layer],
     ['.tl-wf-counts', {}],
     ['[data-node-message]', message],
     ['[data-reload]', controller],
-    ['[data-fit]', controller],
-    ['[data-zoom="reset"]', { ...controller }],
-    ['[data-zoom="in"]', controller],
+    ['[data-fit]', controls()],
+    ['[data-zoom="reset"]', controls()],
+    ['[data-zoom="in"]', controls()],
     ['[data-zoom="out"]', controller],
     ['[data-copy-markdown]', { addEventListener(event, handler) { assert.equal(event, 'click'); click = handler } }],
   ])
+  if (viewport) selectors.set('.tl-wf-tabs a[aria-current="page"]', { title })
   const root = {
-    dataset: {}, ownerDocument: { defaultView: { navigator: { clipboard } } },
+    dataset: {}, ownerDocument: { defaultView: { navigator: { clipboard }, devicePixelRatio: 1.25 } },
     querySelector: selector => selectors.get(selector), querySelectorAll: () => [],
   }
   t.mock.method(globalThis, 'fetch', () => { throw new Error('Copy must not make a request') })
@@ -31,11 +38,14 @@ async function mountCanvas(t, title, graph, clipboard) {
     querySelector: () => root,
     getElementById: () => ({ textContent: JSON.stringify(graph) }),
     createElement: () => ({ style: { setProperty() {} }, append() {}, setAttribute() {} }),
-    createElementNS: () => ({ setAttribute() {} }),
+    createElementNS: () => ({ setAttribute() {}, remove() {} }),
   }
   t.after(() => { delete globalThis.document })
   await import(`${canvasModule.href}?fixture=${encodeURIComponent(t.name)}`)
-  return { click, message }
+  return { click, message, surface, controls: selectors, transform() {
+    const [, x, y, scale] = layer.style.transform.match(/^translate\(([-.\d]+)px, ([-.\d]+)px\) scale\(([.\d]+)\)$/)
+    return { x: Number(x), y: Number(y), scale: Number(scale) }
+  } }
 }
 
 test('copy matches the Stage 6.17 headings and displayed graph order', async t => {
@@ -80,3 +90,58 @@ test('copy reports an unavailable clipboard visibly', async t => {
   await click()
   assert.deepEqual(message, { hidden: false, textContent: '复制工作流 Markdown 失败：当前窗口未提供剪贴板写入能力' })
 })
+
+const small = { nodes: [{ kind: 'input', title: '输入', x: 20, y: 40 }], edges: [] }
+
+test('opening a small workflow keeps native size, explicit fit and reset remain available', async t => {
+  const { controls, transform, surface } = await mountCanvas(t, '画布', small, null, { width: 801, height: 503 })
+  assert.equal(transform().scale, 1)
+  controls.get('[data-fit]').click({ type: 'click' })
+  assert.equal(transform().scale, 1.6)
+  controls.get('[data-zoom="reset"]').click()
+  assert.equal(transform().scale, 1)
+  surface.pointerdown({ isPrimary: true, button: 0, pointerId: 1, target: { closest() {} }, clientX: 0, clientY: 0 })
+  surface.pointermove({ pointerId: 1, clientX: .25, clientY: .5 })
+  await surface.pointerup({ pointerId: 1 })
+  for (const value of [transform().x, transform().y]) assert.ok(Number.isInteger(value * 1.25))
+})
+
+test('opening a sparse workflow shows the entry node, explicit Fit still shows both ends', async t => {
+  const graph = { nodes: [{ kind: 'output', title: '输出', x: 5000, y: -3500 }, ...small.nodes], edges: [[1, 0]] }
+  const { controls, transform } = await mountCanvas(t, '画布', graph, null, { width: 801, height: 503 })
+  const { x, y, scale } = transform()
+  assert.equal(scale, .9)
+  assert.ok(x + 20 * scale >= 0 && x + 210 * scale <= 801)
+  assert.ok(y + 40 * scale >= 0 && y + 136 * scale <= 503)
+  controls.get('[data-fit]').click()
+  const all = transform()
+  assert.ok(all.x + 20 * all.scale >= 0 && all.x + 5190 * all.scale <= 801)
+  assert.ok(all.y - 3500 * all.scale >= 0 && all.y + 136 * all.scale <= 503)
+})
+
+for (const manual of [false, true]) {
+  test('hidden canvas waits for layout and respects manual zoom: ' + manual, async t => {
+    let notify, disconnected = false
+    globalThis.ResizeObserver = class {
+      constructor(callback) { notify = callback }
+      observe() {}
+      disconnect() { disconnected = true }
+    }
+    t.after(() => { delete globalThis.ResizeObserver })
+    const viewport = { width: 0, height: 0 }
+    const { controls, transform } = await mountCanvas(t, '画布', small, null, viewport)
+    viewport.width = 800
+    notify()
+    assert.equal(disconnected, false)
+    if (manual) controls.get('[data-zoom="in"]').click()
+    viewport.height = 500
+    notify()
+    assert.equal(disconnected, true)
+    const final = transform()
+    assert.equal(final.scale, manual ? 1.1 : 1)
+    if (!manual) assert.ok(Math.abs(final.x - 285) < 1)
+    viewport.width = 1200
+    notify()
+    assert.deepEqual(transform(), final)
+  })
+}

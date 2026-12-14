@@ -1799,6 +1799,8 @@ async function openEnterpriseWorkbench({
     view.setVisible(false)
     win.contentView.addChildView(view)
     try {
+      // Let fit-to-view pages measure the real viewport before first paint.
+      if (panel.bounds) view.setBounds(panel.bounds)
       await guest.loadURL(new URL(route, base).href)
       if (panels.get(id) !== panel || !stillCurrent()) return
       panel.ready = true

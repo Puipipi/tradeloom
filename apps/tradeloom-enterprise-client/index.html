@@ -35,6 +35,21 @@
     .secondary-actions button { flex:1; }
     #deepseek-settings { margin-top:24px; }
     #deepseek-settings .secondary-actions { margin-top:8px; }
+    .startup-track { height:5px; border-radius:5px; overflow:hidden; background:var(--border); }
+    .startup-track::after {
+      content:""; display:block; width:25%; height:100%; border-radius:inherit;
+      background:var(--accent); transform:translateX(150%);
+    }
+    @media (prefers-reduced-motion:no-preference) {
+      .startup-track::after { animation:startup-sweep 1.15s ease-in-out infinite alternate; }
+    }
+    @keyframes startup-sweep {
+      from { transform:translateX(0); }
+      to { transform:translateX(300%); }
+    }
+    @media (forced-colors:active) {
+      .startup-track::after { background:Highlight; forced-color-adjust:none; }
+    }
     #status { min-height:1.6em; margin-top:16px; overflow-wrap:anywhere; }
     @media (max-width:440px) { h1 { font-size:22px; } }
     @media (forced-colors:active) { .primary { border:2px solid Highlight; } }
@@ -78,6 +93,7 @@
     <button id="login-button" class="primary" type="submit" hidden disabled>登录</button>
     <div class="secondary-actions"><button id="open-browser-login" type="button" hidden>在浏览器登录</button><button id="cancel-change" type="button" hidden>取消更换</button></div>
   </form>
+  <div id="startup-motion" hidden class="startup-track" role="progressbar" aria-label="正在验证公司与登录会话"></div>
   <p id="status" role="status" aria-live="polite"></p>
   </main>
   <script src="renderer.js"></script>
