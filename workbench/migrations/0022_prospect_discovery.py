@@ -2,6 +2,7 @@
 
 from django.db import migrations, models
 import django.db.models.deletion
+from workbench.migrations._legacy_prospect_schema import CreateOrAdoptProspects
 
 
 class Migration(migrations.Migration):
@@ -10,7 +11,7 @@ class Migration(migrations.Migration):
         ('workbench', '0021_erp_draft_doctype_allowlist'),
     ]
 
-    operations = [
+    prospect_operations = [
         migrations.CreateModel(
             name='ProspectPage',
             fields=[
@@ -70,3 +71,6 @@ class Migration(migrations.Migration):
             constraint=models.UniqueConstraint(condition=models.Q(('owner_key__isnull', False)), fields=('owner_key', 'criteria'), name='prospect_search_owner_criteria'),
         ),
     ]
+    operations = [CreateOrAdoptProspects(
+        database_operations=prospect_operations, state_operations=prospect_operations,
+    )]
