@@ -62,8 +62,12 @@ def extract(rows,tab):
                 "计时表 · 请核对是否已折为每件秒数，再填写当前工价和有效时间")
     elif tab in ("design","cost") and val(3,4)=="产品描述" and val(3,14)=="装箱率":
         for n in range(4,513):
-            if val(n,2) and val(n,14):
+            # A missing carton quantity should not hide a described product.
+            if val(n,2) and (val(n,14) or val(n,4) or val(n,5)):
+                if tab=="cost" and not (val(n,6) or val(n,28)):
+                    continue
                 add(n,dict(item=val(n,2),name=val(n,4),width=val(n,5),length=val(n,9),per_box=val(n,14),
-                    old=val(n,6),usage=val(n,28)), "展会报价 · 核实原币种和用量单位，不沿用推算的工厂价格")
+                    old=val(n,6),usage=val(n,28)), ("展会报价 · " + ("缺装箱率，请手填。 " if not val(n,14) else "")
+                    + "核实原币种和用量单位，不沿用推算的工厂价格"))
     require(result,"未找到可带入的行，请检查左起第一张表的表头和数值，或直接手填。")
     return result

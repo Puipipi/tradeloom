@@ -1,4 +1,5 @@
   {% if can_add and caps.records_read and not caps.owner_tools %}
+  {% load static %}<script src="{% static 'enterprise_portal/registration-tabs.js' %}" defer></script>
   <div class="record-switch" role="group" aria-label="工厂登记">
     <a href="#record-new">新增登记</a>　<a href="#record-log">登记历史</a>
   </div>

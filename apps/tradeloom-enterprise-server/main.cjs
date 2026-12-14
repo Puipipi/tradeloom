@@ -664,7 +664,7 @@ async function start() {
       const serviceHome = path.join('enterprise_portal', 'templates', 'enterprise_portal', 'service_home.html')
       // The shell and Data/app are updated separately. An RC.42 console
       // already has service_home.html but still serves the previous assets.
-      const assets = path.join('enterprise_portal', 'desktop-assets-v2.json')
+      const assets = path.join('enterprise_portal', 'desktop-assets-v3.json')
       if (app.isPackaged && !presentation && fs.existsSync(path.join(packageRoot, serviceHome))
           && fs.existsSync(path.join(packageRoot, assets))
           && fs.existsSync(path.join(dataRoot, 'server-config.json'))

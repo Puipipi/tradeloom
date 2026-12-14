@@ -16,7 +16,7 @@ from .email_login import is_verified_enterprise_session
 from .models import TradeOrder, TradeStep, TradeAssignment
 from .policy import can_view_business_workflows, trade_member
 from .trade_forms import SECTIONS, DUTIES, NewOrder, step_form
-from .trade_logic import validate, state, require, dec, show
+from .trade_logic import validate, state, require, dec
 from .owner_quotes import create_quote, OwnerQuoteError
 from .trade_sheets import preview
 
@@ -25,7 +25,6 @@ PARTS = {
     "shipping": ("出货与收款", "quality pack ship payment release"),
     "tasks": ("我的待办", "design material review stock report payment"),
 }
-STEPS = ("商机与报价", "生产准备", "工厂进度", "出货与收款")
 HINT = {
     "lead":"区分实际采购记录与市场推测。记录联系依据和下次行动，选择拒绝联系后停止本单提醒。",
     "design":"每个款号填一次。收货和排产前可用同一款号更新，改后需要重新核对。",
@@ -185,7 +184,8 @@ def trade_page(request, *, part):
                 o.work="、".join(DUTIES[a.duty] for a in o.assignments.filter(member=user))
             else:
                 s=state(o)
-                o.work="已登记放单" if s["released"] else s["shipment"]
+                o.work=s["phase"]
+                o.status=s["shipment"] if s["shipment"]!="未订舱" and s["shipment"]!=o.work else ""
                 o.notices=s["alerts"][:3]
                 o.next=s["lead"].get("next_date")
                 o.balance=s["balance"] if s["contract"] else None

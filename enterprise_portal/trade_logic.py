@@ -1,13 +1,12 @@
 """Order arithmetic and checkpoints. No provider calls or external actions."""
 from collections import defaultdict
 from datetime import date, timedelta
-from decimal import Decimal, ROUND_CEILING, localcontext
+from decimal import Decimal, ROUND_CEILING
 from math import ceil
 
 from django.core.exceptions import ValidationError
 from django.utils import timezone
 
-from .trade_forms import SECTIONS
 
 
 def require(condition, message):
@@ -139,6 +138,8 @@ def state(order):
         reasons = []
         if not any(m.details['item'] == code for m in materials.values()):
             reasons.append("缺物料清单")
+        if any(m.shortage for m in materials.values() if m.details["item"] == code):
+            reasons.append("到货不足")
         if not stages or any(r.left for r in stages):
             reasons.append("工序未完成")
         if code not in quality or quality[code].details["decision"] == "待返工":
@@ -158,8 +159,28 @@ def state(order):
         alerts.append("放单后账款有变化，请复核")
     if today >= order.due and shipment not in ("已出运","已交提单副本"):
         alerts.append("交货日期已到，请核对出运状态")
+    if released:
+        phase="已登记放单"
+    elif shipment=="已交提单副本":
+        phase="待放单" if can_release else "待核收款"
+    elif shipment in ("已报关","已出运") or ready:
+        phase=shipment if shipment!="未订舱" else "可安排出运"
+    elif not items:
+        phase="待录款式"
+    elif not contract:
+        phase="询价与洽谈"
+    elif not approved:
+        phase="待核对指令"
+    elif not full:
+        phase="待齐料"
+    elif not plans:
+        phase="待排产"
+    elif any(p.left for p in plans.values()) or any(not by_item[k] for k in items):
+        phase="生产中"
+    else:
+        phase="抽检与装箱"
     notices = list(dict.fromkeys(alerts))
-    return dict(rows=rows, items=items, materials=materials, plans=plans, packs=packs, approved=approved,
+    return dict(phase=phase, rows=rows, items=items, materials=materials, plans=plans, packs=packs, approved=approved,
                 contract=contract, lead=lead, paid=paid, outflow=outflow, net=paid-outflow,
                 balance=balance, alerts=notices, daily=summarize(daily), weekly=summarize(weekly),
                 ready=ready, shipment=shipment, released=released, can_release=can_release, groups=groups)
@@ -212,10 +233,17 @@ def validate(order, data, kind, s):
         overhead = sum(data[k] for k in ("rent","freight","customs"))+dec(offer["extra"])
         cost = ((use*dec(offer["price"])+overhead+ceil(qty/int(items[item].details["per_box"]))*data["carton"])/qty + pieces + packing)
         fx = cost / data["exchange"]
-        quote = (fx/(1-data["margin"]/100)).quantize(Decimal("0.0001"), rounding=ROUND_CEILING)
-        data.update(qty=qty, unit_cost=str(fx.quantize(Decimal("0.00000001"),rounding=ROUND_CEILING)),
+        rounded_cost = fx.quantize(Decimal("0.00000001"),rounding=ROUND_CEILING)
+        quote = (rounded_cost/(1-data["margin"]/100)).quantize(Decimal("0.0001"), rounding=ROUND_CEILING)
+        data.update(qty=qty, unit_cost=format(rounded_cost,"f"),
                     result=f"每件成本 {show(cost)} 元，建议单价 {quote} {order.currency}")
-        if data["old"]:
+        data["breakdown"] = {
+            "材料": show(use * dec(offer["price"]) / qty),
+            "人工": show(pieces + data["other"]),
+            "包装": show(packing - data["other"] + ceil(qty / int(items[item].details["per_box"])) * data["carton"] / qty),
+            "补价、分摊与运输": show(overhead / qty),
+        }
+        if data["old"] is not None:
             data["result"] += f'，比上次每件差 {show(quote-data["old"])}'
     elif kind == "contract":
         require(not s["contract"],"本单已有合同，不能重复登记。")
@@ -243,6 +271,7 @@ def validate(order, data, kind, s):
         require(len(plans)<160, "本单工序过多，请分单。")
         require(not g['report'], "已有日报，工序顺序已锁定。")
         require(not any(r.details["item"]==item and int(r.details["sequence"])==data["sequence"] for r in plans.values()),"同一款的工序顺序不能重复。")
+        require(not any(r.details["item"]==item and r.details["process"]==data["process"] and r.details["station"]==data["station"] for r in plans.values()),"这项工序已经安排在该工位，请先核对已排的工作。")
         require(data["machines"]*data["rate"]*3650>=qty and 2000<=data["start"].year<=2100, "排期跨度过大，请检查产能和日期。")
     elif kind == "report":
         plan=plans[data["plan"]]
