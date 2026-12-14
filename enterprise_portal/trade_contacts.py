@@ -81,6 +81,8 @@ def directory(request, book):
     cards=TradeContact.objects.filter(owner=request.user,kind=book)
     q=request.GET.get("q","").strip()[:96]
     links=list(enumerate(REFERENCES.get(book,[]),1))
+    known=set(cards.filter(label__in=[row[0] for _,row in links]).values_list("label",flat=True))
+    links=[(i,row) for i,row in links if row[0] not in known]
     seed={}
     selected=None
     if request.GET.get("edit"):
@@ -122,13 +124,41 @@ def directory(request, book):
         page=page,q=q,inactive=INACTIVE,today=timezone.localdate(),jobs=jobs,saved=request.GET.get("saved") and request.method=="GET"))
 
 
+def next_task(snapshot):
+    """Resume the pending work, including after partial shipments and payments."""
+    g=snapshot["groups"]
+    if snapshot["released"] or snapshot["can_release"]:
+        return "release"
+    if snapshot["shipment"]=="已交提单副本":
+        return "payment"
+    if snapshot["ready"]:
+        return "ship"
+    if not snapshot["items"]:
+        return "design"
+    if not snapshot["contract"]:
+        return next((k for k in ("offer","labor","cost","draft") if not g[k]),"contract")
+    if any(not any(m.details["item"]==item for m in snapshot["materials"].values())
+           for item in snapshot["items"]):
+        return "material"
+    if not snapshot["approved"]:
+        return "review"
+    if snapshot["phase"]=="待齐料" or any(not m.issued for m in snapshot["materials"].values()):
+        return "stock"
+    if snapshot["phase"]=="待排产":
+        return "plan"
+    if snapshot["phase"]=="生产中":
+        return "report"
+    return "quality" if any("待检" in row.pending or "返工" in row.pending for row in snapshot["items"].values()) else "pack"
+
+
 def overview(owner):
     orders=TradeOrder.objects.filter(owner=owner)
     rows=[]
     for order in orders.prefetch_related("steps")[:5]:
         snapshot=state(order)
         order.stage=snapshot["phase"]
-        order.next_tab=next((k for k in ("design","offer","labor","cost","draft","contract","material","review","stock","plan","report") if not snapshot["groups"][k]),"report")
+        order.next_tab=next_task(snapshot)
+        order.shipping=order.next_tab in {"quality","pack","ship","payment","release"}
         order.reminder=next(iter(snapshot["alerts"]), "")
         order.outstanding=snapshot["balance"] if snapshot["contract"] else None
         rows.append(order)

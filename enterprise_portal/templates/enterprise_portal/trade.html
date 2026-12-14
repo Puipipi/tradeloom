@@ -67,6 +67,10 @@
 {% if part == "shipping" %}{% if packs %}<section><h2>装箱合计</h2>{% for k,r in packs.items %}<p>{{ k }} · {{ r.details.result }}</p>{% endfor %}
 <strong>{{ total.0 }} 箱 · {{ total.1|floatformat:"-5" }} m³ · 净重 {{ total.2 }} kg · 毛重 {{ total.3 }} kg</strong></section>{% endif %}
 {% if tab == "release" and not can_release %}<aside>{% if released %}本单已经确认。{% else %}暂不可放单。请核对各款是否完成、尾款是否收齐、提单副本是否交付。{% endif %}</aside>{% endif %}{% endif %}
+{% if tab == 'contract' and contract or tab == 'release' and released or tab == 'ship' and shipment == '已交提单副本' %}
+{% if tab == 'contract' %}<section><h2>合同 {{ contract.contract }}</h2><p>本单已登记合同，总额 {{ contract.amount }} {{ order.currency }}。下方可核对当时确认的条件。</p><a href="?order={{ order.pk }}&amp;tab=material">查看备料与采购 →</a></section>{% endif %}
+{% if tab == 'ship' %}<section><h2>提单副本已交</h2><a href="?order={{ order.pk }}&amp;tab=payment">查看到账与支出 →</a></section>{% endif %}
+{% else %}
 <section><h2>{{ heading }}</h2><p>{{ hint }}</p>
 {% if sheets %}<details {% if preview %}open{% endif %}><summary>从表格带入 · {% if tab == 'material' %}采购合同{% elif tab == 'labor' %}工时分析{% elif tab == 'cost' %}展会报价{% elif tab == 'pack' %}生产指令{% else %}生产指令或展会报价{% endif %}</summary>
 <p>读取第一张表前 512 行。先选一行，再补齐并保存。图片、没有计算结果的公式和不确定的内容请手填。</p>
@@ -80,7 +84,8 @@
 <script src="{% static 'enterprise_portal/trade-row.js' %}" defer></script>{% endif %}
 <form method="post" id="step-form">{% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
 {% include "enterprise_portal/trade_fields.html" %}
-<button class="primary" {% if tab == 'release' and not can_release %}disabled{% endif %}>保存 · {{ heading }}</button></form></section>
+<button class="primary step-save" {% if tab == 'release' and not can_release %}disabled{% endif %}>保存 · {{ heading }}</button></form></section>
+{% endif %}
 {% if history %}<section><h2>已记录 · {{ history|length }}</h2>{% for row in history %}<details {% if forloop.first %}open{% endif %}>
 <summary>{{ row.created|date:"m-d H:i" }}　{{ row.actor.username }}　{{ row.details.item }}　{{ row.details.result }}</summary>
 {% if row.details.breakdown %}<p>每件成本（元）</p><dl>{% for label,value in row.details.breakdown.items %}<div><dt>{{ label }}</dt><dd>{{ value }}</dd></div>{% endfor %}</dl>{% endif %}

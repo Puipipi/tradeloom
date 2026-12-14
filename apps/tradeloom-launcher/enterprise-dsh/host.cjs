@@ -199,6 +199,9 @@ async function openEnterpriseWorkbench({
     frame: false, show: false, autoHideMenuBar: true,
     webPreferences: {
       partition: `persist:tradeloom-enterprise-dsh-${mode}`,
+      // Keep the compositor exchanging frames while this top-level surface is
+      // visible. Windows may mark the app occluded during native dialogs.
+      backgroundThrottling: false,
       preload: path.join(__dirname, 'preload.cjs'),
       sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true,
     },
@@ -759,6 +762,29 @@ async function openEnterpriseWorkbench({
     return true
   })
 
+  function syncWorkbenchFrames() {
+    if (!stillCurrent() || contents.isDestroyed()) return
+    const hidden = win.isVisible?.() === false || win.isMinimized?.() === true
+    if (contents.backgroundThrottling !== hidden) contents.backgroundThrottling = hidden
+    if (hidden) return
+    contents.invalidate?.()
+    if (accountVisible) {
+      const current = account?.view?.webContents
+      if (current && !current.isDestroyed()) current.invalidate?.()
+      return
+    }
+    for (const [id, panel] of panels) {
+      if (!panel.ready || !panel.bounds || panel.parked || panel.assistantWindow || !panel.view
+          || !activePanel(id) || panel.view.webContents.isDestroyed()
+          || (workflowWindow && id === workflowPanel)) continue
+      placeView(panel)
+      panel.view.webContents.invalidate?.()
+    }
+  }
+  for (const event of ['show', 'focus', 'restore', 'hide', 'minimize']) {
+    win.on(event, syncWorkbenchFrames)
+  }
+
   function placeView(panel) {
     if (!panel.view) return
     const detachedCanvas = workflowWindow && panels.get(workflowPanel) === panel
@@ -766,7 +792,9 @@ async function openEnterpriseWorkbench({
     if (panel.assistantWindow || (workflowWindow && panels.get(workflowPanel) === panel)) return
     if (panel.bounds) panel.view.setBounds(panel.bounds)
     const visible = !panel.parked && !accountVisible && Boolean(panel.bounds) && panel.ready
+    const reveal = visible && panel.view.getVisible?.() === false
     panel.view.setVisible(visible)
+    if (reveal) panel.view.webContents.invalidate?.()
     panel.onSitemapDeliveryVisibility?.(visible)
   }
 
@@ -1822,6 +1850,14 @@ async function openEnterpriseWorkbench({
         contents.send('enterprise-dsh:panel-unavailable', id, panel.surfaceGeneration)
       })
     }
+    // A crashed process can leave an apparently ready but empty panel.
+    // Give control back to the user. Never replay a form submission.
+    guest.on('render-process-gone', () => {
+      if (!stillCurrent() || panels.get(id) !== panel || panel.view !== view) return
+      const parked = panel.parked
+      removeView(id)
+      if (!parked) contents.send('enterprise-dsh:panel-unavailable', id, panel.surfaceGeneration)
+    })
     guest.on('dom-ready', () => applyPanelTheme(id, guest))
     guest.on('will-navigate', guardNavigation)
     guest.on('will-redirect', guardNavigation)

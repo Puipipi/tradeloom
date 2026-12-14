@@ -15,6 +15,6 @@
 </nav>
 {% if journey.due %}<h3>到期跟进</h3>{% for c in journey.due %}<a class="jr-row" href="{{ ops }}?directory={{ c.kind }}&edit={{ c.pk }}"><b>{{ c.label }}</b>{{ c.status }} · {{ c.next_day|date:"m-d" }}　{{ c.specialty }}</a>{% endfor %}{% endif %}
 <div class="panel-heading"><h3>最近单据 · {{ journey.total }}</h3><a href="{{ ops }}">查看全部 →</a></div>
-{% for o in journey.recent %}<a class="jr-row" href="{{ ops }}?order={{ o.pk }}&tab={{ o.next_tab }}"><b>{{ o.number }}　{{ o.customer }}</b><span>{{ o.stage }}</span><span>交货 {{ o.due|date:"Y-m-d" }}</span>{% if o.outstanding != None %}<span>待收 {{ o.outstanding }} {{ o.currency }}</span>{% endif %}<small>{{ o.reminder }}</small></a>
+{% for o in journey.recent %}<a class="jr-row" href="{% if o.shipping %}{{ shipping }}{% else %}{{ ops }}{% endif %}?order={{ o.pk }}&tab={{ o.next_tab }}"><b>{{ o.number }}　{{ o.customer }}</b><span>{{ o.stage }}</span><span>交货 {{ o.due|date:"Y-m-d" }}</span>{% if o.outstanding != None %}<span>待收 {{ o.outstanding }} {{ o.currency }}</span>{% endif %}<small>{{ o.reminder }}</small></a>
 {% empty %}<p>还没有单据。有客户需求时先建单，填写款号和数量就能开始比价。</p>{% endfor %}
 </section>

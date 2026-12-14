@@ -299,6 +299,12 @@ def trade_page(request, *, part):
                 next_step="stock"
             if tab=="ship":
                 next_step="payment" if s["shipment"]=="已交提单副本" else "ship"
+            if tab=="review" and not s["approved"]:
+                next_step="material"
+            if tab=="quality" and s["groups"]["quality"] and s["groups"]["quality"][-1].details["decision"]=="待返工":
+                next_step="quality"
+            if tab=="payment" and not s["can_release"]:
+                next_step=None
             if next_step:
                 ctx["next_step"]=next_step
                 ctx["next_title"]=SECTIONS[next_step][0]

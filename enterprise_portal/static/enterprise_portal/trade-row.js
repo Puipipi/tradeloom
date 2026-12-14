@@ -36,5 +36,16 @@
     }
     for (const [field,value] of updates) field.value=value;
     status.textContent="已填入 " + updates.size + " 项，请核对后手动保存。";
+    if (updates.size) {
+      const result=document.createElement("p");
+      result.className="ok";
+      result.setAttribute("role","status");
+      result.textContent=status.textContent;
+      box.parentElement?.querySelector("[data-paste-result]")?.remove();
+      result.dataset.pasteResult="true";
+      box.after(result);
+      box.open=false;
+      result.scrollIntoView({block:"nearest"});
+    }
   });
 })();
