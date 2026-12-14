@@ -4,7 +4,7 @@ const fs = require('node:fs/promises')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 const { randomUUID } = require('node:crypto')
-const { prepareCloudflare, resolveCloudflareTarget, PublishError, hasCompletedCloudflarePublish } = require('./cloudflare-publish.cjs')
+const { listCloudflareZones, prepareCloudflare, resolveCloudflareTarget, PublishError, hasCompletedCloudflarePublish } = require('./cloudflare-publish.cjs')
 const { cloudflareConnector, cloudflarePublishLock } = require('./cloudflare-connector.cjs')
 
 function projectActivationFailure(result, publishing) {
@@ -150,14 +150,50 @@ function createClientEndpoint({ BrowserWindow, clipboard, dialog, session, backe
     let busy = null
     let probing = false
     let reusePublished = false
+    let discovery
+    window.once('closed', () => discovery?.abort())
+    async function discover(event, value) {
+      if (!canActivate || ['activate', 'publish', 'read'].includes(busy)) {
+        return { ok: false, message: '请在本机管理页面空闲时读取域名。' }
+      }
+      discovery?.abort()
+      const controller = new AbortController()
+      discovery = controller
+      const { signal } = controller
+      const timer = setTimeout(() => controller.abort(), 30000)
+      const denied = { ok: false, message: '无法确认本机服务或管理员权限，请重新登录后重试。' }
+      const current = () => !signal.aborted && exact(event) && !parent.isDestroyed()
+      const lookup = async () => {
+        if (!await allowed() || !current()) return denied
+        const result = await listCloudflareZones({
+          dataRoot, origin, fetch: probeSession.fetch.bind(probeSession), signal,
+        }, value)
+        if (!current() || !await authorize() || !current()) return denied
+        return { ok: true, ...result }
+      }
+      try {
+        return await Promise.race([lookup(), new Promise(resolve => signal.addEventListener('abort', () =>
+          resolve({ ok: false, message: '读取域名超时或已取消，请重新读取。' }), { once: true }))])
+      } catch (error) {
+        return { ok: false, message: error instanceof PublishError ? error.message : '无法读取域名，请检查网络和令牌权限。' }
+      } finally {
+        clearTimeout(timer)
+        if (discovery === controller) discovery = null
+      }
+    }
     contents.ipc.handle('tl-server:client-endpoint', async (event, action, input) => {
-      if (!exact(event) || activating || !['read', 'save', 'probe', 'copy', 'activate', 'publish', 'company-save'].includes(action)) return { ok: false, message: '当前不能执行此操作。' }
+      if (!exact(event) || activating || !['read', 'save', 'probe', 'copy', 'activate', 'publish', 'zones', 'company-save'].includes(action)) return { ok: false, message: '当前不能执行此操作。' }
       if (!settingsReady && action !== 'read') return { ok: false, message: '请先读取本机设置。' }
+      if (action === 'zones') return discover(event, input)
+      const report = message => {
+        if (action === 'publish' && exact(event)) contents.send('tl-server:publish-progress', message)
+      }
       const isProbe = action === 'probe'
       const exclusive = value => ['activate', 'publish', 'read'].includes(value)
       if (isProbe ? probing || exclusive(busy) : busy || (probing && exclusive(action))) {
         return { ok: false, message: '相关操作仍在进行，请稍后重试。' }
       }
+      if (exclusive(action)) discovery?.abort()
       if (isProbe) probing = true
       else busy = action
       try {
@@ -211,7 +247,7 @@ function createClientEndpoint({ BrowserWindow, clipboard, dialog, session, backe
         let target
         if (publishing) {
           const resolved = await resolvePublish({
-            dataRoot, origin, fetch: probeSession.fetch.bind(probeSession),
+            dataRoot, origin, report, fetch: probeSession.fetch.bind(probeSession),
           }, input)
           if (resolved.needsHostname) return { ok: false, needsHostname: true, message: resolved.message }
           publishInput = { ...resolved, token: typeof input?.token === 'string' ? input.token.trim() : '' }
@@ -221,6 +257,7 @@ function createClientEndpoint({ BrowserWindow, clipboard, dialog, session, backe
         if (!target) return { ok: false, message: '请输入有效的 HTTPS 服务器地址，例如 https://trade.example.com。' }
         if (action === 'activate' || publishing) {
           if (!canActivate || activating) return { ok: false, message: '请在本机 HTTP 管理界面启用 HTTPS。' }
+          report('等待确认，请在弹窗中核对即将启用的网址。')
           const confirmation = await dialog.showMessageBox(window, {
             type: 'question', buttons: ['取消', publishing ? '发布并启用' : '验证并启用'], defaultId: 0, cancelId: 0,
             message: `启用 ${target}？`, detail: publishing
@@ -228,19 +265,22 @@ function createClientEndpoint({ BrowserWindow, clipboard, dialog, session, backe
               : '服务会短暂重启。验证通过后，请用新地址重新登录。验证失败时会尝试恢复原连接。',
           })
           if (confirmation.response !== 1) return { ok: false, message: '已取消启用。' }
+          report('正在复核管理员权限和本机服务…')
           if (!await allowed() || !exact(event)) return { ok: false, message: '请在本机以有权限的管理员账号重新登录。' }
           activating = true
-          let progress
+          let progress, restartClock
           let publishLock
           try {
             const publicFetch = probeSession.fetch.bind(probeSession)
             if (publishing) {
+              report('正在检查发布锁和本机连接器…')
               publishLock = await acquirePublishLock(dataRoot)
               if (!publishLock?.held()) return { ok: false, message: '本安装已有发布操作在执行，请稍后重试。' }
               const prepared = await preparePublish({
-                origin, dataRoot, fetch: publicFetch, connector: (operation, payload) => connector(dataRoot, operation, payload),
+                origin, dataRoot, report, fetch: publicFetch, connector: (operation, payload) => connector(dataRoot, operation, payload),
                 authorize: async () => publishLock.held() && exact(event) && await allowed() && exact(event) && publishLock.held(),
               }, publishInput)
+              report('连接器已准备，正在复核启用条件…')
               if (prepared !== target || !await allowed() || !exact(event) || !publishLock.held()) return { ok: false, message: '请重新登录后继续发布。' }
               input = undefined
             }
@@ -254,16 +294,22 @@ function createClientEndpoint({ BrowserWindow, clipboard, dialog, session, backe
             progress.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
             progress.webContents.on('will-navigate', event => event.preventDefault())
             await progress.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(
-              '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>正在验证并启用 HTTPS</title><h2>正在验证并启用 HTTPS</h2><p>服务器正在重启，请稍候。</p></html>',
+              '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>正在验证并启用 HTTPS</title><main style="font:15px system-ui;padding:8px 16px"><strong>正在重启服务并验证公网连接</strong><p>本机连接会短暂中断。验证结束后会显示结果，请勿重复发布。</p><progress style="width:100%"></progress></main></html>',
             ))
             if (!await allowed() || !exact(event) || (publishing && !publishLock.held())) return { ok: false, message: '权限已变化，请重新登录。' }
             progress.show()
+            const restartStart = Date.now()
+            restartClock = setInterval(() => {
+              if (!progress.isDestroyed()) progress.setTitle('正在验证并启用 HTTPS · 已等待 ' + Math.floor((Date.now() - restartStart) / 1000) + ' 秒')
+            }, 1000)
             window.destroy()
             onActivationStart?.()
             const activation = { current: origin, origin: target, ...(publishing ? { cloudflare: true } : {}) }
             let result = await backend('manage-activate-https', activation).catch(() => ({
               ok: false, message: '未能确认启用结果。请检查当前服务器状态。',
             }))
+            clearInterval(restartClock)
+            if (!progress.isDestroyed()) progress.setTitle(result.ok ? '启用成功' : '请检查启用结果')
             result = projectActivationFailure(result, publishing)
             await dialog.showMessageBox(progress, {
               type: result.ok ? 'info' : 'warning', buttons: ['继续'], message: result.message || '请检查当前服务器状态。',
@@ -271,6 +317,7 @@ function createClientEndpoint({ BrowserWindow, clipboard, dialog, session, backe
             await onActivationResult()
             return result
           } finally {
+            clearInterval(restartClock)
             if (progress && !progress.isDestroyed()) progress.destroy()
             publishLock?.release()
             activating = false

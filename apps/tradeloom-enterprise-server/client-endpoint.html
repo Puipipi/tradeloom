@@ -39,13 +39,25 @@
     </section>
     <section id="publish-controls" hidden>
       <h2>Cloudflare 一键发布</h2>
-      <p>仅在服务器本机以有权限的管理员登录时可用。点击发布后，程序会配置本安装的隧道、连接器和目标 DNS，并检查公网 HTTPS 与公司身份。</p>
-      <label for="publish-host">本次发布使用的工作台域名</label>
-      <input id="publish-host" type="text" placeholder="workbench.example.com 或 https://workbench.example.com" maxlength="262" spellcheck="false" disabled>
+      <p>填入令牌后自动读取可用域名。只有在弹窗中确认发布后，才会配置隧道、连接器和 DNS。</p>
       <label for="publish-token">Cloudflare API 令牌</label>
-      <p id="publish-token-help">令牌需在同一账户具备 Cloudflare Tunnel Write，并在目标区域具备 Zone Read 和 DNS Write；令牌范围须覆盖所选账户与区域。令牌有效不代表权限已足够。</p>
-      <input id="publish-token" type="password" maxlength="128" autocomplete="off" aria-describedby="publish-token-help" disabled>
-      <p><button id="publish" type="button" disabled>发布并验证 HTTPS</button></p>
+      <input id="publish-token" type="password" maxlength="128" autocomplete="off" spellcheck="false" aria-describedby="publish-token-help" disabled>
+      <p id="publish-token-help">读取域名需要 Zone Read。发布还需要同一账户的 Cloudflare Tunnel Write 和目标域名的 DNS Write。</p>
+      <div class="zone-status">
+        <span id="zone-message" role="status">等待读取域名</span>
+        <button id="zone-retry" type="button" hidden>重新读取</button>
+      </div>
+      <label for="publish-zone">Cloudflare 域名</label>
+      <select id="publish-zone" disabled><option value="">请先填写令牌</option></select>
+      <label for="publish-host">工作台网址</label>
+      <input id="publish-host" type="text" placeholder="选择域名后自动生成" maxlength="262" spellcheck="false" disabled aria-describedby="host-help">
+      <p id="host-help">默认使用 workbench 子域名。发布前会检查该地址是否已被占用。</p>
+      <button id="publish" class="primary" type="button" disabled>发布并验证 HTTPS</button>
+      <div id="publish-feedback" hidden>
+        <progress id="publish-progress" aria-label="发布进度" hidden></progress>
+        <span id="publish-message" role="status"></span>
+        <span id="publish-time"></span>
+      </div>
     </section>
   </main>
 </body>

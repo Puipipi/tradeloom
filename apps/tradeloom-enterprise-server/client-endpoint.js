@@ -21,11 +21,15 @@ function renderControls() {
   const frozen = !ready || pending === publish || pending === activate
   draft.disabled = frozen || pending === save
   company.disabled = frozen || pending === saveCompany
-  publishHost.disabled = publishToken.disabled = frozen
+  publishToken.disabled = frozen
+  zoneRetry.disabled = frozen || discovering
+  zoneSelect.disabled = frozen || zones.length < 2
+  publishHost.disabled = frozen || !zones.includes(zoneSelect.value)
   for (const button of [copy, save, saveCompany, activate, publish]) {
     button.disabled = frozen || Boolean(pending) || (button === copy && !canCopy)
       || (probing && (button === activate || button === publish))
   }
+  publish.disabled = publish.disabled || !validHost() || !publishToken.value?.trim()
   probe.disabled = frozen || probing
   retry.hidden = ready || Boolean(pending)
 }
@@ -80,13 +84,126 @@ save.addEventListener('click', () => {
 activate.addEventListener('click', () => {
   void run(activate, '正在核对启用条件，请在确认窗口中选择…', () => endpoint.activate(draft.value))
 })
-publish.addEventListener('click', () => {
-  void run(publish, '正在核对域名、发布权限和连接器状态，请留意确认窗口…', () => {
-    const settings = { hostname: publishHost.value, token: publishToken.value }
-    publishToken.value = ''
-    return endpoint.publish(settings)
-  })
+const zoneSelect = document.getElementById('publish-zone')
+const zoneMessage = document.getElementById('zone-message')
+const zoneRetry = document.getElementById('zone-retry')
+const hostHelp = document.getElementById('host-help')
+const feedback = document.getElementById('publish-feedback')
+const progressBar = document.getElementById('publish-progress')
+const publishMessage = document.getElementById('publish-message')
+const publishTime = document.getElementById('publish-time')
+let generation = 0
+let debounce
+let zones = []
+let boundHost = ''
+let discovering = false
+let started = 0
+let clock
+
+function option(value, text = value) {
+  const node = document.createElement('option')
+  node.value = value
+  node.textContent = text
+  return node
+}
+function validHost() {
+  const host = publishHost.value?.trim().toLowerCase().replace(/^https:\/\//, '').replace(/\/$/, '') || ''
+  const suffix = zoneSelect.value
+  return zones.includes(suffix) && host.length <= 253 && host.slice(host.indexOf('.') + 1) === suffix
+    && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\./.test(host)
+}
+function selectZone() {
+  publishHost.value = zoneSelect.value ? boundHost || 'workbench.' + zoneSelect.value : ''
+  hostHelp.textContent = boundHost ? '已识别本机发布记录，优先沿用原地址。'
+    : '可修改第一段名称。发布前将核对地址归属和 DNS 占用。'
+  renderControls()
+}
+zoneSelect.addEventListener('change', selectZone)
+publishHost.addEventListener('input', () => {
+  hostHelp.textContent = validHost() ? '发布前将核对地址归属和 DNS 占用。'
+    : '请填写所选域名下的一级子域名，例如 workbench.' + zoneSelect.value
+  renderControls()
 })
+function resetZones() {
+  clearTimeout(debounce)
+  generation++
+  discovering = false
+  zones = []
+  boundHost = ''
+  zoneSelect.replaceChildren(option('', '等待读取域名'))
+  publishHost.value = ''
+  hostHelp.textContent = '选择域名后自动生成工作台网址。'
+  zoneRetry.hidden = true
+}
+function scheduleRead(now = false) {
+  resetZones()
+  const revision = generation
+  feedback.hidden = true
+  const length = publishToken.value.trim().length
+  const complete = /^[a-zA-Z0-9_-]{35,128}$/.test(publishToken.value.trim())
+  zoneMessage.textContent = complete ? '即将读取域名…' : length ? '请填写完整的 API 令牌。' : '等待读取域名'
+  renderControls()
+  if (!complete) return
+  debounce = setTimeout(async () => {
+    if (revision !== generation) return
+    discovering = true
+    zoneMessage.textContent = '正在读取已启用的域名…'
+    renderControls()
+    let reply
+    try { reply = await endpoint.zones(publishToken.value.trim()) } catch { /* retry below */ }
+    if (revision !== generation) return
+    discovering = false
+    if (!reply?.ok || !reply.zones?.length) {
+      zoneMessage.textContent = reply?.message || '未能读取域名，请检查令牌和网络后重试。'
+      zoneRetry.hidden = false
+      renderControls()
+      return
+    }
+    zones = reply.zones
+    boundHost = reply.boundHost
+    const single = zones.length === 1
+    zoneSelect.replaceChildren(...(single ? [] : [option('', '请选择要使用的域名')]), ...zones.map(name => option(name)))
+    zoneSelect.value = single ? zones[0] : ''
+    zoneMessage.textContent = boundHost ? '已找到本机绑定的域名。' : single ? '已自动选中唯一可用的域名。'
+      : '已读取 ' + zones.length + ' 个域名，请选择其中一个。'
+    selectZone()
+  }, now ? 0 : 650)
+}
+publishToken.addEventListener('input', () => scheduleRead())
+zoneRetry.addEventListener('click', () => scheduleRead(true))
+function updateClock() {
+  const elapsed = Math.floor((Date.now() - started) / 1000)
+  publishTime.textContent = '已等待 ' + elapsed + ' 秒' + (elapsed >= 20 ? ' · 请勿重复发布，留意确认弹窗。' : '')
+}
+endpoint.onPublishProgress?.(message => {
+  if (pending === publish) publishMessage.textContent = message
+})
+async function submitPublish() {
+  if (publish.disabled || !validHost()) return
+  const settings = { hostname: publishHost.value.trim(), token: publishToken.value.trim() }
+  publishToken.value = ''
+  resetZones()
+  zoneMessage.textContent = '令牌输入框已清空。'
+  started = Date.now()
+  publish.textContent = '正在处理…'
+  publishMessage.textContent = '正在核对本机服务和管理员权限…'
+  feedback.hidden = progressBar.hidden = false
+  updateClock()
+  clock = setInterval(updateClock, 1000)
+  feedback.scrollIntoView?.({ block: 'nearest' })
+  try {
+    await run(publish, publishMessage.textContent, () => endpoint.publish(settings))
+  } finally {
+    clearInterval(clock)
+    publish.textContent = '发布并验证 HTTPS'
+    progressBar.hidden = true
+    publishTime.textContent = ''
+    publishMessage.textContent = result.textContent || '请核对发布结果。'
+    zoneMessage.textContent = '如需重新发布，请再次填写令牌。'
+    feedback.scrollIntoView?.({ block: 'nearest' })
+  }
+}
+publish.addEventListener('click', submitPublish)
 function displaySettings(response) {
   canCopy = response.origin.startsWith('https:')
   copy.textContent = response.reusePublished ? '验证并复用已发布连接' : '复制公司连接'

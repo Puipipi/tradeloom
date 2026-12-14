@@ -41,19 +41,21 @@ function validatePublish(input) {
   return { hostname, zone, token }
 }
 
-function createCloudflareApi(token, fetch) {
+function createCloudflareApi(token, fetch, signal, report) {
   return async (operation, resource, method = 'GET', data) => {
     const [step, access] = operation
+    report?.(step + '…')
     let response
     let payload
     try {
       response = await fetch('https://api.cloudflare.com/client/v4' + resource, {
         method, redirect: 'error', credentials: 'omit', cache: 'no-store',
         headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-        body: data === undefined ? undefined : JSON.stringify(data), signal: AbortSignal.timeout(15000),
+        body: data === undefined ? undefined : JSON.stringify(data), signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000),
       })
       if (response.ok) payload = await response.json()
     } catch {
+      if (signal) throw new PublishError('读取域名超时或连接失败，请检查网络后重试。')
       throw new PublishError(`Cloudflare 发布在「${step}」时未收到有效响应。请检查连接，稍后用同一域名重试。`)
     }
     if (response.status === 403 && operation === operations.createTunnel) {
@@ -72,7 +74,11 @@ function createCloudflareApi(token, fetch) {
       throw new PublishError(`Cloudflare 未确认「${step}」。请检查 Cloudflare 状态，稍后用同一域名重试。`)
     }
     if (multiplePages && operation === operations.readZone && Array.isArray(payload.result)) {
-      Object.defineProperty(payload.result, 'hasMore', { value: true })
+      const requested = Number(new URL(resource, 'https://api.cloudflare.com').searchParams.get('page') || 1)
+      if (!Number.isInteger(payload.result_info.total_pages) || (payload.result_info.page != null && payload.result_info.page !== requested)) {
+        throw new PublishError('Cloudflare 域名列表分页异常，请重新读取。')
+      }
+      Object.defineProperty(payload.result, 'hasMore', { value: requested < payload.result_info.total_pages })
     }
     return payload.result
   }
@@ -122,24 +128,12 @@ async function hasCompletedCloudflarePublish(dataRoot, origin) {
   return Boolean(await completedCloudflareTunnelId(dataRoot, origin))
 }
 
-async function resolveCloudflareTarget({ dataRoot, fetch, origin }, input) {
-  const token = typeof input?.token === 'string' ? input.token.trim() : ''
-  const suppliedHostname = typeof input?.hostname === 'string' ? input.hostname.trim() : ''
-  const httpsAddress = /^https:\/\/([^/?#:@]+)\/?$/iu.exec(suppliedHostname)
-  const hostname = (httpsAddress ? httpsAddress[1] : suppliedHostname).toLowerCase()
-  if (suppliedHostname.startsWith('https://') && !httpsAddress) {
-    throw new PublishError('请输入工作台网址，不要包含路径、端口或其他地址部分。')
-  }
-  if (!apiToken.test(token)) throw new PublishError('请输入有效的 Cloudflare API 令牌。')
-  if (!/^http:\/\/127\.0\.0\.1:[1-9]\d{3,4}$/u.test(origin)) throw new PublishError('请从本机 HTTP 管理页面发布。')
-  const api = createCloudflareApi(token, fetch)
+async function readPublishJournal(dataRoot, origin) {
   const file = path.join(dataRoot, 'cloudflare-publish.json')
   const journal = JSON.parse(await fs.readFile(file, 'utf8').catch(error => {
     if (error.code === 'ENOENT') return 'null'
     throw error
   }))
-  let zone
-  let targetHost
   if (journal !== null) {
     if (!journal || typeof journal !== 'object' || Array.isArray(journal)
         || !dnsName.test(journal.hostname || '') || !id.test(journal.zoneId || '')
@@ -149,6 +143,63 @@ async function resolveCloudflareTarget({ dataRoot, fetch, origin }, input) {
         || (journal.dnsId !== undefined && !id.test(journal.dnsId))) {
       throw new PublishError('本安装已有无法确认的 Cloudflare 发布记录，请由维护人员核对。')
     }
+  }
+  return journal
+}
+
+// Only return validated names. The publish path re-resolves the selected zone,
+// checks the account and DNS ownership, then asks for explicit confirmation.
+async function listCloudflareZones({ dataRoot, origin, fetch, signal }, value) {
+  const token = typeof value === 'string' ? value.trim() : ''
+  if (!apiToken.test(token)) throw new PublishError('请填写完整的 Cloudflare API 令牌。')
+  if (!/^http:\/\/127\.0\.0\.1:[1-9]\d{3,4}$/u.test(origin)) throw new PublishError('仅允许在服务器本机读取域名。')
+  const journal = await readPublishJournal(dataRoot, origin)
+  const api = createCloudflareApi(token, fetch, signal)
+  const zones = new Map()
+  for (let page = 1; ; page++) {
+    if (page > 100) throw new PublishError('可见域名过多，请缩小令牌的区域范围。')
+    const query = new URLSearchParams({ status: 'active', per_page: '50', page: String(page), order: 'name' })
+    const records = await api(operations.readZone, '/zones?' + query)
+    if (!Array.isArray(records) || records.length > 50 || (records.hasMore && !records.length)) {
+      throw new PublishError('域名列表不完整，请重新读取。')
+    }
+    for (const item of records) {
+      if (item?.status !== 'active' || typeof item.name !== 'string' || !dnsName.test(item.name)
+          || item.name.length > 253 || !id.test(item.id) || !id.test(item.account?.id)) {
+        throw new PublishError('无法核实 Cloudflare 返回的域名，请检查区域读取权限。')
+      }
+      if (zones.has(item.name)) throw new PublishError('检测到重复域名，请将令牌授权范围限定到目标账户。')
+      zones.set(item.name, item)
+    }
+    if (!records.hasMore) break
+  }
+  if (!zones.size) throw new PublishError('没有找到已启用的域名。请先在 Cloudflare 添加并启用域名，或检查令牌的 Zone Read 范围。')
+  if (journal) {
+    const name = journal.hostname.slice(journal.hostname.indexOf('.') + 1)
+    const selected = zones.get(name)
+    if (selected?.id !== journal.zoneId || selected.account.id !== journal.accountId) {
+      throw new PublishError('令牌无法读取本机已绑定的域名，请检查账户和区域权限。')
+    }
+    return { zones: [name], boundHost: journal.hostname }
+  }
+  return { zones: [...zones.keys()].sort(), boundHost: '' }
+}
+
+async function resolveCloudflareTarget({ dataRoot, fetch, origin, report }, input) {
+  const token = typeof input?.token === 'string' ? input.token.trim() : ''
+  const suppliedHostname = typeof input?.hostname === 'string' ? input.hostname.trim() : ''
+  const httpsAddress = /^https:\/\/([^/?#:@]+)\/?$/iu.exec(suppliedHostname)
+  const hostname = (httpsAddress ? httpsAddress[1] : suppliedHostname).toLowerCase()
+  if (suppliedHostname.startsWith('https://') && !httpsAddress) {
+    throw new PublishError('请输入工作台网址，不要包含路径、端口或其他地址部分。')
+  }
+  if (!apiToken.test(token)) throw new PublishError('请输入有效的 Cloudflare API 令牌。')
+  if (!/^http:\/\/127\.0\.0\.1:[1-9]\d{3,4}$/u.test(origin)) throw new PublishError('请从本机 HTTP 管理页面发布。')
+  const api = createCloudflareApi(token, fetch, undefined, report)
+  const journal = await readPublishJournal(dataRoot, origin)
+  let zone
+  let targetHost
+  if (journal !== null) {
     const record = await api(operations.readZone, '/zones/' + journal.zoneId)
     zone = record && [record]
     if (zone?.length !== 1 || record.id !== journal.zoneId || record.account?.id !== journal.accountId
@@ -201,11 +252,11 @@ async function resolveCloudflareTarget({ dataRoot, fetch, origin }, input) {
   return { hostname: targetHost, zone: selected.name, target: 'https://' + targetHost }
 }
 
-async function prepareCloudflare({ dataRoot, fetch, connector, authorize, origin }, input) {
+async function prepareCloudflare({ dataRoot, fetch, connector, authorize, origin, report }, input) {
   const { hostname, zone, token } = validatePublish(input)
   if (!/^http:\/\/127\.0\.0\.1:[1-9]\d{3,4}$/u.test(origin)) throw new PublishError('请从本机 HTTP 管理页面发布。')
   const target = 'https://' + hostname
-  const api = createCloudflareApi(token, fetch)
+  const api = createCloudflareApi(token, fetch, undefined, report)
   const reauthorize = async () => {
     if (!await authorize()) throw new PublishError('管理员权限已变化，请重新登录后再试。')
   }
@@ -348,10 +399,11 @@ async function prepareCloudflare({ dataRoot, fetch, connector, authorize, origin
   const runtimeToken = await api(operations.readConnectorToken, tunnelPath + '/token')
   if (typeof runtimeToken !== 'string' || !connectorToken.test(runtimeToken)) throw new PublishError('Cloudflare 未返回可用的隧道连接器凭据。')
   await reauthorize()
+  report?.('正在准备本机连接器…')
   if (!await connector('prepare', { target, tunnelId: tunnel.id, token: runtimeToken })) {
     throw new PublishError('无法为当前 Windows 用户保存专用连接器。请核对安装目录与权限。')
   }
   return target
 }
 
-module.exports = { prepareCloudflare, resolveCloudflareTarget, validatePublish, PublishError, hasCompletedCloudflarePublish, completedCloudflareTunnelId }
+module.exports = { listCloudflareZones, prepareCloudflare, resolveCloudflareTarget, validatePublish, PublishError, hasCompletedCloudflarePublish, completedCloudflareTunnelId }
