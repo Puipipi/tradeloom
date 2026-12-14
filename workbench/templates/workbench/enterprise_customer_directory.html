@@ -3,6 +3,7 @@
 {% block content %}
 <div class="page-stack" id="customer-list-page">
   {% include "workbench/enterprise_product_navigation.html" with current="customers" %}
+  {% if caps.customer_insights %}<a class="button secondary" href="{% url 'enterprise-trade-operations' %}?directory=buyers">找客户 · 查看渠道与待跟进线索</a>{% endif %}
   <section class="panel">
     <div class="panel-heading">
       <div>

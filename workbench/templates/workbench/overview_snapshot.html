@@ -1,4 +1,6 @@
 {% load business_urls %}
+{% if journey %}{% include "enterprise_portal/journey.html" %}
+<details class="panel" {% if batch_count %}open{% endif %}><summary>导入批次与任务 · {{ batch_count }} 批</summary>{% endif %}
   <section class="panel intro-panel">
     <div class="panel-heading">
       <div>
@@ -121,3 +123,4 @@
     </div>
     {% endif %}
   </section>
+{% if journey %}</details>{% endif %}

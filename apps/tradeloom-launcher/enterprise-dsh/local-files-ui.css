@@ -132,12 +132,17 @@
 }
 #grid .tl-workflow-directory-preview-empty button { margin-top:8px; color:var(--accent); padding:6px 12px; }
 #grid .tl-workflow-directory-bar[hidden], #grid .tl-workflow-directory-pathbar[hidden] { display:none; }
-@media (min-width:820px) {
-  #scenario-tabs .tab.tab-collapsed { width:calc(var(--tab-w,110px) - 18px); gap:6px; }
-  #scenario-tabs .tab.tab-collapsed .tab-label { max-width:var(--label-w,9em); opacity:1; transform:none; }
+/* Use intrinsic text widths at each shell scale. Reserve the detach affordance
+   on hover so a newly visible control never pushes a label off the edge. */
+#scenario-tabs { min-width:0; }
+#scenario-tabs .tab[hidden] { display:none; }
+#scenario-tabs .tab {
+  width:max-content; padding-inline:7px; gap:5px;
+  transition:color .15s, background .15s, border-color .15s;
 }
-
-@media (min-width:820px) and (max-width:1099px) {
-  #scenario-tabs .tab.tab-collapsed .tab-ico { display:none; }
-  #scenario-tabs .tab.tab-collapsed { width:calc(var(--label-w,68px) + 20px); }
+#scenario-tabs .tab .tab-label { flex:none; max-width:none; opacity:1; transform:none; }
+#scenario-tabs .tab .tab-detach { width:auto; margin:0; padding:0; }
+#scenario-tabs .tab.tab-collapsed .tab-detach { opacity:0; pointer-events:none; }
+@media (max-width:1099px) {
+  #scenario-tabs .tab .tab-ico { display:none; }
 }

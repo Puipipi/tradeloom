@@ -1,0 +1,41 @@
+{% load static %}
+<!doctype html>
+<html lang="zh-Hans"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ title }} · 织贸工作台</title>
+<link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}">
+<link rel="stylesheet" href="{% static 'enterprise_portal/trade.css' %}">
+{% include "enterprise_portal/live_permissions.html" %}</head><body><main class="trade">
+{% url 'enterprise-trade-operations' as ops %}
+<header><div><small>业务总览　/　{{ label }}名录</small><h1>{{ title }}</h1></div>
+<a href="{% url 'enterprise-workbench-overview' %}">回到总览</a><a href="{{ ops }}">生产与采购</a>
+{% if book == 'buyers' %}<a href="{% url 'enterprise-prospect-discovery' %}">按目标市场寻找新客户 →</a>
+{% elif book == 'suppliers' %}<a href="{% url 'enterprise-owner-quote-sourcing' %}">询价与回复 →</a>{% endif %}</header>
+{% if saved %}<p class="ok" role="status">已保存。可以在下方名录里继续跟进。</p>{% endif %}
+{% if target %}<p>正在为 {{ target.number }} 选择供应商。核对后可带回本单比价。</p>{% endif %}
+<section>
+<form method="get" class="bar"><input type="hidden" name="directory" value="{{ book }}">{% if target %}<input type="hidden" name="order" value="{{ target.pk }}">{% endif %}
+<input name="q" type="search" aria-label="搜索名录" value="{{ q }}" placeholder="{% if book == 'staff' %}搜姓名、岗位或工位{% else %}搜名称、产品或地区{% endif %}" size="32"><button>查找</button>
+{% if q %}<a href="?directory={{ book }}{{ suffix }}">清除</a>{% endif %}<small>已保存 {{ page.paginator.count }} 条{% if book != 'staff' %}　·　公开线索 {{ links|length }} 条{% endif %}</small></form>
+{% if book == 'staff' %}<p>在这里记录岗位、排班人选和交接事项。给同事开账号请点顶部「服务器管理」里的「账号与权限」，再回到订单里「分配工作」。只记名字不会授予权限。</p>{% endif %}
+<details id="card" {% if expanded %}open{% endif %}><summary>{% if selected %}编辑资料{% else %}＋ 登记{{ label }}{% endif %}</summary>
+<form method="post">{% csrf_token %}<input type="hidden" name="version" value="{{ selected.version }}">
+{% include 'enterprise_portal/trade_fields.html' %}
+<button class="primary">保存资料</button>　<a href="?directory={{ book }}{{ suffix }}">取消</a></form></details></section>
+{% if page %}<section><h2>我的{{ label }}</h2>
+{% for row in page %}<div class="order"><strong>{{ row.label }}　{{ row.area }}</strong>
+<span>{{ row.specialty }}</span><span>{{ row.status }}</span>
+{% if row.next_day %}<span>{% if row.next_day <= today %}今天需处理 · {% endif %}{{ row.next_day|date:"Y-m-d" }}</span>{% endif %}
+<a href="?directory={{ book }}&edit={{ row.pk }}{{ suffix }}">查看与更新</a>
+{% if row.status not in inactive %}
+{% if book == 'buyers' %}<a href="{{ ops }}?buyer={{ row.pk }}">带入新单 →</a>
+{% elif book == 'suppliers' %}{% if target %}<a href="?order={{ target.pk }}&tab=offer&vendor={{ row.pk }}">带回比价 →</a>{% else %}<a href="{{ ops }}?vendor={{ row.pk }}">选单比价 →</a>{% endif %}
+{% else %}<a href="{{ ops }}?staff={{ row.pk }}">选单排班 →</a>{% endif %}{% endif %}</div>{% endfor %}
+<div class="bar">{% if page.has_previous %}<a href="?directory={{ book }}&q={{ q|urlencode }}{{ suffix }}&page={{ page.previous_page_number }}">上一页</a>{% endif %}
+{% if page.has_next %}<a href="?directory={{ book }}&q={{ q|urlencode }}{{ suffix }}&page={{ page.next_page_number }}">下一页</a>{% endif %}</div></section>{% endif %}
+{% if links %}<section><h2>{% if book == 'buyers' %}潜在销售渠道{% else %}候选供应商{% endif %} · 丝带与包装</h2>
+<p>来自公开商品页，未核实合作意愿。可复制网址在浏览器核对，也可以自行登记展会、转介绍等来源。保存到名录后不会自动联系对方。</p>
+{% for id,row in links %}<div class="order"><strong>{{ row.0 }}　{{ row.1 }}</strong>{{ row.2 }}<input readonly aria-label="{{ row.0 }} 来源网址" value="{{ row.3 }}" size="36"><a href="?directory={{ book }}&ref={{ id }}{{ suffix }}">核对并登记 →</a></div>{% endfor %}</section>
+{% elif book != 'staff' and not page %}<p>没有匹配的记录。可换个词，或点「登记{{ label }}」添加自己的线索。</p>{% endif %}
+{% if book == 'staff' %}<section><h2>已分配的订单工作</h2>{% for order,member,duty in jobs %}<a class="order" href="{{ ops }}?order={{ order.pk }}&tab=assign"><strong>{{ member }}</strong>{{ order.number }}　{{ duty }}</a>{% empty %}<p>还没有分配工作。先选一张订单，再按岗位分配。</p>{% endfor %}</section>{% endif %}
+</main></body></html>

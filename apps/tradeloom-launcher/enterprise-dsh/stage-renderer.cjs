@@ -41,7 +41,8 @@ function stageRenderer(destination) {
   <script src="replica-ui/renderer.js">`)
   entry = replace(entry, '<div class="titlebar-drag">', '<div class="titlebar-drag"><button class="tb-btn" id="enterprise-return-workbench" type="button" hidden>返回工作台</button><button class="tb-btn" id="enterprise-publication-entry" type="button" hidden>公网发布</button>')
   entry = replace(entry, '<nav id="scenario-tabs"></nav>', `<nav id="scenario-tabs"></nav>
-      <select id="enterprise-all-scenes" aria-label="全部场景" title="全部场景" hidden></select>`)
+      <select id="enterprise-all-scenes" aria-label="全部场景" title="全部场景" hidden></select>
+      <button type="button" id="enterprise-owner-management" hidden>服务器管理 · 人员管理</button>`)
   writeFileSync(path.join(destination, 'source-entry.html'), entry)
   const styleFile = path.join(destination, 'replica-ui/style.css')
   let style = readFileSync(styleFile, 'utf8')
@@ -54,9 +55,11 @@ function stageRenderer(destination) {
     readFileSync(path.join(__dirname, 'panel-motion.css'), 'utf8') + '\n')
   writeFileSync(styleFile, style)
   appendFileSync(styleFile, `
-#enterprise-all-scenes { width:8em; flex:none; color:var(--text); background:var(--bg);
+#enterprise-all-scenes { width:8em; }
+#enterprise-owner-management { white-space:nowrap; }
+#enterprise-owner-management, #enterprise-all-scenes { flex:none; color:var(--text); background:var(--bg);
   font:inherit; border:1px solid var(--border); border-radius:6px; padding:4px 6px; cursor:pointer; }
-#enterprise-all-scenes[hidden], #enterprise-return-workbench[hidden], #enterprise-publication-entry[hidden], body.enterprise-account-visible #ui-sidebar-toggle,
+#enterprise-owner-management[hidden], #enterprise-all-scenes[hidden], #enterprise-return-workbench[hidden], #enterprise-publication-entry[hidden], body.enterprise-account-visible #ui-sidebar-toggle,
 body.enterprise-account-visible .titlebar-drag .brand, body.enterprise-account-visible .titlebar-ai,
 body.enterprise-account-visible #titlebar-action-controls > :not(#btn-theme),
 body.enterprise-account-visible #btn-toolbar-overflow {
@@ -200,6 +203,32 @@ body.enterprise-account-visible #btn-toolbar-overflow {
   // The enterprise status page is a guest surface, not the legacy local ERP widget.
   source = replace(source, "  } else if (meta.type === 'erpnext-status') {",
     "  } else if (meta.type === 'erpnext-status' && meta.enterpriseType !== 'enterprise-surface') {")
+  // Show only whole tabs. The chooser retains the full authorized list, including
+  // overflow, while tabListOf still preserves the complete saved drag order.
+  source = replaceBetween(source, 'function measureTabWidths(nav) {', 'function initScenarioTabBar(opts)', `function measureTabWidths(nav) {
+  if (!nav.clientWidth || nav.classList.contains('tabs-dragging')) return
+  const tabs = tabListOf(nav)
+  for (const tab of tabs) tab.hidden = false
+  const gap = parseFloat(getComputedStyle(nav).columnGap) || 0
+  let space = nav.clientWidth + gap
+  const widths = tabs.map(tab => Math.ceil(tab.getBoundingClientRect().width) + gap)
+  const active = tabs.findIndex(tab => tab.classList.contains('active'))
+  if (active >= 0) space -= widths[active]
+  for (const [index, tab] of tabs.entries()) {
+    if (index === active) continue
+    tab.hidden = widths[index] > space
+    if (!tab.hidden) space -= widths[index]
+  }
+}
+
+`)
+  source = replace(source, '  initScenarioTabBar({ nav, persist: saveOrder })', `  if (!nav.enterpriseSceneObserver) {
+    nav.enterpriseSceneObserver = new ResizeObserver(() => measureTabWidths(nav))
+    nav.enterpriseSceneObserver.observe(nav)
+    document.fonts?.ready.then(() => measureTabWidths(nav))
+  }
+  initScenarioTabBar({ nav, persist: saveOrder })`)
+  source = source.replaceAll('tabListOf(nav).filter(x => x !== drag.tab)', 'tabListOf(nav).filter(x => !x.hidden && x !== drag.tab)')
   source = replace(source, '    tab.append(detach)', "    if (scene.id !== 'erpnext') tab.append(detach)")
   source = replace(source, '  initScenarioTabBar({ nav, persist: saveOrder })', `  const chooser = document.getElementById('enterprise-all-scenes')
   if (chooser && window.enterpriseWorkbench && !isSoloWindow() && sorted.length > 1) {
@@ -219,7 +248,7 @@ body.enterprise-account-visible #btn-toolbar-overflow {
   } else if (chooser) chooser.hidden = true
   initScenarioTabBar({ nav, persist: saveOrder })`)
   source = replace(source, '  updateSidebarScene(scene)', `  updateSidebarScene(scene)
-  nav.querySelector('.tab.active')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })`)
+  measureTabWidths(nav)`)
   // Mark a commit attempt as handled before creating the panels. A thrown
   // renderer must not cause the finally block to retry in a busy loop.
   source = replace(source, '      if (scene) commitScenario(scene)\n      sceneHandledVersion = commitVersion',
@@ -752,6 +781,13 @@ async function showSettings() {
     enterpriseApplicationMenus = config.applicationMenus === true
     enterpriseLocalOwnerEdition = config.localOwnerEdition === true
     enterpriseLocalOwnerServer = enterpriseLocalOwnerEdition && config.mode === 'server'
+    const ownerManagement = document.getElementById('enterprise-owner-management')
+    if (ownerManagement && enterpriseLocalOwnerEdition && !isSoloWindow()) {
+      ownerManagement.hidden = false
+      ownerManagement.textContent = enterpriseLocalOwnerServer ? '返回老板工作台' : '服务器管理 · 人员管理'
+      ownerManagement.title = enterpriseLocalOwnerServer ? '返回老板工作台' : '进入服务器管理，在“账号与权限”中管理员工'
+      ownerManagement.onclick = switchLocalOwnerEdition
+    }
     if (enterpriseApplicationMenus) {
       function trackLocalEditFocus(event) {
         const target = event.target

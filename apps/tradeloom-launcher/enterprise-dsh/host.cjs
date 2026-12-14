@@ -1802,6 +1802,26 @@ async function openEnterpriseWorkbench({
     guest.on('did-start-navigation', details => {
       if (panel.parked && details.isMainFrame !== false) panel.parked.navigated = true
     })
+    if (mode === 'personal' && [originalPaneRoutes.production, originalPaneRoutes.shipping, originalPaneRoutes.tasks].includes(route)) {
+      // A form redirect replaces the guest document without changing the shell
+      // rectangle. The renderer deduplicates that rectangle, so reapply it at
+      // commit. Never reload a POST or restore an old/covered surface.
+      const currentTradePanel = () => stillCurrent() && panels.get(id) === panel && panel.view === view
+        && activePanel(id) && !panel.parked && panel.ready && !guest.isDestroyed()
+      guest.on('did-finish-load', () => {
+        if (!currentTradePanel() || !panel.bounds || accountVisible) return
+        const url = new URL(guest.getURL() || 'about:blank')
+        if (url.origin !== base || url.username || url.password || !url.pathname.startsWith('/enterprise/')) return
+        placeView(panel)
+        guest.invalidate?.()
+      })
+      guest.on('did-fail-load', (_event, code, _description, _url, mainFrame) => {
+        // ERR_ABORTED is expected when a newer navigation supersedes this one.
+        if (!mainFrame || code === -3 || !currentTradePanel()) return
+        removeView(id)
+        contents.send('enterprise-dsh:panel-unavailable', id, panel.surfaceGeneration)
+      })
+    }
     guest.on('dom-ready', () => applyPanelTheme(id, guest))
     guest.on('will-navigate', guardNavigation)
     guest.on('will-redirect', guardNavigation)

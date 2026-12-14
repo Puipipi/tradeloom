@@ -460,6 +460,22 @@ test('staged DSH tools expose Local Owner mode switches only when the authentica
   assert.match(source, /enterpriseLocalOwnerServer \? '老板工作台' : '服务器管理'/)
   assert.match(source, /switchLocalOwnerEdition\(\)/)
   assert.match(source, /window\.enterpriseWorkbench\.switchLocalOwnerEdition\(target\)/)
+  const entry = readFileSync(path.join(destination, 'source-entry.html'), 'utf8')
+  assert.match(entry, /id="enterprise-owner-management" hidden>服务器管理 · 人员管理/)
+  const setup = source.slice(source.indexOf('    enterpriseLocalOwnerEdition = config.localOwnerEdition'),
+    source.indexOf('    if (enterpriseApplicationMenus) {', source.indexOf('    enterpriseLocalOwnerEdition = config.localOwnerEdition')))
+  for (const [mode, localOwnerEdition, solo, expected] of [
+    ['personal', true, false, '服务器管理 · 人员管理'], ['server', true, false, '返回老板工作台'],
+    ['personal', false, false], ['server', false, false], ['personal', true, true],
+  ]) {
+    const button = { hidden: true }
+    const switchLocalOwnerEdition = () => {}
+    runInNewContext(setup, { config: { mode, localOwnerEdition }, isSoloWindow: () => solo,
+      document: { getElementById: () => button }, switchLocalOwnerEdition })
+    assert.equal(button.hidden, !expected)
+    assert.equal(button.textContent, expected)
+    assert.equal(button.onclick, expected ? switchLocalOwnerEdition : undefined)
+  }
 })
 
 test('Server scene switches restore a verified overview and reject stale views before exposure', async t => {
@@ -1787,8 +1803,53 @@ test('the isolated host themes fixed panes and opens authenticated previews in t
           assert.equal(prevented, !allowed, role + ' ' + action + ' ' + target)
         }
       }
+      const guest = panel.webContents
+      const destination = guest.getURL() + '?order=' + orderId + '&tab=design'
+      const eventData = { url: destination, isMainFrame: true, preventDefault() { assert.fail('valid redirect blocked') } }
+      guest.emit('did-start-navigation', eventData)
+      guest.emit('will-redirect', eventData, destination, false, true)
+      const originalBounds = panel.bounds
+      panel.visible = false
+      panel.bounds = null
+      let paints = 0
+      guest.invalidate = () => { paints++ }
+      await guest.loadURL(destination)
+      guest.emit('did-finish-load')
+      assert.equal(paints, 1)
+      assert.equal(panel.visible, true)
+      assert.deepEqual(panel.bounds, originalBounds)
+      ipc.emit('enterprise-dsh:place', event, [scene + '/business-main', null])
+      guest.emit('did-finish-load')
+      assert.equal(panel.visible, false)
+      assert.equal(paints, 1)
+      guest.emit('did-fail-load', {}, -3, '', destination, true)
+      guest.emit('did-fail-load', {}, -101, '', destination, false)
+      assert.equal(guest.isDestroyed(), false)
+      ipc.emit('enterprise-dsh:place', event, [scene + '/business-main', [0, 0, 600, 600]])
+      let failed
+      desktop.webContents.once('enterprise-dsh:panel-unavailable', id => { failed = id })
+      guest.emit('did-fail-load', {}, -101, '', destination, true)
+      assert.equal(guest.isDestroyed(), true)
+      assert.equal(failed, scene + '/business-main')
     } finally { desktop.destroy() }
   }
+
+  policy = { ...verified, workbench: { personal: ['records', 'trade-operations', 'customers', 'quotations'] } }
+  const ownerHome = await openEnterpriseWorkbench({
+    BrowserWindow: Window, WebContentsView: View, origin: 'https://example.test', session, mode: 'personal',
+  })
+  try {
+    const { ipc, mainFrame } = ownerHome.webContents
+    ipc.emit('enterprise-dsh:place', { senderFrame: mainFrame }, ['center/business-main', [0, 0, 600, 600]])
+    await new Promise(resolve => setImmediate(resolve))
+    const [home] = ownerHome.views
+    for (const route of ['workbench/panes/trade-operations/', 'workbench/panes/trade-operations/?directory=suppliers',
+      'workbench/panes/trade-operations/?directory=buyers', 'workbench/panes/trade-shipping/?order=' + orderId,
+      'business/quotation-sourcing/', 'business/quotation-drafts/', 'workbench/panes/customers/', 'business/prospecting/']) {
+      home.webContents.emit('will-navigate', { url: 'https://example.test/enterprise/' + route,
+        preventDefault() { assert.fail(route) } })
+    }
+  } finally { ownerHome.destroy() }
 
   policy = { ...verified, workbench: { ...verified.workbench, personal: ['records'] } }
   const overviewOnly = await openEnterpriseWorkbench({
@@ -2268,6 +2329,18 @@ test('enterprise navigation projects only granted documents, with a text chooser
   assert.ok(!projectWorkbench(verified, 'personal', false, false).routes.has('erpnext/business-main'))
   const server = projectWorkbench({ ...verified, workbench: { server: ['connections', 'operations'] } }, 'server')
   assert.deepEqual([...server.routes], [['connections', '/enterprise/console/panes/connections/'], ['operations', '/enterprise/console/panes/operations/']])
+  const widths = [83.3, 105, 103, 88]
+  const tabs = widths.map((width, i) => ({ classList: { contains: key => key === 'active' && i === 3 },
+    getBoundingClientRect() { return { width: this.hidden ? 0 : width } } }))
+  const measure = runInNewContext(renderer.slice(renderer.indexOf('function measureTabWidths(nav)'),
+    renderer.indexOf('function initScenarioTabBar(opts)')) + ';measureTabWidths',
+    { tabListOf: () => tabs, getComputedStyle: () => ({ columnGap: '4px' }) })
+  const nav = { clientWidth: 180, classList: { contains: () => false } }
+  measure(nav)
+  assert.deepEqual(tabs.map(tab => tab.hidden), [false, true, true, false])
+  nav.clientWidth = 400
+  measure(nav)
+  assert.ok(tabs.every(tab => !tab.hidden))
   const chooser = { replaceChildren(...options) { this.options = options } }
   const selected = []
   const choose = renderer.slice(renderer.indexOf("  const chooser = document.getElementById('enterprise-all-scenes')"),

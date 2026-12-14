@@ -273,6 +273,9 @@ window.enterprisePanelRenderers = {
       unavailable = true
       status.hidden = false
       status.textContent = panel.assistantPopout ? assistantUnavailable : '企业工作区暂不可用。请刷新面板。'
+      if (panel.surfaceId.startsWith('trade-')) {
+        status.textContent = '单据页面未能加载。请重新打开场景，先核对单据是否已保存，避免重复提交。'
+      }
     })
     window.addEventListener('resize', schedule)
     document.addEventListener('scroll', schedule, true)

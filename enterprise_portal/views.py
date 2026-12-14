@@ -151,6 +151,7 @@ def workbench_overview(request: HttpRequest) -> HttpResponse:
         )
         tasks = Task.objects.values("id", "title")[:20]
         from .panel_snapshot import render_snapshot
+        from .trade_contacts import overview as owner_overview
         return render_snapshot(request, "workbench/home.html", "workbench/overview_snapshot.html", {
             **context,
             **_registration_context(request, caps, tasks),
@@ -158,6 +159,7 @@ def workbench_overview(request: HttpRequest) -> HttpResponse:
             "enterprise_business_pane": True,
             "caps": caps,
             "desktop_overview": True,
+            "journey": owner_overview(request.user) if caps["workbook_requirement_read"] else None,
         })
     return home(request, desktop_overview=True)
 

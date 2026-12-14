@@ -1,5 +1,6 @@
 """Authenticated per-order work. Read and write are scoped to the same assignment."""
 import uuid
+from django import forms
 from decimal import localcontext, DecimalException
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -19,6 +20,8 @@ from .trade_forms import SECTIONS, DUTIES, NewOrder, step_form
 from .trade_logic import validate, state, require, dec
 from .owner_quotes import create_quote, OwnerQuoteError
 from .trade_sheets import preview
+from . import trade_contacts as contacts
+from .models import OwnerSupplierReply
 
 PARTS = {
     "operations": ("生产与采购", "lead design offer labor cost draft contract material review stock plan report assign"),
@@ -114,7 +117,42 @@ def save_step(request, order, tab, limited):
 def order_context(request, order, tab, limited, ctx):
     s = state(order)
     picks = choices_for(s)
-    initial = {}
+    initial = {k:v[0][0] for k,v in picks.items()
+               if len(v)==1 and isinstance(SECTIONS[tab][1].get(k), forms.ChoiceField)}
+    if tab=="cost":
+        if order.currency=="CNY":
+            initial["exchange"]=1
+    if not limited:
+        if tab=="offer":
+            ctx["recent_replies"]=OwnerSupplierReply.objects.filter(owner=request.user,sourcing__owner=request.user).order_by("-created_at")[:12]
+            if request.GET.get("reply"):
+                seed=contacts.offer_seed(request.user,request.GET["reply"])
+                if seed:
+                    ctx["seeded"]=True
+                    initial.update(seed)
+                else:
+                    ctx["warning"]="只可带入有效期内的人民币报价，请核对币种、单位及有效期。"
+        if tab in ("offer","material","plan","report"):
+            key,kind,field=("vendor","suppliers","vendor") if tab in ("offer","material") else ("staff","staff","operator")
+            ctx["suggestions"]=contacts.picks(request.user,kind)
+            ctx["suggest_field"]=field
+            if request.GET.get(key):
+                selected=contacts.card_for(request.user,kind,request.GET[key])
+                if selected.status not in contacts.INACTIVE:
+                    initial[field]=selected.label
+                else:
+                    ctx["warning"]="这条资料当前不可选，请重新核实状态。"
+        if tab=="material" and len(s["items"])==1 and len(s["groups"]["cost"])==1 and not s["materials"]:
+            last=s["groups"]["cost"][0].details
+            chosen=next((r.details for r in s["groups"]["offer"] if str(r.pk)==last["offer"]),None)
+            if chosen:
+                initial.update(item=last["item"],vendor=chosen["vendor"],unit=chosen["unit"],unit_price=chosen["price"],
+                               usage=last["usage"],tax=chosen["tax"])
+                ctx["material_seed"]=True
+        if tab=="ship":
+            stages=["已订舱","已报关","已出运","已交提单副本"]
+            if len(s["groups"]["ship"])<4:
+                initial["stage"]=stages[len(s["groups"]["ship"])]
     if tab in {"design","offer","labor","cost","material","pack","lead"}:
         source = next((r for r in s["groups"][tab] if str(r.pk)==request.GET.get("copy")),None)
         if source and (not limited or source.actor_id==request.user.pk):
@@ -135,6 +173,8 @@ def order_context(request, order, tab, limited, ctx):
             if ctx["form"] is None:
                 return redirect(f"{request.path}?order={order.pk}&tab={tab}&saved=1")
     ctx["form"] = ctx.get("form") or step_form(tab,picks,initial=initial)
+    if ctx.get("suggest_field"):
+        ctx["form"].fields[ctx["suggest_field"]].widget.attrs["list"]="trade-picks"
     return None
 
 
@@ -158,6 +198,26 @@ def trade_page(request, *, part):
             raise PermissionDenied
         orders = TradeOrder.objects.filter(owner=user)
     ctx = dict(title=title,part=part,limited=limited,new=NewOrder(),today=timezone.localdate())
+    if "directory" in request.GET:
+        if part!="operations":
+            raise PermissionDenied
+        return contacts.directory(request,request.GET["directory"])
+    if part=="operations":
+        ctx["buyers"]=contacts.picks(user,"buyers")
+        ctx["new"].fields["customer"].widget.attrs["list"]="buyer-picks"
+        ctx["new_open"]=bool(request.GET.get("new") or request.GET.get("buyer"))
+        if request.GET.get("buyer"):
+            buyer=contacts.card_for(user,"buyers",request.GET["buyer"])
+            if buyer.status in contacts.INACTIVE:
+                raise PermissionDenied
+            ctx["new"].initial.update(customer=buyer.label,market=buyer.area)
+        if not request.GET.get("order"):
+            if request.GET.get("vendor") or request.GET.get("staff"):
+                field,book,step=("vendor","suppliers","offer") if request.GET.get("vendor") else ("staff","staff","plan")
+                ctx["selection"]=card=contacts.card_for(user,book,request.GET[field])
+                ctx["params"]=f"&tab={step}&{field}={card.pk}"
+            elif request.GET.get("step")=="cost":
+                ctx["params"]="&tab=cost"
     ref = request.GET.get("order","")
     if not ref:
         if request.method=="POST":
@@ -231,6 +291,18 @@ def trade_page(request, *, part):
             from .trade_logic import schedule_collisions
             ctx["alerts"].extend(schedule_collisions(order,s))
         ctx["saved"]=request.GET.get("saved") and request.method=="GET"
+        if not limited:
+            next_step = dict(design="offer", offer="labor", labor="cost", cost="draft", draft="contract",
+                             contract="material", material="review", review="stock", stock="plan", plan="report",
+                             report="quality", quality="pack", pack="ship", payment="release").get(tab)
+            if tab=="stock" and any(not r.issued for r in s["materials"].values()):
+                next_step="stock"
+            if tab=="ship":
+                next_step="payment" if s["shipment"]=="已交提单副本" else "ship"
+            if next_step:
+                ctx["next_step"]=next_step
+                ctx["next_title"]=SECTIONS[next_step][0]
+                ctx["next_shipping"]=next_step in PARTS["shipping"][1].split()
         history=[]
         for row in reversed(s["groups"][tab]):
             if limited and row.actor_id!=user.pk:

@@ -879,3 +879,21 @@ class TradeAssignment(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["order", "member", "duty"], name="order_scoped_duty")]
+
+
+class TradeContact(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    kind = models.CharField(max_length=16)
+    label = models.CharField(max_length=120)
+    area = models.CharField(max_length=80, blank=True)
+    specialty = models.CharField(max_length=180)
+    source = models.CharField(max_length=240)
+    status = models.CharField(max_length=24)
+    next_day = models.DateField(null=True, blank=True)
+    notes = models.TextField(max_length=1200, blank=True)
+    updated = models.DateTimeField(auto_now=True)
+    version = models.PositiveIntegerField(default=1)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["owner", "kind", "label"], name="trade_contact_per_owner")]

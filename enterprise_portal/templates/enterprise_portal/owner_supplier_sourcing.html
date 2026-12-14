@@ -1,5 +1,5 @@
 {% load static %}<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>供应商询价与回复</title><link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}"><link rel="stylesheet" href="{% static 'enterprise_portal/portal.css' %}"></head><body class="portal business-page">
-<header class="portal-header"><h1>供应商询价与回复</h1><a href="{% url 'enterprise-owner-quote-drafts' %}">返回个人报价草稿</a></header><main class="portal-content">
+<header class="portal-header"><h1>供应商询价与回复</h1>{% if can_find %}<a href="{% url 'enterprise-trade-operations' %}?directory=suppliers">找供应商 · 查看货源</a>{% endif %}<a href="{% url 'enterprise-owner-quote-drafts' %}">返回个人报价草稿</a></header><main class="portal-content">
 <p>此处只保存老板登记的询价需求和供应商回复，生成可复制的询价草稿，不会联系供应商或发送消息。回复与客户报价均为当前老板私有。</p>
 {% if error %}<p role="alert">{{ error }}</p>{% endif %}
 {% if source_error %}<p>询盘来源已变化，未创建询价记录。请从客户资料页重新打开。</p>{% else %}
@@ -7,17 +7,17 @@
 <form method="post" action="{% url 'enterprise-owner-quote-sourcing' %}">{% csrf_token %}<input type="hidden" name="action" value="create_sourcing"><input type="hidden" name="request_key" value="{{ request_key }}">{% if source_token %}<input type="hidden" name="source_token" value="{{ source_token }}">{% endif %}
 <label>客户称呼<input name="customer_label" maxlength="160" required value="{{ initial.customer_label }}"></label>
 <label>商品<input name="item_label" maxlength="200" required value="{{ initial.item_label }}"></label>
-<label>已确认规格与颜色<input name="specification" maxlength="500" required></label>
+<label>已确认规格与颜色<input name="specification" value="{{ prefill.specification }}" maxlength="500" required></label>
 <label>报价单位<select name="quote_unit" required><option value="">请选择</option><option value="m" {% if initial.quote_unit == 'm' %}selected{% endif %}>米 (m)</option><option value="yd" {% if initial.quote_unit == 'yd' %}selected{% endif %}>码 (yd)</option><option value="pc" {% if initial.quote_unit == 'pc' %}selected{% endif %}>件 (pc)</option></select></label>
 <label>供货方案<select name="mode" required><option value="stock">现货</option><option value="dye">按确认规格染色</option></select></label>
-<fieldset><legend>向供应商询价的数量档（1 至 5 档）</legend>{% for i in "12345" %}<label>数量档 {{ i }}<input name="quantity_{{ i }}" inputmode="decimal" {% if forloop.first %}required{% endif %}></label>{% endfor %}</fieldset>
+<fieldset><legend>向供应商询价的数量档（1 至 5 档）</legend>{% for i in "12345" %}<label>数量档 {{ i }}<input name="quantity_{{ i }}" inputmode="decimal" {% if forloop.first %}value="{{ prefill.qty }}" required{% endif %}></label>{% endfor %}</fieldset>
 <button type="submit">保存需求并生成询价草稿</button></form></section>
 {% endif %}
 {% if selected %}<section><h2>询价 {{ selected.pk }}</h2><p>{{ requirements.customer_label }} · {{ requirements.item_label }} · {{ requirements.specification }} · {{ requirements.get_mode|default:requirements.mode }} · {{ requirements.quantities|join:"、" }} {{ requirements.quote_unit }}</p>
 <label>可复制询价草稿<textarea readonly rows="4">{{ selected.rfq_text }}</textarea></label>
 <h3>追加供应商回复</h3><p>请按原始供应商资料手工登记。回复以新记录保存，不覆盖旧回复。</p>
 <form method="post" action="{% url 'enterprise-owner-quote-sourcing-detail' selected.pk %}">{% csrf_token %}<input type="hidden" name="action" value="add_reply"><input type="hidden" name="request_key" value="{{ reply_request_key }}">
-<label>供应商名称<input name="supplier" maxlength="120" required></label><label>报价编号/参考<input name="reference" maxlength="200" required></label><label>原始回复或凭据<textarea name="source" maxlength="4000" required></textarea></label>
+<label>供应商名称<datalist id="contacts">{% for c in suppliers %}<option value="{{ c.label }}">{{ c.specialty }}</option>{% endfor %}</datalist><input name="supplier" list="contacts" maxlength="120" required></label><label>报价编号/参考<input name="reference" maxlength="200" required></label><label>原始回复或凭据<textarea name="source" maxlength="4000" required></textarea></label>
 <label>回复日期<input type="date" name="source_date" required value="{{ today }}"></label><label>有效至<input type="date" name="valid_until" required></label>
 <label>供应商计价单位<select name="unit" required><option value="{{ requirements.quote_unit }}">{{ requirements.quote_unit }}</option>{% if requirements.quote_unit == 'm' %}<option value="yd">yd</option>{% elif requirements.quote_unit == 'yd' %}<option value="m">m</option>{% endif %}</select></label><label>币种<input name="currency" pattern="[A-Z]{3}" maxlength="3" required></label><label>单位单价<input name="unit_price" inputmode="decimal" required></label>
 <label>最低适用数量<input name="min_quantity" inputmode="decimal" required></label><label>单色起订量<input name="moq_per_color" inputmode="decimal" required></label>

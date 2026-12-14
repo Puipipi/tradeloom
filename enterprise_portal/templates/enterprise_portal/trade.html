@@ -9,29 +9,40 @@
 <header><div><small>{{ title }}{% if order %}　/　{{ order.number }}{% endif %}</small>
 <h1>{% if order %}{% if limited %}{{ heading }}{% else %}{{ order.customer }}{% if order.market %} · {{ order.market }}{% endif %}{% endif %}{% else %}{{ title }}{% endif %}</h1></div>
 {% if order %}<a href="{{ request.path }}">全部单据</a>
-{% if not limited %}{% if part == 'operations' %}<a href="{% url 'enterprise-trade-shipping' %}?order={{ order.pk }}">出货与收款 →</a>{% else %}<a href="{% url 'enterprise-trade-operations' %}?order={{ order.pk }}&tab=report">查看生产进度</a>{% endif %}{% endif %}{% endif %}</header>
+{% if not limited %}{% if part == 'operations' %}<a href="{% url 'enterprise-trade-shipping' %}?order={{ order.pk }}">出货与收款 →</a>{% else %}<a href="{% url 'enterprise-trade-operations' %}?order={{ order.pk }}&tab=report">查看生产进度</a>{% endif %}{% endif %}{% endif %}{% if not limited %}<a href="{% url 'enterprise-workbench-overview' %}">业务总览</a>{% endif %}</header>
 {% if not order %}
 {% if part == "operations" %}
-<section><details {% if new.errors or not page.paginator.count %}open{% endif %}><summary>＋ 新建询盘或订单</summary>
+<nav class="tabs"><a href="?directory=suppliers">找供应商</a><a href="?directory=buyers">找客户</a><a href="?directory=staff">人员与分工</a><a href="{% url 'enterprise-owner-quote-sourcing' %}">采购询价</a><a href="{% url 'enterprise-owner-quote-drafts' %}">客户报价</a></nav>
+{% if params %}<p class="ok">{% if selection %}已选 {{ selection.label }}，请点要带入的订单。{% else %}选择一张单据开始核算。先填供应商报价和工时，再算售价。{% endif %}</p>{% endif %}
+<datalist id="buyer-picks">{% for c in buyers %}<option value="{{ c.label }}">{{ c.area }}</option>{% endfor %}</datalist>
+<section><details {% if new_open or new.errors or not page.paginator.count %}open{% endif %}><summary>＋ 新建询盘或订单</summary>
 <p>先给询盘一个内部编号。成交后沿用这个编号，逐步补上报价、合同、采购、生产和出货。</p>
 <form method="post">{% csrf_token %}{% include "enterprise_portal/trade_fields.html" with form=new %}<button class="primary">建立单据</button></form></details></section>
 {% endif %}
-<section><form class="bar" method="get"><input type="search" name="q" value="{{ q }}" aria-label="查找" placeholder="搜单号{% if not limited %}或客户{% endif %}"><button>查找</button>{% if q %}<a href="{{ request.path }}">清除</a>{% endif %}<small>{{ page.paginator.count }} 单</small></form>
-{% for o in page %}<a class="order" href="?order={{ o.pk }}"><strong>{{ o.number }}{% if not limited %} · {{ o.customer }}{% endif %}</strong><span>{{ o.work }}{% if o.status %} · {{ o.status }}{% endif %}</span>
+<section><form class="bar" method="get">{% if selection %}<input type="hidden" name="{% if selection.kind == 'staff' %}staff{% else %}vendor{% endif %}" value="{{ selection.pk }}">{% elif params %}<input type="hidden" name="step" value="cost">{% endif %}<input type="search" name="q" value="{{ q }}" aria-label="查找" placeholder="搜单号{% if not limited %}或客户{% endif %}"><button>查找</button>{% if q %}<a href="{{ request.path }}">清除</a>{% endif %}<small>{{ page.paginator.count }} 单</small></form>
+{% for o in page %}<a class="order" href="?order={{ o.pk }}{{ params }}"><strong>{{ o.number }}{% if not limited %} · {{ o.customer }}{% endif %}</strong><span>{{ o.work }}{% if o.status %} · {{ o.status }}{% endif %}</span>
 <span>交货 {{ o.due|date:"m/d" }}</span>{% if o.next %}<span>跟进 {{ o.next }}</span>{% endif %}{% if o.balance != None %}<span>待收 {{ o.balance }} {{ o.currency }}</span>{% endif %}
 {% for notice in o.notices %}<em>{{ notice }}</em>{% endfor %}</a>
 {% empty %}<p>没有找到单据。{% if part == 'shipping' %}先在「生产与采购」中建单。{% endif %}</p>{% endfor %}
-<div class="bar">{% if page.has_previous %}<a href="?q={{ q|urlencode }}&page={{ page.previous_page_number }}">上一页</a>{% endif %}
-{% if page.has_next %}<a href="?q={{ q|urlencode }}&page={{ page.next_page_number }}">下一页</a>{% endif %}</div></section>
+<div class="bar">{% if page.has_previous %}<a href="?q={{ q|urlencode }}{% if selection %}&{% if selection.kind == 'staff' %}staff{% else %}vendor{% endif %}={{ selection.pk }}{% elif params %}&step=cost{% endif %}&page={{ page.previous_page_number }}">上一页</a>{% endif %}
+{% if page.has_next %}<a href="?q={{ q|urlencode }}{% if selection %}&{% if selection.kind == 'staff' %}staff{% else %}vendor{% endif %}={{ selection.pk }}{% elif params %}&step=cost{% endif %}&page={{ page.next_page_number }}">下一页</a>{% endif %}</div></section>
 {% else %}
 <div class="metrics"><div>预计交货<b>{{ order.due|date:"Y-m-d" }}</b></div>
 {% if not limited %}<div>当前环节<b>{{ phase }}</b></div><div>指令核对<b>{{ approved|yesno:"已通过,待核对" }}</b></div><div>出运<b>{{ shipment }}</b></div>{% endif %}
 {% if contract %}<div>实收 · {{ order.currency }}<b>{{ paid }}</b></div><div>待收 · {{ order.currency }}<b>{{ balance }}</b></div>{% if not limited %}<div>收支净额<b>{{ net }}</b></div>{% endif %}{% endif %}
 {% if released %}<div><b>已登记放单</b></div>{% endif %}</div>
 {% if alerts %}<aside>{% for note in alerts %}<div>{{ note }}</div>{% endfor %}</aside>{% endif %}
-<div class="tabs">{% for k,name in tabs %}<a {% if k == tab %}aria-current="page"{% endif %} href="?order={{ order.pk }}&tab={{ k }}">{{ name }}</a>{% endfor %}</div>
-{% if not limited and part == "operations" %}<p class="path">先登记款式，再比价、核算和签约。备齐清单后核对指令，安排工序，最后到出货页抽检。{% if contract.deposit %}约定定金 {{ contract.deposit }} {{ order.currency }}。{% endif %}</p>{% endif %}
-{% if saved %}<p class="ok" role="status">已保存 · {{ heading }}。下方可查这次记录。</p>{% endif %}
+<div class="tabs" aria-label="订单环节">{% for k,name in tabs %}<a {% if k == tab %}aria-current="page"{% endif %} href="?order={{ order.pk }}&tab={{ k }}">{{ name }}</a>{% endfor %}</div>
+{% if not limited and part == "operations" %}<p class="path">先录款式，再比价核算。成交后登记合同，备料并核对指令，最后安排生产和出货。{% if contract.deposit %}约定定金 {{ contract.deposit }} {{ order.currency }}。{% endif %}</p>{% endif %}
+{% if saved %}<p class="ok" role="status">已保存 · {{ heading }}。{% if history.0.details.result %}{{ history.0.details.result }}{% endif %} {% if history.0.details.draft %}<a href="{% url 'enterprise-owner-quote-drafts' %}?draft={{ history.0.details.draft }}">打开报价 →</a>{% endif %}{% if next_step %}　<a href="{% if next_shipping %}{% url 'enterprise-trade-shipping' %}{% else %}{% url 'enterprise-trade-operations' %}{% endif %}?order={{ order.pk }}&amp;tab={{ next_step }}">继续 · {{ next_title }} →</a>{% endif %}</p>{% endif %}
+{% if not limited and tab == 'offer' %}
+<div class="bar"><a href="?directory=suppliers&order={{ order.pk }}">从供应商名录选择</a>
+{% for k,row in items.items %}<a href="{% url 'enterprise-owner-quote-sourcing' %}?design={{ row.pk }}">{{ k }} · 生成采购询价单 →</a>{% empty %}<a href="?order={{ order.pk }}&tab=design">先录款式 →</a>{% endfor %}</div>
+{% if recent_replies %}<details><summary>带入最近的供应商回复</summary>{% for r in recent_replies %}<a class="order" href="?order={{ order.pk }}&tab=offer&reply={{ r.pk }}">{{ r.terms.supplier }} · {{ r.terms.specification }} · {{ r.terms.unit_price }} {{ r.terms.currency }} / {{ r.terms.unit }} · 有效至 {{ r.terms.valid_until }}</a>{% endfor %}</details>{% endif %}
+{% if seeded %}<p>已带入单价和起订量。请核对适用数量、规格与交期，补齐运费、税费和样费。</p>{% endif %}
+{% endif %}
+{% if material_seed %}<p>根据本单成本测算预填了用量和报价，采购前请核对最新条件与交货地点。</p>{% endif %}
+{% if suggestions %}<datalist id="trade-picks">{% for c in suggestions %}<option value="{{ c.label }}">{{ c.specialty }}</option>{% endfor %}</datalist>{% endif %}
 {% if warning %}<aside role="alert">{{ warning }}</aside>{% endif %}
 {% if tab == "review" or tab == "material" or tab == "quality" or tab == "design" or tab == "ship" or tab == "pack" %}
 {% if items %}<section><h2>逐款核对 · {{ items|length }} 款</h2>
@@ -63,7 +74,11 @@
 {% for r in preview %}<form method="post" class="bar">{% csrf_token %}{% for k,v in r.values.items %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
 <button name="action" value="prefill">带入第 {{ r.number }} 行</button><small>{{ r.context }}　{% for label,v in r.display %}{{ label }} {{ v }}　{% endfor %}</small></form>{% endfor %}</details>{% endif %}
 {% if catalog %}<form method="get" class="bar"><input type="hidden" name="tab" value="design"><input type="hidden" name="order" value="{{ order.pk }}"><select name="sku" aria-label="从商品台账中选择">{% for sku in catalog %}<option value="{{ sku.pk }}">{{ sku.sku }} · {{ sku.name }}</option>{% endfor %}</select><button>从商品台账带入</button></form>{% endif %}
-<form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
+{% if not limited and tab != 'release' and tab != 'assign' and tab != 'draft' %}
+<details data-paste><summary>从表格粘贴一行，先核对再保存</summary><p>可从表格复制一行，用制表符分隔，空白格保留原值。也可以每行写一项，等号左侧写下方列名，右侧写内容。日期请填年-月-日。</p>
+<p data-columns></p><textarea rows="3" aria-label="粘贴内容" style="width:100%"></textarea><button type="button">填入下方表单</button><span role="status"></span></details>
+<script src="{% static 'enterprise_portal/trade-row.js' %}" defer></script>{% endif %}
+<form method="post" id="step-form">{% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
 {% include "enterprise_portal/trade_fields.html" %}
 <button class="primary" {% if tab == 'release' and not can_release %}disabled{% endif %}>保存 · {{ heading }}</button></form></section>
 {% if history %}<section><h2>已记录 · {{ history|length }}</h2>{% for row in history %}<details {% if forloop.first %}open{% endif %}>

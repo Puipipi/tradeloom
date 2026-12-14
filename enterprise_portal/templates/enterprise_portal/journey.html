@@ -1,0 +1,20 @@
+{% load static %}{% url 'enterprise-trade-operations' as ops %}{% url 'enterprise-trade-shipping' as shipping %}
+<link rel="stylesheet" href="{% static 'enterprise_portal/journey.css' %}">
+<section class="panel journey">
+<div class="panel-heading"><div><h2>生意进度</h2><p>从找货和询价开始，成交后在同一张单里跟到收款。</p></div>
+<a class="button" href="{{ ops }}?new=1">＋ 新建询盘或订单</a></div>
+<nav aria-label="老板常用业务">
+<a href="{{ ops }}?directory=suppliers"><b>找供应商</b>货源与联系记录 · {{ journey.suppliers }}</a>
+<a href="{% url 'enterprise-owner-quote-sourcing' %}"><b>采购询价</b>整理需求，比较回复</a>
+<a href="{{ ops }}?directory=buyers"><b>找客户</b>销售渠道与跟进 · {{ journey.buyers }}</a>
+<a href="{{ ops }}?step=cost"><b>成本与售价</b>工时、用料和目标毛利</a>
+<a href="{% url 'enterprise-owner-quote-drafts' %}"><b>客户报价</b>查看草稿与历史版本</a>
+<a href="{{ ops }}"><b>生产与采购</b>备料、领料和排期</a>
+<a href="{{ shipping }}"><b>出货与收款</b>验货、装箱和放单</a>
+<a href="{{ ops }}?directory=staff"><b>人员与分工</b>在岗 {{ journey.staff }} 人或班组</a>
+</nav>
+{% if journey.due %}<h3>到期跟进</h3>{% for c in journey.due %}<a class="jr-row" href="{{ ops }}?directory={{ c.kind }}&edit={{ c.pk }}"><b>{{ c.label }}</b>{{ c.status }} · {{ c.next_day|date:"m-d" }}　{{ c.specialty }}</a>{% endfor %}{% endif %}
+<div class="panel-heading"><h3>最近单据 · {{ journey.total }}</h3><a href="{{ ops }}">查看全部 →</a></div>
+{% for o in journey.recent %}<a class="jr-row" href="{{ ops }}?order={{ o.pk }}&tab={{ o.next_tab }}"><b>{{ o.number }}　{{ o.customer }}</b><span>{{ o.stage }}</span><span>交货 {{ o.due|date:"Y-m-d" }}</span>{% if o.outstanding != None %}<span>待收 {{ o.outstanding }} {{ o.currency }}</span>{% endif %}<small>{{ o.reminder }}</small></a>
+{% empty %}<p>还没有单据。有客户需求时先建单，填写款号和数量就能开始比价。</p>{% endfor %}
+</section>

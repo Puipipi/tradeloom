@@ -1,0 +1,8 @@
+.journey nav{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:16px 0 24px}
+.journey nav a,.journey .jr-row{display:block;text-decoration:none;color:inherit;font-size:14px;line-height:1.6;padding:14px 16px;border:1px solid var(--border,#8494ac55);border-radius:10px;background:rgba(113,140,188,.045);overflow-wrap:anywhere}
+.journey nav b,.journey .jr-row b{display:block;font-size:17px;color:var(--accent,#3983e9);margin-bottom:4px}
+.journey .jr-row{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin:6px 0}.journey .jr-row b{margin-right:auto;font-size:15px}
+.journey nav a:hover,.journey .jr-row:hover{background:rgba(65,121,241,.12);border-color:var(--accent,#3983e9)}
+.journey h3{font-size:16px;margin:10px 0}.journey + details summary{cursor:pointer;font-weight:600}
+@media(max-width:900px){.journey nav{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:440px){.journey nav{grid-template-columns:1fr}}

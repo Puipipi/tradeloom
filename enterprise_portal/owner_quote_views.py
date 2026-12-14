@@ -427,7 +427,10 @@ def owner_supplier_sourcing(request, sourcing_id=None):
     if sourcing_id:
         selected = get_object_or_404(OwnerQuoteSourcing, pk=sourcing_id, owner=request.user)
     if request.method == "GET":
-        if request.GET:
+        if not sourcing_id and set(request.GET)=={"design"} and len(request.GET.getlist("design"))==1:
+            from .trade_contacts import seed_from_order
+            prefill=seed_from_order(request.user,request.GET["design"])
+        elif request.GET:
             if (set(request.GET) != {"customer", "inquiry", "review"}
                     or any(len(request.GET.getlist(key)) != 1 for key in request.GET)
                     or not re.fullmatch(r"[a-f0-9]{32}", request.GET.get("customer", ""))
@@ -513,6 +516,8 @@ def owner_supplier_sourcing(request, sourcing_id=None):
 
 def _owner_supplier_sourcing_context(request, *, selected=None, source_token="", source_origin=None,
                                     prefill=None, error="", status=200):
+    from .trade_contacts import picks
+    from .policy import can_view_business_workflows
     records = list(OwnerQuoteSourcing.objects.filter(owner=request.user).order_by("-created_at", "id")[:50])
     replies = list(selected.replies.filter(owner=request.user)) if selected else []
     requirements = selected.requirements if selected else {}
@@ -522,6 +527,9 @@ def _owner_supplier_sourcing_context(request, *, selected=None, source_token="",
                "item_label": (prefill or {}).get("item_label", ""),
                "quote_unit": (prefill or {}).get("quote_unit", "")}
     return render(request, "enterprise_portal/owner_supplier_sourcing.html", {
+        "can_find": can_view_business_workflows(request.user),
+        "suppliers": picks(request.user,"suppliers") if can_view_business_workflows(request.user) else [],
+        "prefill": prefill,
         "records": records, "selected": selected, "replies": replies, "requirements": requirements,
         "quantities": quantities, "initial": initial, "source_token": source_token,
         "source_origin": source_origin, "request_key": secrets.token_hex(16),
