@@ -1,0 +1,535 @@
+{% extends "workbench/base.html" %}
+{% load business_urls %}
+{% block page_eyebrow %}客户{% if profile %} / {{ status_label }}{% else %} / 未建档{% endif %}{% endblock %}
+{% block page_title %}{{ customer.display_name }}{% endblock %}
+{% block content %}
+<div class="page-stack" id="customer-detail-page" data-customer-id="{{ customer.id }}">
+  <div class="customer-page-bar">
+    <a class="button secondary small" href="{% business_path '/customers' %}" data-testid="customer-exit">← 返回客户列表</a>
+    <a class="button secondary small" href="{% business_path '/customers/' customer.id '/edit' %}?from={{ tab }}" data-testid="customer-edit-link">{% if profile %}编辑档案{% else %}补全档案{% endif %}</a>
+  </div>
+
+  <p id="customer-page-error" class="inline-alert error" role="alert" hidden></p>
+
+  {% if flash_visible %}
+  <div class="flash-stack" aria-live="polite" data-flash-params="created,saved,contact_saved,status_saved,followup_saved,delete_error,contact_error,status_error,followup_error,draft">
+    {% if just_created %}<p class="inline-alert success" data-testid="customer-created">客户已建档。此后单据里的同名词条会直接归到这个客户，不再生成待归并别名。</p>{% endif %}
+    {% if just_saved %}<p class="inline-alert success" data-testid="customer-saved">档案已保存。</p>{% endif %}
+    {% if contact_saved %}<p class="inline-alert success" data-testid="contact-saved">联系人已更新。</p>{% endif %}
+    {% if status_saved %}<p class="inline-alert success" data-testid="status-saved">客户状态已更新。</p>{% endif %}
+    {% if followup_saved %}<p class="inline-alert success" data-testid="followup-saved">跟进记录已保存。</p>{% endif %}
+    {% if delete_error %}<p class="inline-alert error" role="alert" data-testid="customer-delete-error">{{ delete_error }}</p>{% endif %}
+    {% if contact_error %}<p class="inline-alert error" role="alert" data-testid="contact-error">{{ contact_error }}</p>{% endif %}
+    {% if status_error %}<p class="inline-alert error" role="alert" data-testid="status-error">{{ status_error }}</p>{% endif %}
+    {% if followup_error %}<p class="inline-alert error" role="alert" data-testid="followup-error">{{ followup_error }}</p>{% endif %}
+  </div>
+  {% endif %}
+
+  <nav class="customer-tabs" aria-label="客户页面视图" data-testid="customer-tabs">
+    <a class="customer-tab{% if action_open_count %} is-attention{% endif %}"
+       href="{{ tab_urls.overview }}"{% if tab == 'overview' %} aria-current="page"{% endif %} data-testid="customer-tab-overview">概览{% if action_open_count %}<span class="tab-badge">{{ action_open_count }}</span>{% endif %}</a>
+    <a class="customer-tab" href="{{ tab_urls.profile }}"{% if tab == 'profile' %} aria-current="page"{% endif %} data-testid="customer-tab-profile">档案{% if contacts %}<span class="tab-badge">{{ contacts|length }}</span>{% endif %}</a>
+    {% if has_events %}<a class="customer-tab" href="{{ tab_urls.analysis }}"{% if tab == 'analysis' %} aria-current="page"{% endif %} data-testid="customer-tab-analysis">分析<span class="tab-badge">{{ analysis.activity.event_count }}</span></a>{% endif %}
+  </nav>
+
+  {% if tab == 'overview' %}
+  <div class="customer-tab-panel" data-customer-tab-panel="overview">
+    <section class="panel">
+      <div class="panel-heading">
+        <div><h2>当前状态</h2><p>状态、互动节奏与最近单据；数据来自已入账事件，可随时修订。</p></div>
+      </div>
+      {% if profile %}
+      <div class="status-bar" data-testid="customer-status-bar">
+        <span class="profile-label">客户状态</span>
+        <form class="status-switch" method="post" action="{% business_path '/customers/' customer.id '/status' %}">
+          {% csrf_token %}
+          <input type="hidden" name="next" value="{{ return_query }}">
+          {% for value, label in status_choices %}
+          <button class="status-chip {{ value }}{% if profile.status == value %} is-active{% endif %}"
+                  type="submit" name="status" value="{{ value }}"
+                  {% if value == 'blacklist' %}onclick="return confirm('把客户标记为「黑名单」？之后这个客户不会再出现在待跟进名单里。');" {% endif %}data-testid="status-{{ value }}">{{ label }}</button>
+          {% endfor %}
+        </form>
+        <span class="muted-text">点一下就改，不用进编辑页</span>
+      </div>
+      {% else %}
+      <p class="muted-text" data-testid="customer-profile-missing">还没有客户档案，等级、负责人与决策链都还空着。<a href="{% business_path '/customers/' customer.id '/edit' %}?from=overview">补全档案</a>后这里会显示客户状态。</p>
+      {% endif %}
+
+      {% if has_events %}
+      <div class="interaction-strip" data-testid="customer-interaction">
+        <div class="interaction-metrics">
+          <div class="interaction-metric"><span class="profile-label">最后事件</span><strong class="mono">{{ analysis.activity.last_event_on|default:"—" }}</strong></div>
+          <div class="interaction-metric"><span class="profile-label">最后下单</span><strong class="mono">{{ analysis.activity.last_order_on|default:"—" }}</strong></div>
+          <div class="interaction-metric">
+            <span class="profile-label">最后跟进</span>
+            <strong class="mono">{{ analysis.activity.last_follow_up_on|default:"—" }}</strong>
+            {% if analysis.activity.follow_up_count %}<span class="metric-hint">共 {{ analysis.activity.follow_up_count }} 条</span>{% endif %}
+          </div>
+          <div class="interaction-metric{% if silence_level %} is-{{ silence_level }}{% endif %}">
+            <span class="profile-label">沉默天数</span>
+            <strong class="mono">{% if analysis.activity.silence_days == None %}—{% else %}{{ analysis.activity.silence_days }} 天{% endif %}</strong>
+            <span class="metric-hint">距最后下单{% if silence_level == 'critical' %} · 已超 {{ silence_critical_days }} 天{% elif silence_level == 'warning' %} · 已超 {{ silence_warning_days }} 天{% endif %}</span>
+          </div>
+        </div>
+        {% if recent_documents %}
+        <div class="recent-documents">
+          <span class="profile-label">最近单据</span>
+          <div class="recent-document-list">
+          {% for document in recent_documents %}
+            <a class="recent-document" href="{{ tab_urls.analysis }}#event-{{ document.id }}" data-testid="recent-document-{{ document.id }}">
+              <span class="tag">{{ document.type_label }}</span>
+              <span class="mono">{{ document.document_reference|default:"无单据号" }}</span>
+              <span class="muted-text">{{ document.occurred_on|date:"Y-m-d" }}</span>
+            </a>
+          {% endfor %}
+          </div>
+        </div>
+        {% endif %}
+      </div>
+      {% else %}
+      <p class="muted-text" data-testid="customer-no-events">这个客户还没有入账事件。在客户列表把候选单据入账后，这里才会出现互动摘要，并解锁「分析」标签。</p>
+      {% endif %}
+    </section>
+
+    {% if actions %}
+    <section class="panel">
+      <div class="panel-heading"><div><h2>跟进建议</h2><p>建议只由规则生成；采纳、完成与放弃均由人决定，系统不会自动联系客户。</p></div></div>
+      <div class="customer-action-list">
+      {% for action in actions %}
+        <article class="customer-action-card" data-testid="action-{{ action.id }}">
+          <div class="panel-heading">
+            <div><span class="status-pill {{ action.status }}">{{ action.status_label }}</span><h3>{{ action.suggestion }}</h3><p>建议日期 {{ action.prediction.predicted_on|date:"Y-m-d" }} · 截止 {{ action.due_on|date:"Y-m-d"|default:"—" }} · 规则 {{ action.prediction.rule_version }}</p></div>
+          </div>
+          <form class="customer-action-form" data-action-id="{{ action.id }}">
+            <div class="field"><label for="action-note-{{ action.id }}">处理备注</label><input id="action-note-{{ action.id }}" name="note" maxlength="1000" value="{{ action.note }}" placeholder="由操作者填写，不作为模型结论"></div>
+            <div class="button-row">
+              {% if action.can_accept %}<button class="button primary small customer-action-decision" type="button" data-decision="accept">采纳</button>{% endif %}
+              {% if action.can_complete %}<button class="button primary small customer-action-decision" type="button" data-decision="complete">完成</button>{% endif %}
+              {% if action.can_dismiss %}<button class="button secondary small customer-action-decision" type="button" data-decision="dismiss">放弃</button>{% endif %}
+            </div>
+          </form>
+        </article>
+      {% endfor %}
+      </div>
+      {% if action_open_hidden or action_processed_hidden %}
+      <p class="muted-text cap-note" data-testid="action-capped">一次最多列 {{ recent_action_count }} 条{% if action_open_hidden %}；另有 {{ action_open_hidden }} 条未处理建议未列出{% endif %}{% if action_processed_hidden %}；已处理记录另有 {{ action_processed_hidden }} 条{% endif %}。</p>
+      {% endif %}
+    </section>
+    {% endif %}
+
+    <section class="panel">
+      <div class="followup-block" id="followups" data-testid="customer-followups">
+        <div class="contact-heading">
+          <h3>跟进记录</h3>
+          {% if next_follow_up %}<span class="followup-next" data-testid="followup-next">下次跟进 {{ next_follow_up.due_on|date:"Y-m-d" }}</span>{% endif %}
+          <button class="button secondary small" type="button" data-followup-toggle aria-expanded="true" data-testid="followup-add-toggle">＋ 记一条</button>
+        </div>
+        {% if follow_ups %}
+        <ol class="followup-list">
+          {% for item in follow_ups %}
+          <li class="followup-item" data-testid="followup-{{ item.id }}">
+            <div class="followup-head">
+              <strong class="mono">{{ item.happened_on|date:"Y-m-d" }}</strong>
+              <span class="tag">{{ item.channel_label }}</span>
+              {% if item.due_on %}<span class="muted-text">下次 {{ item.due_on|date:"Y-m-d" }}</span>{% endif %}
+              {% if item.resolves_id %}<span class="tag">关闭了建议</span>{% endif %}
+            </div>
+            <p>{{ item.suggestion|linebreaksbr }}</p>
+          </li>
+          {% endfor %}
+        </ol>
+        {% if follow_up_total > follow_ups|length and not show_all_followups %}
+        <a class="text-button followup-more" href="{{ followup_urls.more }}#followups" data-testid="followup-more">查看全部 {{ follow_up_total }} 条 ↓</a>
+        {% elif show_all_followups and follow_up_total > recent_follow_up_count %}
+        <a class="text-button followup-more" href="{{ followup_urls.less }}#followups" data-testid="followup-less">只看最近 {{ recent_follow_up_count }} 条 ↑</a>
+        {% endif %}
+        {% if follow_up_capped %}<p class="muted-text cap-note" data-testid="followup-capped">一次最多展开 {{ follow_up_expanded_limit }} 条，当前显示最近 {{ follow_ups|length }} 条。</p>{% endif %}
+        {% else %}<p class="muted-text">还没有跟进记录。写一句沟通结论，下次打开就知道聊到哪了。</p>{% endif %}
+
+        <form class="followup-form" method="post" action="{% business_path '/customers/' customer.id '/followups' %}"
+              data-testid="followup-form"
+              data-collapse-on-load="{% if follow_ups and not followup_error %}1{% else %}0{% endif %}">
+          {% csrf_token %}
+          <input type="hidden" name="next" value="{{ return_query }}">
+          <div class="field"><label for="followup-date">沟通日期</label><input id="followup-date" name="happened_on" type="date" value="{{ follow_up_draft.happened_on|default:today }}" max="{{ today }}" required></div>
+          <div class="field"><label for="followup-channel">渠道</label>
+            <select id="followup-channel" name="channel">
+              {% for value, label in followup_channels %}<option value="{{ value }}"{% if follow_up_draft.channel == value %} selected{% endif %}>{{ label }}</option>{% endfor %}
+            </select>
+          </div>
+          <div class="field field-wide"><label for="followup-summary">沟通内容 <span class="required-mark">*</span></label>
+            <textarea id="followup-summary" name="summary" rows="2" maxlength="2000" required placeholder="例如：确认 40HQ 报价，对方要求 3 月前交货">{{ follow_up_draft.summary|default:'' }}</textarea>
+          </div>
+          <div class="field"><label for="followup-next">下次跟进</label><input id="followup-next" name="next_follow_up_on" type="date" value="{{ follow_up_draft.next_follow_up_on|default:'' }}"></div>
+          {% if open_actions %}
+          <div class="field"><label for="followup-resolves">对应建议（可选）</label>
+            <select id="followup-resolves" name="resolves_action" data-testid="followup-resolves">
+              <option value="">不关联，只记一条</option>
+              {% for action in open_actions %}
+              <option value="{{ action.id }}"{% if follow_up_draft.resolves_action == action.id %} selected{% endif %}>{{ action.suggestion|truncatechars:40 }}{% if action.due_on %} · 建议 {{ action.due_on|date:"m-d" }}{% endif %}</option>
+              {% endfor %}
+            </select>
+            <span class="cell-subtitle">选了就把这条建议一并关闭，不用再去建议面板点一次。</span>
+          </div>
+          {% endif %}
+          <div class="button-row followup-submit">
+            <button class="button primary small" type="submit" data-testid="followup-save">保存跟进</button>
+            <button class="button secondary small" type="button" data-followup-cancel>取消</button>
+          </div>
+        </form>
+      </div>
+    </section>
+  </div>
+  {% endif %}
+
+  {% if tab == 'profile' %}
+  <div class="customer-tab-panel" data-customer-tab-panel="profile">
+    <section class="panel" data-testid="customer-profile">
+      <div class="panel-heading">
+        <div><h2>客户档案</h2><p>档案是主数据，可随时修订；身份归并仍由别名与合并记录承担。</p></div>
+      </div>
+      <p class="muted-text mono customer-id-line" data-testid="customer-id">客户 ID：{{ customer.id }}</p>
+      {% if profile %}
+      <div class="profile-grid">
+        <div class="profile-item"><span class="profile-label">英文名称</span><span class="profile-value">{{ profile.name_en|default:"—" }}</span></div>
+        <div class="profile-item"><span class="profile-label">简称</span><span class="profile-value">{{ profile.short_name|default:"—" }}</span></div>
+        <div class="profile-item"><span class="profile-label">国家 / 地区</span><span class="profile-value">{{ profile.country|default:"—" }}{% if profile.region %} · {{ profile.region }}{% endif %}</span></div>
+        <div class="profile-item"><span class="profile-label">时区 / 语言</span><span class="profile-value">{{ profile.timezone|default:"—" }}{% if profile.language %} · {{ profile.language }}{% endif %}</span></div>
+        <div class="profile-item"><span class="profile-label">主邮箱</span><span class="profile-value">{% if profile.main_email %}<a href="mailto:{{ profile.main_email }}">{{ profile.main_email }}</a>{% else %}—{% endif %}</span></div>
+        <div class="profile-item"><span class="profile-label">主电话</span><span class="profile-value mono">{% if profile.main_phone %}<a href="tel:{{ profile.main_phone }}">{{ profile.main_phone }}</a>{% else %}—{% endif %}</span></div>
+        <div class="profile-item"><span class="profile-label">WhatsApp</span><span class="profile-value mono">{{ profile.whatsapp|default:"—" }}</span></div>
+        <div class="profile-item"><span class="profile-label">网站</span><span class="profile-value">{% if profile.website %}{% if '://' in profile.website %}<a href="{{ profile.website }}" target="_blank" rel="noreferrer">{{ profile.website }}</a>{% else %}<a href="https://{{ profile.website }}" target="_blank" rel="noreferrer">{{ profile.website }}</a>{% endif %}{% else %}—{% endif %}</span></div>
+        <div class="profile-item"><span class="profile-label">等级 / 状态</span><span class="profile-value">{% if grade_label %}<span class="tag">{{ grade_label }}</span>{% else %}未分级{% endif %} <span class="status-pill {{ profile.status }}">{{ status_label }}</span></span></div>
+        <div class="profile-item"><span class="profile-label">负责人</span><span class="profile-value">{{ profile.owner|default:"—" }}</span></div>
+        <div class="profile-item"><span class="profile-label">来源渠道</span><span class="profile-value">{{ profile.source_channel|default:"—" }}</span></div>
+        <div class="profile-item"><span class="profile-label">币种 / 付款</span><span class="profile-value">{{ profile.currency|default:"—" }}{% if profile.payment_terms %} · {{ profile.payment_terms }}{% endif %}</span></div>
+        <div class="profile-item"><span class="profile-label">税号 / VAT</span><span class="profile-value mono">{{ profile.tax_id|default:"—" }}</span></div>
+        <div class="profile-item"><span class="profile-label">标签</span><span class="profile-value">{% if profile.tags %}<span class="tag-list">{% for tag in profile.tags %}<span class="tag">{{ tag }}</span>{% endfor %}</span>{% else %}—{% endif %}</span></div>
+        <div class="profile-item field-wide"><span class="profile-label">地址</span><span class="profile-value">{{ profile.address|default:"—" }}</span></div>
+        {% if profile.notes %}<div class="profile-item field-wide"><span class="profile-label">备注</span><span class="profile-value">{{ profile.notes|linebreaksbr }}</span></div>{% endif %}
+      </div>
+      {% else %}
+      <div class="empty-state" data-testid="customer-profile-empty">
+        <h3>还没有客户档案</h3>
+        <p>补上联系方式、等级和负责人，之后找客户不用再翻单据。</p>
+        <div class="button-row"><a class="button primary" href="{% business_path '/customers/' customer.id '/edit' %}?from=profile">补全档案</a></div>
+      </div>
+      {% endif %}
+      <div class="danger-zone">
+        <div>
+          <strong>删除客户</strong>
+          <p>仅限无入账事件、未参与合并、别名未改派的客户。删除后档案、联系人与私有数据一并清除，不可撤销。要停用请改客户状态。</p>
+        </div>
+        <form method="post" action="{% business_path '/customers/' customer.id '/delete' %}"
+              onsubmit="return confirm('删除客户「{{ customer.display_name|escapejs }}」？档案、联系人与该客户私有数据会一并删除，且不可撤销。');">
+          {% csrf_token %}
+          <button class="button danger" type="submit" data-testid="customer-delete">删除客户</button>
+        </form>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="contact-block" id="contacts">
+        <div class="contact-heading">
+          <h3>联系人</h3>
+          <button class="button secondary small" type="button" data-contact-toggle aria-expanded="true" data-testid="contact-add-toggle">＋ 添加联系人</button>
+        </div>
+        {% if contacts %}
+        <div class="table-wrap"><table data-testid="customer-contacts">
+          <thead><tr><th>姓名</th><th>职位</th><th>邮箱</th><th>电话</th><th>备注</th><th>操作</th></tr></thead>
+          <tbody>
+          {% for contact in contacts %}
+            {% if edit_contact_id == contact.id %}
+            <tr class="contact-edit-row" data-testid="contact-edit-{{ contact.id }}">
+              <td colspan="6">
+                <form class="contact-edit-form" method="post"
+                      action="{% business_path '/customers/' customer.id '/contacts/' contact.id '/edit' %}"
+                      data-testid="contact-edit-form">
+                  {% csrf_token %}
+                  <div class="field"><label for="edit-name-{{ contact.id }}">姓名 <span class="required-mark">*</span></label><input id="edit-name-{{ contact.id }}" name="name" maxlength="120" required value="{{ contact_edit_draft.name|default:contact.name }}"></div>
+                  <div class="field"><label for="edit-title-{{ contact.id }}">职位</label><input id="edit-title-{{ contact.id }}" name="title" maxlength="120" value="{{ contact_edit_draft.title|default:contact.title }}"></div>
+                  <div class="field"><label for="edit-email-{{ contact.id }}">邮箱</label><input id="edit-email-{{ contact.id }}" name="email" type="email" maxlength="254" value="{{ contact_edit_draft.email|default:contact.email }}"></div>
+                  <div class="field"><label for="edit-phone-{{ contact.id }}">电话</label><input id="edit-phone-{{ contact.id }}" name="phone" maxlength="64" value="{{ contact_edit_draft.phone|default:contact.phone }}"></div>
+                  <div class="field"><label for="edit-notes-{{ contact.id }}">备注</label><input id="edit-notes-{{ contact.id }}" name="notes" maxlength="300" value="{{ contact_edit_draft.notes|default:contact.notes }}"></div>
+                  <div class="field contact-primary-field"><label class="checkbox-label">{% if contact.is_primary %}<input type="checkbox" checked disabled> <input type="hidden" name="is_primary" value="1"> 主联系人<span class="cell-subtitle">要给其他联系人设为主，请点该行的「设为主联系人」</span>{% else %}<input type="checkbox" name="is_primary" value="1"{% if contact_edit_draft.is_primary %} checked{% endif %}> 设为主联系人{% endif %}</label></div>
+                  <div class="button-row contact-submit">
+                    <button class="button primary small" type="submit" data-testid="contact-edit-save">保存修改</button>
+                    <a class="button secondary small" href="{% business_path '/customers/' customer.id %}?tab=profile#contacts">取消</a>
+                  </div>
+                </form>
+              </td>
+            </tr>
+            {% else %}
+            <tr data-testid="contact-{{ contact.id }}">
+              <td><strong>{{ contact.name }}</strong>{% if contact.is_primary %} <span class="tag">主联系人</span>{% endif %}</td>
+              <td>{{ contact.title|default:"—" }}</td>
+              <td>{% if contact.email %}<a href="mailto:{{ contact.email }}">{{ contact.email }}</a>{% else %}—{% endif %}</td>
+              <td class="mono">{{ contact.phone|default:"—" }}</td>
+              <td>{{ contact.notes|default:"—" }}</td>
+              <td>
+                <div class="button-row">
+                  <a class="button secondary small" href="{% business_path '/customers/' customer.id %}?edit_contact={{ contact.id }}&tab=profile" data-testid="contact-edit-{{ contact.id }}-link">编辑</a>
+                  {% if not contact.is_primary %}
+                  <form method="post" action="{% business_path '/customers/' customer.id '/contacts/' contact.id '/primary' %}">{% csrf_token %}<button class="button secondary small" type="submit">设为主联系人</button></form>
+                  {% endif %}
+                  <form method="post" action="{% business_path '/customers/' customer.id '/contacts/' contact.id '/delete' %}" onsubmit="return confirm('删除联系人「{{ contact.name|escapejs }}」？联系人删除后不可恢复。');">{% csrf_token %}<button class="button secondary small" type="submit">删除</button></form>
+                </div>
+              </td>
+            </tr>
+            {% endif %}
+          {% endfor %}
+          </tbody>
+        </table></div>
+        {% else %}<p class="muted-text">还没有联系人，至少留一个能直接联系到的人。</p>{% endif %}
+
+        <form class="contact-add-form" method="post" action="{% business_path '/customers/' customer.id '/contacts' %}" data-testid="contact-add-form"
+              data-collapse-on-load="{% if contacts and not contact_error %}1{% else %}0{% endif %}">
+          {% csrf_token %}
+          <div class="field"><label for="contact-name">姓名 <span class="required-mark">*</span></label><input id="contact-name" name="name" maxlength="120" required value="{{ contact_draft.name|default:'' }}"></div>
+          <div class="field"><label for="contact-title">职位</label><input id="contact-title" name="title" maxlength="120" value="{{ contact_draft.title|default:'' }}"></div>
+          <div class="field"><label for="contact-email">邮箱</label><input id="contact-email" name="email" type="email" maxlength="254" value="{{ contact_draft.email|default:'' }}"></div>
+          <div class="field"><label for="contact-phone">电话</label><input id="contact-phone" name="phone" maxlength="64" value="{{ contact_draft.phone|default:'' }}"></div>
+          <div class="field"><label for="contact-notes">备注</label><input id="contact-notes" name="notes" maxlength="300" value="{{ contact_draft.notes|default:'' }}"></div>
+          <div class="field contact-primary-field"><label class="checkbox-label"><input type="checkbox" name="is_primary" value="1"{% if contact_draft.is_primary %} checked{% endif %}> 设为主联系人</label></div>
+          <div class="button-row contact-submit">
+            <button class="button primary small" type="submit">保存联系人</button>
+            <button class="button secondary small" type="button" data-contact-cancel data-testid="contact-add-cancel">取消</button>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    {% if has_events %}
+    <section class="panel">
+      <div class="panel-heading"><div><h2>身份与客户合并</h2><p>别名改派只影响新事件；客户合并保留原记录，并在当前客户下汇总整个客户族的历史视图。</p></div></div>
+      {% if merged_sources %}<p class="inline-alert warning">当前客户已合并：{% for source in merged_sources %}{{ source.display_name }}{% if not forloop.last %}、{% endif %}{% endfor %}。原事件和推测仍保留原主键。</p>{% endif %}
+      <div class="customer-analysis-grid">
+        <div>
+          <h3>已确认别名</h3>
+          {% if aliases %}{% for alias in aliases %}
+          <article class="alias-resolve-card" data-testid="confirmed-alias-{{ alias.id }}">
+            <div><strong>{{ alias.raw_text }}</strong><span class="cell-subtitle mono">{{ alias.id }}</span></div>
+            <form class="identity-operation-form" data-url="/api/customer-aliases/{{ alias.id }}/reassign">
+              <div class="field"><label for="reassign-{{ alias.id }}">改派到</label><select id="reassign-{{ alias.id }}" name="customer_id" required><option value="">选择客户</option>{% for option in customer_options %}<option value="{{ option.id }}">{{ option.display_name }}</option>{% endfor %}</select></div>
+              <div class="field"><label for="reassign-note-{{ alias.id }}">改派依据</label><input id="reassign-note-{{ alias.id }}" name="note" maxlength="500" placeholder="只影响改派后的新事件"></div>
+              <button class="button secondary small" type="submit" {% if not customer_options %}disabled{% endif %}>改派别名</button>
+            </form>
+          </article>
+          {% endfor %}{% else %}<p class="muted-text">暂无已确认别名。</p>{% endif %}
+        </div>
+        <div>
+          <h3>把另一个客户合并到当前客户</h3>
+          <form id="customer-merge-form" class="identity-operation-form" data-url="/api/customers/{{ customer.id }}/merge" data-testid="customer-merge-form">
+            <div class="field"><label for="merge-source">源客户</label><select id="merge-source" name="source_customer_id" required><option value="">选择要合并的客户</option>{% for option in customer_options %}<option value="{{ option.id }}">{{ option.display_name }}</option>{% endfor %}</select></div>
+            <div class="field"><label for="merge-note">合并依据</label><input id="merge-note" name="note" maxlength="500" placeholder="例如：同一企业的两个历史名称"></div>
+            <button class="button primary" type="submit" {% if not customer_options %}disabled{% endif %}>确认合并</button>
+          </form>
+          {% if merge_history %}<dl class="status-list">{% for merge in merge_history %}<div><dt>{{ merge.created_at|date:"Y-m-d H:i" }}</dt><dd>{{ merge.source_customer.display_name }} 已合并到当前客户。{{ merge.note }}</dd></div>{% endfor %}</dl>{% endif %}
+        </div>
+      </div>
+    </section>
+    {% endif %}
+  </div>
+  {% endif %}
+
+  {% if tab == 'analysis' and has_events %}
+  <div class="customer-tab-panel" data-customer-tab-panel="analysis">
+    <section class="panel">
+      <div class="detail-heading">
+        <div>
+          <h2>分析与回测</h2>
+          <p>逐点截断历史输入得到的描述性结论，不证明跟进与下单之间存在因果；改变基准日只影响统计与建议，不写回事件。</p>
+        </div>
+        <form id="customer-evaluation-form" class="button-row" data-customer-id="{{ customer.id }}">
+          <label class="sr-only" for="evaluate-as-of">评估日期</label>
+          <input id="evaluate-as-of" name="as_of" type="date" value="{{ as_of }}" required>
+          <button class="button primary" type="submit" data-testid="evaluate-customer">生成 / 刷新建议</button>
+        </form>
+      </div>
+      {% if date_error %}<p class="inline-alert warning">{{ date_error }}</p>{% endif %}
+      <div class="stat-grid">
+        <div class="stat-card"><span class="stat-label">已入账事件</span><strong class="stat-value" data-testid="analysis-event-count">{{ analysis.activity.event_count }}</strong><span class="stat-note">截至 {{ analysis.as_of }}</span></div>
+        <div class="stat-card"><span class="stat-label">订单</span><strong class="stat-value">{{ analysis.activity.order_count }}</strong><span class="stat-note">最近 {{ analysis.activity.last_order_on|default:"—" }}</span></div>
+        <div class="stat-card"><span class="stat-label">沉默天数</span><strong class="stat-value">{{ analysis.activity.silence_days|default:"—" }}</strong><span class="stat-note">距最后下单；没有订单时保持未知</span></div>
+        <div class="stat-card"><span class="stat-label">下单间隔中位数</span><strong class="stat-value">{{ analysis.order_intervals.median_days|default:"—" }}</strong><span class="stat-note">范围 {{ analysis.order_intervals.min_days|default:"—" }}–{{ analysis.order_intervals.max_days|default:"—" }} 天</span></div>
+      </div>
+    </section>
+
+    <div class="customer-analysis-grid">
+      <section class="panel">
+        <div class="panel-heading"><div><h2>事件构成</h2><p>只统计已确认归属的事件，不推算报价转化。</p></div></div>
+        <dl class="status-list">
+        {% for item in event_breakdown %}<div><dt>{{ item.label }}</dt><dd class="count-badge">{{ item.count }}</dd></div>{% endfor %}
+        </dl>
+      </section>
+      <section class="panel">
+        <div class="panel-heading"><div><h2>近 12 个月活动</h2><p>柱高为全部事件数，标签同时标出订单数。</p></div></div>
+        <div class="customer-activity-chart" data-testid="monthly-activity">
+        {% for row in analysis.monthly_activity %}
+          <div class="activity-column" title="{{ row.month }}：{{ row.event_count }} 个事件，{{ row.order_count }} 笔订单">
+            <span class="activity-count">{{ row.event_count }}</span>
+            <div class="activity-bar-track"><div class="activity-bar" style="height: {{ row.bar_height }}%"></div></div>
+            <span class="activity-month">{{ row.month|slice:"2:" }}</span><span class="activity-orders">单 {{ row.order_count }}</span>
+          </div>
+        {% endfor %}
+        </div>
+      </section>
+    </div>
+
+    <section class="panel">
+      <div class="panel-heading"><div><h2>来源覆盖与处理状态</h2><p>覆盖率描述资料完整度，不代表业务事实已经外部核验。</p></div></div>
+      <div class="stat-grid stat-grid-three">
+        <div class="stat-card"><span class="stat-label">来源工作簿快照</span><strong class="stat-value">{{ analysis.source_coverage.source_snapshot_count }}</strong><span class="stat-note">事件 {{ analysis.source_coverage.event_count }} 条</span></div>
+        <div class="stat-card"><span class="stat-label">含单据号事件</span><strong class="stat-value">{{ analysis.source_coverage.document_reference_event_count }}</strong><span class="stat-note">覆盖比例 {{ analysis.source_coverage.document_reference_coverage|default:"未知" }}</span></div>
+        <div class="stat-card"><span class="stat-label">操作者补录日期</span><strong class="stat-value">{{ analysis.source_coverage.operator_supplemented_date_count }}</strong><span class="stat-note">与单据提取值分开标记</span></div>
+      </div>
+    </section>
+
+    {% if predictions %}
+    <section class="panel" id="predictions">
+      <div class="panel-heading">
+        <div><h2>推测与结果回填</h2><p>只有出现观察期内订单，或观察窗已经结束，才回填结果；其余保持等待观察。</p></div>
+        <form id="customer-reconcile-form" class="button-row" data-customer-id="{{ customer.id }}"><input name="as_of" type="date" value="{{ as_of }}" required aria-label="结果观察截止日期"><button class="button secondary" type="submit">回填结果</button></form>
+      </div>
+      <div class="table-wrap"><table><thead><tr><th>推测日</th><th>当时结论</th><th>沉默天数 / 阈值</th><th>观察结果</th><th>规则</th></tr></thead><tbody>
+      {% for prediction in predictions %}<tr><td class="mono">{{ prediction.predicted_on|date:"Y-m-d" }}</td><td>{{ prediction.result_label }}</td><td class="mono">{{ prediction.input_snapshot.metrics.silence_days.value|default:"—" }} / {{ prediction.input_snapshot.rule.threshold_days|default:"—" }}</td><td>{{ prediction.outcome_label }}</td><td class="mono">{{ prediction.rule_id }} · {{ prediction.rule_version }}</td></tr>{% endfor %}
+      </tbody></table></div>
+      {% if prediction_total > predictions|length and not show_all_predictions %}
+      <a class="text-button followup-more" href="{{ prediction_urls.more }}#predictions" data-testid="prediction-more">查看全部 {{ prediction_total }} 条 ↓</a>
+      {% elif show_all_predictions and prediction_total > recent_prediction_count %}
+      <a class="text-button followup-more" href="{{ prediction_urls.less }}#predictions" data-testid="prediction-less">只看最近 {{ recent_prediction_count }} 条 ↑</a>
+      {% endif %}
+      {% if prediction_capped %}<p class="muted-text cap-note" data-testid="prediction-capped">一次最多展开 {{ prediction_expanded_limit }} 条，当前显示最近 {{ predictions|length }} 条。</p>{% endif %}
+    </section>
+    {% endif %}
+
+    <section class="panel">
+      <div class="panel-heading"><div><h2>历史回测</h2><p>逐点截断历史输入；观察不足记为 censored。描述性回测不证明跟进建议与下单之间存在因果。</p></div></div>
+      <form id="customer-backtest-form" class="filter-form" data-customer-id="{{ customer.id }}">
+        <div class="filter-field"><label for="backtest-start">开始日期</label><input id="backtest-start" name="start" type="date" value="{{ backtest_start }}" required></div>
+        <div class="filter-field"><label for="backtest-end">结束日期</label><input id="backtest-end" name="end" type="date" value="{{ as_of }}" required></div>
+        <div class="filter-field"><label for="backtest-step">间隔（天）</label><input id="backtest-step" name="step_days" type="number" min="1" max="366" value="30" required></div>
+        <div class="filter-actions"><button class="button primary" type="submit" data-testid="run-backtest">运行回测</button></div>
+      </form>
+      <div id="backtest-result" data-testid="backtest-result" hidden>
+        <p id="backtest-summary" class="count-note"></p>
+        <div class="table-wrap"><table><thead><tr><th>评估日</th><th>当时结论</th><th>订单数</th><th>沉默天数 / 阈值</th><th>观察结果</th></tr></thead><tbody id="backtest-rows"></tbody></table></div>
+      </div>
+    </section>
+
+    {% if events %}
+    <section class="panel" id="events">
+      <div class="panel-heading"><div><h2>事件与来源</h2><p>每条事件保留原候选单据和工作簿定位；事件类型与日期来源单独标明。</p></div></div>
+      <div class="timeline">
+      {% for event in events %}<article class="timeline-item" id="event-{{ event.id }}" data-testid="event-{{ event.id }}"><span class="timeline-dot" aria-hidden="true"></span><div><strong>{{ event.type_label }} · {{ event.occurred_on|date:"Y-m-d" }}{% if event.document_reference %} · 单据 {{ event.document_reference }}{% endif %}</strong><p>{{ event.source_summary }}</p><details><summary>查看来源与补录标记</summary><dl class="status-list"><div><dt>候选单据</dt><dd class="mono">{{ event.source_candidate_id }}</dd></div><div><dt>事件类型来源</dt><dd>{{ event.source_refs.event_type_source }}</dd></div><div><dt>日期来源</dt><dd>{{ event.source_refs.occurred_on_source }}</dd></div></dl></details></div></article>{% endfor %}
+      </div>
+      {% if event_total > events|length and not show_all_events %}
+      <a class="text-button followup-more" href="{{ event_urls.more }}#events" data-testid="event-more">查看全部 {{ event_total }} 条 ↓</a>
+      {% elif show_all_events and event_total > recent_event_count %}
+      <a class="text-button followup-more" href="{{ event_urls.less }}#events" data-testid="event-less">只看最近 {{ recent_event_count }} 条 ↑</a>
+      {% endif %}
+      {% if event_capped %}<p class="muted-text cap-note" data-testid="event-capped">一次最多展开 {{ event_expanded_limit }} 条，当前显示最近 {{ events|length }} 条。</p>{% endif %}
+    </section>
+    {% endif %}
+  </div>
+  {% endif %}
+</div>
+{% endblock %}
+{% block scripts %}<script src="{{ '/static/workbench/customers.js?v=flash-once1'|business_url }}" defer></script>
+<script>
+(function () {
+  function init() {
+    var form = document.querySelector('[data-testid="contact-add-form"]');
+    var toggle = document.querySelector('[data-contact-toggle]');
+    var cancel = document.querySelector('[data-contact-cancel]');
+    if (!form || !toggle) return;
+    var open = true;
+
+    function sync(next) {
+      open = next;
+      form.hidden = !open;
+      toggle.textContent = open ? '收起表单' : '＋ 添加联系人';
+      toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+      if (open) {
+        var first = form.querySelector('input[name="name"]');
+        if (first) first.focus();
+      }
+    }
+
+    sync((form.dataset.collapseOnLoad || '0') !== '1');
+    toggle.addEventListener('click', function () { sync(!open); });
+    if (cancel) {
+      cancel.addEventListener('click', function () {
+        form.reset();
+        sync(false);
+      });
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();
+
+(function () {
+  function init() {
+    var form = document.querySelector('[data-testid="followup-form"]');
+    var toggle = document.querySelector('[data-followup-toggle]');
+    var cancel = document.querySelector('[data-followup-cancel]');
+    if (!form || !toggle) return;
+    var open = true;
+
+    function sync(next) {
+      open = next;
+      form.hidden = !open;
+      toggle.textContent = open ? '收起表单' : '＋ 记一条';
+      toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+      if (open) {
+        var first = form.querySelector('textarea[name="summary"]');
+        if (first) first.focus();
+      }
+    }
+
+    sync((form.dataset.collapseOnLoad || '0') !== '1');
+    toggle.addEventListener('click', function () { sync(!open); });
+    if (cancel) {
+      cancel.addEventListener('click', function () {
+        form.reset();
+        sync(false);
+      });
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();
+
+(function () {
+  function revealHashTarget() {
+    var id = window.location.hash.slice(1);
+    if (!id) return;
+    var target = document.getElementById(id);
+    if (!target) return;
+    var details = target.querySelector('details');
+    if (details) details.open = true;
+  }
+
+  // 成功提示只在落地这一次出现：清理逻辑放在 customers.js，列表页与详情页共用。
+  function boot() {
+    revealHashTarget();
+    window.addEventListener('hashchange', revealHashTarget);
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    boot();
+  }
+})();
+</script>{% endblock %}

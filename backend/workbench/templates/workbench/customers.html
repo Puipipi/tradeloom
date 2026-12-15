@@ -1,0 +1,158 @@
+{% extends "workbench/base.html" %}
+{% load business_urls %}
+{% block page_eyebrow %}客户 / 档案与判断{% endblock %}
+{% block page_title %}客户{% endblock %}
+{% block content %}
+<div class="page-stack" id="customer-list-page">
+  <section class="panel">
+    <div class="panel-heading">
+      <div>
+        <h2>客户档案</h2>
+        <p>共 {{ customer_total }} 个客户{% if filters.q or filters.grade or filters.status %}，当前筛选 {{ total }} 条{% endif %} · {{ open_action_total }} 条待处理或已采纳建议 · {{ pending_alias_total }} 个别名待归并。</p>
+      </div>
+      <div class="button-row">
+        <a class="button primary" href="{% business_path '/customers/new' %}" data-testid="customer-create-link">新建客户</a>
+        <a class="button secondary" href="{% business_path '/customers' %}">刷新</a>
+      </div>
+    </div>
+    {% if just_deleted %}<p class="inline-alert success" role="status" data-testid="customer-deleted" data-flash-params="deleted">客户已删除。</p>{% endif %}
+    <form class="filter-form" method="get" action="{% business_path '/customers' %}" data-testid="customer-filter">
+      <div class="filter-field filter-search">
+        <label for="customer-q">搜索客户</label>
+        <input id="customer-q" name="q" type="search" value="{{ filters.q }}" placeholder="名称、别名、邮箱、电话或网站">
+      </div>
+      <div class="filter-field">
+        <label for="customer-grade">等级</label>
+        <select id="customer-grade" name="grade">
+          {% for value, label in grade_choices %}<option value="{{ value }}" {% if filters.grade == value %}selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select>
+      </div>
+      <div class="filter-field">
+        <label for="customer-status">状态</label>
+        <select id="customer-status" name="status">
+          {% for value, label in status_choices %}<option value="{{ value }}" {% if filters.status == value %}selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select>
+      </div>
+      <div class="filter-actions">
+        <button class="button primary" type="submit">筛选</button>
+        <a class="button secondary" href="{% business_path '/customers' %}">清空</a>
+      </div>
+    </form>
+    {% if customers %}
+    <div class="table-wrap">
+      <table data-testid="customers-table">
+        <thead><tr>
+          <th><a class="sort-link {% if sort == 'name' %}active{% endif %}" href="{{ sort_links.name }}">客户</a></th>
+          <th>等级</th>
+          <th>标签</th>
+          <th>负责人</th>
+          <th>事件</th>
+          <th>开放建议</th>
+          <th><a class="sort-link {% if sort == '-last_follow' %}active{% endif %}" href="{{ sort_links.last_follow }}">最后跟进</a></th>
+          <th><a class="sort-link {% if sort == '-last_order' %}active{% endif %}" href="{{ sort_links.last_order }}">最近下单</a></th>
+          <th><a class="sort-link {% if sort == '-created' %}active{% endif %}" href="{{ sort_links.created }}">建立时间</a></th>
+          <th>操作</th>
+        </tr></thead>
+        <tbody>
+        {% for customer in customers %}
+          {% with profile=customer.profile %}
+          <tr data-testid="customer-row-{{ customer.id }}">
+            <td>
+              <a class="task-link" href="{% business_path '/customers/' customer.id %}">{{ customer.display_name }}</a>
+              {% if profile.name_en %}<span class="cell-subtitle">{{ profile.name_en }}</span>{% endif %}
+              {% if profile.country or profile.region %}<span class="cell-subtitle">{% if profile.country %}{{ profile.country }}{% endif %}{% if profile.country and profile.region %} · {% endif %}{% if profile.region %}{{ profile.region }}{% endif %}</span>{% endif %}
+              {% if not profile or not profile.name_en and not profile.country and not profile.region %}<span class="cell-subtitle mono">{{ customer.id }}</span>{% endif %}
+            </td>
+            <td>{% if profile.grade %}<span class="tag">{{ profile.grade }} 级</span>{% else %}<span class="muted-text">—</span>{% endif %}</td>
+            <td>{% if profile.tags %}<span class="tag-list">{% for tag in profile.tags %}<span class="tag">{{ tag }}</span>{% endfor %}</span>{% else %}<span class="muted-text">—</span>{% endif %}</td>
+            <td>{% if profile.owner %}{{ profile.owner }}{% else %}<span class="muted-text">—</span>{% endif %}</td>
+            <td class="mono">{{ customer.event_count }}</td>
+            <td>{% if customer.open_action_count %}<span class="status-pill awaiting_confirmation">{{ customer.open_action_count }} 条</span>{% else %}<span class="muted-text">无</span>{% endif %}</td>
+            <td class="mono">{{ customer.family_last_follow_up|date:"Y-m-d"|default:"—" }}</td>
+            <td class="mono">{{ customer.last_order_on|date:"Y-m-d"|default:"—" }}</td>
+            <td class="mono">{{ customer.created_at|date:"Y-m-d" }}</td>
+            <td>
+              <form method="post" action="{% business_path '/customers/' customer.id '/delete' %}"
+                    onsubmit="return confirm('删除客户「{{ customer.display_name|escapejs }}」？档案、联系人与该客户私有数据会一并删除，且不可撤销。');">
+                {% csrf_token %}
+                <button class="text-button danger-text" type="submit" data-testid="customer-delete-{{ customer.id }}">删除</button>
+              </form>
+            </td>
+          </tr>
+          {% endwith %}
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% if page_obj.paginator.num_pages > 1 %}
+    <nav class="pagination" aria-label="客户分页" data-testid="customer-pagination">
+      {% if page_urls.prev %}<a class="button secondary small" href="{{ page_urls.prev }}">上一页</a>{% else %}<span class="button secondary small disabled" aria-disabled="true">上一页</span>{% endif %}
+      <span class="pagination-status">第 {{ page_obj.number }} / {{ page_obj.paginator.num_pages }} 页 · 共 {{ total }} 条 · 每页 {{ page_obj.paginator.per_page }} 条</span>
+      {% if page_urls.next %}<a class="button secondary small" href="{{ page_urls.next }}">下一页</a>{% else %}<span class="button secondary small disabled" aria-disabled="true">下一页</span>{% endif %}
+    </nav>
+    {% endif %}
+    {% else %}
+    <div class="empty-state" data-testid="customer-empty">
+      <h3>{% if filters.q or filters.grade or filters.status %}没有匹配的客户{% else %}还没有已确认客户{% endif %}</h3>
+      <p>{% if filters.q or filters.grade or filters.status %}换个关键词，或清空筛选再看全部客户。{% else %}可以先手工建档，也可以从候选单据确认身份后自动生成客户。{% endif %}</p>
+      <div class="button-row"><a class="button primary" href="{% business_path '/customers/new' %}">新建客户</a></div>
+    </div>
+    {% endif %}
+  </section>
+
+  <section class="panel">
+    <div class="panel-heading">
+      <div><h2>候选单据一键入账</h2><p>直接选择最近的商业候选，无需复制候选 ID。身份未确认时只生成别名建议。</p></div>
+    </div>
+    {% if commercial_candidates %}
+    <div class="table-wrap"><table data-testid="commercial-candidates">
+      <thead><tr><th>单据中的客户名称</th><th>单据号</th><th>事件类型</th><th>发生日期</th><th>操作</th></tr></thead>
+      <tbody>
+      {% for candidate in commercial_candidates %}
+        <tr>
+          <td><strong>{{ candidate.party_text }}</strong>{% if candidate.event_count %}<span class="cell-subtitle">已入账 {{ candidate.event_count }} 条</span>{% endif %}</td>
+          <td class="mono">{{ candidate.document_reference }}</td>
+          <td colspan="3">
+            <form class="candidate-event-form candidate-inline-form" data-candidate-id="{{ candidate.id }}" data-testid="candidate-event-{{ candidate.id }}">
+              <select name="event_type" aria-label="事件类型">{% for value, label in event_type_choices %}<option value="{{ value }}">{{ label }}</option>{% endfor %}</select>
+              <input name="occurred_on" type="date" value="{{ today }}" required aria-label="发生日期">
+              <button class="button primary small" type="submit">检查身份并入账</button>
+            </form>
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table></div>
+    {% else %}<div class="empty-state"><h3>没有可入账的商业候选</h3><p>先通过现有资料导入流程生成 commercial_source 候选。</p></div>{% endif %}
+  </section>
+
+  <section class="panel" data-testid="pending-aliases-panel">
+    <div class="panel-heading"><div><h2>待归并别名</h2><p>确认到已有客户或建立新客户；拒绝只表示该名称不归入客户台账。</p></div></div>
+    {% if pending_aliases %}
+    <div class="alias-resolve-list">
+    {% for alias in pending_aliases %}
+      <article class="alias-resolve-card" data-testid="alias-{{ alias.id }}">
+        <div><strong>{{ alias.raw_text }}</strong><span class="cell-subtitle mono">候选 {{ alias.source_candidate_id|default:"手工别名" }}</span></div>
+        <form class="alias-decision-form" data-alias-id="{{ alias.id }}">
+          <div class="field"><label for="alias-existing-{{ alias.id }}">归并到已有客户</label><select id="alias-existing-{{ alias.id }}" name="customer_id"><option value="">选择已有客户</option>{% for customer in customer_options %}<option value="{{ customer.id }}">{{ customer.display_name }}</option>{% endfor %}</select></div>
+          <div class="button-row"><button class="button secondary small alias-decision" type="button" data-decision="confirm" data-mode="existing" {% if not customer_options %}disabled{% endif %}>归并到已有客户</button></div>
+          <div class="field"><label for="alias-name-{{ alias.id }}">或建立新客户</label><input id="alias-name-{{ alias.id }}" name="display_name" value="{{ alias.raw_text }}" maxlength="200"></div>
+          <div class="button-row">
+            <button class="button primary small alias-decision" type="button" data-decision="confirm" data-mode="new">确认并新建客户</button>
+            <button class="button secondary small alias-decision" type="button" data-decision="reject">拒绝</button>
+          </div>
+        </form>
+      </article>
+    {% endfor %}
+    </div>
+    {% else %}
+    <div class="empty-state" data-testid="pending-alias-empty">
+      <h3>没有待归并别名</h3>
+      <p>候选单据里出现的新名称会先落到这里；确认归属后才写入客户台账。</p>
+    </div>
+    {% endif %}
+  </section>
+  <p id="customer-page-error" class="inline-alert error" role="alert" hidden></p>
+</div>
+{% endblock %}
+{% block scripts %}<script src="{{ '/static/workbench/customers.js?v=flash-once1'|business_url }}" defer></script>{% endblock %}

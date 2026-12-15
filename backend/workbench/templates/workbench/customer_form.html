@@ -1,0 +1,187 @@
+{% extends "workbench/base.html" %}
+{% load business_urls %}
+{% block page_eyebrow %}客户 / {% if mode == 'create' %}新建档案{% else %}编辑档案{% endif %}{% endblock %}
+{% block page_title %}{% if mode == 'create' %}新建客户{% else %}编辑客户档案{% endif %}{% endblock %}
+{% block content %}
+<div class="page-stack" data-testid="customer-form-page">
+  <section class="panel">
+    <div class="detail-heading">
+      <div>
+        {% if customer %}<a class="text-button back-link" href="{% business_path '/customers/' customer.id %}?tab={{ back_tab|default:'overview' }}">← 返回客户详情</a>{% endif %}
+        <div class="title-line"><h2>{% if mode == 'create' %}新建客户{% else %}{{ customer.display_name }}{% endif %}</h2></div>
+        <p>{% if mode == 'create' %}建档会把名称登记为已确认别名，之后单据里的同名事件可直接归户。{% else %}档案是主数据，可随时修订；身份归并仍由别名与合并记录承担。{% endif %}</p>
+      </div>
+    </div>
+    {% if errors.general %}
+    <p class="inline-alert error" role="alert" data-testid="customer-form-error">{{ errors.general }}{% if duplicate %} <a class="text-button" href="{% business_path '/customers/' duplicate.id %}">打开该客户</a>{% endif %}</p>
+    {% endif %}
+    <form method="post" class="customer-profile-form" data-testid="customer-form"
+          action="{% if mode == 'create' %}{% business_path '/customers/new' %}{% else %}{% business_path '/customers/' customer.id '/edit' %}{% endif %}">
+      {% csrf_token %}
+
+      <h3 class="form-section-title">身份</h3>
+      <div class="form-grid">
+        <div class="field field-wide">
+          <label for="f-display_name">客户名称 <span class="required-mark">*</span></label>
+          <input id="f-display_name" name="display_name" maxlength="200" required{% if mode == 'create' %} autofocus{% endif %}
+                 value="{{ name_value }}"
+                 placeholder="与单据或合同上的写法保持一致">
+          {% if errors.display_name %}<span class="field-error">{{ errors.display_name }}</span>{% else %}<span class="cell-subtitle">{% if mode == 'create' %}建档会把名称登记为已确认别名，之后单据里的同名事件可直接归户。{% else %}改名称只影响当前显示；单据里的历史写法仍按已确认别名归户。{% endif %}</span>{% endif %}
+        </div>
+        <div class="field">
+          <label for="f-name_en">英文名称</label>
+          <input id="f-name_en" name="name_en" maxlength="200" value="{{ form.name_en }}">
+          {% if errors.name_en %}<span class="field-error">{{ errors.name_en }}</span>{% endif %}
+        </div>
+        <div class="field">
+          <label for="f-short_name">简称</label>
+          <input id="f-short_name" name="short_name" maxlength="80" value="{{ form.short_name }}">
+          {% if errors.short_name %}<span class="field-error">{{ errors.short_name }}</span>{% endif %}
+        </div>
+        <div class="field">
+          <label for="f-country">国家 / 地区</label>
+          <input id="f-country" name="country" maxlength="80" value="{{ form.country }}" placeholder="例如：德国">
+          {% if errors.country %}<span class="field-error">{{ errors.country }}</span>{% endif %}
+        </div>
+        <div class="field">
+          <label for="f-region">城市 / 州省</label>
+          <input id="f-region" name="region" maxlength="80" value="{{ form.region }}">
+          {% if errors.region %}<span class="field-error">{{ errors.region }}</span>{% endif %}
+        </div>
+        <div class="field">
+          <label for="f-timezone">时区</label>
+          <input id="f-timezone" name="timezone" maxlength="64" value="{{ form.timezone }}" placeholder="Europe/Berlin">
+          {% if errors.timezone %}<span class="field-error">{{ errors.timezone }}</span>{% endif %}
+        </div>
+        <div class="field">
+          <label for="f-language">沟通语言</label>
+          <input id="f-language" name="language" maxlength="32" value="{{ form.language }}" placeholder="英语 / 德语">
+          {% if errors.language %}<span class="field-error">{{ errors.language }}</span>{% endif %}
+        </div>
+      </div>
+
+      <h3 class="form-section-title">联系方式</h3>
+      <div class="form-grid">
+        <div class="field">
+          <label for="f-main_email">主邮箱</label>
+          <input id="f-main_email" name="main_email" type="email" maxlength="254" value="{{ form.main_email }}" placeholder="sales@example.com">
+          {% if errors.main_email %}<span class="field-error">{{ errors.main_email }}</span>{% endif %}
+        </div>
+        <div class="field">
+          <label for="f-main_phone">主电话</label>
+          <input id="f-main_phone" name="main_phone" maxlength="64" value="{{ form.main_phone }}" placeholder="+49 30 123456">
+          {% if errors.main_phone %}<span class="field-error">{{ errors.main_phone }}</span>{% endif %}
+        </div>
+        <div class="field">
+          <label for="f-whatsapp">WhatsApp / 即时通讯</label>
+          <input id="f-whatsapp" name="whatsapp" maxlength="64" value="{{ form.whatsapp }}">
+          {% if errors.whatsapp %}<span class="field-error">{{ errors.whatsapp }}</span>{% endif %}
+        </div>
+        <div class="field">
+          <label for="f-website">网站</label>
+          <input id="f-website" name="website" maxlength="300" value="{{ form.website }}" placeholder="example.com">
+          {% if errors.website %}<span class="field-error">{{ errors.website }}</span>{% endif %}
+        </div>
+        <div class="field field-wide">
+          <label for="f-address">地址</label>
+          <input id="f-address" name="address" maxlength="500" value="{{ form.address }}">
+          {% if errors.address %}<span class="field-error">{{ errors.address }}</span>{% endif %}
+        </div>
+      </div>
+
+      <h3 class="form-section-title">商务与运营</h3>
+      <div class="form-grid">
+        <div class="field">
+          <label for="f-grade">客户等级</label>
+          <select id="f-grade" name="grade">
+            <option value="">未分级</option>
+            {% for value, label in grade_choices %}<option value="{{ value }}" {% if form.grade == value %}selected{% endif %}>{{ label }}</option>{% endfor %}
+          </select>
+          {% if errors.grade %}<span class="field-error">{{ errors.grade }}</span>{% endif %}
+        </div>
+        <div class="field">
+          <label for="f-status">客户状态</label>
+          <select id="f-status" name="status">
+            {% for value, label in status_choices %}<option value="{{ value }}" {% if form.status == value %}selected{% endif %}>{{ label }}</option>{% endfor %}
+          </select>
+          {% if errors.status %}<span class="field-error">{{ errors.status }}</span>{% endif %}
+        </div>
+        <div class="field">
+          <label for="f-owner">负责人</label>
+          <input id="f-owner" name="owner" maxlength="64" value="{{ form.owner }}">
+          {% if errors.owner %}<span class="field-error">{{ errors.owner }}</span>{% endif %}
+        </div>
+        <div class="field">
+          <label for="f-source_channel">来源渠道</label>
+          <input id="f-source_channel" name="source_channel" maxlength="64" value="{{ form.source_channel }}" placeholder="展会 / 官网询盘 / 老客户介绍">
+          {% if errors.source_channel %}<span class="field-error">{{ errors.source_channel }}</span>{% endif %}
+        </div>
+        <div class="field">
+          <label for="f-currency">结算币种</label>
+          <input id="f-currency" name="currency" maxlength="8" value="{{ form.currency }}" placeholder="USD">
+          {% if errors.currency %}<span class="field-error">{{ errors.currency }}</span>{% endif %}
+        </div>
+        <div class="field">
+          <label for="f-payment_terms">付款方式</label>
+          <input id="f-payment_terms" name="payment_terms" maxlength="120" value="{{ form.payment_terms }}" placeholder="T/T 30% 定金">
+          {% if errors.payment_terms %}<span class="field-error">{{ errors.payment_terms }}</span>{% endif %}
+        </div>
+        <div class="field">
+          <label for="f-tax_id">税号 / VAT</label>
+          <input id="f-tax_id" name="tax_id" maxlength="64" value="{{ form.tax_id }}">
+          {% if errors.tax_id %}<span class="field-error">{{ errors.tax_id }}</span>{% endif %}
+        </div>
+        <div class="field">
+          <label for="f-tags">标签</label>
+          <input id="f-tags" name="tags" maxlength="600" value="{{ form.tags }}" placeholder="用逗号或顿号分隔，例如：批发、OEM">
+          {% if errors.tags %}<span class="field-error">{{ errors.tags }}</span>{% endif %}
+        </div>
+        <div class="field field-wide">
+          <label for="f-notes">备注</label>
+          <textarea id="f-notes" name="notes" rows="4" maxlength="2000" placeholder="沟通习惯、结算约定、需要避开的话题等">{{ form.notes }}</textarea>
+          {% if errors.notes %}<span class="field-error">{{ errors.notes }}</span>{% endif %}
+        </div>
+      </div>
+
+      <div class="button-row form-actions">
+        <button class="button primary" type="submit" data-testid="customer-save">{% if mode == 'create' %}建档{% else %}保存档案{% endif %}</button>
+        <a class="button secondary" href="{% if customer %}{% business_path '/customers/' customer.id %}?tab={{ back_tab|default:'overview' }}{% else %}{% business_path '/customers' %}{% endif %}">取消</a>
+        <span class="muted-text" data-unsaved-hint hidden>有未保存的修改</span>
+      </div>
+    </form>
+  </section>
+</div>
+{% endblock %}
+{% block scripts %}<script>
+(function () {
+  // 二十来个字段的表单，误点返回就全丢；改动过才拦截，且只在离开时提示一次。
+  var form = document.querySelector('[data-testid="customer-form"]');
+  if (!form) return;
+  var hint = document.querySelector('[data-unsaved-hint]');
+  var dirty = false;
+
+  function mark() {
+    if (dirty) return;
+    dirty = true;
+    if (hint) hint.hidden = false;
+  }
+
+  form.addEventListener('input', mark);
+  form.addEventListener('change', mark);
+  form.addEventListener('submit', function () { dirty = false; });
+
+  var leaving = document.querySelectorAll('.back-link, .form-actions a[href]');
+  Array.prototype.forEach.call(leaving, function (link) {
+    link.addEventListener('click', function (event) {
+      if (!dirty) return;
+      if (!window.confirm('有未保存的修改，确定离开？')) event.preventDefault();
+    });
+  });
+
+  window.addEventListener('beforeunload', function (event) {
+    if (!dirty) return;
+    event.preventDefault();
+    event.returnValue = '';
+  });
+})();
+</script>{% endblock %}

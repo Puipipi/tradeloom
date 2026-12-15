@@ -1,0 +1,1280 @@
+{
+  "schemaVersion": 2,
+  "deploymentMode": "packaged",
+  "runtime": {
+    "root": "resources/runtime/primary-runtime",
+    "python": "resources/runtime/primary-runtime/dependencies/python/python.exe",
+    "version": "3.12.14",
+    "providedBy": "official-electron-builder",
+    "node": "resources/runtime/primary-runtime/dependencies/node/bin/node.exe",
+    "nodeSha256": "ba4e6d110e8c1592a1ecd390f6b05f3da124b13871a5be62b341a07a853c6c32"
+  },
+  "resources": {
+    "business": {
+      "root": "resources/tradeloom/backend",
+      "fileCount": 209,
+      "bytes": 2167572,
+      "sha256": "e09f30e8f184a134c32b15709cbd3cf2cd830433132bd56b7772a019c64ebfff",
+      "files": [
+        {
+          "path": "config/__init__.py",
+          "bytes": 32,
+          "sha256": "89e49c2e55a46b2162540f5185cdeccf8bd522340f7678ac0fbf3ba19561bb4a"
+        },
+        {
+          "path": "config/asgi.py",
+          "bytes": 203,
+          "sha256": "3746306695f40d558181d7e0ec20253f63cbd546a97007d67b3c1ff490dc6579"
+        },
+        {
+          "path": "config/business_embed.py",
+          "bytes": 505,
+          "sha256": "cdf70c5a29a96da28ccbebb4bb811e598d2baeaa30ad1106587ebfdf015df591"
+        },
+        {
+          "path": "config/settings.py",
+          "bytes": 4544,
+          "sha256": "b0dff2b6353acd83d34b483448bb219db4bf43029146bcbafea0207c56a8c4e5"
+        },
+        {
+          "path": "config/urls.py",
+          "bytes": 312,
+          "sha256": "ef87e2f678a3f0c8d776386ff2d935d91cc42f06b4a419595e2c10a3dd6cc0b5"
+        },
+        {
+          "path": "config/wsgi.py",
+          "bytes": 203,
+          "sha256": "dab7872b3518394af30d939ca3bf01bbe24a1b79df3f79a635a713121fd8702a"
+        },
+        {
+          "path": "manage.py",
+          "bytes": 318,
+          "sha256": "3bf7f95cc622093dee3e0c0e7a757f979b0598147863ca2b444383edbb676b2a"
+        },
+        {
+          "path": "packages/tradeloom-shell/package.json",
+          "bytes": 4775,
+          "sha256": "84fdb77e32363bbb0329f5d6bbf1550a548a5edd2895656d94201d162de9c751"
+        },
+        {
+          "path": "packages/tradeloom-shell/roles.js",
+          "bytes": 2184,
+          "sha256": "8c772d1083e0172fdd4f0b46640f08fa209dd2ec97adbb8ef652861967fd8beb"
+        },
+        {
+          "path": "packages/tradeloom-shell/workflow-artifact-source.js",
+          "bytes": 2510,
+          "sha256": "7d3a35c0a03a7cf456e767b9b491dbecde71adfeff815abd8a5cc99d3caddbf4"
+        },
+        {
+          "path": "packages/tradeloom-shell/workflow-definition.js",
+          "bytes": 1534,
+          "sha256": "93488f40fec5e30b77e3fcd4b3c10212f0bb30ec724f65b773bfb39ae583d28d"
+        },
+        {
+          "path": "packages/tradeloom-shell/workflow-local-nodes.js",
+          "bytes": 9036,
+          "sha256": "f78b996e263534d4f6b81775eddf098af5903caa2276fcbd8233392db25df6d8"
+        },
+        {
+          "path": "packages/tradeloom-shell/workflow-native-run-projection.js",
+          "bytes": 17098,
+          "sha256": "0c94c28f3522f2c387ef920940c8bcd947d70302fdbb3d136152ab05ade30152"
+        },
+        {
+          "path": "packages/tradeloom-shell/workflow-review.js",
+          "bytes": 10673,
+          "sha256": "87d283877424090d6f47c97226de2051c1cfb17bf4568d3bb56d9a4445f6d6f6"
+        },
+        {
+          "path": "packages/tradeloom-shell/workflow-schema.js",
+          "bytes": 8959,
+          "sha256": "c1d6c993d2d76f76b0e607d8b0c3781d36e5a3b0f50a0b6746ca1d4c9a3dd07e"
+        },
+        {
+          "path": "requirements-workbench.txt",
+          "bytes": 93,
+          "sha256": "181ac4be83822a5e2627059fb67ccfd1bdc669bdd29ac790f4a403e3779c9df4"
+        },
+        {
+          "path": "workbench/__init__.py",
+          "bytes": 39,
+          "sha256": "aba0f4473a844f5412ea9f375458095ce1969da8ed0b925d643caecc31f28879"
+        },
+        {
+          "path": "workbench/agents/__init__.py",
+          "bytes": 52,
+          "sha256": "c85cb819ead0abad478c52eb258735b282dde13abdc7de62a13f6f5f0004a0d8"
+        },
+        {
+          "path": "workbench/agents/adapters.py",
+          "bytes": 2110,
+          "sha256": "7b718aa838a1103886aebc414f80cc7409cb9dbeb89dc82539ae3535e7be7774"
+        },
+        {
+          "path": "workbench/agents/agentarts.py",
+          "bytes": 6756,
+          "sha256": "223a74d6d201633eb54b147db895db29ad84234ca02ee8e3b157f51ab232aa09"
+        },
+        {
+          "path": "workbench/agents/center.py",
+          "bytes": 9707,
+          "sha256": "b5dad360b84020f84a70f33f29f10e83527c8f1bf45009d89ecc4858d77e5de2"
+        },
+        {
+          "path": "workbench/agents/collaboration.py",
+          "bytes": 2763,
+          "sha256": "965db91d9ec81a8bb616644cb34f2111ee14e1e0435df00ae9950a5d07f4bd44"
+        },
+        {
+          "path": "workbench/agents/context.py",
+          "bytes": 24901,
+          "sha256": "a1ba3badbfeff7def1c9c09ac5851348192e663e3a158f76cbcfec2384475d0b"
+        },
+        {
+          "path": "workbench/agents/contracts.py",
+          "bytes": 1159,
+          "sha256": "9b45af586f3a1f8f6d2c78999a3cb0bb2f619ea4ea53dd743654e177f3210136"
+        },
+        {
+          "path": "workbench/agents/customer_agent.py",
+          "bytes": 4344,
+          "sha256": "f944c67da021095cad7192aad7f419ee6b285a0bc8eb4b90fa6bf48f4fbb3165"
+        },
+        {
+          "path": "workbench/agents/delivery_agent.py",
+          "bytes": 6217,
+          "sha256": "5428be3dce54582a36c8dd3f52b1b5bb981ffd9f14004f7f795b0f28e35c3013"
+        },
+        {
+          "path": "workbench/agents/local.py",
+          "bytes": 954,
+          "sha256": "99098b41aca431bc3ce2f443d03857f8d11702349b9294fa79f283365f70eb6a"
+        },
+        {
+          "path": "workbench/agents/mock_runtime.py",
+          "bytes": 4580,
+          "sha256": "47581eae15bee0815674d9fd8b45ec044dfbce06c10f6e96a5f08b9c2c0d8262"
+        },
+        {
+          "path": "workbench/agents/placeholders.py",
+          "bytes": 1465,
+          "sha256": "0ff80b7bd0c66b7c6a9ff7f061d7b7380fbd70273f693703e301b7bd834f85a2"
+        },
+        {
+          "path": "workbench/agents/product_agent.py",
+          "bytes": 4612,
+          "sha256": "1288a3e34880a478c9938d805b6d44c63144d49a53f4a4ed87824b3ca99a0152"
+        },
+        {
+          "path": "workbench/agents/registry.py",
+          "bytes": 3628,
+          "sha256": "25ad0d418a341b89aa58a268b6e92135ca5f5d18526019e66a42fcdaeaa80a67"
+        },
+        {
+          "path": "workbench/agents/result_contracts.py",
+          "bytes": 1636,
+          "sha256": "0044ff405146ee71f8ab8abf985e58ac94135adb4143bb799200e694dcd5db1d"
+        },
+        {
+          "path": "workbench/agents/runtime.py",
+          "bytes": 1699,
+          "sha256": "2b5b7d8a2ada1ced96f8783d16fb0a3e8eb358ae0403466e60e61a19056519a0"
+        },
+        {
+          "path": "workbench/agents/schema_validation.py",
+          "bytes": 533,
+          "sha256": "b69bf4c60321ef6b9170c9a27f186c43e0f18fff3d44ea135efea4c839a954a5"
+        },
+        {
+          "path": "workbench/agents/tool_contracts.py",
+          "bytes": 12571,
+          "sha256": "0c1463d15618caf3a58d38955846ae4746396e6544395e324beeca0f53760c9f"
+        },
+        {
+          "path": "workbench/agents/workflow_contracts.py",
+          "bytes": 4632,
+          "sha256": "5795ba1d5d4c1804a6d01b849743bc934ca9b1cfe5ef1fbedeba3699a17b3c87"
+        },
+        {
+          "path": "workbench/api.py",
+          "bytes": 39330,
+          "sha256": "23cdd6703f25f6f655fc4c5470adbd0cf16f34c3ff80fc237d3fbecddf38b457"
+        },
+        {
+          "path": "workbench/apps.py",
+          "bytes": 156,
+          "sha256": "77bbfe127b43898c6bd0d153805049a59a53a506b73f69d04dd1c33ff24e82e9"
+        },
+        {
+          "path": "workbench/business_urls.py",
+          "bytes": 1294,
+          "sha256": "9bd945f95f4933dc63387fd2149e43569c9199f5ab90add3ad60e6f4b39beb66"
+        },
+        {
+          "path": "workbench/canvas_workflow_api.py",
+          "bytes": 6311,
+          "sha256": "74ef94ba1516337d2ed3529642697c93925669d4605b3118fd662b9817fa8879"
+        },
+        {
+          "path": "workbench/canvas_workflow_definition_api.py",
+          "bytes": 7217,
+          "sha256": "856daca35dee1b03f8173df712cb7ce6bd0f7c5883f837c08bab15f59a0a42d6"
+        },
+        {
+          "path": "workbench/canvas_workflow_ownership.py",
+          "bytes": 25736,
+          "sha256": "349a06a522b6c260375756b55f08499b51df96ebdb262f3cf24880d01350f601"
+        },
+        {
+          "path": "workbench/customers/__init__.py",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        {
+          "path": "workbench/customers/api.py",
+          "bytes": 8236,
+          "sha256": "2d62a844da97759311144824ad1ded0c760842a792d6589bfc5dea78c17f4a7b"
+        },
+        {
+          "path": "workbench/customers/service.py",
+          "bytes": 36799,
+          "sha256": "764ca611194ace3b7cd36bdb5a4790824e43eb2e56b51b77bed0861531220dd8"
+        },
+        {
+          "path": "workbench/customers/views.py",
+          "bytes": 38052,
+          "sha256": "e40508dec73d467844d3c38d3a25d4ceab64e8b99d5b3251a11909eb954a35fb"
+        },
+        {
+          "path": "workbench/delivery/__init__.py",
+          "bytes": 81,
+          "sha256": "4616ea053191f91eb792d7ef98f22b7bee9ac5bf6fb11a36a56d21a8085cce28"
+        },
+        {
+          "path": "workbench/delivery/catalog.py",
+          "bytes": 5400,
+          "sha256": "cb7803126d12f4a375ddeb8834ded05e76c737ed7324bf13e5fbfb14092f09e3"
+        },
+        {
+          "path": "workbench/delivery/checklist.py",
+          "bytes": 1720,
+          "sha256": "eb516757fcec81e22be83fe4c1d75291033e0c14a48ded1001511a997034960d"
+        },
+        {
+          "path": "workbench/delivery/quality.py",
+          "bytes": 5089,
+          "sha256": "b431209a98ebf470b3b299901ff0e208e7eafb0389baf83306caf3d26f7b43ab"
+        },
+        {
+          "path": "workbench/delivery/service.py",
+          "bytes": 50757,
+          "sha256": "08ea6af1d229969be81d13cf968f92ea955b4fa313428aedf28a1bfe333153de"
+        },
+        {
+          "path": "workbench/delivery/storage.py",
+          "bytes": 7880,
+          "sha256": "eaba242b71c384b726ae027ff292188b3f56c4c8d98e4d5e8bba81c347a43836"
+        },
+        {
+          "path": "workbench/diagnostics.py",
+          "bytes": 3419,
+          "sha256": "4f58e463d2e4629b2bc6c803fdbc2df45bcc3556a420685e89b10f6f6c22a657"
+        },
+        {
+          "path": "workbench/dispatch_api.py",
+          "bytes": 13539,
+          "sha256": "effdf6463ccf24826f54852a44de6a957df3912e9fc05f3abd941bc7cf3c19a2"
+        },
+        {
+          "path": "workbench/erpnext/__init__.py",
+          "bytes": 364,
+          "sha256": "1c719504b0ae8ffc36ca01d4b37373a9dd869a903c14cd84e0accdc1a44c2d4c"
+        },
+        {
+          "path": "workbench/erpnext/api.py",
+          "bytes": 12051,
+          "sha256": "bf4196124618ae9721080ac4971ccc400337fe9baa58706ec26a38f43878b814"
+        },
+        {
+          "path": "workbench/erpnext/client.py",
+          "bytes": 18031,
+          "sha256": "1211c260d37b410b9847e142fc6629eaf6342a7103cb25677ba77890c0d94eb7"
+        },
+        {
+          "path": "workbench/erpnext/drafts.py",
+          "bytes": 24271,
+          "sha256": "54dec83b51343a376e6d8c56a82fd5ed3f9e017aca25b43fc7052c7d8ec108d6"
+        },
+        {
+          "path": "workbench/erpnext/dto.py",
+          "bytes": 362,
+          "sha256": "7c22dea7c47fafa70b33ea818ccf50453fb54a93f18d760867ce34b60390f2ed"
+        },
+        {
+          "path": "workbench/erpnext/service.py",
+          "bytes": 14535,
+          "sha256": "abcf7b79c409637e5d9f5b410e1ff2c1200d1627181f1c5968bf2329c573639a"
+        },
+        {
+          "path": "workbench/execution_plans/api.py",
+          "bytes": 9040,
+          "sha256": "03cd6ac230026c698bbeee791683813ac91fa8e8dbd288a40f650be52ba92aa9"
+        },
+        {
+          "path": "workbench/execution_plans/resolve.py",
+          "bytes": 4753,
+          "sha256": "93549dab568d521dd52aa6051809686ee2737343b8f258790ca80ebb125c8a4e"
+        },
+        {
+          "path": "workbench/execution_plans/schemas.py",
+          "bytes": 8308,
+          "sha256": "550b06d88ba105e329063453c2aa98ff59c717e149fa231f733e61b588ec7099"
+        },
+        {
+          "path": "workbench/execution_plans/service.py",
+          "bytes": 8237,
+          "sha256": "41730266768ac97132a09180d173f857b2c76643c6019fd3c3b4bd7ec4d04cd4"
+        },
+        {
+          "path": "workbench/intake/__init__.py",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        {
+          "path": "workbench/intake/api.py",
+          "bytes": 54412,
+          "sha256": "783e26c0b723f9b488a563cd65befc628cb5d76ea6ed2733a93ed8b24538cb5d"
+        },
+        {
+          "path": "workbench/intake/limits.py",
+          "bytes": 278,
+          "sha256": "fca70e2801fb7a670b19b18a895fc903ecfbd70c46eaf90094e10f651fbe2dfb"
+        },
+        {
+          "path": "workbench/intake/mapping.py",
+          "bytes": 5828,
+          "sha256": "bbf4092317a028a8c92e2af2432e1553fe51eff0df10b3e7b874e011eca4c463"
+        },
+        {
+          "path": "workbench/intake/narrative_annotations.py",
+          "bytes": 3420,
+          "sha256": "f6a1f013979b85e34bc8889ee001e0b0bf23a244fe9204c7ac018c330c3235d2"
+        },
+        {
+          "path": "workbench/intake/narrative_storage.py",
+          "bytes": 7204,
+          "sha256": "5bb4b9dc80a9fb620169cce5c3ac8d5a3232333b6e429a7a9acbd1715816d396"
+        },
+        {
+          "path": "workbench/intake/ooxml_richdata.py",
+          "bytes": 16749,
+          "sha256": "139e89bc8f2a5a7416eca4d8788ce21c5c23e2b0843002a5987dfd7ac6834e13"
+        },
+        {
+          "path": "workbench/intake/parser.py",
+          "bytes": 12424,
+          "sha256": "068a3e13f00cd263d341c5d0a47986f7727f1103c1306b4b6a014e51692aec02"
+        },
+        {
+          "path": "workbench/intake/schemas.py",
+          "bytes": 4472,
+          "sha256": "dadf6f311beb3f09457f6154950c8563367032896e64f9265979721e59439f3c"
+        },
+        {
+          "path": "workbench/intake/snapshots.py",
+          "bytes": 4318,
+          "sha256": "2f0c8973ab58ba8977ea61c43483eb4570e1d790f06966956da0a8905d712b08"
+        },
+        {
+          "path": "workbench/intake/storage.py",
+          "bytes": 10778,
+          "sha256": "ebb86cd5f217b5b1a24e33213479d0cbc17c3a575b5a5521f80f7a9ae58ededa"
+        },
+        {
+          "path": "workbench/intent/__init__.py",
+          "bytes": 80,
+          "sha256": "da4222577f22622e6c3f53f42f0729fe57bad854eb734cf403abd8554c639fdf"
+        },
+        {
+          "path": "workbench/intent/parser.py",
+          "bytes": 15302,
+          "sha256": "0a480e0cda64ab93f90fa799108bd19f91ae0715c892cadceee54031f7ad58d4"
+        },
+        {
+          "path": "workbench/intent/prompt.md",
+          "bytes": 649,
+          "sha256": "553405422c4f34f4ea054384feea927adfe06eab8662943a4c2cdb5063e297f1"
+        },
+        {
+          "path": "workbench/intent/rules.json",
+          "bytes": 1262,
+          "sha256": "b793c053c7443c873dfa5504cdfa77178496dbcf8c851bec157d1d6724139d8d"
+        },
+        {
+          "path": "workbench/management/__init__.py",
+          "bytes": 2,
+          "sha256": "7eb70257593da06f682a3ddda54a9d260d4fc514f645237f5ca74b08f8da61a6"
+        },
+        {
+          "path": "workbench/management/commands/__init__.py",
+          "bytes": 2,
+          "sha256": "7eb70257593da06f682a3ddda54a9d260d4fc514f645237f5ca74b08f8da61a6"
+        },
+        {
+          "path": "workbench/materials/__init__.py",
+          "bytes": 282,
+          "sha256": "16951ec7c39bdefb5918f5859581605333e3269138b19283ba5b84e61aea451a"
+        },
+        {
+          "path": "workbench/materials/api.py",
+          "bytes": 9573,
+          "sha256": "66531e27922caf02bf66dbc0cc8520732b6abb1ccbf79c9503069b3de3ade81a"
+        },
+        {
+          "path": "workbench/materials/catalog.py",
+          "bytes": 2026,
+          "sha256": "f6745aefb7ff0c4f51ec20fb32c4d63810e685f012e0cc58711873d8550032ea"
+        },
+        {
+          "path": "workbench/materials/intake_apply.py",
+          "bytes": 4585,
+          "sha256": "3006c2874d36705b7f56a301ce7a9be456e062c47f138f55160661334bd5fbc1"
+        },
+        {
+          "path": "workbench/materials/resolver.py",
+          "bytes": 4154,
+          "sha256": "c5c53070d5b9cefb20efd9f043c520d54d4e034f17f6a339ff7bbc23a84d3086"
+        },
+        {
+          "path": "workbench/materials/rules.py",
+          "bytes": 6877,
+          "sha256": "f32726bba3ac447cb4aaf7a13e942a42f88d7dba7c1f043d3b7810c4e36ad456"
+        },
+        {
+          "path": "workbench/materials/store.py",
+          "bytes": 4825,
+          "sha256": "69600751e7f0e200a6f31885caf7fe4c18823002bdf4581b172167f96388c91d"
+        },
+        {
+          "path": "workbench/migrations/__init__.py",
+          "bytes": 2,
+          "sha256": "7eb70257593da06f682a3ddda54a9d260d4fc514f645237f5ca74b08f8da61a6"
+        },
+        {
+          "path": "workbench/migrations/0001_initial.py",
+          "bytes": 5034,
+          "sha256": "a50679c69f07b996e1b585bc46ef2d18cd4d68ddbf20e33ac1a7344cdf4f7427"
+        },
+        {
+          "path": "workbench/migrations/0002_workflow_domain.py",
+          "bytes": 10024,
+          "sha256": "45d0e6171c0acd4f0c30d9ea2eade6c8f1486f8ed85fd476bea91e0367931a00"
+        },
+        {
+          "path": "workbench/migrations/0003_workflow_create_idempotency.py",
+          "bytes": 880,
+          "sha256": "83abee67ad83a55ab77676d7f4658223af9da195109023c430b87bd1674d8e9e"
+        },
+        {
+          "path": "workbench/migrations/0004_erpnext_draft_operation.py",
+          "bytes": 3001,
+          "sha256": "6eb28d9699b61cfbe11491c5b1d116fcce6ef58c78a6722db7e3fad390845c43"
+        },
+        {
+          "path": "workbench/migrations/0005_intake_sources.py",
+          "bytes": 6468,
+          "sha256": "c8ea0fd38d368be88d443267cc1c20e0e6811c595cb11d7e73efac622537e169"
+        },
+        {
+          "path": "workbench/migrations/0006_intake_staging.py",
+          "bytes": 6371,
+          "sha256": "4dd0a9a046d05f0ff75f09928d04ed8fdebe841b9fefd37511df493554fafd6c"
+        },
+        {
+          "path": "workbench/migrations/0007_narrative_evidence_sources.py",
+          "bytes": 4009,
+          "sha256": "9bf0f80b8c1a9bff964d83e5026d398d0ffa7d927bfdcd6e0049eea4dfb758f2"
+        },
+        {
+          "path": "workbench/migrations/0008_production_requirement_drafts.py",
+          "bytes": 4693,
+          "sha256": "bdeca36e616342e2de9fc53c1cb2edb6f01d8e3b76dc08ee80b2aa9c04d404d8"
+        },
+        {
+          "path": "workbench/migrations/0009_execution_plan_revision.py",
+          "bytes": 2073,
+          "sha256": "99686fdc3910af80ac7ff551dbe7f1638b31e27fec5b2e86ba24491e8c3a2063"
+        },
+        {
+          "path": "workbench/migrations/0010_intake_candidate_link_history.py",
+          "bytes": 390,
+          "sha256": "1c981ace80abf98baadafc81b58d2021aa21e5add48628f7efa5e1c436be2fbc"
+        },
+        {
+          "path": "workbench/migrations/0011_narrative_annotation_revision.py",
+          "bytes": 2316,
+          "sha256": "503918a12568b1f83ed22418d2a0e694d764cabe74dae62b7ec78bc6c66acb4a"
+        },
+        {
+          "path": "workbench/migrations/0012_canvas_workflow_run.py",
+          "bytes": 1240,
+          "sha256": "3484014c1f7f34b1be4bf2f8e04a8c4f38fc1f0e8744f1f44426ab20059abf13"
+        },
+        {
+          "path": "workbench/migrations/0012_customer_customeralias_customerevent_and_more.py",
+          "bytes": 9132,
+          "sha256": "963a52e84beca147b225029a65290e38606dd6e92fd5e2991c1aca1140a10f3e"
+        },
+        {
+          "path": "workbench/migrations/0013_customeraliasdecision_customermerge_and_more.py",
+          "bytes": 4195,
+          "sha256": "ba87f47efcc1055445614d34d96514f0ae2e3e168f68b5c5599c7651e4c8f85f"
+        },
+        {
+          "path": "workbench/migrations/0013_native_artifact_version.py",
+          "bytes": 1705,
+          "sha256": "740e7ce666430211bd53ffc388ea4b64ba2aaddede0a6b9522c6d9b1474f9ae6"
+        },
+        {
+          "path": "workbench/migrations/0014_business_dispatch.py",
+          "bytes": 2737,
+          "sha256": "0c283aec8c53a7458f084850644d3e41f2186052a5de675d19ad734575928764"
+        },
+        {
+          "path": "workbench/migrations/0014_merge_canvas_native_artifact_and_customer.py",
+          "bytes": 263,
+          "sha256": "641ebc3e3d917b58daa22d101fc1f1ca97b1d44a15a64b0aa94cb1ed34db33fa"
+        },
+        {
+          "path": "workbench/migrations/0015_canvas_workflow_definition.py",
+          "bytes": 1057,
+          "sha256": "e6576522c1a4504cbb7f1ce61ee6e7f8773327adf070b13ea842e4e4cf4a2f4f"
+        },
+        {
+          "path": "workbench/migrations/0015_merge_business_dispatch_and_customer.py",
+          "bytes": 252,
+          "sha256": "fd054b4157264c210b427d6ac635b214a60e91395c62e433ded04e02e096babe"
+        },
+        {
+          "path": "workbench/migrations/0016_merge_canvas_workflow_definition.py",
+          "bytes": 247,
+          "sha256": "c156b3e7da70ae77db589dc225f403828756edc8c73170e1e9dbccf3a2564764"
+        },
+        {
+          "path": "workbench/migrations/0017_canvas_workflow_run_ownership.py",
+          "bytes": 2870,
+          "sha256": "417dcf653bdb60c2f3a4901e2af0dd12c4416a5d5936000b630dc02812d10a70"
+        },
+        {
+          "path": "workbench/migrations/0018_material_item.py",
+          "bytes": 2141,
+          "sha256": "92640a41fde06ce6f5b2513f213b12236b2a993bff19a26b3df92d099bbb2b36"
+        },
+        {
+          "path": "workbench/migrations/0019_requirement_line.py",
+          "bytes": 1984,
+          "sha256": "5d454f5d098d0ccea9b10bcc897ca870ebabe8b2c1485a4e48867b0d222649ff"
+        },
+        {
+          "path": "workbench/migrations/0020_business_documents.py",
+          "bytes": 4930,
+          "sha256": "44dfd17ee44c0757c64e42fbaca7d060d41e03ec57178b648eaa94db2973a0e8"
+        },
+        {
+          "path": "workbench/models.py",
+          "bytes": 78566,
+          "sha256": "5c8b871f82d9e1b4339e9eb3d83e6d9e3a4db73805ffa89cffec31ec7d5697ef"
+        },
+        {
+          "path": "workbench/native_artifact_api.py",
+          "bytes": 7603,
+          "sha256": "260d1e48e52fe3e3598dc3d37b7104b7ad1d67c27cba5ec69cec105b50de2bd3"
+        },
+        {
+          "path": "workbench/native_artifact_service.py",
+          "bytes": 4696,
+          "sha256": "1c6cf8395d1548b432b6d377e1d84cec534c2bbbbcd90cca7ef8bd02b206bf90"
+        },
+        {
+          "path": "workbench/native_artifact_validator.mjs",
+          "bytes": 2189,
+          "sha256": "2752a358cfcb65dc0a5b7759ebf89ad643a0727d5af7af03b0c89e0827209af9"
+        },
+        {
+          "path": "workbench/native_artifact_validator.py",
+          "bytes": 4261,
+          "sha256": "bdf13af7ac72c64b54b8af4bc4bc62d3e375f61c3deb7548d71bea20e7a232d3"
+        },
+        {
+          "path": "workbench/orders_api.py",
+          "bytes": 11286,
+          "sha256": "cd3d722172337af2721ceee3d133f9fbad2c3261decdd38d7b8cdce09debcff6"
+        },
+        {
+          "path": "workbench/procurement/__init__.py",
+          "bytes": 50,
+          "sha256": "04fd70aaa626278a30e622f2f7aa4c9492ef1f4938e4b4a641feca315495b9fb"
+        },
+        {
+          "path": "workbench/procurement/api.py",
+          "bytes": 4012,
+          "sha256": "b6a7c32c33c92200f2bdefedb931d387aad28ed33f743aef6ef8c6470dc32467"
+        },
+        {
+          "path": "workbench/procurement/service.py",
+          "bytes": 10781,
+          "sha256": "03c2d8ba340df15260e7ae28b90ca38f71f50e587887016ae0e71e68dc7c8e4e"
+        },
+        {
+          "path": "workbench/requirements/__init__.py",
+          "bytes": 59,
+          "sha256": "a00b00e21028f6d78203d2e9ff8144baf8736bb516d94f25fcba76e144156b5e"
+        },
+        {
+          "path": "workbench/requirements/api.py",
+          "bytes": 26146,
+          "sha256": "27d7c5d607457a926ba13451601af42477f92b65cd615133310afb5832038293"
+        },
+        {
+          "path": "workbench/requirements/calculations.py",
+          "bytes": 2186,
+          "sha256": "5e74777a28706bd2b61f57eb481876108efe663c14dff2f716149a88cd431434"
+        },
+        {
+          "path": "workbench/requirements/lines.py",
+          "bytes": 8607,
+          "sha256": "027fcedb5b319c2a8ef32dbf9083fc26b94d4040f9c1772ac18ab1f33a43782a"
+        },
+        {
+          "path": "workbench/requirements/schemas.py",
+          "bytes": 3462,
+          "sha256": "183bbbc5c03e1619c20f887891fdf7ee03041402def383b18401b3df168933dd"
+        },
+        {
+          "path": "workbench/requirements/service.py",
+          "bytes": 9461,
+          "sha256": "90bd4791806233a41ab6f1e2a0514f3f3221aab2f6d3a139950f4610e03a58ff"
+        },
+        {
+          "path": "workbench/services.py",
+          "bytes": 20230,
+          "sha256": "310c816cea653d17841ceaea198a2fe1011ab4a28bafc2faa70f804ac8fc468a"
+        },
+        {
+          "path": "workbench/static/workbench/agent-run-receipts.js",
+          "bytes": 3298,
+          "sha256": "37bc44838c89f73c41315bc5e0c7a330873ec55064e3b33d0e88f36690bfb6bd"
+        },
+        {
+          "path": "workbench/static/workbench/app.js",
+          "bytes": 49446,
+          "sha256": "97742d5e0081ba11208147253663a237bbf9e9692a32fe456d11c40b3462f8e6"
+        },
+        {
+          "path": "workbench/static/workbench/artifact-browser.js",
+          "bytes": 42137,
+          "sha256": "3b2a11908d3ca9f8d7e5c0219ac22f099313804c13eb3a40eef90e69575a7c16"
+        },
+        {
+          "path": "workbench/static/workbench/business-url.js",
+          "bytes": 3644,
+          "sha256": "b306096449ba4d135926b017eb45b8999b6d94ea951fa51a0c9d1d8f94845b0a"
+        },
+        {
+          "path": "workbench/static/workbench/customers.js",
+          "bytes": 9271,
+          "sha256": "52a875d99fb9c9f252bb37607e9f303269d63487c0a230f3bc33f548bf87ea7a"
+        },
+        {
+          "path": "workbench/static/workbench/execution-plans.js",
+          "bytes": 32959,
+          "sha256": "94aa0203bb0fd8810aba86af57a535cee586a62b7efdcd1b57a858cdd89ab0f1"
+        },
+        {
+          "path": "workbench/static/workbench/intake-links.js",
+          "bytes": 15262,
+          "sha256": "c787e8fc684667a794ebd688fbcd3bc6e02f52624a6102335c0e9306ff387a87"
+        },
+        {
+          "path": "workbench/static/workbench/intake.js",
+          "bytes": 92914,
+          "sha256": "124ecd39c9c00a3fc8105e2ad6a7a5ac7317fcb18949aac52e5d5f0fb6ac4385"
+        },
+        {
+          "path": "workbench/static/workbench/orders.js",
+          "bytes": 6272,
+          "sha256": "675e7f2f214887079c3743e78f8f1cb94d34bb1c3ccc4405432f5e2e2c0e984d"
+        },
+        {
+          "path": "workbench/static/workbench/run-filters.js",
+          "bytes": 2182,
+          "sha256": "2695f8f16edb726513da3b62e51e237cea2b6b0bbadc09f911c4091d02e7758c"
+        },
+        {
+          "path": "workbench/static/workbench/runs-health.css",
+          "bytes": 11063,
+          "sha256": "427171e66c8557bab48828395ae2bf548b69870043d2e2898b312444bdbe7778"
+        },
+        {
+          "path": "workbench/static/workbench/styles.css",
+          "bytes": 148787,
+          "sha256": "bf2bcaa4736a46b2995e67822729a71b94c13dde747a25a0c79ab22b3c39dec9"
+        },
+        {
+          "path": "workbench/static/workbench/workflow-graph.css",
+          "bytes": 30352,
+          "sha256": "6a7ccc927f57586fa6a36b2d091b4524a1849f4e00ab1731a0c307d376fe5904"
+        },
+        {
+          "path": "workbench/static/workbench/workflow-graph.js",
+          "bytes": 49825,
+          "sha256": "f2db6446910fd73efdf8999f95b10b4b68dd9847204e872c4f61889ea7fa1b2a"
+        },
+        {
+          "path": "workbench/templates/workbench/agent_center.html",
+          "bytes": 10781,
+          "sha256": "a7aa288442910404689e6c2bd37c677c9560fb2dd02b92cd5cb731c85b301742"
+        },
+        {
+          "path": "workbench/templates/workbench/artifacts.html",
+          "bytes": 28522,
+          "sha256": "794446b3cf2b82380f734620075840e7d73c99f14db086b92a1044b0f5bc28e2"
+        },
+        {
+          "path": "workbench/templates/workbench/base.html",
+          "bytes": 4976,
+          "sha256": "2bfeefb0cfcc823b99f4d14002f64209575822154fd2cdca345a61025cfc8df4"
+        },
+        {
+          "path": "workbench/templates/workbench/customer_detail.html",
+          "bytes": 41145,
+          "sha256": "c8f5a48b5d64cac584faa4e0ab1cf17804a79f902bd9231bdb9db6278059fa3c"
+        },
+        {
+          "path": "workbench/templates/workbench/customers.html",
+          "bytes": 10917,
+          "sha256": "b7787dc48f990fd2f9a95b3f29fc0f8510900df7df902a6bbf58302077fc4926"
+        },
+        {
+          "path": "workbench/templates/workbench/home.html",
+          "bytes": 6185,
+          "sha256": "5b21ff4d6e2569f8459a71a62a6c19404e02902c1490aab59621148cfba4310f"
+        },
+        {
+          "path": "workbench/templates/workbench/orders.html",
+          "bytes": 1941,
+          "sha256": "a5beea810b0fa8914001e1e1a3f3e74b1b5d4961af20f1ed48d76903a633f595"
+        },
+        {
+          "path": "workbench/templates/workbench/products.html",
+          "bytes": 28697,
+          "sha256": "a06390c618ee23b803e792e9e779d9f571142dedd17573ad34738c2c741e3c01"
+        },
+        {
+          "path": "workbench/templates/workbench/runs.html",
+          "bytes": 12472,
+          "sha256": "27459ccacdaced26e0d968bc1dc799863ccc60c15a10224003af31df4b686690"
+        },
+        {
+          "path": "workbench/templates/workbench/sample_checklist_preview.html",
+          "bytes": 2141,
+          "sha256": "766cc7f676f740cd653360485137b248a9307db4e7589dea8cf611af783ff80f"
+        },
+        {
+          "path": "workbench/templates/workbench/workflow_detail.html",
+          "bytes": 42041,
+          "sha256": "da6cdc0438cda0fd29d7465cd6d5ad2cc8c96f61b2b950ba5cc765cf1fb73c34"
+        },
+        {
+          "path": "workbench/templates/workbench/workflow_reference_rows.html",
+          "bytes": 142,
+          "sha256": "54f221deb5ea52d85e355ac90803e2c3c1cbc6a97dd1ff2f37bd7f9c07c74a2a"
+        },
+        {
+          "path": "workbench/templates/workbench/workflow_review_image_uploads.html",
+          "bytes": 2030,
+          "sha256": "5833819ad7a3be50ff57af39678268bd168bf4fe11b8d93472b94bc4db263185"
+        },
+        {
+          "path": "workbench/templatetags/__init__.py",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        {
+          "path": "workbench/templatetags/business_urls.py",
+          "bytes": 307,
+          "sha256": "5950d13d0242387ae27fdae5b3467a4b53986befda3d8afb553f11b1efcdcd64"
+        },
+        {
+          "path": "workbench/testing.py",
+          "bytes": 1437,
+          "sha256": "7029b5706b7862e106a37130159897bdb5fc9d74e5d439c915507846410be0f1"
+        },
+        {
+          "path": "workbench/urls.py",
+          "bytes": 11440,
+          "sha256": "8b128734f24e0eab84d1f1ac53ba43d09cd0b0f50593cf3afacdb0f541cfaffd"
+        },
+        {
+          "path": "workbench/views.py",
+          "bytes": 17041,
+          "sha256": "236599124ff4f6a450433a49d2b6d948096b12b97ce7e4992190d0cb9320a045"
+        },
+        {
+          "path": "workbench/workflow_definition_validator.mjs",
+          "bytes": 2282,
+          "sha256": "6d08920787f2804c4c5d5950ec410567c7cf9dcab0d1408938b42e3f1d0d589b"
+        },
+        {
+          "path": "workbench/workflow_definition_validator.py",
+          "bytes": 4257,
+          "sha256": "751645c751fd62ff353f9b2a7684a0826f9e881c1caf967deb5ef7dc43d41420"
+        },
+        {
+          "path": "workbench/workflow_views.py",
+          "bytes": 25805,
+          "sha256": "9067b11b0afc81276fc63064ec6c383a1eefd09bb6af89593d7394f44b906a0e"
+        },
+        {
+          "path": "workbench/workflows/__init__.py",
+          "bytes": 115,
+          "sha256": "432d8818c4445b8610b0e58cc588ac4cb19b5d8ac9254067bf3d279698a277fa"
+        },
+        {
+          "path": "workbench/workflows/dispatch_target.py",
+          "bytes": 3632,
+          "sha256": "dd1b1f5469bdb9ac163ec03b2ef79254434efb1d943bfad82a7268a5d32c6b7e"
+        },
+        {
+          "path": "workbench/workflows/events.py",
+          "bytes": 964,
+          "sha256": "60ad26da3367c409bbad3aab35429249ca8b1bf0bf76d06ba830b245cc33426c"
+        },
+        {
+          "path": "workbench/workflows/execution.py",
+          "bytes": 4881,
+          "sha256": "6407b177bd835eedf1fc62bee9631200996bbea64920b45930828883e82704dd"
+        },
+        {
+          "path": "workbench/workflows/orchestrator.py",
+          "bytes": 80794,
+          "sha256": "e44a80e36a56a27133c49ce8a9ecb1e344b286624bbf1701bf975e4f55031c40"
+        },
+        {
+          "path": "workbench/workflows/prepare.py",
+          "bytes": 11164,
+          "sha256": "66eaec2915170c9b3e2cdff4ddc41e07013d693c5e978b1038ceec7e971e1f3a"
+        },
+        {
+          "path": "workbench/workflows/states.py",
+          "bytes": 2219,
+          "sha256": "b440c7f45103d341a03ab4c44df89013542c888a4b657cb515f89d8682182c0c"
+        },
+        {
+          "path": "workbench/migrations/0021_sku_ledger.py",
+          "bytes": 6117,
+          "sha256": "9e3e242abe7bc9362140942496d75a0a7c8e8b4a5e612916dcf294245ed5daa7"
+        },
+        {
+          "path": "workbench/migrations/0022_sku_import_json.py",
+          "bytes": 6998,
+          "sha256": "688a2010ca3d795dadfe75e11db88129f128803beaf4990b46c615c036564156"
+        },
+        {
+          "path": "workbench/sku/__init__.py",
+          "bytes": 543,
+          "sha256": "04406e318080bfe13884fe5356eab7fb4d4c721ccc9d7ac2e1dbca75d3cc6092"
+        },
+        {
+          "path": "workbench/sku/api.py",
+          "bytes": 15754,
+          "sha256": "8eb80dd14603421cbeb7ac0587f49506a7b082763a2ac0d8662af8ffd539255b"
+        },
+        {
+          "path": "workbench/sku/catalog.py",
+          "bytes": 3637,
+          "sha256": "0cf37e0f760a9f16f8afb715ba55d1624dc2c925225f5450f9a68e6409e52417"
+        },
+        {
+          "path": "workbench/sku/fx.py",
+          "bytes": 8350,
+          "sha256": "9f10a5cd6671ddfa098c63ac37cbc6838e65d39a196bee0a088027133e51f98e"
+        },
+        {
+          "path": "workbench/sku/service.py",
+          "bytes": 24436,
+          "sha256": "2fa4852ae74f612a6ac5c0673dbf19019ce1f12e37adab3e27bc200fd268df40"
+        },
+        {
+          "path": "workbench/sku/store.py",
+          "bytes": 34022,
+          "sha256": "0a2db3a78d3da205cde290bbbbcac5aaccab8d421cf1809f2ec57d13a403701d"
+        },
+        {
+          "path": "workbench/static/workbench/sku-ledger.css",
+          "bytes": 21042,
+          "sha256": "7cb6f2fb67e9c9c960fa298f1d5db6710667bc51a69604bb524a1bcba6f9fc1e"
+        },
+        {
+          "path": "workbench/static/workbench/sku-ledger.js",
+          "bytes": 51198,
+          "sha256": "bdd7ffc6f4da64018ef58d5c837342146e73d084968dc408651132f5857cd804"
+        },
+        {
+          "path": "workbench/migrations/0023_sku_drop_dimensions.py",
+          "bytes": 919,
+          "sha256": "55880f44b1cb60de7692780043f17c3385838244d28833cd4781177ab7a43ac7"
+        },
+        {
+          "path": "workbench/migrations/0024_sku_duty_rates.py",
+          "bytes": 2856,
+          "sha256": "43111b42cde0df7bec733550a54c9a6b1d5f847f912e70a60c4837f484fc48e5"
+        },
+        {
+          "path": "workbench/sku/market.py",
+          "bytes": 3527,
+          "sha256": "1ab7d6eb83258f6eadbab957efd02628e6386dc097ba971c436449b34ba8adf9"
+        },
+        {
+          "path": "workbench/migrations/0025_sku_period_cost.py",
+          "bytes": 2498,
+          "sha256": "ddf6fbb6b8d842bddc19bb3233c2348469992ec322b0d42d51b6aa8e7181ca21"
+        },
+        {
+          "path": "workbench/sku/duty_lookup.py",
+          "bytes": 30797,
+          "sha256": "86f5b0381b112a2eacdeee27dda4d86451b5df9491658a5b80cf88a40f1cb90b"
+        },
+        {
+          "path": "workbench/migrations/0026_sku_duty_preferred.py",
+          "bytes": 1163,
+          "sha256": "bf13291f25637da771db4de466f8893ec258a9978e158eb478621b1f428390cc"
+        },
+        {
+          "path": "workbench/static/workbench/documents.js",
+          "bytes": 7136,
+          "sha256": "7960dde59a539e8f398138d94cbb0355cb76a1912584b91e283150050f3b4864"
+        },
+        {
+          "path": "workbench/templates/workbench/agents.html",
+          "bytes": 4104,
+          "sha256": "19ddddae2967b49df39151296b816af4f28efb7d9e5a8e22b4d8c2dcd61b5463"
+        },
+        {
+          "path": "workbench/templates/workbench/new_task.html",
+          "bytes": 1766,
+          "sha256": "752e7b79164375307127f78ddb66bf904aec73ff834c6c60eb159201c905974b"
+        },
+        {
+          "path": "workbench/templates/workbench/task_detail.html",
+          "bytes": 4578,
+          "sha256": "6efe9562b2b891d766bfcc8d7da3626ea1eefabf8d655f81c792d9dd39b078ce"
+        },
+        {
+          "path": "workbench/templates/workbench/task_list.html",
+          "bytes": 1630,
+          "sha256": "0425d1759ef90cfb995781bf7c44002eb2dac09fbd380a9c6b6ea417f5bd5436"
+        },
+        {
+          "path": "workbench/migrations/0027_batch_items_drop_product_library.py",
+          "bytes": 3327,
+          "sha256": "98ad4542feac0a391216b6f57ce9f4a4e5139e3ca1a5d686ca352e3d354c1366"
+        },
+        {
+          "path": "workbench/migrations/0028_sku_trade_snapshots.py",
+          "bytes": 3515,
+          "sha256": "b8d02a67858422071d5713233bf6da200ae7d843c3dc1febc590463be490edb7"
+        },
+        {
+          "path": "workbench/static/workbench/advice-panel.js",
+          "bytes": 7132,
+          "sha256": "5b20689fe6ae5f8480b6da934ca748ef637bce7acac93076d613e688d6d2f547"
+        },
+        {
+          "path": "workbench/static/workbench/products-tabs.js",
+          "bytes": 2011,
+          "sha256": "12c9a80d27c3ee98c339c1f639d2025229af66b9374f2de57132c56cd7beeb32"
+        },
+        {
+          "path": "workbench/static/workbench/trade-ledger.css",
+          "bytes": 7383,
+          "sha256": "8c32ce0adbd15f373b2172ecdbe2a5c35be68fe0a5175ea1a1d76bbaa71998c6"
+        },
+        {
+          "path": "workbench/static/workbench/trade-ledger.js",
+          "bytes": 13860,
+          "sha256": "d0583d72fe985870b1b0fc12e84576164aa99019049a13615c0b72e31ad65ca4"
+        },
+        {
+          "path": "workbench/trade/__init__.py",
+          "bytes": 567,
+          "sha256": "b2c631cf7fe6c11780da6b67b6b2eb294e4c148c94b01e5557b67afd296fa4c8"
+        },
+        {
+          "path": "workbench/trade/advice.py",
+          "bytes": 16201,
+          "sha256": "923b1e6285abe73de7fe3150f417133920a09eb52efb6ea66f12a5f73fb5edef"
+        },
+        {
+          "path": "workbench/trade/api.py",
+          "bytes": 4974,
+          "sha256": "c00873382a4d849843c53317922dbdc71e50b838c83025230c87c5d7bad29d13"
+        },
+        {
+          "path": "workbench/trade/client.py",
+          "bytes": 10645,
+          "sha256": "6b733fb9610973e3ed5bf3f4d4ac00047483d0d0129e9df8c2f84df3ea4fff87"
+        },
+        {
+          "path": "workbench/trade/service.py",
+          "bytes": 10675,
+          "sha256": "04d2d5646dc5afe96a06089830361428b10de32c71c762766c86f9caedbbca6b"
+        },
+        {
+          "path": "workbench/trade/store.py",
+          "bytes": 8927,
+          "sha256": "8d773223a17e38c35a1a776c5ce2eded8a9f9787d13816716114b49848b7c776"
+        },
+        {
+          "path": "workbench/customers/profile.py",
+          "bytes": 18828,
+          "sha256": "a3ae01e23eb04adf8ba43bbaf72e2217d7a2510064931e85657fa419dc3f8b99"
+        },
+        {
+          "path": "workbench/migrations/0029_customer_profile.py",
+          "bytes": 4253,
+          "sha256": "7c216f6240100badd2c4d12d2da19f7e72e4ea5f2d0065800cda3c63d7c65c48"
+        },
+        {
+          "path": "workbench/templates/workbench/customer_form.html",
+          "bytes": 10821,
+          "sha256": "d54e8cea711dec9bca28a59f32e212edb4d75c89cd9f2bf4df24504799d5388b"
+        },
+        {
+          "path": "workbench/migrations/0030_customer_follow_up.py",
+          "bytes": 1413,
+          "sha256": "c2b7b01569d353012fb97dcdebf987d436ec765f1650458a28253430d4dac4d5"
+        },
+        {
+          "path": "workbench/migrations/0031_merge_follow_up_into_action.py",
+          "bytes": 4813,
+          "sha256": "a18a89fd1da61477f788c080e4ebce0ef5f06f36229cfab6586a0c966bee2abe"
+        }
+      ]
+    },
+    "businessShell": {
+      "root": "resources/tradeloom/business-shell",
+      "name": "@tradeloom/dsh-business-shell",
+      "version": "0.1.0",
+      "fileCount": 79,
+      "bytes": 3102038,
+      "sha256": "ebde2d7ff7ee488c6b188fc79b16b8e1f42c5fe131fdd758b7147108dba30041"
+    },
+    "primaryRuntime": {
+      "root": "resources/runtime/primary-runtime",
+      "python": "resources/runtime/primary-runtime/dependencies/python/python.exe",
+      "version": "3.12.14",
+      "providedBy": "official-electron-builder"
+    },
+    "pythonDependencies": {
+      "root": "resources/tradeloom/python-packages",
+      "version": "3.12.14",
+      "fileCount": 4942,
+      "bytes": 57850015,
+      "sha256": "6f9534e391def4a3787bfe7429707b4fa5371e209b21e81e0be0c0ca81ef623d",
+      "distributions": [
+        {
+          "name": "asgiref",
+          "version": "3.12.1"
+        },
+        {
+          "name": "attrs",
+          "version": "26.1.0"
+        },
+        {
+          "name": "Django",
+          "version": "5.2.18"
+        },
+        {
+          "name": "et_xmlfile",
+          "version": "2.0.0"
+        },
+        {
+          "name": "jsonschema",
+          "version": "4.26.0"
+        },
+        {
+          "name": "jsonschema-specifications",
+          "version": "2025.9.1"
+        },
+        {
+          "name": "openpyxl",
+          "version": "3.1.5"
+        },
+        {
+          "name": "pillow",
+          "version": "13.0.0"
+        },
+        {
+          "name": "psycopg",
+          "version": "3.3.6"
+        },
+        {
+          "name": "psycopg-binary",
+          "version": "3.3.6"
+        },
+        {
+          "name": "referencing",
+          "version": "0.37.0"
+        },
+        {
+          "name": "rpds-py",
+          "version": "2026.9.1"
+        },
+        {
+          "name": "sqlparse",
+          "version": "0.6.0"
+        },
+        {
+          "name": "typing_extensions",
+          "version": "4.16.0"
+        },
+        {
+          "name": "tzdata",
+          "version": "2026.5"
+        }
+      ],
+      "licenses": [
+        "asgiref-3.12.1.dist-info/licenses/LICENSE",
+        "attrs-26.1.0.dist-info/licenses/LICENSE",
+        "django-5.2.18.dist-info/licenses/LICENSE",
+        "django-5.2.18.dist-info/licenses/LICENSE.python",
+        "django/contrib/admin/static/admin/img/LICENSE",
+        "django/contrib/admin/static/admin/js/vendor/jquery/LICENSE.txt",
+        "django/contrib/admin/static/admin/js/vendor/select2/LICENSE.md",
+        "django/contrib/admin/static/admin/js/vendor/xregexp/LICENSE.txt",
+        "django/contrib/gis/gdal/LICENSE",
+        "django/contrib/gis/geos/LICENSE",
+        "django/dispatch/license.txt",
+        "jsonschema_specifications-2025.9.1.dist-info/licenses/COPYING",
+        "jsonschema-4.26.0.dist-info/licenses/COPYING",
+        "pillow-13.0.0.dist-info/licenses/LICENSE",
+        "psycopg_binary-3.3.6.dist-info/licenses/LICENSE.txt",
+        "psycopg-3.3.6.dist-info/licenses/LICENSE.txt",
+        "referencing-0.37.0.dist-info/licenses/COPYING",
+        "rpds_py-2026.9.1.dist-info/licenses/LICENSE",
+        "sqlparse-0.6.0.dist-info/licenses/LICENSE",
+        "typing_extensions-4.16.0.dist-info/licenses/LICENSE",
+        "tzdata-2026.5.dist-info/licenses/LICENSE"
+      ]
+    },
+    "postgresql": {
+      "root": "resources/tradeloom/postgresql/pgsql",
+      "version": "17.11",
+      "fileCount": 1565,
+      "bytes": 141099594,
+      "sha256": "5bf8dbf54782468197eb367178ec1f2b58c3a9f8626992d159355442a9f1e92e",
+      "licenses": [
+        "pgsql/commandlinetools_3rd_party_licenses.txt",
+        "pgsql/server_license.txt"
+      ],
+      "entrypoints": [
+        {
+          "name": "postgres",
+          "path": "pgsql/bin/postgres.exe",
+          "sha256": "f1b4e561ff3c6be6fc7db26b916ba756508aa0e02c4b4047e5b2da9ca8c77396",
+          "version": "postgres (PostgreSQL) 17.11",
+          "versionExitCode": 0
+        },
+        {
+          "name": "pg_ctl",
+          "path": "pgsql/bin/pg_ctl.exe",
+          "sha256": "eed85e36aabc7cdf99a63bda0a2e33fa3bce8d3c59d6bc12e9e19469706cc012",
+          "version": "pg_ctl (PostgreSQL) 17.11",
+          "versionExitCode": 0
+        },
+        {
+          "name": "initdb",
+          "path": "pgsql/bin/initdb.exe",
+          "sha256": "17a208d1f8c5671e8eaf74fc80e3300326cbe15862dbefbc7490c882ba395fe0",
+          "version": "initdb (PostgreSQL) 17.11",
+          "versionExitCode": 0
+        },
+        {
+          "name": "psql",
+          "path": "pgsql/bin/psql.exe",
+          "sha256": "e2b971ffe755010da9f9a3699f62a5f3a5d6000b054b5d80d0e973245f44dede",
+          "version": "psql (PostgreSQL) 17.11",
+          "versionExitCode": 0
+        },
+        {
+          "name": "createdb",
+          "path": "pgsql/bin/createdb.exe",
+          "sha256": "7b6b4193c53df76ca4cc3d0347a03e30490938d6abc4047b00b25c776cfecab4",
+          "version": "createdb (PostgreSQL) 17.11",
+          "versionExitCode": 0
+        }
+      ]
+    },
+    "engineRecovery": {
+      "root": "resources/tradeloom/engine-recovery-tools",
+      "fileCount": 16,
+      "bytes": 575719,
+      "sha256": "46f6a0914a07a9bc86f0c3a4cd25d8cddd87aebc6b0b9d821cc6dcde4c2898e8"
+    }
+  },
+  "sourceBuild": {
+    "shellMode": "source",
+    "appMainSha256": "fcc098a5f753489f35f2f403f880d3ccbb71ac00890e7eee98946c437b410e11",
+    "lock": {
+      "upstream": {
+        "kind": "official-published-binary-input",
+        "version": "0.2.2-rc.3",
+        "commit": "6b729fedde0c8fd03af7afdf5a711aa64fe87c3b",
+        "sourceReleaseTag": "dsh-v0.2.2-rc.3",
+        "sourceReleaseTagCommit": "38a6a5c965aa99ab525161efb7cc5cf1fe62fced",
+        "installer": {
+          "url": "https://download.deepseek.com/dsh-desk/bin/win-x64/deepseek-harness-0.2.2-rc.3-win-x64.exe",
+          "bytes": 299595752,
+          "sha512": "GiJf8kx+C7eoiZ0xQSYBcTyh5xmXQl+vh63U6uSm963McK1AkMgB8PydzuekWdUY7hyURvhVMHANM4pn+tCKzQ=="
+        },
+        "appAsar": {
+          "bytes": 209021953,
+          "sha256": "14cfd81c9135bf0afb89417543c94f9ecfe09266574452a9b106890c698725ae"
+        }
+      },
+      "patches": {
+        "conversation-draft-checked.patch": "1b003bd791743b581bf6cb76efde8d8f3d790ba8652e6a5f135f06243d493ac9",
+        "desktop-identity.patch": "d9d9878ae324f0854cee632bd1f33542e3f4dc59e86ceec2e300933e280d53b9",
+        "desktop-recipe.json": "047d381e826676cc6100b852fabd51b9cd8104503c7c5f7344c6964ec8c2c559",
+        "host-bridge-rc3.patch": "345246df693577860ab76344f94afb58172e2dee1f8620e954ba9444dd6344f0",
+        "production-execution-origin.patch": "9026d86b59aec1d3a0a688792754be8e8eae69d2ec91fbfb6869e52d6eae9353",
+        "program-recipe.json": "593ef4bab5c3fe6516c1aadd69f3a4d23230b2061d2f28c670a44c6930387202",
+        "recipe.json": "e625eb88acf1358e0520d34db304219bc2c8c5f2401330ab469e7d65f1ba2cfd",
+        "root-identity-diagnostic.patch": "cd9164dda3194e4e49d4c52e6daa02ce7c4bf331b2ce89c7ecd19df20024a13b",
+        "session-list-failure-phase.patch": "7d2d08c554dc832c6ea8b299633a5318ca7a169e8cdacabb7a39353899c7595b",
+        "settings-layout-compat.patch": "5e340c496427cc0124a5b4dc8bd8d37489b252e92c73a8b75679e596b13f97f6",
+        "voice-native-binding.patch": "b59cedb7f16937f2ef123cd4f8eb1d7a32d580a9ac74a9ca1fffa80dc75bf005",
+        "workflow-files-control.patch": "80203978d01b774370f756ef98c955ed7aebaa36376c148c27ebca02eb1be5e2"
+      },
+      "nativeArtifactValidator": {
+        "receiptSha256": "62eb0eb8e4ae01d84ce326ff163c278c4cb043ef4d55bdb01a2059b4c5b3260a",
+        "nodeRelativePath": "apps/desktop/.desktop-build/targets/win-x64/runtime/primary-runtime/dependencies/node/bin/node.exe",
+        "nodeSha256": "ba4e6d110e8c1592a1ecd390f6b05f3da124b13871a5be62b341a07a853c6c32"
+      }
+    },
+    "assemblyKind": "complete official binary program plus current repository recipes and own resources; not upstream source compilation",
+    "vendorVersion": "0.2.2-rc.3",
+    "vendorCommit": "6b729fedde0c8fd03af7afdf5a711aa64fe87c3b",
+    "ownSourceHead": "fcb2c07d710085607d84df29f860401ea1f5693b",
+    "ownSourceDirty": false,
+    "ownSourceFilesSha256": "b6e4942b17da78d2b6bdffea70ca6fa4095238eab4a4d838efce4d00c5e7eb1e"
+  },
+  "candidate": {
+    "status": "isolated full candidate; not installed or accepted",
+    "dataRootSelectedExplicitly": true,
+    "dataReadCreatedOrMigrated": false,
+    "installerExecuted": false
+  }
+}
