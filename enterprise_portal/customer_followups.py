@@ -5,7 +5,7 @@ from datetime import date, timedelta
 from uuid import uuid4
 
 from django.db import IntegrityError, transaction
-from django.db.models import Count, OuterRef, Prefetch, Subquery
+from django.db.models import Count, OuterRef, Prefetch, Q, Subquery
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
@@ -21,7 +21,7 @@ from .customer_evidence import (
 )
 from .models import (
     OwnerCustomerFollowupAction, OwnerCustomerFollowupActionDecision,
-    OwnerCustomerFollowupOutcome, OwnerCustomerFollowupPrediction,
+    OwnerCustomerFollowupOutcome, OwnerCustomerFollowupPrediction, OwnerCustomerProfile,
 )
 from .workbook_customer_sources import PRIVATE, customer_eligibility
 
@@ -97,10 +97,16 @@ def owner_customer_followup_context(user, customer_id):
     """Expose only this owner's predictions/actions on the normal customer detail page."""
     _require_owner(user)
     decisions = OwnerCustomerFollowupActionDecision.objects.filter(owner=user).order_by("created_at", "id")
-    actions = list(OwnerCustomerFollowupAction.objects.filter(owner=user, customer_id=customer_id)
+    latest = decisions.filter(action_id=OuterRef("pk")).order_by("-created_at", "-id").values("status")[:1]
+    rows = (OwnerCustomerFollowupAction.objects.filter(owner=user, customer_id=customer_id)
+            .annotate(current_status=Coalesce(Subquery(latest), "status"))
+            .order_by("-created_at", "-id"))
+    pending = Q(current_status__in=("suggested", "accepted"))
+    history_ids = rows.exclude(pending).values("id")[:30]
+    actions = list(rows.filter(pending | Q(id__in=Subquery(history_ids)))
                    .select_related("prediction").prefetch_related(
                        Prefetch("decisions", queryset=decisions, to_attr="owner_decision_rows"),
-                   ).order_by("-created_at")[:30])
+                   ))
     for action in actions:
         history = action.owner_decision_rows
         decision = history[-1] if history else None
@@ -109,6 +115,7 @@ def owner_customer_followup_context(user, customer_id):
         action.status = action.display_status
         action.label = action.display_label
         action.decision_history = history
+    actions.sort(key=lambda action: action.status not in ("suggested", "accepted"))
     predictions = list(OwnerCustomerFollowupPrediction.objects.filter(owner=user, customer_id=customer_id)
                        .select_related("outcome_record").order_by("-predicted_on", "-created_at")[:30])
     labels = {
@@ -189,7 +196,8 @@ def evaluate_owner_silence_followup(user, customer_id, as_of=None, *, require_mi
                           "input_snapshot": snapshot},
             )
             action = None
-            if result == CustomerPrediction.Result.RECOMMENDED:
+            if result == CustomerPrediction.Result.RECOMMENDED and not OwnerCustomerProfile.objects.filter(
+                    Q(archived=True) | Q(status="blacklist"), owner=user, customer=customer).exists():
                 suggestion = (f"复核是否需要跟进：截至 {as_of.isoformat()}，已有 {snapshot['order_count']} 笔不同订单；"
                               f"沉默 {snapshot['silence_days']} 天，历史间隔中位数 {snapshot['median_interval_days']} 天。")
                 digest = _canonical_hash({"prediction": str(prediction.pk), "suggestion": suggestion})

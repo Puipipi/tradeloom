@@ -1,0 +1,10 @@
+<div class="crm-fields">
+  {{ form.non_field_errors }}
+  {% for field in form %}
+    {% if field.is_hidden %}{{ field }}{{ field.errors }}
+    {% else %}
+      {% if field.name == 'name_en' %}<h3>基本资料</h3>{% elif field.name == 'main_email' %}<h3>联系方式</h3>{% elif field.name == 'source_channel' %}<h3>商务属性</h3>{% endif %}
+      <div>{{ field.label_tag }}{{ field }}{{ field.errors }}</div>
+    {% endif %}
+  {% endfor %}
+</div>

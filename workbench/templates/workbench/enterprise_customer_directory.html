@@ -1,4 +1,6 @@
 {% extends "workbench/base.html" %}
+{% load static %}
+{% block stylesheets %}{{ block.super }}<link rel="stylesheet" href="{% static 'workbench/enterprise-customer.css' %}">{% endblock %}
 {% block page_title %}{{ customer_title }}{% endblock %}
 {% block content %}
 <div class="page-stack" id="customer-list-page">
@@ -12,6 +14,7 @@
       </div>
       {% if caps.customer_event_create or caps.customer_alias_decide or caps.customer_insights %}
       <div class="filter-actions">
+        {% if can_create %}<a class="button primary" data-testid="customer-create" href="?new=1">新建客户</a>{% endif %}
         {% if caps.customer_event_create or caps.customer_alias_decide %}
         <a class="button secondary" href="{% url 'enterprise-workbench-customer-candidates' %}">处理商业候选</a>
         {% endif %}
@@ -26,6 +29,15 @@
         <label for="customer-q">{% if caps.customer_alias_data %}搜索客户或已确认别名{% else %}搜索客户名称{% endif %}</label>
         <input id="customer-q" name="q" type="search" maxlength="200" value="{{ query }}">
       </div>
+      {% if private_crm %}
+      <div class="filter-field"><label for="customer-grade">等级</label>
+        <select name="grade" id="customer-grade"><option value="">全部等级</option>{% for value,label in grade_choices %}<option value="{{ value }}"{% if filters.grade == value %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+      </div>
+      <div class="filter-field"><label for="customer-status">状态</label>
+        <select name="status" id="customer-status"><option value="">全部状态</option>{% for value,label in status_choices %}<option value="{{ value }}"{% if filters.status == value %} selected{% endif %}>{{ label }}</option>{% endfor %}<option value="archived"{% if filters.status == "archived" %} selected{% endif %}>已归档</option></select>
+      </div>
+      {% if filters.sort %}<input type="hidden" name="sort" value="{{ filters.sort }}">{% endif %}
+      {% endif %}
       <div class="filter-actions">
         <button class="button primary" type="submit">筛选</button>
         <a class="button secondary" href="{% url 'enterprise-workbench-customers' %}">清空</a>

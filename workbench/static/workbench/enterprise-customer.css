@@ -1,0 +1,373 @@
+.profile-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 14px 22px;
+  margin-top: 10px;
+}
+
+.profile-item {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.profile-label {
+  color: var(--muted);
+  font-size: var(--wb-font-compact);
+}
+
+.profile-value {
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.interaction-strip {
+  display: grid;
+  gap: 12px;
+  margin: 4px 0 18px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-soft);
+}
+
+.interaction-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 32px;
+}
+
+.interaction-metric {
+  display: grid;
+  gap: 2px;
+}
+
+.interaction-metric strong {
+  font-size: 1.05rem;
+  font-weight: 600;
+}
+
+.recent-documents {
+  display: grid;
+  gap: 6px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line);
+}
+
+.recent-document-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+}
+
+.recent-document {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: inherit;
+  text-decoration: none;
+  border-bottom: 1px dashed transparent;
+}
+
+.recent-document:hover,
+.recent-document:focus-visible {
+  border-bottom-color: var(--teal);
+}
+
+/* ---- 客户页：状态快捷切换 / 跟进记录 / 联系人行内编辑 ---- */
+.status-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  margin: 6px 0 14px;
+}
+
+.status-switch {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+#customer-detail-page .status-chip {
+  min-height: 30px;
+  padding: 4px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: var(--wb-font-compact);
+  cursor: pointer;
+}
+
+#customer-detail-page .status-chip:hover,
+#customer-detail-page .status-chip:focus-visible {
+  border-color: var(--teal);
+  color: var(--teal);
+}
+
+#customer-detail-page .status-chip.is-active {
+  font-weight: 700;
+}
+
+#customer-detail-page button.status-chip.active.is-active {
+  color: var(--success);
+  border-color: var(--success);
+  background: var(--success-bg);
+}
+
+#customer-detail-page button.status-chip.lead.is-active {
+  color: var(--teal);
+  border-color: var(--teal);
+  background: color-mix(in srgb, var(--teal) 10%, transparent);
+}
+
+#customer-detail-page button.status-chip.dormant.is-active {
+  color: var(--warning);
+  border-color: var(--warning);
+  background: var(--warning-bg);
+}
+
+#customer-detail-page button.status-chip.blacklist.is-active {
+  color: var(--danger);
+  border-color: var(--danger);
+  background: var(--danger-bg);
+}
+
+.interaction-metric.is-warning strong,
+.interaction-metric.is-warning .metric-hint {
+  color: var(--warning);
+}
+
+.interaction-metric.is-critical strong,
+.interaction-metric.is-critical .metric-hint {
+  color: var(--danger);
+}
+
+.metric-hint {
+  font-size: var(--wb-font-compact);
+  color: var(--muted);
+}
+
+.followup-block {
+  margin: 6px 0 18px;
+  padding-top: 14px;
+  border-top: 1px dashed var(--line);
+}
+
+.followup-next {
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--warning-bg);
+  color: var(--warning);
+  font-size: var(--wb-font-compact);
+}
+
+.followup-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+
+.followup-item {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--teal);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.followup-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.followup-item p {
+  margin: 0;
+  line-height: 1.6;
+}
+
+.followup-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--wb-section-gap);
+  margin-top: 12px;
+}
+
+.followup-form .field-wide,
+.followup-submit {
+  grid-column: 1 / -1;
+}
+
+.contact-edit-row > td {
+  background: var(--surface-soft);
+}
+
+.contact-edit-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--wb-section-gap);
+}
+
+.contact-edit-form .contact-submit {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 720px) {
+  .followup-form,
+  .contact-edit-form {
+    grid-template-columns: 1fr;
+  }
+}
+
+.followup-more {
+  display: inline-block;
+  margin-top: 8px;
+  font-size: var(--wb-font-compact);
+}
+
+.contact-primary-field .cell-subtitle {
+  display: block;
+  margin-top: 2px;
+}
+
+/* ---- 客户页复查修订（2026-12-12） ---- */
+
+/* 去掉表格的内层高度上限：客户列表与详情页表格本来就随页面滚动，
+   再用 62vh 的容器滚动会变成「页面一滚 + 表格一滚」，滚错区域。 */
+#customer-list-page .table-wrap,
+#customer-detail-page .table-wrap {
+  max-height: none;
+  overflow-x: auto;
+  overflow-y: visible;
+}
+
+/* 列表页每行的删除降为文字按钮，保留功能但不再抢视觉。 */
+.text-button.danger-text {
+  color: var(--danger);
+}
+
+.text-button.danger-text:hover,
+.text-button.danger-text:focus-visible {
+  text-decoration: underline;
+}
+
+/* 客户单元格最多两行副标题（英文名 / 国家·地区），避免行高被撑开。 */
+#customer-list-page td .cell-subtitle {
+  display: block;
+  line-height: 1.5;
+}
+
+/* ---- 客户详情信息架构重排（2026-12-12）：页头动作 / 标签页 / 危险区 ---- */
+
+/* 返回与编辑提到页面级：任何标签页都能直接退出或改档案。 */
+.customer-page-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.customer-page-bar .button {
+  margin: 0;
+}
+
+/* 链接式标签：状态放在查询参数里，刷新、收藏、浏览器返回都能回到同一屏。 */
+.customer-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.customer-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  min-height: 36px;
+  padding: 6px 14px;
+  margin-bottom: -1px;
+  border: 1px solid transparent;
+  border-radius: 6px 6px 0 0;
+  color: var(--muted);
+  font-size: var(--wb-font-body);
+  text-decoration: none;
+}
+
+.customer-tab:hover,
+.customer-tab:focus-visible {
+  color: var(--ink);
+  background: var(--surface-soft);
+}
+
+.customer-tab[aria-current="page"] {
+  /* 下边框取面板同色，让选中页签贴着下面的内容，视觉上连成一体。 */
+  border-color: var(--line) var(--line) var(--surface);
+  color: var(--ink);
+  background: var(--surface);
+  font-weight: 650;
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+.customer-tab .tab-badge {
+  min-width: 20px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: var(--wb-font-xs);
+  font-weight: 700;
+  text-align: center;
+}
+
+/* 有待处理建议时，概览标签上的计数变成警示色。 */
+.customer-tab.is-attention .tab-badge {
+  color: var(--warning);
+  background: var(--warning-bg);
+}
+
+.customer-tab-panel {
+  display: grid;
+  gap: var(--wb-section-gap);
+  min-width: 0;
+}
+
+/* 提示条只占自身高度，多个一起出现时等距堆叠。 */
+
+.customer-tab-panel[hidden] { display:none }
+.crm-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr)); gap:14px; margin:12px 0 }
+.crm-fields > div { display:grid; min-width:0; gap:5px; align-content:start }
+.crm-fields :is(input:not([type=checkbox]),textarea,select) { width:100%; min-width:0; max-width:100%; box-sizing:border-box; padding:8px; background:var(--surface); color:var(--ink); border:1px solid var(--line); border-radius:6px }
+.crm-fields > div:has(textarea), .crm-fields > .errorlist, .crm-fields > h3 { grid-column:1/-1 }
+.crm-fields label, .crm-details summary { font-weight:600; font-size:var(--wb-font-compact) }
+.crm-fields .errorlist, .crm-error { color:var(--danger,#c43830); margin:0 }
+.crm-details { margin:14px 0 }
+.crm-details summary { cursor:pointer; color:var(--teal); padding:8px 0 }
+.crm-details p, .followup-item p { white-space:pre-wrap; overflow-wrap:anywhere }
+.crm-danger { margin:20px 0 0; border-top:1px solid var(--line) }
+.crm-danger summary { color:var(--danger,#c43830) }
+.crm-contact { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin:8px 0 }
+.crm-contact form { margin:0 }
+.crm-contact td { vertical-align:middle }
+.crm-actions { display:grid; gap:10px; margin-top:10px }
+.crm-actions article { border:1px solid var(--line); border-radius:9px; padding:14px; overflow-wrap:anywhere }
+.crm-actions article h3 { font-size:var(--wb-font-body); line-height:1.6; margin:8px 0 }
+.crm-actions input[name=note] { flex:1; min-width:min(200px,100%); color:var(--ink); background:var(--surface); border:1px solid var(--line); border-radius:6px; padding:8px }
+#customer-detail-page .interaction-metrics { grid-template-columns:repeat(auto-fit,minmax(min(155px,100%),1fr)) }
+#customer-detail-page .interaction-metric { overflow-wrap:anywhere }
+#customer-list-page .sort-link { color:inherit; text-decoration:underline; text-decoration-style:dotted; text-underline-offset:4px }
+#customer-list-page .sort-link.active { color:var(--teal) }
+
+#customer-detail-page .status-chip.is-active::before { content:"✓ "; }
+#customer-detail-page .customer-page-bar > * { min-width:0; max-width:100%; overflow-wrap:anywhere; white-space:normal; }
+#customer-detail-page .customer-page-bar strong { flex:1 1 150px; text-align:center; }
+#customer-detail-page .customer-tab { min-width:0; padding-inline:clamp(6px,2vw,14px); }
+#customer-detail-page .customer-action-form { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }

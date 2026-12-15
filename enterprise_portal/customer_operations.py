@@ -354,7 +354,9 @@ def resolve_alias(request, candidate_id):
 
 def _followup_return_url(request, detail_url):
     query, pages = _filters(request.GET, timeline=True)
-    query_string = _query_string(query, pages["page"])
+    query_string = _query_string(query, pages["page"], request.GET)
+    if request.GET.get("tab"):
+        query_string += ("&" if query_string else "") + urlencode({"tab": request.GET["tab"]})
     if pages["events"] != 1:
         query_string += ("&" if query_string else "") + urlencode({"events": pages["events"]})
     return detail_url + ("?" + query_string if query_string else "")
@@ -505,6 +507,9 @@ def customer_detail(request, customer_id):
         return detail(request, customer_id)
 
     operation = request.POST.get("operation")
+    from .customer_profiles import OPERATIONS, change_profile
+    if operation in OPERATIONS:
+        return change_profile(request, customer_id)
     if operation in ("owner_auto_followup", "owner_followup_action"):
         _post_caps(request, "customer_action_decide")
         _post_caps(request, "owner_tools")
@@ -549,6 +554,15 @@ def customer_detail(request, customer_id):
         except CustomerError as exc:
             if request.headers.get("Accept", "").startswith("application/json"):
                 return JsonResponse({"ok": False, "error": exc.code}, status=exc.status)
+            if operation == "owner_followup_action" and exc.status in (400, 409):
+                response = render_detail(request, customer_id, profile_ui={
+                    "tab": "overview", "action_draft_id": request.POST.get("action_id", ""),
+                    "action_draft_note": request.POST.get("note", "")[:2000],
+                    "crm_error": ("处理备注不能超过 500 个字。" if len(request.POST.get("note", "")) > 500
+                                  else "建议状态、来源或提交内容已变化，请核对后再处理。"),
+                })
+                response.status_code = exc.status
+                return response
             return _error(request, exc, detail_url)
     if operation == "save_owner_customer_profile_evidence":
         _post_caps(request, "owner_tools")

@@ -1,20 +1,39 @@
     <div class="table-wrap">
       <table class="product-table" aria-label="{{ customer_title }}" data-testid="customers-table">
-        <thead><tr><th scope="col">客户名称</th>{% if caps.customer_insights %}<th scope="col">事件</th><th scope="col">开放建议</th><th scope="col">最近已登记订单</th>{% endif %}<th scope="col">创建时间</th><th scope="col">更新时间</th></tr></thead>
+        <thead><tr>{% if private_crm %}
+          <th scope="col"><a class="sort-link" href="{{ sort_links.name }}">客户</a></th>
+          <th scope="col">等级</th><th scope="col">标签</th><th scope="col">负责人</th><th scope="col">事件</th><th scope="col">开放建议</th>
+          <th scope="col"><a class="sort-link{% if filters.sort == '-last_follow' %} active{% endif %}" href="{{ sort_links.last_follow }}">最后跟进</a></th>
+          <th scope="col"><a class="sort-link{% if filters.sort == '-last_order' %} active{% endif %}" href="{{ sort_links.last_order }}">最近下单</a></th>
+          <th scope="col"><a class="sort-link{% if filters.sort == '-created' %} active{% endif %}" href="{{ sort_links.created }}">建立时间</a></th>
+          <th scope="col">操作</th>
+        {% else %}<th scope="col">客户名称</th>{% if caps.customer_insights %}<th scope="col">事件</th><th scope="col">开放建议</th><th scope="col">最近已登记订单</th>{% endif %}<th scope="col">创建时间</th><th scope="col">更新时间</th>{% endif %}</tr></thead>
         <tbody>
           {% for customer in customers %}
           <tr>
-            <td>{% if customer.detail_url %}<a class="task-link" href="{{ customer.detail_url }}">{{ customer.display_name }}</a>{% else %}{{ customer.display_name }}{% endif %}</td>
+            <td>{% if customer.detail_url %}<a class="task-link" href="{{ customer.detail_url }}">{{ customer.profile.details.display_name|default:customer.display_name }}</a>{% else %}{{ customer.display_name }}{% endif %}
+            {% if private_crm and customer.profile %}
+              <div class="muted-text">{% if customer.profile.details.display_name %}{{ customer.display_name }} · {% endif %}{{ customer.profile.details.name_en }} {{ customer.profile.details.country }} {{ customer.profile.details.region }}</div>
+              <span class="tag">{% if customer.profile.archived %}已归档{% else %}{{ customer.profile.get_status_display }}{% endif %}</span>
+            {% endif %}</td>
+            {% if private_crm %}
+              <td>{{ customer.profile.get_grade_display|default:"—" }}</td>
+              <td>{{ customer.profile.details.tags|default:"—" }}</td>
+              <td>{{ customer.profile.details.owner|default:"—" }}</td>
+            {% endif %}
             {% if caps.customer_insights %}
             <td class="mono">{{ customer.event_count }}</td>
             <td class="mono">{{ customer.open_actions }}</td>
+            {% if private_crm %}<td class="mono">{{ customer.profile.last_follow|date:"Y-m-d"|default:"—" }}</td>{% endif %}
             <td class="mono">{{ customer.last_order|date:"Y-m-d"|default:"—" }}</td>
             {% endif %}
             <td class="mono">{{ customer.created_at|date:"Y-m-d H:i" }}</td>
-            <td class="mono">{{ customer.updated_at|date:"Y-m-d H:i" }}</td>
+            {% if private_crm %}
+            <td>{% if customer.detail_url %}<a class="button secondary small" href="{{ customer.detail_url }}{% if '?' in customer.detail_url %}&amp;{% else %}?{% endif %}tab=profile{% if not customer.profile.archived %}&amp;edit=1{% endif %}">{% if customer.profile.archived %}查看{% else %}编辑{% endif %}</a>{% endif %}</td>
+            {% else %}<td class="mono">{{ customer.updated_at|date:"Y-m-d H:i" }}</td>{% endif %}
           </tr>
           {% empty %}
-          <tr><td colspan="{% if caps.customer_insights %}6{% else %}3{% endif %}">{% if query %}没有匹配的客户。{% else %}暂无客户资料。{% endif %}</td></tr>
+          <tr><td colspan="{% if private_crm %}10{% elif caps.customer_insights %}6{% else %}3{% endif %}">{% if query %}没有匹配的客户。{% else %}暂无客户资料。{% endif %}</td></tr>
           {% endfor %}
         </tbody>
       </table>

@@ -897,3 +897,41 @@ class TradeContact(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["owner", "kind", "label"], name="trade_contact_per_owner")]
+
+
+class OwnerCustomerProfile(models.Model):
+    """Editable owner-only CRM data kept separate from shared customer identity."""
+
+    class Status(models.TextChoices):
+        ACTIVE = "active", "活跃"
+        LEAD = "lead", "线索"
+        DORMANT = "dormant", "沉默"
+        BLACKLIST = "blacklist", "黑名单"
+
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    customer = models.ForeignKey("workbench.Customer", on_delete=models.PROTECT)
+    grade = models.CharField(max_length=1, choices=[(x, f"{x} 级") for x in "ABC"], blank=True)
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.ACTIVE)
+    details = models.JSONField(default=dict)
+    contacts = models.JSONField(default=list)
+    archived = models.BooleanField(default=False)
+    revision = models.PositiveIntegerField(default=1)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=("owner", "customer"), name="unique_owner_customer_profile")]
+
+
+class OwnerCustomerCommunication(AppendOnlyModel):
+    profile = models.ForeignKey(OwnerCustomerProfile, on_delete=models.PROTECT, related_name="communications")
+    happened_on = models.DateField()
+    channel = models.CharField(max_length=16, choices=[
+        ("email", "邮件"), ("phone", "电话"), ("whatsapp", "WhatsApp"), ("meeting", "会议 / 展会"), ("other", "其他"),
+    ])
+    summary = models.TextField()
+    next_follow_up_on = models.DateField(null=True, blank=True)
+    resolves = models.OneToOneField(OwnerCustomerFollowupAction, null=True, blank=True, on_delete=models.PROTECT)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-happened_on", "-pk"]

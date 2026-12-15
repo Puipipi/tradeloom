@@ -1,0 +1,19 @@
+{% extends "workbench/base.html" %}
+{% load static %}
+{% block stylesheets %}{{ block.super }}<link rel="stylesheet" href="{% static 'workbench/enterprise-customer.css' %}">{% endblock %}
+{% block page_title %}新建客户{% endblock %}
+{% block content %}
+<div class="page-stack">
+  <div class="customer-page-bar"><a class="button secondary small" href="{% url 'enterprise-workbench-customers' %}">← 返回客户列表</a></div>
+  <section class="panel">
+    <div class="panel-heading"><div><h2>新建客户</h2><p>客户名称会成为共享的已确认别名。联系方式和商务资料仅自己可见。</p></div></div>
+    <form method="post" data-testid="customer-form">
+      {% csrf_token %}<input type="hidden" name="operation" value="create_customer">
+      {% include "workbench/enterprise_customer_fields.html" with form=profile_form %}
+      <button class="button primary" type="submit">保存客户</button>
+      <a class="button secondary" href="{% url 'enterprise-workbench-customers' %}">取消</a>
+    </form>
+  </section>
+</div>
+{% endblock %}
+{% block scripts %}{% include "enterprise_portal/live_permissions.html" %}{% endblock %}

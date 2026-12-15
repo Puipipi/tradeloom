@@ -13,16 +13,28 @@
     row.append(cell);
   };
   const appendAction = (result) => {
-    if (!result.action || actionRows.querySelector(`[data-owner-action="${CSS.escape(result.action)}"]`)) return;
+    if (!result.action || result.action_status !== "suggested" || actionRows.querySelector(`[data-owner-action="${CSS.escape(result.action)}"]`)) return;
     actionRows.querySelector("[data-empty-owner-followup]")?.remove();
-    const row = document.createElement("tr");
+    const row = document.createElement("article");
+    row.className = "customer-action-card";
     row.dataset.ownerAction = result.action;
-    addCell(row, result.suggestion);
-    addCell(row, "待负责人确认");
-    addCell(row, result.due_on, "mono");
-    const control = document.createElement("td");
+    const chip = document.createElement("span");
+    chip.className = "status-pill suggested";
+    chip.textContent = "待负责人确认";
+    const title = document.createElement("h3");
+    title.textContent = result.suggestion;
+    const info = document.createElement("p");
+    info.textContent = '建议日期 ' + result.predicted_on + ' · 截止 ' + (result.due_on || '—') + ' · 规则 ' + result.rule_version;
+    row.append(chip, title, info);
     const decisionForm = document.createElement("form");
+    decisionForm.className = "customer-action-form crm-contact";
     decisionForm.method = "post";
+    const note = document.createElement("input");
+    note.name = "note";
+    note.maxLength = 500;
+    note.placeholder = "处理备注（可选）";
+    note.setAttribute("aria-label", "处理备注");
+    decisionForm.append(note);
     decisionForm.action = form.action;
     for (const [name, value] of Object.entries({
       csrfmiddlewaretoken: csrfToken, operation: "owner_followup_action", action_id: result.action,
@@ -37,7 +49,13 @@
       button.className = decision === "accept" ? "button primary" : "button secondary";
       button.textContent = label; decisionForm.append(button);
     }
-    control.append(decisionForm); row.append(control); actionRows.prepend(row);
+    row.append(decisionForm);
+    actionRows.prepend(row);
+    const badge = document.querySelector('[data-testid="customer-tab-overview"] .tab-badge');
+    if (badge) {
+      badge.textContent = String(Number(badge.textContent) + 1);
+      badge.parentElement.classList.add("is-attention");
+    }
   };
   const submit = async () => {
     refreshButton.disabled = true;
@@ -74,5 +92,5 @@
     event.preventDefault();
     submit();
   });
-  submit();
+  if (!form.closest("[hidden]")) submit();
 })();

@@ -1,0 +1,24 @@
+<section class="panel" id="followups" data-testid="customer-followups">
+  <div class="panel-heading"><h2>跟进记录</h2>{% if communications.0.next_follow_up_on %}<span class="followup-next">下次跟进 {{ communications.0.next_follow_up_on|date:"Y-m-d" }}</span>{% endif %}</div>
+  {% if not crm_profile.archived %}
+  <details class="crm-details"{% if communication_form.is_bound %} open{% endif %}>
+    <summary data-testid="followup-add-toggle">＋ 记录一次沟通</summary>
+    <form method="post" data-testid="followup-form">
+      {% csrf_token %}<input type="hidden" name="operation" value="log_communication"><input type="hidden" name="revision" value="{{ crm_revision }}">
+      {% include "workbench/enterprise_customer_fields.html" with form=communication_form %}
+      <button class="button primary small" type="submit" data-testid="followup-save">保存跟进</button>
+      <a class="button secondary small" href="{{ tab_urls.overview }}#followups">取消</a>
+    </form>
+  </details>
+  {% endif %}
+  <ol class="followup-list">
+    {% for entry in communications %}
+    {% if forloop.counter == 6 %}</ol><details class="crm-details"><summary>更多跟进记录 · 共 {{ communication_count }} 条，最多显示最近 50 条</summary><ol class="followup-list">{% endif %}
+    <li class="followup-item"><div class="followup-head">
+      <strong>{{ entry.happened_on|date:"Y-m-d" }}</strong> {{ entry.get_channel_display }}
+      {% if entry.resolves_id %} · 已完成关联建议{% endif %}
+      {% if entry.next_follow_up_on %} · 下次跟进 {{ entry.next_follow_up_on|date:"Y-m-d" }}{% endif %}
+    </div><p>{{ entry.summary }}</p></li>
+    {% empty %}<li>暂无沟通记录。</li>{% endfor %}
+  </ol>{% if communication_count > 5 %}</details>{% endif %}
+</section>

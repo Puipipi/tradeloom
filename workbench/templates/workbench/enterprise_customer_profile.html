@@ -1,0 +1,70 @@
+<section class="panel" data-testid="customer-profile">
+  <div class="panel-heading"><div><h2>客户档案</h2><p>档案仅自己可见。共享名称和归属通过别名与客户合并维护。</p></div></div>
+  <p class="muted-text mono" data-testid="customer-id">共享名称：{{ customer.shared_name|default:customer.display_name }} · 客户 ID：{{ customer.id }}</p>
+  {% if editing and not crm_profile.archived %}
+  <form method="post" data-testid="customer-form">
+    {% csrf_token %}<input type="hidden" name="operation" value="save_profile">
+    <input type="hidden" name="revision" value="{{ crm_revision }}">
+    {% include "workbench/enterprise_customer_fields.html" with form=profile_form %}
+    <button class="button primary" type="submit">保存档案</button><a class="button secondary" href="{{ tab_urls.profile }}">取消</a>
+  </form>
+  {% elif crm_profile %}
+  <div class="profile-grid">
+    {% for field in profile_form %}
+    <div class="profile-item"><span class="profile-label">{{ field.label }}</span>
+      <span class="profile-value">{% if field.name == 'status' %}{{ crm_profile.get_status_display }}{% elif field.name == 'grade' %}{{ crm_profile.get_grade_display|default:"—" }}{% else %}{{ field.value|default:"—" }}{% endif %}</span>
+    </div>
+    {% endfor %}
+  </div>
+  {% else %}<p data-testid="customer-profile-empty">还没有客户档案。<a href="{{ tab_urls.profile }}&amp;edit=1">补全档案</a></p>{% endif %}
+  <h3>联系人</h3>
+  {% if not crm_profile.archived %}
+  <details class="crm-details"{% if contact_form.is_bound %} open{% endif %}>
+    <summary data-testid="contact-add-toggle">{% if contact_key %}继续修改联系人{% else %}＋ 添加联系人{% endif %}</summary>
+    <form method="post" data-testid="contact-add-form">
+      {% csrf_token %}<input type="hidden" name="operation" value="save_contact">
+      <input type="hidden" name="revision" value="{{ crm_revision }}"><input type="hidden" name="contact_id" value="{{ contact_key }}">
+      {% include "workbench/enterprise_customer_fields.html" with form=contact_form %}
+      <button class="button primary small" type="submit">保存联系人</button>
+      <a class="button secondary small" href="{{ tab_urls.profile }}">取消</a>
+    </form>
+  </details>
+  {% endif %}
+  <div class="table-wrap"><table data-testid="customer-contacts">
+    <thead><tr><th>姓名</th><th>职务</th><th>邮箱</th><th>电话</th><th>备注</th><th>操作</th></tr></thead>
+    <tbody>{% for person in contacts %}
+      <tr data-testid="contact-{{ person.id }}"><td>{{ person.name }} {% if person.is_primary %}<span class="tag">主联系人</span>{% endif %}</td>
+        <td>{{ person.title|default:"—" }}</td><td>{{ person.email|default:"—" }}</td><td>{{ person.phone|default:"—" }}</td><td>{{ person.notes|default:"—" }}</td>
+        <td>{% if not crm_profile.archived %}
+          <form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ crm_revision }}"><input type="hidden" name="contact_id" value="{{ person.id }}">
+            {% if not person.is_primary %}<button class="button secondary small" name="operation" value="primary_contact">设为主要</button>{% endif %}
+            <button class="button secondary small" name="operation" value="remove_contact" data-confirm="确认删除这位联系人？">删除</button>
+          </form>{% endif %}
+        </td>
+      </tr>
+      {% if not crm_profile.archived %}<tr><td colspan="6"><details class="crm-details"><summary>编辑 {{ person.name }}</summary>
+      <form method="post" data-testid="contact-edit-form">{% csrf_token %}<input type="hidden" name="revision" value="{{ crm_revision }}">
+        <input type="hidden" name="operation" value="save_contact"><input type="hidden" name="contact_id" value="{{ person.id }}">
+        {% include "workbench/enterprise_customer_fields.html" with form=person.form %}
+        <button class="button primary small" type="submit">保存修改</button>
+      </form></details></td></tr>{% endif %}
+    {% empty %}<tr><td colspan="6">暂无联系人。</td></tr>{% endfor %}</tbody>
+  </table></div>
+  {% for prior in previous_profiles %}
+  <details class="crm-details"><summary>已合并档案 · {{ prior.customer.display_name }}</summary>
+    <p>{{ prior.get_status_display }} · {{ prior.get_grade_display|default:"未分级" }} · {{ prior.details.name_en }} · {{ prior.details.main_email }} · {{ prior.details.notes }}</p>
+    {% for contact in prior.contacts %}<p>{{ contact.name }} · {{ contact.phone }} · {{ contact.email }}</p>{% endfor %}
+  </details>
+  {% endfor %}
+  {% if crm_profile %}
+  <details class="crm-details crm-danger"{% if crm_profile.archived %} open{% endif %}>
+    <summary>危险区 · {% if crm_profile.archived %}恢复档案{% else %}归档客户{% endif %}</summary>
+    <p>归档会暂停本人的新跟进建议，保留共享客户、报价、订单、联系人和沟通记录。</p>
+    <form method="post">{% csrf_token %}<input type="hidden" name="operation" value="archive_profile">
+      <input type="hidden" name="revision" value="{{ crm_revision }}">
+      <label><input type="checkbox" name="confirm" value="yes" required> 确认操作</label>
+      <button class="button secondary small" type="submit">{% if crm_profile.archived %}恢复档案{% else %}归档客户{% endif %}</button>
+    </form>
+  </details>
+  {% endif %}
+</section>
