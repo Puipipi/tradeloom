@@ -67,6 +67,8 @@ async function verifyTree(root, files, signal) {
   if (expected.size !== 0) incompatible(expected.keys().next().value)
 }
 
+const approved = new WeakSet()
+
 function createOriginalRuntime(directory, release = 'legacy') {
   if (!Object.hasOwn(manifestDigests, release)) incompatible('release')
   const manifestSha256 = manifestDigests[release]
@@ -74,7 +76,7 @@ function createOriginalRuntime(directory, release = 'legacy') {
   const carrier = path.join(root, carrierName)
   const resources = path.join(root, 'resources')
 
-  async function verifyCompanionAssets({ root: requestedRoot, unpacked, primaryRuntime, signal }) {
+  async function verifyCompanionAssets({ root: requestedRoot, unpacked, primaryRuntime, signal, requiredDigests }) {
     if (requestedRoot !== root
         || unpacked !== path.join(resources, 'app.asar.unpacked', 'dsh')
         || primaryRuntime !== path.join(resources, 'runtime', 'primary-runtime')) {
@@ -90,11 +92,17 @@ function createOriginalRuntime(directory, release = 'legacy') {
     if (createHash('sha256').update(raw).digest('hex') !== manifestSha256) incompatible(manifestName)
 
     const { files } = JSON.parse(raw)
+    // The pinned manifest and the native host must agree before the complete tree is read.
+    for (const [name, digest] of Object.entries(requiredDigests || {})) {
+      if (files.find(entry => entry.path === name)?.sha256 !== digest) incompatible(name)
+    }
     await verifyTree(root, files, signal)
     return true
   }
 
-  return Object.freeze({ root, carrier, release, verifyCompanionAssets })
+  const runtime = Object.freeze({ root, carrier, release, verifyCompanionAssets })
+  approved.add(runtime)
+  return runtime
 }
 
-module.exports = { createOriginalRuntime }
+module.exports = { createOriginalRuntime, verifiesReleaseFiles: runtime => approved.has(runtime) }

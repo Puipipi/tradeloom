@@ -39,7 +39,7 @@ function stageRenderer(destination) {
   <script src="replica-ui/assistant-tabs.js"></script>
   <script src="replica-ui/local-files-ui.js"></script>
   <script src="replica-ui/renderer.js">`)
-  entry = replace(entry, '<div class="titlebar-drag">', '<div class="titlebar-drag"><button class="tb-btn" id="enterprise-return-workbench" type="button" hidden>返回工作台</button><button class="tb-btn" id="enterprise-publication-entry" type="button" hidden>公网发布</button>')
+  entry = replace(entry, '<div class="titlebar-drag">', '<div class="titlebar-drag"><span id="enterprise-dsh-progress" role="status" aria-live="polite" hidden></span><button class="tb-btn" id="enterprise-return-workbench" type="button" hidden>返回工作台</button><button class="tb-btn" id="enterprise-publication-entry" type="button" hidden>公网发布</button>')
   entry = replace(entry, '<nav id="scenario-tabs"></nav>', `<nav id="scenario-tabs"></nav>
       <select id="enterprise-all-scenes" aria-label="全部场景" title="全部场景" hidden></select>
       <button type="button" id="enterprise-owner-management" hidden>服务器管理 · 人员管理</button>`)
@@ -57,6 +57,11 @@ function stageRenderer(destination) {
   style = replace(style, '@media(prefers-reduced-motion:reduce){.panel-expand svg g{transition:none}}', '')
   writeFileSync(styleFile, style)
   appendFileSync(styleFile, `
+#enterprise-dsh-progress:not([hidden]) { display:inline-flex; flex:none; align-items:center; gap:7px; color:var(--accent-ink); }
+#enterprise-dsh-progress:not([hidden])::before { content:''; width:12px; height:12px; border:2px solid var(--accent); border-right-color:transparent; border-radius:50%; }
+html:not(.reduce-motion) #enterprise-dsh-progress:not([hidden])::before { animation:enterprise-dsh-spin .85s linear infinite; }
+@keyframes enterprise-dsh-spin { to { transform:rotate(1turn); } }
+#enterprise-dsh-progress:not([hidden]) ~ .brand { display:none; }
 #enterprise-all-scenes { width:8em; }
 #enterprise-owner-management { white-space:nowrap; }
 #enterprise-owner-management, #enterprise-all-scenes { flex:none; color:var(--text); background:var(--bg);
@@ -445,7 +450,6 @@ function initSidebarOverlay() {
     const toggle = document.getElementById('ui-sidebar-toggle')
     const back = document.getElementById('enterprise-return-workbench')
     const label = '打开原生侧栏'
-    let busy = false
     const titleBar = document.getElementById('titlebar')
     const placeTitle = () => bridge.placeAccountTitle(titleBar.getBoundingClientRect().bottom)
     new ResizeObserver(placeTitle).observe(titleBar)
@@ -460,16 +464,15 @@ function initSidebarOverlay() {
       if (!open) toggle.focus()
     })
     const switchAccount = async () => {
-      if (busy) return
-      busy = true
-      toggle.disabled = true
-      toggle.title = '正在加载原生工作区…'
-      setStatus('正在加载原生工作区…', false)
+      const message = back.hidden ? '正在打开 DSH 工作区…' : '正在返回工作台…'
+      const done = beginNativeWorkspace(message)
+      if (!done) return
+      setStatus(message, false)
       try {
         if (!await bridge.toggleAccount()) setStatus('原生工作区暂不可用。', true)
         else setStatus('企业工作区', false)
       } catch { setStatus('原生工作区暂不可用。', true) }
-      finally { toggle.disabled = false; toggle.title = label; busy = false }
+      finally { done() }
     }
     toggle.addEventListener('click', switchAccount)
     back.addEventListener('click', switchAccount)
@@ -599,7 +602,30 @@ function showAppearanceSettings(includeConnection = false, notice = '') {`)
     })
     return
   }`)
-  source = replace(source, 'function showERPNextService() {', `function openEnterpriseMemory() {
+  source = replace(source, 'function showERPNextService() {', `let nativeWorkspacePending = false
+function beginNativeWorkspace(message) {
+  if (nativeWorkspacePending) return null
+  nativeWorkspacePending = true
+  const progress = document.getElementById('enterprise-dsh-progress')
+  const buttons = ['ui-sidebar-toggle', 'enterprise-return-workbench'].map(id => document.getElementById(id))
+  progress.textContent = message
+  progress.hidden = false
+  for (const button of buttons) {
+    button.disabled = true
+    button.setAttribute('aria-busy', 'true')
+  }
+  return () => {
+    nativeWorkspacePending = false
+    progress.hidden = true
+    progress.textContent = ''
+    for (const button of buttons) {
+      button.disabled = false
+      button.removeAttribute('aria-busy')
+    }
+  }
+}
+
+function openEnterpriseMemory() {
   closeModal()
   const unavailable = () => setStatus('工作台记忆暂不可用。', true)
   void window.enterpriseWorkbench.openMemory().then(opened => {
@@ -607,12 +633,15 @@ function showAppearanceSettings(includeConnection = false, notice = '') {`)
   }, unavailable)
 }
 
-function openEnterprisePluginManager() {
+async function openEnterprisePluginManager() {
+  const done = beginNativeWorkspace('正在打开 DSH 插件管理…')
+  if (!done) return
   closeModal()
-  const unavailable = () => setStatus('DSH 插件管理暂不可用。', true)
-  void window.enterpriseWorkbench.openPluginManager().then(opened => {
-    if (!opened) unavailable()
-  }, unavailable)
+  try {
+    if (await window.enterpriseWorkbench.openPluginManager()) return
+  } catch { /* Show the same retry message without transport details. */ }
+  finally { done() }
+  setStatus('DSH 插件管理暂不可用。', true)
 }
 
 function openEnterpriseErpNextStatus() {
@@ -624,18 +653,17 @@ function openEnterpriseErpNextStatus() {
 }
 
 function showERPNextService() {`)
-  source = replace(source, 'function showSettings() {', `let openingEnterpriseSettings = false
-async function showSettings() {
+  source = replace(source, 'function showSettings() {', `async function showSettings() {
   if (window.enterpriseWorkbench) {
     const includeConnection = enterprisePersonalConnection || enterpriseServerConnection
     const localBusiness = enterpriseLocalOwnerEdition && !enterpriseLocalOwnerServer
     if (!(enterpriseNativeAccount && (enterprisePersonalConnection || localBusiness))) return showAppearanceSettings(includeConnection)
-    if (openingEnterpriseSettings) return
-    openingEnterpriseSettings = true
+    const done = beginNativeWorkspace('正在打开 DSH 设置…')
+    if (!done) return
     try {
       if (await window.enterpriseWorkbench.openAccountSettings()) return
     } catch { /* Fall back to local workbench settings. */ }
-    finally { openingEnterpriseSettings = false }
+    finally { done() }
     showAppearanceSettings(includeConnection, 'DSH 原生设置暂不可用。')
     return
   }`)

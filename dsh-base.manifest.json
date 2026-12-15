@@ -41,6 +41,7 @@
       "apps/tradeloom-launcher/dsh-upgrades/0.2.2-rc.3/session-list-failure-phase.patch",
       "apps/tradeloom-launcher/dsh-upgrades/0.2.2-rc.3/settings-layout-compat.patch",
       "apps/tradeloom-launcher/dsh-upgrades/0.2.2-rc.3/voice-native-binding.patch",
+      "apps/tradeloom-launcher/dsh-upgrades/0.2.2-rc.3/workflow-files-control.patch",
       "apps/tradeloom-launcher/dsh-upgrades/0.2.2-rc.2/conversation-draft-checked.patch",
       "apps/tradeloom-launcher/dsh-upgrades/0.2.2-rc.2/voice-native-binding.patch",
       "apps/tradeloom-launcher/dsh-upgrades/0.2.2-rc.2/root-identity-diagnostic.patch",

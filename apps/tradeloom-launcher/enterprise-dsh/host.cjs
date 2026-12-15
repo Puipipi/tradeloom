@@ -22,7 +22,7 @@ const themedPersonalPaths = new Set([
   '/enterprise/business/prospecting/', '/enterprise/business/quotation-sourcing/',
   '/enterprise/business/quotations/', '/enterprise/business/quotation-drafts/', '/enterprise/business/orders/',
   '/enterprise/deliveries/', '/enterprise/workbooks/', '/enterprise/workflows/',
-  '/enterprise/workflow-runs/', '/enterprise/portable-canvas/',
+  '/enterprise/workflow-runs/', '/enterprise/workflow-handoff/', '/enterprise/portable-canvas/',
   '/enterprise/workbench/panes/customers/',
   '/enterprise/workbench/panes/customers/candidates/',
 ])
@@ -1390,7 +1390,10 @@ async function openEnterpriseWorkbench({
         const start = ${JSON.stringify(start || '')}
         if (document.querySelectorAll) {
           for (const a of document.querySelectorAll('a[href="/enterprise/"]')) {
-            if (!start || start === location.pathname) a.remove()
+            if (${JSON.stringify(mode === 'server')} || !start || start === location.pathname) {
+              if (a.classList?.contains('brand')) a.removeAttribute('href')
+              else a.remove()
+            }
             else {
               a.setAttribute('href', start)
               a.textContent = ${JSON.stringify(mode === 'server' ? '返回服务总览' : start === originalPaneRoutes.overview ? '返回工作总览' : '返回本面板首页')}
@@ -1945,6 +1948,12 @@ async function openEnterpriseWorkbench({
         url = new URL(requested)
         pathname = decodeURIComponent(url.pathname)
       } catch { event.preventDefault(); return }
+      if (url.href === base + '/enterprise/') {
+        // A policy change clears the guest before requesting this web-only page.
+        event.preventDefault()
+        void authorize()
+        return
+      }
       if (showAccess(id, panel, url, true)) { event.preventDefault(); return }
       const logout = url.origin === base && pathname.startsWith('/accounts/')
       const management = /^\/enterprise\/(?:console|local-console)(?:\/|$)/.test(pathname)

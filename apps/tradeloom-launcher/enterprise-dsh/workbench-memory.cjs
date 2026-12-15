@@ -30,7 +30,7 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { TextDecoder } = require('node:util');
 
-const HANDOFF_FIELDS = ['previous', 'activeProjects', 'changes', 'next', 'blockers'];
+const HANDOFF_FIELDS = ['previous', 'activeProjects', 'changes', 'next', 'blockers', 'responsible', 'deliverable', 'reviewer', 'approval'];
 const PROJECT_FIELDS = ['title', 'status', 'summary', 'evidence', 'next', 'risks', 'artifacts'];
 const RULES_LIMIT = 1024;
 const pendingUpdates = new Map();
@@ -97,6 +97,10 @@ function handoffMarkdown(scene, title) {
     '### 5) 全貌（自动生成）\n- 项目记忆 ' + scene.projects.length
       + ' 份 · 交接归档 ' + scene.archive.length + ' 份 · 共享索引见记忆面板',
   ];
+  const checks = [['负责人', 'responsible'], ['交付物', 'deliverable'], ['验收人', 'reviewer'], ['待人工确认', 'approval']]
+    .filter(([, key]) => scene.handoff[key])
+    .map(([label, key]) => label + '\n' + asQuote(scene.handoff[key]));
+  if (checks.length) sections.push('### 6) 交付与确认\n' + checks.join('\n'));
   return '# ' + title + ' · 场景私有记忆\n\n' + sections.join('\n\n');
 }
 

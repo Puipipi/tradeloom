@@ -28,7 +28,7 @@ export async function readAccountRules(profileRoot) {
       || !Array.isArray(data.shared?.tasks) || !Array.isArray(data.shared?.index)
       || typeof data.rules !== 'string') return ''
     const rules = data.rules.trim()
-    return Buffer.byteLength(data.rules) <= 1024 && Buffer.from(rules).toString('utf8') === rules
+    return Buffer.byteLength(data.rules) <= 1024 && rules.split(/\r\n?|\n/u).length <= 10 && Buffer.from(rules).toString('utf8') === rules
       ? rules : ''
   } catch {
     return ''
@@ -42,8 +42,9 @@ export function apply(ctx) {
     || home !== process.env.DSH_HOME) return
   ctx.on('system-prompt/assemble', async (_assembly, _context, next) => {
     const assembly = await next()
+    if (_context?.signal?.aborted || assembly.sections.some(section => section.name === 'tradeloom:account-memory-rules')) return assembly
     const rules = await readAccountRules(path.dirname(home))
-    if (!rules) return assembly
+    if (!rules || _context?.signal?.aborted) return assembly
     return {
       ...assembly,
       sections: [...assembly.sections, { name: 'tradeloom:account-memory-rules', text: rules, interpolate: false }],

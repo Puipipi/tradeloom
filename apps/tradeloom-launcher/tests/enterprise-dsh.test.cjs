@@ -187,6 +187,11 @@ test('staged Settings retains edition-specific connections and owner memory in W
   }
   const calls = []
   const statuses = []
+  const progress = { hidden: true }
+  const sidebar = { ...element(), removeAttribute(name) { delete this[name] } }
+  const back = { ...element(), hidden: true, removeAttribute(name) { delete this[name] } }
+  const controls = { 'ui-sidebar-toggle': sidebar, 'enterprise-return-workbench': back,
+    'enterprise-dsh-progress': progress, titlebar: element() }
   let modal
   let pending = Promise.withResolvers()
   const context = {
@@ -198,7 +203,7 @@ test('staged Settings retains edition-specific connections and owner memory in W
     setStatus: (...status) => statuses.push(status),
     openModal(title, render) { modal = { title, body: element() }; render(modal.body) },
     closeModal() { modal = undefined },
-    document: { getElementById: () => ({ textContent: modal?.title }) },
+    document: { getElementById: id => controls[id] || { textContent: modal?.title } },
     window: { enterpriseWorkbench: {
       resetNativeEditTarget() { calls.push('reset-edit-target') },
       openAccountSettings() { calls.push('native'); return pending.promise },
@@ -221,11 +226,16 @@ test('staged Settings retains edition-specific connections and owner memory in W
   }
   const byLabel = name => descendants(modal.body).filter(node => node['aria-label'] === name)
   const first = actions.showSettings()
+  assert.equal(progress.hidden, false)
+  assert.match(progress.textContent, /DSH 设置/)
+  assert.equal(sidebar['aria-busy'], 'true')
   await actions.showSettings()
   assert.deepEqual(calls, ['native'])
   assert.equal(modal, undefined)
   pending.resolve(true)
   await first
+  assert.equal(progress.hidden, true)
+  assert.equal(sidebar.disabled, false)
   assert.equal(modal, undefined)
 
   actions.showTools()
@@ -247,6 +257,9 @@ test('staged Settings retains edition-specific connections and owner memory in W
   byLabel('打开DSH 插件管理')[0].listeners.click()
   assert.equal(modal, undefined)
   assert.equal(calls.pop(), 'plugins')
+  assert.match(progress.textContent, /插件管理/)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(progress.hidden, true)
   actions.showTools()
   byLabel('打开应用 / 编辑')[0].listeners.click()
   const edit = descendants(modal.body).find(node => node.children.includes('打开编辑菜单'))
@@ -301,6 +314,26 @@ test('staged Settings retains edition-specific connections and owner memory in W
   assert.equal(byLabel('打开公网发布').length, 0)
   assert.equal(byLabel('打开服务器管理').length, 1)
   assert.equal(byLabel('打开DeepSeek API Key').length, 1)
+
+  const toggle = Promise.withResolvers()
+  const bridge = context.window.enterpriseWorkbench
+  bridge.toggleAccount = () => { calls.push('sidebar'); return toggle.promise }
+  bridge.onAccountState = bridge.placeAccountTitle = () => {}
+  Object.assign(context, { ResizeObserver: class { observe() {} }, openEnterpriseConnection() {} })
+  controls['enterprise-publication-entry'] = element()
+  runInNewContext(segment('function initSidebarOverlay() {', "  const sidebar = document.getElementById('ui-sidebar')") + '} initSidebarOverlay()', context)
+  const opening = sidebar.listeners.click()
+  assert.equal(progress.hidden, false)
+  assert.match(progress.textContent, /DSH 工作区/)
+  assert.equal(back.disabled, true)
+  await sidebar.listeners.click()
+  assert.equal(calls.filter(x => x === 'sidebar').length, 1)
+  toggle.reject(new Error('denied'))
+  await opening
+  assert.equal(progress.hidden, true)
+  assert.equal(sidebar.disabled, false)
+  assert.equal(back.disabled, false)
+  assert.equal(statuses.at(-1)[1], true)
 })
 
 const verified = {
@@ -798,12 +831,17 @@ test('Personal and Server synchronize their own lazy Account and detached Workbe
     webRequest: { onBeforeRequest() {}, onBeforeSendHeaders() {} },
     setPermissionRequestHandler() {}, setPermissionCheckHandler() {},
   })
+  let policyReads = 0, scopeReads = 0, scopeValid = true
   const nativeAccount = {
     ownsSession: () => true,
     pluginNavigation: true,
-    open: async ({ signal }) => ({
+    open: async ({ signal, authorize }) => ({
       transport: { signal }, frontendRoot: __dirname, preloadPath: path.join(__dirname, 'fixture-preload.cjs'),
-      isCurrent: () => !signal.aborted, verify: async () => true,
+      isCurrent: () => !signal.aborted, verify: async () => {
+        if (!await authorize()) return false
+        scopeReads++
+        return scopeValid && !signal.aborted
+      },
     }),
   }
   for (const mode of ['personal', 'server']) {
@@ -817,7 +855,10 @@ test('Personal and Server synchronize their own lazy Account and detached Workbe
         const win = await openEnterpriseWorkbench({
           BrowserWindow: Window, WebContentsView: AccountView, origin: 'https://example.test', mode, nativeAccount,
           themePreferencePath,
-          session: { fetch: async () => ({ ok: true, json: async () => policy }) }, sessionFromPartition,
+          session: { fetch: async () => {
+            policyReads++
+            return { ok: true, json: async () => policy }
+          } }, sessionFromPartition,
         })
         t.after(() => { if (!win.isDestroyed()) win.destroy() })
         return win
@@ -847,6 +888,12 @@ test('Personal and Server synchronize their own lazy Account and detached Workbe
       const opening = root.invoke('enterprise-dsh:account')
       const view = await created
       const account = view.webContents
+      const before = [policyReads, scopeReads]
+      for (let i = 1; i <= 2; ++i) {
+        await account.invoke('dsh-desktop:native-surface-descriptor')
+        assert.equal(policyReads - before[0], i, 'one fresh policy read per bootstrap request')
+        assert.equal(scopeReads - before[1], i, 'fresh scope still required')
+      }
       const requests = []
       const requested = new EventEmitter()
       account.on(preference, (...args) => { requests.push(args); requested.emit('write', args) })
@@ -930,6 +977,10 @@ test('Personal and Server synchronize their own lazy Account and detached Workbe
         assert.equal(account.handlers.has('dsh-desktop:plugin-navigation-result'), false)
         assert.equal(await root.invoke('enterprise-dsh:application-menu', 'edit', 10, 20, false), false)
       }
+      scopeValid = false
+      await assert.rejects(account.invoke('dsh-desktop:native-surface-descriptor'))
+      assert.equal(view.visible, false)
+      scopeValid = true
       win.destroy()
       await assert.rejects(account.invoke(publish, accountThemeSnapshot('light')))
     })

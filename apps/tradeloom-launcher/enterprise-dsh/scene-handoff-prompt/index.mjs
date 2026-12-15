@@ -51,13 +51,14 @@ export function apply(ctx) {
     const assembly = await next()
     const session = context?.agent?.session
     const signal = context?.signal
+    if (assembly.sections.some(section => section.name === sectionName)) return assembly
     if (!context?.modelSelection || !(signal instanceof AbortSignal) || signal.aborted
         || typeof session?.id !== 'string' || !sessionPattern.test(session.id)) return assembly
     try {
       const turn = firstTurn(ctx, session)
       if (turn === null) return assembly
       const text = await requestHandoff(session.id, signal)
-      if (!text || signal.aborted || firstTurn(ctx, session) !== turn) return assembly
+      if (!text || signal.aborted || context?.agent?.session !== session || firstTurn(ctx, session) !== turn) return assembly
       return {
         ...assembly,
         sections: [...assembly.sections, { name: sectionName, text, interpolate: false }],

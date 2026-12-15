@@ -107,14 +107,23 @@ async function attachAssistantGuest({
   }
   const expire = () => { if (!guestSignal.aborted) failed() }
   let scopeCheck
+  function verifyAccount() {
+    scopeCheck ??= resolved.verify().catch(() => false).finally(() => { scopeCheck = null })
+    return scopeCheck
+  }
   async function authorized() {
     const version = exposure
-    if (!active() || !await authorize() || version !== exposure || !active()) return false
+    if (!active()) return false
+    // The account provider calls the same authorize() before reading scope.
+    // Start both gates in this turn to share only the in-flight policy read.
+    // Never use a previous scope result that finished while awaiting policy.
+    const policy = authorize()
+    const fresh = account && !scopeCheck ? verifyAccount() : null
+    if (!await policy || version !== exposure || !active()) return false
     if (!account) return true
-    scopeCheck ??= resolved.verify().catch(() => false).finally(() => { scopeCheck = null })
-    const valid = await scopeCheck
+    const valid = await (fresh || verifyAccount())
     if (!valid) expire()
-    return valid === true
+    return valid === true && version === exposure && active()
   }
   function close() {
     if (lifetime.signal.aborted) return

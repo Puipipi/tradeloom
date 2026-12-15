@@ -47,6 +47,13 @@
     const message = document.createElement('p');
     message.textContent = '权限已更新，正在打开当前可访问的页面…';
     document.body.replaceChildren(message); // Remove stale restricted data before navigation.
+    if (target === '/enterprise/' && document.documentElement.dataset.tradeloomDesktop === '1') {
+      const retry = document.createElement('button');
+      retry.type = 'button';
+      retry.textContent = '重新核对权限';
+      retry.addEventListener('click', () => location.replace(target));
+      document.body.append(retry);
+    }
     location.replace(target);
   }
   async function check() {

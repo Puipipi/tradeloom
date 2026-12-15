@@ -46,11 +46,13 @@ test('retains colliding-timestamp archives and finds current notes after reopeni
   for (const title of ['1) 上次交接', '2) 当前项目', '3) 私有记忆变更', '4) 下一步 / 卡点', '5) 全貌']) {
     assert.ok(first.scene.markdown.includes('### ' + title));
   }
-  await store.update('orders', 1, { ...firstHandoff, next: '第二轮' }, { title: '换名后的工作台' });
+  await store.update('orders', 1, { ...firstHandoff, next: '第二轮', responsible: '采购', deliverable: '报价单', reviewer: '主管', approval: '确认价格' }, { title: '换名后的工作台' });
   const third = await store.update('orders', 2, { ...firstHandoff, next: '第三轮' }, scene);
   assert.deepEqual(third.scene.archive.map(({ title }) => title), ['订单工作台', '换名后的工作台']);
   assert.deepEqual(third.scene.archive.map(({ updatedAt }) => updatedAt), [frozen().toISOString(), frozen().toISOString()]);
   assert.equal(new Set(third.scene.archive.map(({ id }) => id)).size, 2);
+  assert.doesNotMatch(first.scene.markdown, /交付与确认/);
+  assert.match(third.scene.archive[1].markdown, /负责人\n> 采购[\s\S]*交付物\n> 报价单[\s\S]*验收人\n> 主管[\s\S]*待人工确认\n> 确认价格/);
   assert.equal(third.scene.archive[0].markdown, first.scene.markdown);
   assert.equal(third.scene.archive[0].handoff.next, '查看凭证');
   const project = { type: 'save-project', title: '合成订单', summary: '保存范围', evidence: '合成回执' };

@@ -13,6 +13,7 @@
     {% if workflow or runs_page %}
       <a href="{% url 'enterprise-workflows' %}">返回工作流列表</a>
     {% else %}
+      <a href="{% url 'enterprise-workflow-handoff-receive' %}">接收工作流</a>
       <a href="{% url 'enterprise-home' %}">返回企业首页</a>
     {% endif %}
   </header>

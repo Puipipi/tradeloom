@@ -48,7 +48,10 @@ function requestStock(query, signal) {
 
 async function read(query, exec) {
   if (!exec?.agent?.session?.header || !(exec.signal instanceof AbortSignal)) return failure('agent_session_required')
-  const data = await requestStock(query, exec.signal)
+  const session = exec.agent.session
+  const signal = exec.signal
+  const data = await requestStock(query, signal)
+  if (signal.aborted || exec.agent?.session !== session || exec.signal !== signal) return failure('stock_read_unavailable')
   return data ? { ok: true, data, error_code: '' } : failure('stock_read_unavailable')
 }
 

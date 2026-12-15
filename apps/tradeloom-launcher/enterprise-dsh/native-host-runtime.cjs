@@ -3,6 +3,25 @@ const { createReadStream, promises } = process.versions.electron ? require('orig
 const { cp, link, lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } = promises
 const path = require('node:path')
 
+const { verifiesReleaseFiles } = require('./original-runtime-manifest.cjs')
+const previousBundles = {
+  "account-memory-prompt": {
+    "package.json": "816fd1f0f4b4a78e35a1f988408ce859282a38d9d95632a6fab58ce1ad7a4d36",
+    "index.mjs": "4d1ee883a165d3cea7c8a918a9012b9b9fe3f0075408424a399978fe98efba17",
+    "cordis.patch.yml": "fcbdba5528eceee6d110ec2b4b5a4bfa0fc10abccc3819b3870db80ccd9e12f2"
+  },
+  "scene-handoff-prompt": {
+    "package.json": "2283e1db8989adfe37f4d143541d0b0eb07a018311919eec2177b6e15f792d40",
+    "index.mjs": "48d1c8eaa0760c8598e547f335d5b4b463b10eab96629dd2d36433a064b877c5",
+    "cordis.patch.yml": "ab715afc94cca4ad17a065aa4c88da3ac827014b40b54a8cc0154ed9f06ef779"
+  },
+  "stock-tools": {
+    "package.json": "23a2dd14bbc67d9443fee7d359cc0e7d8bd85e4096adf213d98da5957c3d2682",
+    "index.mjs": "42eb63b14a3d3f3f45211aeef4844e8e48f1755069d0324cb02303056d2deaf7",
+    "cordis.patch.yml": "9a3a891842101d91ff9922f843a9acdb6c9e09511e81e45acfb4e3ab11d220f5"
+  }
+}
+
 const carrierSha256 = '5ba8ca7a2d25862749b4028165c23c7c851b85fea548e652d1f78a0b4c370efe'
 const releaseDigests = Object.freeze({
   legacy: {
@@ -160,19 +179,37 @@ async function installProfileBundle(project, signal, bundleDirectory) {
   const destination = path.join(scope, 'dsh-' + bundleDirectory)
   const source = path.join(__dirname, bundleDirectory)
   const contents = await Promise.all(profileBundleFiles.map(file => readFile(path.join(source, file), { signal })))
-  async function verifyBundle() {
+  // Migrate only the shipped 0.1.0 files. Validate the entire directory
+  // before replacing anything. A partial upgrade can resume after a crash.
+  async function verifyBundle(upgrade = false) {
     await verifyDirectory(destination)
     const files = await readdir(destination)
     if (files.length !== profileBundleFiles.length || !profileBundleFiles.every(file => files.includes(file))) {
       throw new Error('Unexpected native DSH profile bundle contents')
     }
+    const updates = []
     for (const [index, file] of profileBundleFiles.entries()) {
       const filename = path.join(destination, file)
-      if (!(await lstat(filename)).isFile() || await realpath(filename) !== filename
-        || !(await readFile(filename, { signal })).equals(contents[index])) {
+      const previous = await readOrdinaryFile(filename)
+      if (Buffer.from(previous).equals(contents[index])) continue
+      const digest = createHash('sha256').update(previous.replace(/\r\n/g, '\n')).digest('hex')
+      if (!upgrade || digest !== previousBundles[bundleDirectory]?.[file]) {
         throw new Error('Unexpected native DSH profile bundle contents')
       }
+      updates.push({ filename, previous, content: contents[index] })
     }
+    for (const { filename, previous, content } of updates) {
+      const pending = path.join(scope, '.' + randomUUID() + '.tmp')
+      try {
+        await writeFile(pending, content, { flag: 'wx', signal })
+        if (await readOrdinaryFile(filename) !== previous) throw new Error('Native DSH bundle changed during upgrade')
+        signal.throwIfAborted()
+        await rename(pending, filename)
+      } finally {
+        await rm(pending, { force: true })
+      }
+    }
+    if (updates.length) await verifyBundle()
   }
 
   const existing = await lstat(destination).catch(error => {
@@ -196,7 +233,7 @@ async function installProfileBundle(project, signal, bundleDirectory) {
       await rm(pending, { recursive: true, force: true })
     }
   }
-  await verifyBundle()
+  await verifyBundle(Boolean(existing && nameCount))
   if (nameCount) return
 
   active.push(bundleName)
@@ -237,9 +274,13 @@ async function prepareNativeHost(runtime, profileRoot, signal, { account = false
   const primaryRuntime = path.join(resources, 'runtime', 'primary-runtime')
   await verifyDirectory(unpacked)
   await verifyDirectory(primaryRuntime)
-  await verifyFile(carrier, carrierSha256, signal)
-  await verifyFile(archive, digests.archive, signal)
-  if (await verifyCompanionAssets({ root, unpacked, primaryRuntime, signal }) !== true) {
+  // Only the frozen full-tree verifier can prove both digests in a single pass.
+  const requiredDigests = { [path.basename(carrier)]: carrierSha256, 'resources/app.asar': digests.archive }
+  if (!verifiesReleaseFiles(runtime)) {
+    await verifyFile(carrier, carrierSha256, signal)
+    await verifyFile(archive, digests.archive, signal)
+  }
+  if (await verifyCompanionAssets({ root, unpacked, primaryRuntime, signal, requiredDigests }) !== true) {
     throw new Error('Native DSH companion assets failed verification')
   }
 

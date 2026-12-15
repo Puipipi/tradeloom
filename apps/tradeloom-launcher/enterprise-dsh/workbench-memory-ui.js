@@ -10,6 +10,8 @@ let busy = false
 const handoffFields = [
   ['previous', '上次进展'], ['activeProjects', '活跃项目'], ['changes', '本次变化'],
   ['next', '下一步'], ['blockers', '阻塞与风险'],
+  ['responsible', '负责人', 'input'], ['deliverable', '交付物', 'input'],
+  ['reviewer', '验收人', 'input'], ['approval', '待人工确认'],
 ]
 const projectFields = [
   ['title', '项目名称', 'input'], ['status', '状态', 'input'], ['summary', '摘要'],
@@ -105,7 +107,14 @@ function editor(type, fields, current = {}, limit, extras = {}) {
   const encoder = new TextEncoder()
   const rulesBytes = () => encoder.encode(inputs.text.value.trim()).length
   if (handoff) {
-    form.append(node('small', '五项正文合计最多 2 KB（UTF-8）和 10 行，空白项不计。'))
+    const count = node('small')
+    const refresh = () => {
+      const joined = Object.values(inputs).map(input => input.value.trim()).filter(Boolean).join('\n')
+      count.textContent = encoder.encode(joined).length + ' / 2048 字节，' + (joined ? joined.split('\n').length : 0) + ' / 10 行。对外报价、合同和付款请交负责人确认。'
+    }
+    for (const input of Object.values(inputs)) input.addEventListener('input', refresh)
+    refresh()
+    form.append(count)
   } else if (rules && limit) {
     const count = node('small')
     const refresh = () => {
