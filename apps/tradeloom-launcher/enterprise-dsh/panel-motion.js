@@ -34,6 +34,34 @@
     animation.onfinish = animation.oncancel = () => line.remove()
   }
 
+  // Keep live native surfaces anchored. Only a noninteractive name chip
+  // follows the pointer. The header marker remains visible over native views.
+  function startDrag(panel, button) {
+    const chip = document.createElement('div')
+    chip.className = 'tl-drag-chip'
+    chip.setAttribute('aria-hidden', 'true')
+    chip.textContent = (button || panel.querySelector('.pi-component-tabs [aria-selected=true]') ||
+      panel.querySelector('.panel-title'))?.textContent?.trim() || '移动面板'
+    document.body.append(chip)
+    const size = chip.getBoundingClientRect()
+    const bounds = panel.getBoundingClientRect()
+    const header = panel.querySelector('.panel-header')
+    const marker = document.createElement('span')
+    marker.className = 'tl-drag-marker'
+    marker.setAttribute('aria-hidden', 'true')
+    header?.append(marker)
+    return {
+      move(x, y) {
+        const left = Math.max(4, Math.min(x + 13, window.innerWidth - size.width - 5))
+        const top = Math.max(4, Math.min(y + 16, window.innerHeight - size.height - 5))
+        chip.style.transform = 'translate3d(' + left + 'px,' + top + 'px,0)'
+        marker.style.transform = 'translateX(' + Math.max(0, Math.min(x - bounds.left - 21, bounds.width - 42)) + 'px)'
+      },
+      remove() { marker.remove(); chip.remove() },
+    }
+  }
+
+
   function showDrop(source, target) {
     const panel = target.panel
     const grid = panel.closest('#grid')
@@ -66,5 +94,5 @@
     return { element, panel, preview }
   }
 
-  window.enterprisePanelMotion = { tabRect, switchTab, showDrop }
+  window.enterprisePanelMotion = { tabRect, switchTab, showDrop, startDrag }
 })()

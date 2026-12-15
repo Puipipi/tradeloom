@@ -103,8 +103,14 @@ body.enterprise-account-visible #btn-toolbar-overflow {
     return active`)
   tabs = replace(tabs, "const bar = hit?.closest('.pi-component-tabs')", `const bar = hit?.closest('.pi-component-tabs') ||
       (!hit?.closest('button, input, .panel-controls') && hit?.closest('.panel-header'))`)
-  tabs = replace(tabs, 'drag.moved = true', "drag.button.closest('.panel')?.classList.add('pi-tab-dragging')\n    drag.moved = true")
-  tabs = replace(tabs, 'if (drag?.moved) suppressClick', "drag?.button.closest('.panel')?.classList.remove('pi-tab-dragging')\n    if (drag?.moved) suppressClick")
+  tabs = replace(tabs, 'drag.moved = true', `if (!drag.moved) {
+      const panel = drag.button.closest('.panel')
+      panel.classList.add('pi-tab-dragging')
+      drag.feedback = window.enterprisePanelMotion.startDrag(panel, drag.button)
+      drag.moved = true
+    }
+    drag.feedback.move(event.clientX, event.clientY)`)
+  tabs = replace(tabs, 'if (drag?.moved) suppressClick', "drag?.feedback?.remove()\n    drag?.button.closest('.panel')?.classList.remove('pi-tab-dragging')\n    if (drag?.moved) suppressClick")
   tabs = replaceBetween(tabs, "    if (!panel || button.getAttribute('aria-selected')", '  window.sourcePanelTabs =', `    if (panel && button.getAttribute('aria-selected') !== 'true') activate(panel, button.dataset.componentTab, true)
   })
 
@@ -193,6 +199,7 @@ body.enterprise-account-visible #btn-toolbar-overflow {
   source = replace(source, "  'user-profile': 'M13 6.5a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM3.5 17c.7-3.1 3.1-4.8 6.5-4.8s5.8 1.7 6.5 4.8',",
     "  'user-profile': 'M3 3h6l2 2h6v12H3zM6 11l2.5 2.5L14 8',")
   source = replace(source, "  products: 'm10 2.5 7 4v7l-7 4-7-4v-7l7-4ZM3 6.5l7 4 7-4M10 10.5v7',", `  products: 'm10 2.5 7 4v7l-7 4-7-4v-7l7-4ZM3 6.5l7 4 7-4M10 10.5v7',
+  'order-production': 'M4 3h12v14H4zM7 7h6M7 10h3M7 13l1.5 1.5L13 10',
   quotations: 'M3 2.5h14v15H3zM6 6h8M6 9.5h4M6 13h8',
   'trade-operations': 'M2 17V8l5-3v4l5-4v4l3-2V3h2v14zM6 13h1m3 0h1m3 0h1',
   'trade-shipping': 'M2 5h10v9H7m-4 0H2V5m10 3h3l3 4v2h-2m-4 0h1M7 15a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm10 0a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z',
@@ -203,23 +210,66 @@ body.enterprise-account-visible #btn-toolbar-overflow {
   // The enterprise status page is a guest surface, not the legacy local ERP widget.
   source = replace(source, "  } else if (meta.type === 'erpnext-status') {",
     "  } else if (meta.type === 'erpnext-status' && meta.enterpriseType !== 'enterprise-surface') {")
+  // The listeners delegate from nav itself and survive a catalog refresh.
+  source = replace(source, "  nav.removeAttribute('data-tabbar')", '')
+  source = replace(source, "    window.addEventListener('blur', cancel)", `    window.addEventListener('blur', cancel)
+    window.addEventListener('keydown', onEscape)`)
+  source = replace(source, "    window.removeEventListener('blur', cancel)", `    window.removeEventListener('blur', cancel)
+    window.removeEventListener('keydown', onEscape)`)
+  source = replace(source, '  const onLostPointerCapture = e => {', `  const onEscape = e => { if (e.key === 'Escape') cancel() }
+  const onLostPointerCapture = e => {`)
+  source = replace(source, "    if (!d || Math.abs(d) < 0.5) return",
+    "    if (!d || Math.abs(d) < 0.5) { t.style.transition = ''; return }")
+  source = replace(source, '  // 悬停丝滑展开', `  nav.addEventListener('focusin', event => {
+    const tab = event.target.closest('.tab')
+    if (tab?.matches(':focus-visible')) applyTabCollapse(nav, tab)
+  })
+  nav.addEventListener('focusout', event => {
+    if (!nav.contains(event.relatedTarget)) applyTabCollapse(nav)
+  })
+  // 悬停丝滑展开`)
   // Show only whole tabs. The chooser retains the full authorized list, including
   // overflow, while tabListOf still preserves the complete saved drag order.
   source = replaceBetween(source, 'function measureTabWidths(nav) {', 'function initScenarioTabBar(opts)', `function measureTabWidths(nav) {
   if (!nav.clientWidth || nav.classList.contains('tabs-dragging')) return
   const tabs = tabListOf(nav)
-  for (const tab of tabs) tab.hidden = false
+  if (!tabs.length) return
+  // Measure intrinsic text, never the current animation frame. Keep the selected
+  // scene and enough room for one hover without changing the overflow set.
   const gap = parseFloat(getComputedStyle(nav).columnGap) || 0
-  let space = nav.clientWidth + gap
-  const widths = tabs.map(tab => Math.ceil(tab.getBoundingClientRect().width) + gap)
   const active = tabs.findIndex(tab => tab.classList.contains('active'))
-  if (active >= 0) space -= widths[active]
-  for (const [index, tab] of tabs.entries()) {
-    if (index === active) continue
-    tab.hidden = widths[index] > space
-    if (!tab.hidden) space -= widths[index]
+  const widths = tabs.map(tab => {
+    const label = tab.querySelector?.('.tab-label')
+    if (!label) return null
+    return { label, detach: !!tab.querySelector('.tab-detach') }
+  })
+  for (const tab of tabs) tab.hidden = false
+  const sizes = widths.map((part, i) => {
+    if (!part) {
+      const width = Math.ceil(tabs[i].getBoundingClientRect().width)
+      return { open: width, folded: width }
+    }
+    const width = Math.ceil(part.label.scrollWidth) + 2
+    const folded = Math.max(33, Math.ceil(tabs[i].querySelector('.tab-ico').offsetWidth) + 16)
+    return { width, folded, open: folded + 6 + width + (part.detach ? 22 : 0) }
+  })
+  let space = nav.clientWidth + gap - (active < 0 ? 0 : sizes[active].open + gap)
+  let reserve = 0
+  for (const [i, tab] of tabs.entries()) {
+    const size = sizes[i]
+    if (widths[i]) {
+      tab.style.setProperty('--tab-w', size.open + 'px')
+      tab.style.setProperty('--tab-cw', size.folded + 'px')
+      tab.style.setProperty('--label-w', size.width + 'px')
+    }
+    if (i === active) continue
+    const extra = Math.max(reserve, size.open - size.folded)
+    tab.hidden = size.folded + gap + extra > space
+    if (!tab.hidden) { space -= size.folded + gap; reserve = extra }
   }
 }
+
+
 
 `)
   source = replace(source, '  initScenarioTabBar({ nav, persist: saveOrder })', `  if (!nav.enterpriseSceneObserver) {
@@ -913,6 +963,10 @@ async function showSettings() {
     for (const button of document.querySelectorAll('[data-sidebar-action]:not([data-sidebar-action="settings"])')) { button.disabled = true; button.hidden = true }
   } else if (typeof window.app?.sourceConfig === 'function') {`)
   source = replace(source, "  } else {\n    setStatus('界面预览 · 不连接业务服务', false)", "  } else if (window.enterpriseWorkbench) {\n    setStatus('企业工作区', false)\n  } else {\n    setStatus('界面预览 · 不连接业务服务', false)")
+  // Legacy .dragging means the native pane is physically moving, so the
+  // bridge hides its guests. A header preview leaves all view bounds intact.
+  source = replace(source, "panel.classList.add('dragging')", "panel.classList.add('tl-panel-lift')")
+  source = replace(source, "panel.classList.remove('dragging')", "panel.classList.remove('tl-panel-lift')")
   // Keep web contents in their original slots while dragging. Translating
   // the HTML alone would separate the header from its native child view.
   source = replaceBetween(source, '    dropHint.element.remove()', '  const cancel = () => end({ pointerId: pending?.pointerId }', `    dropHint.element.remove()
@@ -922,6 +976,7 @@ async function showSettings() {
   }
   const applyPoint = point => {
     if (!panel.isConnected || !dragging || !point) return
+    pending.feedback?.move(point.x, point.y)
     const target = findSnapTarget(point.x, point.y, panel)
     const key = target ? [target.panel.dataset.panelId, target.insert && target.directionKey].join('/') : ''
     if ((dropHint?.key || '') === key) return
@@ -932,11 +987,12 @@ async function showSettings() {
 `)
   source = replaceBetween(source, '    const rect = panel.getBoundingClientRect()\n    const layoutWidth = panel.offsetWidth', '    try { handle.setPointerCapture', `    pending = { pointerId: e.pointerId, x: e.clientX, y: e.clientY }
 `)
-  source = replace(source, "      panel.style.zIndex = '10000'\n      panel.style.transition = 'none'", '')
+  source = replace(source, "      panel.style.zIndex = '10000'\n      panel.style.transition = 'none'",
+    '      pending.feedback = window.enterprisePanelMotion.startDrag(panel)')
   source = replace(source, 'function findSnapTarget(x, y, self) {', `function findSnapTarget(x, y, self) {
   const origin = self.getBoundingClientRect()
   if (x >= origin.left && x < origin.right && y >= origin.top && y < origin.bottom) return null`)
-  source = replace(source, '    restoreStyle(state)\n', '')
+  source = replace(source, '    restoreStyle(state)\n', '    state.feedback?.remove()\n')
   writeFileSync(file, source)
 }
 

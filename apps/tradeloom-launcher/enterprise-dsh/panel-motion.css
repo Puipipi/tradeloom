@@ -1,9 +1,9 @@
 /* A drawn outline and a location thumbnail stay visible around native views. */
-.panel.dragging,.panel.pi-tab-dragging{
-  border-color:var(--accent);box-shadow:0 0 0 1px var(--accent-soft);cursor:grabbing;
+.panel.tl-panel-lift,.panel.pi-tab-dragging{
+  border-color:var(--accent);box-shadow:0 6px 20px var(--surface-shadow),0 0 0 2px var(--accent-soft);cursor:grabbing;
 }
-.panel.dragging .panel-header,.panel.pi-tab-dragging .panel-header{
-  background:color-mix(in srgb,var(--accent) 10%,var(--panel-header));
+.panel.tl-panel-lift .panel-header,.panel.pi-tab-dragging .panel-header{
+  position:relative;background:color-mix(in srgb,var(--accent) 10%,var(--panel-header));
 }
 .panel.snap-target{border-color:var(--accent);box-shadow:none}
 .panel.snap-target .panel-header{position:relative}
@@ -33,3 +33,21 @@
   html:not(.reduce-motion) :is(.tl-drop-preview,.panel-drop-hint,.pi-tab-split-preview){animation:tl-drop-in 100ms ease-out}
 }
 @keyframes tl-drop-in{from{opacity:.55}to{opacity:1}}
+
+.tl-drag-marker {
+  position:absolute; bottom:0; left:0; width:42px; height:3px; border-radius:2px;
+  pointer-events:none; background:var(--accent); box-shadow:0 0 8px var(--accent-soft);
+}
+.tl-drag-chip {
+  position:fixed; left:0; top:0; z-index:10010; pointer-events:none;
+  display:flex; align-items:center; gap:8px; border-radius:9px; padding:7px 12px;
+  color:var(--text); background:var(--bg-panel); border:1px solid var(--accent);
+  box-shadow:0 6px 22px var(--surface-shadow); font:600 13px/1.35 var(--ui-font,sans-serif);
+  white-space:nowrap; max-width:min(24em,80vw); overflow:hidden;
+}
+.tl-drag-chip::before { content:'⠿'; color:var(--accent); }
+@media (prefers-reduced-motion:no-preference) {
+  html:not(.reduce-motion) .tl-drag-chip { animation:tl-drag-lift .12s ease-out; }
+  html:not(.reduce-motion) .pi-tab-split-preview { transition:left .12s,top .12s,width .12s,height .12s; }
+}
+@keyframes tl-drag-lift { from { opacity:.35; scale:.93; } to { opacity:1; scale:1; } }
