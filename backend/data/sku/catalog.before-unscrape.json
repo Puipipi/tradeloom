@@ -1,0 +1,2498 @@
+{
+ "generated_at": "2026-11-24 21:57:38",
+ "source": "https://xmasmore.com",
+ "mode": "incremental",
+ "product_pages": 53,
+ "product_pages_total": 53,
+ "sku_total": 144,
+ "sku_total_all": 144,
+ "duplicate_skus": {},
+ "archived_skus": [],
+ "failed_pages": [],
+ "products": [
+  {
+   "slug": "bbpr-01-272",
+   "url": "https://xmasmore.com/products/bbpr-01-272/",
+   "sku_base": "BBPR-01",
+   "name": "BBPR-01 – Wired Glitter Ribbon with Patterns Printed",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Bling-Bling Ribbon",
+   "material": "Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260826/3f7b18f4042b4c6cbc9a2b23fd1c62cd.webp?v=1787755703",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "bdr-01-262",
+   "url": "https://xmasmore.com/products/bdr-01-262/",
+   "sku_base": "BDR-01",
+   "name": "BDR-01 – Disco Theme Ribbon",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Bling-Bling Ribbon",
+   "material": "80% PET; 20% Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260822/32a48231f331401bbfe62d6874742a8e.webp?v=1787404525",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "bgsr-01-263",
+   "url": "https://xmasmore.com/products/bgsr-01-263/",
+   "sku_base": "BGSR-01",
+   "name": "BGSR-01 – Wired Glitter and Shinning Ribbons",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Bling-Bling Ribbon",
+   "material": "Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260824/c609d4d245db4c9a996ef7067477fba0.webp?v=1787559252",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "bgsr-02-264",
+   "url": "https://xmasmore.com/products/bgsr-02-264/",
+   "sku_base": "BGSR-02",
+   "name": "BGSR-02 – Wired Glitter and Shinning Ribbons",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Bling-Bling Ribbon",
+   "material": "Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260824/3d6c69eb4cf54a9b9db88e1fdb005dad.webp?v=1787559724",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "bgsr-03-265",
+   "url": "https://xmasmore.com/products/bgsr-03-265/",
+   "sku_base": "BGSR-03",
+   "name": "BGSR-03 – Wired Glitter and Shinning Ribbons",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Bling-Bling Ribbon",
+   "material": "Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260826/c788fdd963e14d9f87406f3030b60f69.webp?v=1787714131",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "bgsr-04-266",
+   "url": "https://xmasmore.com/products/bgsr-04-266/",
+   "sku_base": "BGSR-04",
+   "name": "BGSR-04 – Wired Glitter and Shinning Ribbons",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Bling-Bling Ribbon",
+   "material": "Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260826/5976bd9322a94c5a93002d21d28cded6.webp?v=1787714943",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "bgsr-05-270",
+   "url": "https://xmasmore.com/products/bgsr-05-270/",
+   "sku_base": "BGSR-05",
+   "name": "BGSR-05 – Wired Glitter and Shinning Ribbons",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Bling-Bling Ribbon",
+   "material": "Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260826/2895fcbc60134a368111ff8b2f0a6b4c.webp?v=1787755236",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "kcdr-01-260",
+   "url": "https://xmasmore.com/products/kcdr-01-260/",
+   "sku_base": "KCDR-01",
+   "name": "KCDR-01 – Wired Knitting Check and Dots",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Knitting Ribbon",
+   "material": "80% Acrylic, 20% Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260822/3e0f7d015db3425c8406088969f46fc2.webp?v=1787404000",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "kcdr-02-261",
+   "url": "https://xmasmore.com/products/kcdr-02-261/",
+   "sku_base": "KCDR-02",
+   "name": "KCDR-02 – Wired Knitting Check and Dots",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Knitting Ribbon",
+   "material": "80% Acrylic, 20% Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260822/3ff9c01aa5cb4956ac8d41e89bcaf832.webp?v=1787404058",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "ksf-01-257",
+   "url": "https://xmasmore.com/products/ksf-01-257/",
+   "sku_base": "KSF-01",
+   "name": "KSF-01 – Wired Knitting Snowflakes",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Knitting Ribbon",
+   "material": "80% Acrylic, 20% Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260822/8b99eadc79f4461aa06f8dd0771acdab.webp?v=1787403587",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "ksf-02-258",
+   "url": "https://xmasmore.com/products/ksf-02-258/",
+   "sku_base": "KSF-02",
+   "name": "KSF-02 – Wired Knitting Snowflakes",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Knitting Ribbon",
+   "material": "80% Acrylic, 20% Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260822/7c6c5c67fd964f4ba227e767906f06c8.webp?v=1787403639",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "ksr-01-252",
+   "url": "https://xmasmore.com/products/ksr-01-252/",
+   "sku_base": "KSR-01",
+   "name": "KSR-01 – Wired Knitting Stripes",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Knitting Ribbon",
+   "material": "80% Acrylic, 20% Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260822/e536c0c058314defbfc69d06fb4f14ea.webp?v=1787402667",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "ksr-02-253",
+   "url": "https://xmasmore.com/products/ksr-02-253/",
+   "sku_base": "KSR-02",
+   "name": "KSR-02 – Wired Knitting Stripes",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Knitting Ribbon",
+   "material": "80% Acrylic, 20% Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260822/34f1d195ccd348df870c61c10d88b126.webp?v=1787402719",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "ksr-03-254",
+   "url": "https://xmasmore.com/products/ksr-03-254/",
+   "sku_base": "KSR-03",
+   "name": "KSR-03 – Wired Knitting Stripes",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Knitting Ribbon",
+   "material": "80% Acrylic, 20% Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260822/1570fb90990048c5b47f02a91c76ef75.webp?v=1787402790",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "ksr-04-255",
+   "url": "https://xmasmore.com/products/ksr-04-255/",
+   "sku_base": "KSR-04",
+   "name": "KSR-04 – Wired Knitting Stripes",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Knitting Ribbon",
+   "material": "Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260822/c03e246d2b4a488686064479bf81e799.webp?v=1787402901",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "ksr-05-256",
+   "url": "https://xmasmore.com/products/ksr-05-256/",
+   "sku_base": "KSR-05",
+   "name": "KSR-05 – Wired Knitting Stripes",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "80% Acrylic, 20% Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260822/e29d5a8130da4c7d8c46e6cccee06640.webp?v=1787402976",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "kur-01-259",
+   "url": "https://xmasmore.com/products/kur-01-259/",
+   "sku_base": "KUR-01",
+   "name": "KUR-01 – Unwired Knitting Ribbon",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Knitting Ribbon",
+   "material": "80% Acrylic, 20% Polyester",
+   "sizes": [
+    "89mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260822/d69c584bfc214e5794d10af936ac281f.webp?v=1787403771",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "rgsr-06-271",
+   "url": "https://xmasmore.com/products/rgsr-06-271/",
+   "sku_base": "RGSR-06",
+   "name": "RGSR-06 – Wired Glitter and Shinning Ribbons",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Bling-Bling Ribbon",
+   "material": "Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260826/073eede13afd40a0a3ff3ad653788fb1.webp?v=1787755609",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "vbbr-01-234",
+   "url": "https://xmasmore.com/products/vbbr-01-234/",
+   "sku_base": "VBBR-01",
+   "name": "VBBR-01 – Wired Velvet Ribbon - With Beads / Bells",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260819/df56f1d5f360448db710ddecab67a270.webp?v=1787144450",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "vbbr-02-235",
+   "url": "https://xmasmore.com/products/vbbr-02-235/",
+   "sku_base": "VBBR-02",
+   "name": "VBBR-02 – Wired Velvet Ribbon - With Beads / Bells",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260821/0aa355b69a594179809168dcb8fec67f.webp?v=1787275461",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "vcr-01-228",
+   "url": "https://xmasmore.com/products/vcr-01-228/",
+   "sku_base": "VCR-01",
+   "name": "VCR-01 – Wired Velvet Ribbon - Contrast Colors",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260819/5e159b86cb484935bb1e5b1f335b9740.webp?v=1787121250",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "ver-01-229",
+   "url": "https://xmasmore.com/products/ver-01-229/",
+   "sku_base": "VER-01",
+   "name": "VER-01 – Wired Velvet Ribbon - Embossed Patterns",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260819/730e9e3d6eda4900aa09b70d511b4335.webp?v=1787121369",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "ver-02-230",
+   "url": "https://xmasmore.com/products/ver-02-230/",
+   "sku_base": "VER-02",
+   "name": "VER-02 – Wired Velvet Ribbon - Embossed Patterns",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260819/402ddc0941df430e80f31dd719f9b0bc.webp?v=1787121813",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "vfr-01-188",
+   "url": "https://xmasmore.com/products/vfr-01-188/",
+   "sku_base": "VFR-01",
+   "name": "VFR-01 – Wired Velvet Ribbon - Fuzzy edges",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260819/6e02ca55ff324089b9b433d74e7e0cde.webp?v=1787119275",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "vfr-02-189",
+   "url": "https://xmasmore.com/products/vfr-02-189/",
+   "sku_base": "VFR-02",
+   "name": "VFR-02 – Wired Velvet Ribbon - Fuzzy edges",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260819/d8b4e5c88a5d42e1969da4be87a0ffeb.webp?v=1787119389",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "vfr-03-190",
+   "url": "https://xmasmore.com/products/vfr-03-190/",
+   "sku_base": "VFR-03",
+   "name": "VFR-03 – Wired Velvet Ribbon - Fuzzy edges",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260819/49607ad4a21044778cf65b7eeba07d21.webp?v=1787119481",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "vfr-04-191",
+   "url": "https://xmasmore.com/products/vfr-04-191/",
+   "sku_base": "VFR-04",
+   "name": "VFR-04 – Wired Velvet Ribbon - Fuzzy edges",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260819/a0d751fc8454485b803ff5943cc80d39.webp?v=1787119888",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "vfr-05-192",
+   "url": "https://xmasmore.com/products/vfr-05-192/",
+   "sku_base": "VFR-05",
+   "name": "VFR-05 – Wired Velvet Ribbon - Fuzzy edges",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260819/83fc8269dfce40039ca662fcaae6ebf4.webp?v=1787120429",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "vfr-06-268",
+   "url": "https://xmasmore.com/products/vfr-06-268/",
+   "sku_base": "VFR-06",
+   "name": "VFR-06 – Wired Velvet Ribbon - Fuzzy edges",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "sizes": [
+    "63mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260826/7e5bcdf4ef544e41beedd44c94ac6617.webp?v=1787754074",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "vgbr-01-231",
+   "url": "https://xmasmore.com/products/vgbr-01-231/",
+   "sku_base": "VGBR-01",
+   "name": "VGBR-01 – Wired Velvet Ribbon - Glitter Back",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260819/09563062495f4593b80667b637ef6960.webp?v=1787122092",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "vgbr-02-269",
+   "url": "https://xmasmore.com/products/vgbr-02-269/",
+   "sku_base": "VGBR-02",
+   "name": "VGBR-02 – Wired Velvet Ribbon with metallic back",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260826/786f1d657b6b43a3a8a7e4310299c291.webp?v=1787754508",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "vgpr-01-236",
+   "url": "https://xmasmore.com/products/vgpr-01-236/",
+   "sku_base": "VGPR-01",
+   "name": "VGPR-01 – Wired Velvet Ribbon - Glitter Printed",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260821/83a7c8f1554c4c75b33945f6898524bb.webp?v=1787279283",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "vgpr-02-237",
+   "url": "https://xmasmore.com/products/vgpr-02-237/",
+   "sku_base": "VGPR-02",
+   "name": "VGPR-02 – Wired Velvet Ribbon - Glitter Printed",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260821/26d57918eb96497abbbb01fd66cf3b32.webp?v=1787280092",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "vgpr-04-238",
+   "url": "https://xmasmore.com/products/vgpr-04-238/",
+   "sku_base": "VGPR-04",
+   "name": "VGPR-04 – Wired Velvet Ribbon - Glitter Printed",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260821/38f6e1fb9e9040a7bf97d9284ebf2bdd.webp?v=1787307484",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "vgpr-05-239",
+   "url": "https://xmasmore.com/products/vgpr-05-239/",
+   "sku_base": "VGPR-05",
+   "name": "VGPR-05 – Wired Velvet Ribbon - Glitter Printed",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260822/83eeea1e6b3d4fe8b722884148b0ba7f.webp?v=1787360467",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "vgpr-06-267",
+   "url": "https://xmasmore.com/products/vgpr-06-267/",
+   "sku_base": "VGPR-06",
+   "name": "VGPR-06 – Wired Glitter Printed Ribbons",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Bling-Bling Ribbon",
+   "material": "Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260826/77449ffff7ec42f2b161bb48aaa70b7f.webp?v=1787728279",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "vlr-01-246",
+   "url": "https://xmasmore.com/products/vlr-01-246/",
+   "sku_base": "VLR-01",
+   "name": "VLR-01 – Wired Velvet Ribbon - With Lace",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260822/fd60ae9042004d64b11f657135807fa8.webp?v=1787387586",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "vlr-02-247",
+   "url": "https://xmasmore.com/products/vlr-02-247/",
+   "sku_base": "VLR-02",
+   "name": "VLR-02 – Wired Velvet Ribbon - With Lace",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "sizes": [
+    "63mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260822/7bfa9f5e7a03433c9452c1b66f9bce62.webp?v=1787389070",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "vlr-03-248",
+   "url": "https://xmasmore.com/products/vlr-03-248/",
+   "sku_base": "VLR-03",
+   "name": "VLR-03 – Wired Velvet Ribbon - With Lace",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "sizes": [
+    "63mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260822/9a4c52db66f24a82a7744d89903ce8be.webp?v=1787389184",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "vlr-04-249",
+   "url": "https://xmasmore.com/products/vlr-04-249/",
+   "sku_base": "VLR-04",
+   "name": "VLR-04 – Wired Velvet Ribbon - With Lace",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "sizes": [
+    "63mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260822/006e0ccd14674384b0760d7bc8993c4b.webp?v=1787389287",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "vlr-05-250",
+   "url": "https://xmasmore.com/products/vlr-05-250/",
+   "sku_base": "VLR-05",
+   "name": "VLR-05 – Wired Velvet Ribbon - With Lace",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "sizes": [
+    "63mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260822/2235b23a711349c09861efd8cc9c484b.webp?v=1787389399",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "vlr-06-251",
+   "url": "https://xmasmore.com/products/vlr-06-251/",
+   "sku_base": "VLR-06",
+   "name": "VLR-06 – Wired Velvet Ribbon - With Lace",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "sizes": [
+    "63mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260822/b79ba297084243369ec0ae6536266d92.webp?v=1787389462",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "vpbr-01-232",
+   "url": "https://xmasmore.com/products/vpbr-01-232/",
+   "sku_base": "VPBR-01",
+   "name": "VPBR-01 – Wired Velvet Ribbon - Patterns Back",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260819/e3a7370c6e344f10bd20d64f30fa6de1.webp?v=1787122439",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "vpbr-02-233",
+   "url": "https://xmasmore.com/products/vpbr-02-233/",
+   "sku_base": "VPBR-02",
+   "name": "VPBR-02 – Wired Velvet Ribbon - Patterns Back",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260819/75b465aa3de34d7f828f62f8b779e044.webp?v=1787122565",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "vppr-01-240",
+   "url": "https://xmasmore.com/products/vppr-01-240/",
+   "sku_base": "VPPR-01",
+   "name": "VPPR-01 – Wired Velvet Ribbon - Patterns Printed",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260822/d5cbfdc4c29c4a60b084d121e35c4065.webp?v=1787365635",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "vppr-02-242",
+   "url": "https://xmasmore.com/products/vppr-02-242/",
+   "sku_base": "VPPR-02",
+   "name": "VPPR-02 – Wired Velvet Ribbon - Patterns Printed",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260822/62a535ef62184a6fb3788c779c67d71d.webp?v=1787385472",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "vppr-03-243",
+   "url": "https://xmasmore.com/products/vppr-03-243/",
+   "sku_base": "VPPR-03",
+   "name": "VPPR-03 – Wired Velvet Ribbon - Patterns Printed",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260822/6204b6d696e74b28a53c080b0dd1276d.webp?v=1787387080",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "vppr-04-244",
+   "url": "https://xmasmore.com/products/vppr-04-244/",
+   "sku_base": "VPPR-04",
+   "name": "VPPR-04 – Wired Velvet Ribbon - Patterns Printed",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260822/706ae86fc79d434b9dadcb3b1c0e375c.webp?v=1787387318",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "vppr-05-245",
+   "url": "https://xmasmore.com/products/vppr-05-245/",
+   "sku_base": "VPPR-05",
+   "name": "VPPR-05 – Wired Velvet Ribbon - Patterns Printed",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260822/779826e0271f4ce19d99e70bb7e8d606.webp?v=1787387383",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "vrwr-01-225",
+   "url": "https://xmasmore.com/products/vrwr-01-225/",
+   "sku_base": "VRWR-01",
+   "name": "VRWR-01 – Wired Velvet Ribbon - Red and White",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260819/4b419b00e1a9407180a0c5b3c46b47a7.webp?v=1787120981",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "vrwr-02-226",
+   "url": "https://xmasmore.com/products/vrwr-02-226/",
+   "sku_base": "VRWR-02",
+   "name": "VRWR-02 – Wired Velvet Ribbon - Red and White",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260819/a9fcc4acf23648949a33600b5d57f34f.webp?v=1787121044",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "vrwr-03-227",
+   "url": "https://xmasmore.com/products/vrwr-03-227/",
+   "sku_base": "VRWR-03",
+   "name": "VRWR-03 – Wired Velvet Ribbon - Red and White",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "sizes": [
+    "38mm",
+    "63mm",
+    "100mm"
+   ],
+   "image": "https://xmasmore.com/media/uploads/20260819/f55041de9c994949b575072300581d96.webp?v=1787121094",
+   "item_no_found": true,
+   "active": true
+  },
+  {
+   "slug": "halloween-collections-1-274",
+   "url": "https://xmasmore.com/products/halloween-collections-1-274/",
+   "sku_base": "HALLOWEEN COLLECTIONS-1",
+   "name": "Halloween Collections-1 – Wired Knitting Stripes",
+   "series": "",
+   "sub_category": "",
+   "material": "Polyester",
+   "sizes": [
+    "38mm",
+    "50mm"
+   ],
+   "image": "",
+   "active": true
+  }
+ ],
+ "skus": [
+  {
+   "sku": "BBPR-01-38",
+   "name": "BBPR-01 – Wired Glitter Ribbon with Patterns Printed",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Bling-Bling Ribbon",
+   "material": "Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/bbpr-01-272/",
+   "image": "https://xmasmore.com/media/uploads/20260826/3f7b18f4042b4c6cbc9a2b23fd1c62cd.webp?v=1787755703",
+   "active": true
+  },
+  {
+   "sku": "BBPR-01-63",
+   "name": "BBPR-01 – Wired Glitter Ribbon with Patterns Printed",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Bling-Bling Ribbon",
+   "material": "Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/bbpr-01-272/",
+   "image": "https://xmasmore.com/media/uploads/20260826/3f7b18f4042b4c6cbc9a2b23fd1c62cd.webp?v=1787755703",
+   "active": true
+  },
+  {
+   "sku": "BBPR-01-100",
+   "name": "BBPR-01 – Wired Glitter Ribbon with Patterns Printed",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Bling-Bling Ribbon",
+   "material": "Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/bbpr-01-272/",
+   "image": "https://xmasmore.com/media/uploads/20260826/3f7b18f4042b4c6cbc9a2b23fd1c62cd.webp?v=1787755703",
+   "active": true
+  },
+  {
+   "sku": "BDR-01-38",
+   "name": "BDR-01 – Disco Theme Ribbon",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Bling-Bling Ribbon",
+   "material": "80% PET; 20% Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/bdr-01-262/",
+   "image": "https://xmasmore.com/media/uploads/20260822/32a48231f331401bbfe62d6874742a8e.webp?v=1787404525",
+   "active": true
+  },
+  {
+   "sku": "BDR-01-63",
+   "name": "BDR-01 – Disco Theme Ribbon",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Bling-Bling Ribbon",
+   "material": "80% PET; 20% Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/bdr-01-262/",
+   "image": "https://xmasmore.com/media/uploads/20260822/32a48231f331401bbfe62d6874742a8e.webp?v=1787404525",
+   "active": true
+  },
+  {
+   "sku": "BDR-01-100",
+   "name": "BDR-01 – Disco Theme Ribbon",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Bling-Bling Ribbon",
+   "material": "80% PET; 20% Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/bdr-01-262/",
+   "image": "https://xmasmore.com/media/uploads/20260822/32a48231f331401bbfe62d6874742a8e.webp?v=1787404525",
+   "active": true
+  },
+  {
+   "sku": "BGSR-01-38",
+   "name": "BGSR-01 – Wired Glitter and Shinning Ribbons",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Bling-Bling Ribbon",
+   "material": "Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/bgsr-01-263/",
+   "image": "https://xmasmore.com/media/uploads/20260824/c609d4d245db4c9a996ef7067477fba0.webp?v=1787559252",
+   "active": true
+  },
+  {
+   "sku": "BGSR-01-63",
+   "name": "BGSR-01 – Wired Glitter and Shinning Ribbons",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Bling-Bling Ribbon",
+   "material": "Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/bgsr-01-263/",
+   "image": "https://xmasmore.com/media/uploads/20260824/c609d4d245db4c9a996ef7067477fba0.webp?v=1787559252",
+   "active": true
+  },
+  {
+   "sku": "BGSR-01-100",
+   "name": "BGSR-01 – Wired Glitter and Shinning Ribbons",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Bling-Bling Ribbon",
+   "material": "Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/bgsr-01-263/",
+   "image": "https://xmasmore.com/media/uploads/20260824/c609d4d245db4c9a996ef7067477fba0.webp?v=1787559252",
+   "active": true
+  },
+  {
+   "sku": "BGSR-02-38",
+   "name": "BGSR-02 – Wired Glitter and Shinning Ribbons",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Bling-Bling Ribbon",
+   "material": "Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/bgsr-02-264/",
+   "image": "https://xmasmore.com/media/uploads/20260824/3d6c69eb4cf54a9b9db88e1fdb005dad.webp?v=1787559724",
+   "active": true
+  },
+  {
+   "sku": "BGSR-02-63",
+   "name": "BGSR-02 – Wired Glitter and Shinning Ribbons",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Bling-Bling Ribbon",
+   "material": "Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/bgsr-02-264/",
+   "image": "https://xmasmore.com/media/uploads/20260824/3d6c69eb4cf54a9b9db88e1fdb005dad.webp?v=1787559724",
+   "active": true
+  },
+  {
+   "sku": "BGSR-02-100",
+   "name": "BGSR-02 – Wired Glitter and Shinning Ribbons",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Bling-Bling Ribbon",
+   "material": "Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/bgsr-02-264/",
+   "image": "https://xmasmore.com/media/uploads/20260824/3d6c69eb4cf54a9b9db88e1fdb005dad.webp?v=1787559724",
+   "active": true
+  },
+  {
+   "sku": "BGSR-03-38",
+   "name": "BGSR-03 – Wired Glitter and Shinning Ribbons",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Bling-Bling Ribbon",
+   "material": "Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/bgsr-03-265/",
+   "image": "https://xmasmore.com/media/uploads/20260826/c788fdd963e14d9f87406f3030b60f69.webp?v=1787714131",
+   "active": true
+  },
+  {
+   "sku": "BGSR-03-63",
+   "name": "BGSR-03 – Wired Glitter and Shinning Ribbons",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Bling-Bling Ribbon",
+   "material": "Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/bgsr-03-265/",
+   "image": "https://xmasmore.com/media/uploads/20260826/c788fdd963e14d9f87406f3030b60f69.webp?v=1787714131",
+   "active": true
+  },
+  {
+   "sku": "BGSR-03-100",
+   "name": "BGSR-03 – Wired Glitter and Shinning Ribbons",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Bling-Bling Ribbon",
+   "material": "Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/bgsr-03-265/",
+   "image": "https://xmasmore.com/media/uploads/20260826/c788fdd963e14d9f87406f3030b60f69.webp?v=1787714131",
+   "active": true
+  },
+  {
+   "sku": "BGSR-04-38",
+   "name": "BGSR-04 – Wired Glitter and Shinning Ribbons",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Bling-Bling Ribbon",
+   "material": "Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/bgsr-04-266/",
+   "image": "https://xmasmore.com/media/uploads/20260826/5976bd9322a94c5a93002d21d28cded6.webp?v=1787714943",
+   "active": true
+  },
+  {
+   "sku": "BGSR-04-63",
+   "name": "BGSR-04 – Wired Glitter and Shinning Ribbons",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Bling-Bling Ribbon",
+   "material": "Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/bgsr-04-266/",
+   "image": "https://xmasmore.com/media/uploads/20260826/5976bd9322a94c5a93002d21d28cded6.webp?v=1787714943",
+   "active": true
+  },
+  {
+   "sku": "BGSR-04-100",
+   "name": "BGSR-04 – Wired Glitter and Shinning Ribbons",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Bling-Bling Ribbon",
+   "material": "Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/bgsr-04-266/",
+   "image": "https://xmasmore.com/media/uploads/20260826/5976bd9322a94c5a93002d21d28cded6.webp?v=1787714943",
+   "active": true
+  },
+  {
+   "sku": "BGSR-05-38",
+   "name": "BGSR-05 – Wired Glitter and Shinning Ribbons",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Bling-Bling Ribbon",
+   "material": "Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/bgsr-05-270/",
+   "image": "https://xmasmore.com/media/uploads/20260826/2895fcbc60134a368111ff8b2f0a6b4c.webp?v=1787755236",
+   "active": true
+  },
+  {
+   "sku": "BGSR-05-63",
+   "name": "BGSR-05 – Wired Glitter and Shinning Ribbons",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Bling-Bling Ribbon",
+   "material": "Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/bgsr-05-270/",
+   "image": "https://xmasmore.com/media/uploads/20260826/2895fcbc60134a368111ff8b2f0a6b4c.webp?v=1787755236",
+   "active": true
+  },
+  {
+   "sku": "BGSR-05-100",
+   "name": "BGSR-05 – Wired Glitter and Shinning Ribbons",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Bling-Bling Ribbon",
+   "material": "Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/bgsr-05-270/",
+   "image": "https://xmasmore.com/media/uploads/20260826/2895fcbc60134a368111ff8b2f0a6b4c.webp?v=1787755236",
+   "active": true
+  },
+  {
+   "sku": "KCDR-01-38",
+   "name": "KCDR-01 – Wired Knitting Check and Dots",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Knitting Ribbon",
+   "material": "80% Acrylic, 20% Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/kcdr-01-260/",
+   "image": "https://xmasmore.com/media/uploads/20260822/3e0f7d015db3425c8406088969f46fc2.webp?v=1787404000",
+   "active": true
+  },
+  {
+   "sku": "KCDR-01-63",
+   "name": "KCDR-01 – Wired Knitting Check and Dots",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Knitting Ribbon",
+   "material": "80% Acrylic, 20% Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/kcdr-01-260/",
+   "image": "https://xmasmore.com/media/uploads/20260822/3e0f7d015db3425c8406088969f46fc2.webp?v=1787404000",
+   "active": true
+  },
+  {
+   "sku": "KCDR-01-100",
+   "name": "KCDR-01 – Wired Knitting Check and Dots",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Knitting Ribbon",
+   "material": "80% Acrylic, 20% Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/kcdr-01-260/",
+   "image": "https://xmasmore.com/media/uploads/20260822/3e0f7d015db3425c8406088969f46fc2.webp?v=1787404000",
+   "active": true
+  },
+  {
+   "sku": "KCDR-02-38",
+   "name": "KCDR-02 – Wired Knitting Check and Dots",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Knitting Ribbon",
+   "material": "80% Acrylic, 20% Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/kcdr-02-261/",
+   "image": "https://xmasmore.com/media/uploads/20260822/3ff9c01aa5cb4956ac8d41e89bcaf832.webp?v=1787404058",
+   "active": true
+  },
+  {
+   "sku": "KCDR-02-63",
+   "name": "KCDR-02 – Wired Knitting Check and Dots",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Knitting Ribbon",
+   "material": "80% Acrylic, 20% Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/kcdr-02-261/",
+   "image": "https://xmasmore.com/media/uploads/20260822/3ff9c01aa5cb4956ac8d41e89bcaf832.webp?v=1787404058",
+   "active": true
+  },
+  {
+   "sku": "KCDR-02-100",
+   "name": "KCDR-02 – Wired Knitting Check and Dots",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Knitting Ribbon",
+   "material": "80% Acrylic, 20% Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/kcdr-02-261/",
+   "image": "https://xmasmore.com/media/uploads/20260822/3ff9c01aa5cb4956ac8d41e89bcaf832.webp?v=1787404058",
+   "active": true
+  },
+  {
+   "sku": "KSF-01-38",
+   "name": "KSF-01 – Wired Knitting Snowflakes",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Knitting Ribbon",
+   "material": "80% Acrylic, 20% Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/ksf-01-257/",
+   "image": "https://xmasmore.com/media/uploads/20260822/8b99eadc79f4461aa06f8dd0771acdab.webp?v=1787403587",
+   "active": true
+  },
+  {
+   "sku": "KSF-01-63",
+   "name": "KSF-01 – Wired Knitting Snowflakes",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Knitting Ribbon",
+   "material": "80% Acrylic, 20% Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/ksf-01-257/",
+   "image": "https://xmasmore.com/media/uploads/20260822/8b99eadc79f4461aa06f8dd0771acdab.webp?v=1787403587",
+   "active": true
+  },
+  {
+   "sku": "KSF-01-100",
+   "name": "KSF-01 – Wired Knitting Snowflakes",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Knitting Ribbon",
+   "material": "80% Acrylic, 20% Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/ksf-01-257/",
+   "image": "https://xmasmore.com/media/uploads/20260822/8b99eadc79f4461aa06f8dd0771acdab.webp?v=1787403587",
+   "active": true
+  },
+  {
+   "sku": "KSF-02-38",
+   "name": "KSF-02 – Wired Knitting Snowflakes",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Knitting Ribbon",
+   "material": "80% Acrylic, 20% Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/ksf-02-258/",
+   "image": "https://xmasmore.com/media/uploads/20260822/7c6c5c67fd964f4ba227e767906f06c8.webp?v=1787403639",
+   "active": true
+  },
+  {
+   "sku": "KSF-02-63",
+   "name": "KSF-02 – Wired Knitting Snowflakes",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Knitting Ribbon",
+   "material": "80% Acrylic, 20% Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/ksf-02-258/",
+   "image": "https://xmasmore.com/media/uploads/20260822/7c6c5c67fd964f4ba227e767906f06c8.webp?v=1787403639",
+   "active": true
+  },
+  {
+   "sku": "KSF-02-100",
+   "name": "KSF-02 – Wired Knitting Snowflakes",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Knitting Ribbon",
+   "material": "80% Acrylic, 20% Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/ksf-02-258/",
+   "image": "https://xmasmore.com/media/uploads/20260822/7c6c5c67fd964f4ba227e767906f06c8.webp?v=1787403639",
+   "active": true
+  },
+  {
+   "sku": "KSR-01-38",
+   "name": "KSR-01 – Wired Knitting Stripes",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Knitting Ribbon",
+   "material": "80% Acrylic, 20% Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/ksr-01-252/",
+   "image": "https://xmasmore.com/media/uploads/20260822/e536c0c058314defbfc69d06fb4f14ea.webp?v=1787402667",
+   "active": true
+  },
+  {
+   "sku": "KSR-01-63",
+   "name": "KSR-01 – Wired Knitting Stripes",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Knitting Ribbon",
+   "material": "80% Acrylic, 20% Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/ksr-01-252/",
+   "image": "https://xmasmore.com/media/uploads/20260822/e536c0c058314defbfc69d06fb4f14ea.webp?v=1787402667",
+   "active": true
+  },
+  {
+   "sku": "KSR-01-100",
+   "name": "KSR-01 – Wired Knitting Stripes",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Knitting Ribbon",
+   "material": "80% Acrylic, 20% Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/ksr-01-252/",
+   "image": "https://xmasmore.com/media/uploads/20260822/e536c0c058314defbfc69d06fb4f14ea.webp?v=1787402667",
+   "active": true
+  },
+  {
+   "sku": "KSR-02-38",
+   "name": "KSR-02 – Wired Knitting Stripes",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Knitting Ribbon",
+   "material": "80% Acrylic, 20% Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/ksr-02-253/",
+   "image": "https://xmasmore.com/media/uploads/20260822/34f1d195ccd348df870c61c10d88b126.webp?v=1787402719",
+   "active": true
+  },
+  {
+   "sku": "KSR-02-63",
+   "name": "KSR-02 – Wired Knitting Stripes",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Knitting Ribbon",
+   "material": "80% Acrylic, 20% Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/ksr-02-253/",
+   "image": "https://xmasmore.com/media/uploads/20260822/34f1d195ccd348df870c61c10d88b126.webp?v=1787402719",
+   "active": true
+  },
+  {
+   "sku": "KSR-02-100",
+   "name": "KSR-02 – Wired Knitting Stripes",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Knitting Ribbon",
+   "material": "80% Acrylic, 20% Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/ksr-02-253/",
+   "image": "https://xmasmore.com/media/uploads/20260822/34f1d195ccd348df870c61c10d88b126.webp?v=1787402719",
+   "active": true
+  },
+  {
+   "sku": "KSR-03-38",
+   "name": "KSR-03 – Wired Knitting Stripes",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Knitting Ribbon",
+   "material": "80% Acrylic, 20% Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/ksr-03-254/",
+   "image": "https://xmasmore.com/media/uploads/20260822/1570fb90990048c5b47f02a91c76ef75.webp?v=1787402790",
+   "active": true
+  },
+  {
+   "sku": "KSR-03-63",
+   "name": "KSR-03 – Wired Knitting Stripes",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Knitting Ribbon",
+   "material": "80% Acrylic, 20% Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/ksr-03-254/",
+   "image": "https://xmasmore.com/media/uploads/20260822/1570fb90990048c5b47f02a91c76ef75.webp?v=1787402790",
+   "active": true
+  },
+  {
+   "sku": "KSR-03-100",
+   "name": "KSR-03 – Wired Knitting Stripes",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Knitting Ribbon",
+   "material": "80% Acrylic, 20% Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/ksr-03-254/",
+   "image": "https://xmasmore.com/media/uploads/20260822/1570fb90990048c5b47f02a91c76ef75.webp?v=1787402790",
+   "active": true
+  },
+  {
+   "sku": "KSR-04-38",
+   "name": "KSR-04 – Wired Knitting Stripes",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Knitting Ribbon",
+   "material": "Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/ksr-04-255/",
+   "image": "https://xmasmore.com/media/uploads/20260822/c03e246d2b4a488686064479bf81e799.webp?v=1787402901",
+   "active": true
+  },
+  {
+   "sku": "KSR-04-63",
+   "name": "KSR-04 – Wired Knitting Stripes",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Knitting Ribbon",
+   "material": "Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/ksr-04-255/",
+   "image": "https://xmasmore.com/media/uploads/20260822/c03e246d2b4a488686064479bf81e799.webp?v=1787402901",
+   "active": true
+  },
+  {
+   "sku": "KSR-04-100",
+   "name": "KSR-04 – Wired Knitting Stripes",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Knitting Ribbon",
+   "material": "Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/ksr-04-255/",
+   "image": "https://xmasmore.com/media/uploads/20260822/c03e246d2b4a488686064479bf81e799.webp?v=1787402901",
+   "active": true
+  },
+  {
+   "sku": "KSR-05-38",
+   "name": "KSR-05 – Wired Knitting Stripes",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "80% Acrylic, 20% Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/ksr-05-256/",
+   "image": "https://xmasmore.com/media/uploads/20260822/e29d5a8130da4c7d8c46e6cccee06640.webp?v=1787402976",
+   "active": true
+  },
+  {
+   "sku": "KSR-05-63",
+   "name": "KSR-05 – Wired Knitting Stripes",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "80% Acrylic, 20% Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/ksr-05-256/",
+   "image": "https://xmasmore.com/media/uploads/20260822/e29d5a8130da4c7d8c46e6cccee06640.webp?v=1787402976",
+   "active": true
+  },
+  {
+   "sku": "KSR-05-100",
+   "name": "KSR-05 – Wired Knitting Stripes",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "80% Acrylic, 20% Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/ksr-05-256/",
+   "image": "https://xmasmore.com/media/uploads/20260822/e29d5a8130da4c7d8c46e6cccee06640.webp?v=1787402976",
+   "active": true
+  },
+  {
+   "sku": "KUR-01-89",
+   "name": "KUR-01 – Unwired Knitting Ribbon",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Knitting Ribbon",
+   "material": "80% Acrylic, 20% Polyester",
+   "size": "89mm",
+   "url": "https://xmasmore.com/products/kur-01-259/",
+   "image": "https://xmasmore.com/media/uploads/20260822/d69c584bfc214e5794d10af936ac281f.webp?v=1787403771",
+   "active": true
+  },
+  {
+   "sku": "RGSR-06-38",
+   "name": "RGSR-06 – Wired Glitter and Shinning Ribbons",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Bling-Bling Ribbon",
+   "material": "Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/rgsr-06-271/",
+   "image": "https://xmasmore.com/media/uploads/20260826/073eede13afd40a0a3ff3ad653788fb1.webp?v=1787755609",
+   "active": true
+  },
+  {
+   "sku": "RGSR-06-63",
+   "name": "RGSR-06 – Wired Glitter and Shinning Ribbons",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Bling-Bling Ribbon",
+   "material": "Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/rgsr-06-271/",
+   "image": "https://xmasmore.com/media/uploads/20260826/073eede13afd40a0a3ff3ad653788fb1.webp?v=1787755609",
+   "active": true
+  },
+  {
+   "sku": "RGSR-06-100",
+   "name": "RGSR-06 – Wired Glitter and Shinning Ribbons",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Bling-Bling Ribbon",
+   "material": "Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/rgsr-06-271/",
+   "image": "https://xmasmore.com/media/uploads/20260826/073eede13afd40a0a3ff3ad653788fb1.webp?v=1787755609",
+   "active": true
+  },
+  {
+   "sku": "VBBR-01-38",
+   "name": "VBBR-01 – Wired Velvet Ribbon - With Beads / Bells",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/vbbr-01-234/",
+   "image": "https://xmasmore.com/media/uploads/20260819/df56f1d5f360448db710ddecab67a270.webp?v=1787144450",
+   "active": true
+  },
+  {
+   "sku": "VBBR-01-63",
+   "name": "VBBR-01 – Wired Velvet Ribbon - With Beads / Bells",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/vbbr-01-234/",
+   "image": "https://xmasmore.com/media/uploads/20260819/df56f1d5f360448db710ddecab67a270.webp?v=1787144450",
+   "active": true
+  },
+  {
+   "sku": "VBBR-01-100",
+   "name": "VBBR-01 – Wired Velvet Ribbon - With Beads / Bells",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/vbbr-01-234/",
+   "image": "https://xmasmore.com/media/uploads/20260819/df56f1d5f360448db710ddecab67a270.webp?v=1787144450",
+   "active": true
+  },
+  {
+   "sku": "VBBR-02-38",
+   "name": "VBBR-02 – Wired Velvet Ribbon - With Beads / Bells",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/vbbr-02-235/",
+   "image": "https://xmasmore.com/media/uploads/20260821/0aa355b69a594179809168dcb8fec67f.webp?v=1787275461",
+   "active": true
+  },
+  {
+   "sku": "VBBR-02-63",
+   "name": "VBBR-02 – Wired Velvet Ribbon - With Beads / Bells",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/vbbr-02-235/",
+   "image": "https://xmasmore.com/media/uploads/20260821/0aa355b69a594179809168dcb8fec67f.webp?v=1787275461",
+   "active": true
+  },
+  {
+   "sku": "VBBR-02-100",
+   "name": "VBBR-02 – Wired Velvet Ribbon - With Beads / Bells",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/vbbr-02-235/",
+   "image": "https://xmasmore.com/media/uploads/20260821/0aa355b69a594179809168dcb8fec67f.webp?v=1787275461",
+   "active": true
+  },
+  {
+   "sku": "VCR-01-38",
+   "name": "VCR-01 – Wired Velvet Ribbon - Contrast Colors",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/vcr-01-228/",
+   "image": "https://xmasmore.com/media/uploads/20260819/5e159b86cb484935bb1e5b1f335b9740.webp?v=1787121250",
+   "active": true
+  },
+  {
+   "sku": "VCR-01-63",
+   "name": "VCR-01 – Wired Velvet Ribbon - Contrast Colors",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/vcr-01-228/",
+   "image": "https://xmasmore.com/media/uploads/20260819/5e159b86cb484935bb1e5b1f335b9740.webp?v=1787121250",
+   "active": true
+  },
+  {
+   "sku": "VCR-01-100",
+   "name": "VCR-01 – Wired Velvet Ribbon - Contrast Colors",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/vcr-01-228/",
+   "image": "https://xmasmore.com/media/uploads/20260819/5e159b86cb484935bb1e5b1f335b9740.webp?v=1787121250",
+   "active": true
+  },
+  {
+   "sku": "VER-01-38",
+   "name": "VER-01 – Wired Velvet Ribbon - Embossed Patterns",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/ver-01-229/",
+   "image": "https://xmasmore.com/media/uploads/20260819/730e9e3d6eda4900aa09b70d511b4335.webp?v=1787121369",
+   "active": true
+  },
+  {
+   "sku": "VER-01-63",
+   "name": "VER-01 – Wired Velvet Ribbon - Embossed Patterns",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/ver-01-229/",
+   "image": "https://xmasmore.com/media/uploads/20260819/730e9e3d6eda4900aa09b70d511b4335.webp?v=1787121369",
+   "active": true
+  },
+  {
+   "sku": "VER-01-100",
+   "name": "VER-01 – Wired Velvet Ribbon - Embossed Patterns",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/ver-01-229/",
+   "image": "https://xmasmore.com/media/uploads/20260819/730e9e3d6eda4900aa09b70d511b4335.webp?v=1787121369",
+   "active": true
+  },
+  {
+   "sku": "VER-02-38",
+   "name": "VER-02 – Wired Velvet Ribbon - Embossed Patterns",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/ver-02-230/",
+   "image": "https://xmasmore.com/media/uploads/20260819/402ddc0941df430e80f31dd719f9b0bc.webp?v=1787121813",
+   "active": true
+  },
+  {
+   "sku": "VER-02-63",
+   "name": "VER-02 – Wired Velvet Ribbon - Embossed Patterns",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/ver-02-230/",
+   "image": "https://xmasmore.com/media/uploads/20260819/402ddc0941df430e80f31dd719f9b0bc.webp?v=1787121813",
+   "active": true
+  },
+  {
+   "sku": "VER-02-100",
+   "name": "VER-02 – Wired Velvet Ribbon - Embossed Patterns",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/ver-02-230/",
+   "image": "https://xmasmore.com/media/uploads/20260819/402ddc0941df430e80f31dd719f9b0bc.webp?v=1787121813",
+   "active": true
+  },
+  {
+   "sku": "VFR-01-38",
+   "name": "VFR-01 – Wired Velvet Ribbon - Fuzzy edges",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/vfr-01-188/",
+   "image": "https://xmasmore.com/media/uploads/20260819/6e02ca55ff324089b9b433d74e7e0cde.webp?v=1787119275",
+   "active": true
+  },
+  {
+   "sku": "VFR-01-63",
+   "name": "VFR-01 – Wired Velvet Ribbon - Fuzzy edges",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/vfr-01-188/",
+   "image": "https://xmasmore.com/media/uploads/20260819/6e02ca55ff324089b9b433d74e7e0cde.webp?v=1787119275",
+   "active": true
+  },
+  {
+   "sku": "VFR-01-100",
+   "name": "VFR-01 – Wired Velvet Ribbon - Fuzzy edges",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/vfr-01-188/",
+   "image": "https://xmasmore.com/media/uploads/20260819/6e02ca55ff324089b9b433d74e7e0cde.webp?v=1787119275",
+   "active": true
+  },
+  {
+   "sku": "VFR-02-38",
+   "name": "VFR-02 – Wired Velvet Ribbon - Fuzzy edges",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/vfr-02-189/",
+   "image": "https://xmasmore.com/media/uploads/20260819/d8b4e5c88a5d42e1969da4be87a0ffeb.webp?v=1787119389",
+   "active": true
+  },
+  {
+   "sku": "VFR-02-63",
+   "name": "VFR-02 – Wired Velvet Ribbon - Fuzzy edges",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/vfr-02-189/",
+   "image": "https://xmasmore.com/media/uploads/20260819/d8b4e5c88a5d42e1969da4be87a0ffeb.webp?v=1787119389",
+   "active": true
+  },
+  {
+   "sku": "VFR-02-100",
+   "name": "VFR-02 – Wired Velvet Ribbon - Fuzzy edges",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/vfr-02-189/",
+   "image": "https://xmasmore.com/media/uploads/20260819/d8b4e5c88a5d42e1969da4be87a0ffeb.webp?v=1787119389",
+   "active": true
+  },
+  {
+   "sku": "VFR-03-38",
+   "name": "VFR-03 – Wired Velvet Ribbon - Fuzzy edges",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/vfr-03-190/",
+   "image": "https://xmasmore.com/media/uploads/20260819/49607ad4a21044778cf65b7eeba07d21.webp?v=1787119481",
+   "active": true
+  },
+  {
+   "sku": "VFR-03-63",
+   "name": "VFR-03 – Wired Velvet Ribbon - Fuzzy edges",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/vfr-03-190/",
+   "image": "https://xmasmore.com/media/uploads/20260819/49607ad4a21044778cf65b7eeba07d21.webp?v=1787119481",
+   "active": true
+  },
+  {
+   "sku": "VFR-03-100",
+   "name": "VFR-03 – Wired Velvet Ribbon - Fuzzy edges",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/vfr-03-190/",
+   "image": "https://xmasmore.com/media/uploads/20260819/49607ad4a21044778cf65b7eeba07d21.webp?v=1787119481",
+   "active": true
+  },
+  {
+   "sku": "VFR-04-38",
+   "name": "VFR-04 – Wired Velvet Ribbon - Fuzzy edges",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/vfr-04-191/",
+   "image": "https://xmasmore.com/media/uploads/20260819/a0d751fc8454485b803ff5943cc80d39.webp?v=1787119888",
+   "active": true
+  },
+  {
+   "sku": "VFR-04-63",
+   "name": "VFR-04 – Wired Velvet Ribbon - Fuzzy edges",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/vfr-04-191/",
+   "image": "https://xmasmore.com/media/uploads/20260819/a0d751fc8454485b803ff5943cc80d39.webp?v=1787119888",
+   "active": true
+  },
+  {
+   "sku": "VFR-04-100",
+   "name": "VFR-04 – Wired Velvet Ribbon - Fuzzy edges",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/vfr-04-191/",
+   "image": "https://xmasmore.com/media/uploads/20260819/a0d751fc8454485b803ff5943cc80d39.webp?v=1787119888",
+   "active": true
+  },
+  {
+   "sku": "VFR-05-38",
+   "name": "VFR-05 – Wired Velvet Ribbon - Fuzzy edges",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/vfr-05-192/",
+   "image": "https://xmasmore.com/media/uploads/20260819/83fc8269dfce40039ca662fcaae6ebf4.webp?v=1787120429",
+   "active": true
+  },
+  {
+   "sku": "VFR-05-63",
+   "name": "VFR-05 – Wired Velvet Ribbon - Fuzzy edges",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/vfr-05-192/",
+   "image": "https://xmasmore.com/media/uploads/20260819/83fc8269dfce40039ca662fcaae6ebf4.webp?v=1787120429",
+   "active": true
+  },
+  {
+   "sku": "VFR-05-100",
+   "name": "VFR-05 – Wired Velvet Ribbon - Fuzzy edges",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/vfr-05-192/",
+   "image": "https://xmasmore.com/media/uploads/20260819/83fc8269dfce40039ca662fcaae6ebf4.webp?v=1787120429",
+   "active": true
+  },
+  {
+   "sku": "VFR-06-63",
+   "name": "VFR-06 – Wired Velvet Ribbon - Fuzzy edges",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/vfr-06-268/",
+   "image": "https://xmasmore.com/media/uploads/20260826/7e5bcdf4ef544e41beedd44c94ac6617.webp?v=1787754074",
+   "active": true
+  },
+  {
+   "sku": "VGBR-01-38",
+   "name": "VGBR-01 – Wired Velvet Ribbon - Glitter Back",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/vgbr-01-231/",
+   "image": "https://xmasmore.com/media/uploads/20260819/09563062495f4593b80667b637ef6960.webp?v=1787122092",
+   "active": true
+  },
+  {
+   "sku": "VGBR-01-63",
+   "name": "VGBR-01 – Wired Velvet Ribbon - Glitter Back",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/vgbr-01-231/",
+   "image": "https://xmasmore.com/media/uploads/20260819/09563062495f4593b80667b637ef6960.webp?v=1787122092",
+   "active": true
+  },
+  {
+   "sku": "VGBR-01-100",
+   "name": "VGBR-01 – Wired Velvet Ribbon - Glitter Back",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/vgbr-01-231/",
+   "image": "https://xmasmore.com/media/uploads/20260819/09563062495f4593b80667b637ef6960.webp?v=1787122092",
+   "active": true
+  },
+  {
+   "sku": "VGBR-02-38",
+   "name": "VGBR-02 – Wired Velvet Ribbon with metallic back",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/vgbr-02-269/",
+   "image": "https://xmasmore.com/media/uploads/20260826/786f1d657b6b43a3a8a7e4310299c291.webp?v=1787754508",
+   "active": true
+  },
+  {
+   "sku": "VGBR-02-63",
+   "name": "VGBR-02 – Wired Velvet Ribbon with metallic back",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/vgbr-02-269/",
+   "image": "https://xmasmore.com/media/uploads/20260826/786f1d657b6b43a3a8a7e4310299c291.webp?v=1787754508",
+   "active": true
+  },
+  {
+   "sku": "VGBR-02-100",
+   "name": "VGBR-02 – Wired Velvet Ribbon with metallic back",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/vgbr-02-269/",
+   "image": "https://xmasmore.com/media/uploads/20260826/786f1d657b6b43a3a8a7e4310299c291.webp?v=1787754508",
+   "active": true
+  },
+  {
+   "sku": "VGPR-01-38",
+   "name": "VGPR-01 – Wired Velvet Ribbon - Glitter Printed",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/vgpr-01-236/",
+   "image": "https://xmasmore.com/media/uploads/20260821/83a7c8f1554c4c75b33945f6898524bb.webp?v=1787279283",
+   "active": true
+  },
+  {
+   "sku": "VGPR-01-63",
+   "name": "VGPR-01 – Wired Velvet Ribbon - Glitter Printed",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/vgpr-01-236/",
+   "image": "https://xmasmore.com/media/uploads/20260821/83a7c8f1554c4c75b33945f6898524bb.webp?v=1787279283",
+   "active": true
+  },
+  {
+   "sku": "VGPR-01-100",
+   "name": "VGPR-01 – Wired Velvet Ribbon - Glitter Printed",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/vgpr-01-236/",
+   "image": "https://xmasmore.com/media/uploads/20260821/83a7c8f1554c4c75b33945f6898524bb.webp?v=1787279283",
+   "active": true
+  },
+  {
+   "sku": "VGPR-02-38",
+   "name": "VGPR-02 – Wired Velvet Ribbon - Glitter Printed",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/vgpr-02-237/",
+   "image": "https://xmasmore.com/media/uploads/20260821/26d57918eb96497abbbb01fd66cf3b32.webp?v=1787280092",
+   "active": true
+  },
+  {
+   "sku": "VGPR-02-63",
+   "name": "VGPR-02 – Wired Velvet Ribbon - Glitter Printed",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/vgpr-02-237/",
+   "image": "https://xmasmore.com/media/uploads/20260821/26d57918eb96497abbbb01fd66cf3b32.webp?v=1787280092",
+   "active": true
+  },
+  {
+   "sku": "VGPR-02-100",
+   "name": "VGPR-02 – Wired Velvet Ribbon - Glitter Printed",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/vgpr-02-237/",
+   "image": "https://xmasmore.com/media/uploads/20260821/26d57918eb96497abbbb01fd66cf3b32.webp?v=1787280092",
+   "active": true
+  },
+  {
+   "sku": "VGPR-04-38",
+   "name": "VGPR-04 – Wired Velvet Ribbon - Glitter Printed",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/vgpr-04-238/",
+   "image": "https://xmasmore.com/media/uploads/20260821/38f6e1fb9e9040a7bf97d9284ebf2bdd.webp?v=1787307484",
+   "active": true
+  },
+  {
+   "sku": "VGPR-04-63",
+   "name": "VGPR-04 – Wired Velvet Ribbon - Glitter Printed",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/vgpr-04-238/",
+   "image": "https://xmasmore.com/media/uploads/20260821/38f6e1fb9e9040a7bf97d9284ebf2bdd.webp?v=1787307484",
+   "active": true
+  },
+  {
+   "sku": "VGPR-04-100",
+   "name": "VGPR-04 – Wired Velvet Ribbon - Glitter Printed",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/vgpr-04-238/",
+   "image": "https://xmasmore.com/media/uploads/20260821/38f6e1fb9e9040a7bf97d9284ebf2bdd.webp?v=1787307484",
+   "active": true
+  },
+  {
+   "sku": "VGPR-05-38",
+   "name": "VGPR-05 – Wired Velvet Ribbon - Glitter Printed",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/vgpr-05-239/",
+   "image": "https://xmasmore.com/media/uploads/20260822/83eeea1e6b3d4fe8b722884148b0ba7f.webp?v=1787360467",
+   "active": true
+  },
+  {
+   "sku": "VGPR-05-63",
+   "name": "VGPR-05 – Wired Velvet Ribbon - Glitter Printed",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/vgpr-05-239/",
+   "image": "https://xmasmore.com/media/uploads/20260822/83eeea1e6b3d4fe8b722884148b0ba7f.webp?v=1787360467",
+   "active": true
+  },
+  {
+   "sku": "VGPR-05-100",
+   "name": "VGPR-05 – Wired Velvet Ribbon - Glitter Printed",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/vgpr-05-239/",
+   "image": "https://xmasmore.com/media/uploads/20260822/83eeea1e6b3d4fe8b722884148b0ba7f.webp?v=1787360467",
+   "active": true
+  },
+  {
+   "sku": "VGPR-06-38",
+   "name": "VGPR-06 – Wired Glitter Printed Ribbons",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Bling-Bling Ribbon",
+   "material": "Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/vgpr-06-267/",
+   "image": "https://xmasmore.com/media/uploads/20260826/77449ffff7ec42f2b161bb48aaa70b7f.webp?v=1787728279",
+   "active": true
+  },
+  {
+   "sku": "VGPR-06-63",
+   "name": "VGPR-06 – Wired Glitter Printed Ribbons",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Bling-Bling Ribbon",
+   "material": "Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/vgpr-06-267/",
+   "image": "https://xmasmore.com/media/uploads/20260826/77449ffff7ec42f2b161bb48aaa70b7f.webp?v=1787728279",
+   "active": true
+  },
+  {
+   "sku": "VGPR-06-100",
+   "name": "VGPR-06 – Wired Glitter Printed Ribbons",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Bling-Bling Ribbon",
+   "material": "Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/vgpr-06-267/",
+   "image": "https://xmasmore.com/media/uploads/20260826/77449ffff7ec42f2b161bb48aaa70b7f.webp?v=1787728279",
+   "active": true
+  },
+  {
+   "sku": "VLR-01-38",
+   "name": "VLR-01 – Wired Velvet Ribbon - With Lace",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/vlr-01-246/",
+   "image": "https://xmasmore.com/media/uploads/20260822/fd60ae9042004d64b11f657135807fa8.webp?v=1787387586",
+   "active": true
+  },
+  {
+   "sku": "VLR-01-63",
+   "name": "VLR-01 – Wired Velvet Ribbon - With Lace",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/vlr-01-246/",
+   "image": "https://xmasmore.com/media/uploads/20260822/fd60ae9042004d64b11f657135807fa8.webp?v=1787387586",
+   "active": true
+  },
+  {
+   "sku": "VLR-01-100",
+   "name": "VLR-01 – Wired Velvet Ribbon - With Lace",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/vlr-01-246/",
+   "image": "https://xmasmore.com/media/uploads/20260822/fd60ae9042004d64b11f657135807fa8.webp?v=1787387586",
+   "active": true
+  },
+  {
+   "sku": "VLR-02-63",
+   "name": "VLR-02 – Wired Velvet Ribbon - With Lace",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/vlr-02-247/",
+   "image": "https://xmasmore.com/media/uploads/20260822/7bfa9f5e7a03433c9452c1b66f9bce62.webp?v=1787389070",
+   "active": true
+  },
+  {
+   "sku": "VLR-03-63",
+   "name": "VLR-03 – Wired Velvet Ribbon - With Lace",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/vlr-03-248/",
+   "image": "https://xmasmore.com/media/uploads/20260822/9a4c52db66f24a82a7744d89903ce8be.webp?v=1787389184",
+   "active": true
+  },
+  {
+   "sku": "VLR-04-63",
+   "name": "VLR-04 – Wired Velvet Ribbon - With Lace",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/vlr-04-249/",
+   "image": "https://xmasmore.com/media/uploads/20260822/006e0ccd14674384b0760d7bc8993c4b.webp?v=1787389287",
+   "active": true
+  },
+  {
+   "sku": "VLR-05-63",
+   "name": "VLR-05 – Wired Velvet Ribbon - With Lace",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/vlr-05-250/",
+   "image": "https://xmasmore.com/media/uploads/20260822/2235b23a711349c09861efd8cc9c484b.webp?v=1787389399",
+   "active": true
+  },
+  {
+   "sku": "VLR-06-63",
+   "name": "VLR-06 – Wired Velvet Ribbon - With Lace",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/vlr-06-251/",
+   "image": "https://xmasmore.com/media/uploads/20260822/b79ba297084243369ec0ae6536266d92.webp?v=1787389462",
+   "active": true
+  },
+  {
+   "sku": "VPBR-01-38",
+   "name": "VPBR-01 – Wired Velvet Ribbon - Patterns Back",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/vpbr-01-232/",
+   "image": "https://xmasmore.com/media/uploads/20260819/e3a7370c6e344f10bd20d64f30fa6de1.webp?v=1787122439",
+   "active": true
+  },
+  {
+   "sku": "VPBR-01-63",
+   "name": "VPBR-01 – Wired Velvet Ribbon - Patterns Back",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/vpbr-01-232/",
+   "image": "https://xmasmore.com/media/uploads/20260819/e3a7370c6e344f10bd20d64f30fa6de1.webp?v=1787122439",
+   "active": true
+  },
+  {
+   "sku": "VPBR-01-100",
+   "name": "VPBR-01 – Wired Velvet Ribbon - Patterns Back",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/vpbr-01-232/",
+   "image": "https://xmasmore.com/media/uploads/20260819/e3a7370c6e344f10bd20d64f30fa6de1.webp?v=1787122439",
+   "active": true
+  },
+  {
+   "sku": "VPBR-02-38",
+   "name": "VPBR-02 – Wired Velvet Ribbon - Patterns Back",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/vpbr-02-233/",
+   "image": "https://xmasmore.com/media/uploads/20260819/75b465aa3de34d7f828f62f8b779e044.webp?v=1787122565",
+   "active": true
+  },
+  {
+   "sku": "VPBR-02-63",
+   "name": "VPBR-02 – Wired Velvet Ribbon - Patterns Back",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/vpbr-02-233/",
+   "image": "https://xmasmore.com/media/uploads/20260819/75b465aa3de34d7f828f62f8b779e044.webp?v=1787122565",
+   "active": true
+  },
+  {
+   "sku": "VPBR-02-100",
+   "name": "VPBR-02 – Wired Velvet Ribbon - Patterns Back",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/vpbr-02-233/",
+   "image": "https://xmasmore.com/media/uploads/20260819/75b465aa3de34d7f828f62f8b779e044.webp?v=1787122565",
+   "active": true
+  },
+  {
+   "sku": "VPPR-01-38",
+   "name": "VPPR-01 – Wired Velvet Ribbon - Patterns Printed",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/vppr-01-240/",
+   "image": "https://xmasmore.com/media/uploads/20260822/d5cbfdc4c29c4a60b084d121e35c4065.webp?v=1787365635",
+   "active": true
+  },
+  {
+   "sku": "VPPR-01-63",
+   "name": "VPPR-01 – Wired Velvet Ribbon - Patterns Printed",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/vppr-01-240/",
+   "image": "https://xmasmore.com/media/uploads/20260822/d5cbfdc4c29c4a60b084d121e35c4065.webp?v=1787365635",
+   "active": true
+  },
+  {
+   "sku": "VPPR-01-100",
+   "name": "VPPR-01 – Wired Velvet Ribbon - Patterns Printed",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/vppr-01-240/",
+   "image": "https://xmasmore.com/media/uploads/20260822/d5cbfdc4c29c4a60b084d121e35c4065.webp?v=1787365635",
+   "active": true
+  },
+  {
+   "sku": "VPPR-02-38",
+   "name": "VPPR-02 – Wired Velvet Ribbon - Patterns Printed",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/vppr-02-242/",
+   "image": "https://xmasmore.com/media/uploads/20260822/62a535ef62184a6fb3788c779c67d71d.webp?v=1787385472",
+   "active": true
+  },
+  {
+   "sku": "VPPR-02-63",
+   "name": "VPPR-02 – Wired Velvet Ribbon - Patterns Printed",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/vppr-02-242/",
+   "image": "https://xmasmore.com/media/uploads/20260822/62a535ef62184a6fb3788c779c67d71d.webp?v=1787385472",
+   "active": true
+  },
+  {
+   "sku": "VPPR-02-100",
+   "name": "VPPR-02 – Wired Velvet Ribbon - Patterns Printed",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/vppr-02-242/",
+   "image": "https://xmasmore.com/media/uploads/20260822/62a535ef62184a6fb3788c779c67d71d.webp?v=1787385472",
+   "active": true
+  },
+  {
+   "sku": "VPPR-03-38",
+   "name": "VPPR-03 – Wired Velvet Ribbon - Patterns Printed",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/vppr-03-243/",
+   "image": "https://xmasmore.com/media/uploads/20260822/6204b6d696e74b28a53c080b0dd1276d.webp?v=1787387080",
+   "active": true
+  },
+  {
+   "sku": "VPPR-03-63",
+   "name": "VPPR-03 – Wired Velvet Ribbon - Patterns Printed",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/vppr-03-243/",
+   "image": "https://xmasmore.com/media/uploads/20260822/6204b6d696e74b28a53c080b0dd1276d.webp?v=1787387080",
+   "active": true
+  },
+  {
+   "sku": "VPPR-03-100",
+   "name": "VPPR-03 – Wired Velvet Ribbon - Patterns Printed",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/vppr-03-243/",
+   "image": "https://xmasmore.com/media/uploads/20260822/6204b6d696e74b28a53c080b0dd1276d.webp?v=1787387080",
+   "active": true
+  },
+  {
+   "sku": "VPPR-04-38",
+   "name": "VPPR-04 – Wired Velvet Ribbon - Patterns Printed",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/vppr-04-244/",
+   "image": "https://xmasmore.com/media/uploads/20260822/706ae86fc79d434b9dadcb3b1c0e375c.webp?v=1787387318",
+   "active": true
+  },
+  {
+   "sku": "VPPR-04-63",
+   "name": "VPPR-04 – Wired Velvet Ribbon - Patterns Printed",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/vppr-04-244/",
+   "image": "https://xmasmore.com/media/uploads/20260822/706ae86fc79d434b9dadcb3b1c0e375c.webp?v=1787387318",
+   "active": true
+  },
+  {
+   "sku": "VPPR-04-100",
+   "name": "VPPR-04 – Wired Velvet Ribbon - Patterns Printed",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/vppr-04-244/",
+   "image": "https://xmasmore.com/media/uploads/20260822/706ae86fc79d434b9dadcb3b1c0e375c.webp?v=1787387318",
+   "active": true
+  },
+  {
+   "sku": "VPPR-05-38",
+   "name": "VPPR-05 – Wired Velvet Ribbon - Patterns Printed",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/vppr-05-245/",
+   "image": "https://xmasmore.com/media/uploads/20260822/779826e0271f4ce19d99e70bb7e8d606.webp?v=1787387383",
+   "active": true
+  },
+  {
+   "sku": "VPPR-05-63",
+   "name": "VPPR-05 – Wired Velvet Ribbon - Patterns Printed",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/vppr-05-245/",
+   "image": "https://xmasmore.com/media/uploads/20260822/779826e0271f4ce19d99e70bb7e8d606.webp?v=1787387383",
+   "active": true
+  },
+  {
+   "sku": "VPPR-05-100",
+   "name": "VPPR-05 – Wired Velvet Ribbon - Patterns Printed",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/vppr-05-245/",
+   "image": "https://xmasmore.com/media/uploads/20260822/779826e0271f4ce19d99e70bb7e8d606.webp?v=1787387383",
+   "active": true
+  },
+  {
+   "sku": "VRWR-01-38",
+   "name": "VRWR-01 – Wired Velvet Ribbon - Red and White",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/vrwr-01-225/",
+   "image": "https://xmasmore.com/media/uploads/20260819/4b419b00e1a9407180a0c5b3c46b47a7.webp?v=1787120981",
+   "active": true
+  },
+  {
+   "sku": "VRWR-01-63",
+   "name": "VRWR-01 – Wired Velvet Ribbon - Red and White",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/vrwr-01-225/",
+   "image": "https://xmasmore.com/media/uploads/20260819/4b419b00e1a9407180a0c5b3c46b47a7.webp?v=1787120981",
+   "active": true
+  },
+  {
+   "sku": "VRWR-01-100",
+   "name": "VRWR-01 – Wired Velvet Ribbon - Red and White",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/vrwr-01-225/",
+   "image": "https://xmasmore.com/media/uploads/20260819/4b419b00e1a9407180a0c5b3c46b47a7.webp?v=1787120981",
+   "active": true
+  },
+  {
+   "sku": "VRWR-02-38",
+   "name": "VRWR-02 – Wired Velvet Ribbon - Red and White",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/vrwr-02-226/",
+   "image": "https://xmasmore.com/media/uploads/20260819/a9fcc4acf23648949a33600b5d57f34f.webp?v=1787121044",
+   "active": true
+  },
+  {
+   "sku": "VRWR-02-63",
+   "name": "VRWR-02 – Wired Velvet Ribbon - Red and White",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/vrwr-02-226/",
+   "image": "https://xmasmore.com/media/uploads/20260819/a9fcc4acf23648949a33600b5d57f34f.webp?v=1787121044",
+   "active": true
+  },
+  {
+   "sku": "VRWR-02-100",
+   "name": "VRWR-02 – Wired Velvet Ribbon - Red and White",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/vrwr-02-226/",
+   "image": "https://xmasmore.com/media/uploads/20260819/a9fcc4acf23648949a33600b5d57f34f.webp?v=1787121044",
+   "active": true
+  },
+  {
+   "sku": "VRWR-03-38",
+   "name": "VRWR-03 – Wired Velvet Ribbon - Red and White",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/vrwr-03-227/",
+   "image": "https://xmasmore.com/media/uploads/20260819/f55041de9c994949b575072300581d96.webp?v=1787121094",
+   "active": true
+  },
+  {
+   "sku": "VRWR-03-63",
+   "name": "VRWR-03 – Wired Velvet Ribbon - Red and White",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "63mm",
+   "url": "https://xmasmore.com/products/vrwr-03-227/",
+   "image": "https://xmasmore.com/media/uploads/20260819/f55041de9c994949b575072300581d96.webp?v=1787121094",
+   "active": true
+  },
+  {
+   "sku": "VRWR-03-100",
+   "name": "VRWR-03 – Wired Velvet Ribbon - Red and White",
+   "series": "Christmas & Winter Collections",
+   "sub_category": "Velvet Ribbon",
+   "material": "Polyester",
+   "size": "100mm",
+   "url": "https://xmasmore.com/products/vrwr-03-227/",
+   "image": "https://xmasmore.com/media/uploads/20260819/f55041de9c994949b575072300581d96.webp?v=1787121094",
+   "active": true
+  },
+  {
+   "sku": "HALLOWEEN COLLECTIONS-1-38",
+   "name": "Halloween Collections-1 – Wired Knitting Stripes",
+   "series": "",
+   "sub_category": "",
+   "material": "Polyester",
+   "size": "38mm",
+   "url": "https://xmasmore.com/products/halloween-collections-1-274/",
+   "image": "",
+   "active": true
+  },
+  {
+   "sku": "HALLOWEEN COLLECTIONS-1-50",
+   "name": "Halloween Collections-1 – Wired Knitting Stripes",
+   "series": "",
+   "sub_category": "",
+   "material": "Polyester",
+   "size": "50mm",
+   "url": "https://xmasmore.com/products/halloween-collections-1-274/",
+   "image": "",
+   "active": true
+  }
+ ],
+ "sync": {
+  "at": "2026-11-24 21:57:38",
+  "mode": "incremental",
+  "pages_on_site": 53,
+  "fetched_pages": 0,
+  "added_products": 0,
+  "added_skus": 0,
+  "added_sku_list": [],
+  "archived_products": 0,
+  "archived_skus": 0,
+  "failed": 0,
+  "failed_pages": []
+ }
+}

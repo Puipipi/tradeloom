@@ -1,0 +1,66 @@
+{
+ "base": "USD",
+ "rates": {
+  "USD": 6.6719,
+  "EUR": 7.300477,
+  "JPY": 0.041944,
+  "HKD": 0.850788,
+  "AUD": 4.426366,
+  "GBP": 8.720589
+ },
+ "sources": {
+  "USD": [
+   "中位数"
+  ],
+  "EUR": [
+   "中位数"
+  ],
+  "JPY": [
+   "中位数"
+  ],
+  "HKD": [
+   "中位数"
+  ],
+  "AUD": [
+   "中位数"
+  ],
+  "GBP": [
+   "中位数"
+  ]
+ },
+ "rate": 6.6719,
+ "source": "open.er-api.com",
+ "quotes": [
+  {
+   "source": "open.er-api.com",
+   "rates": {
+    "USD": 6.679299,
+    "EUR": 7.294670072659481,
+    "JPY": 0.04199187221110599,
+    "HKD": 0.8517079492966361,
+    "AUD": 4.426551626100044,
+    "GBP": 8.712068524740697
+   }
+  },
+  {
+   "source": "frankfurter.app",
+   "rates": {
+    "EUR": 7.306283985265743,
+    "JPY": 0.041896649273904574,
+    "HKD": 0.8498686526052692,
+    "AUD": 4.426180514046623,
+    "GBP": 8.729108817519778,
+    "USD": 6.6645
+   }
+  },
+  {
+   "source": "fawazahmed0/cdn",
+   "error": "URLError: <urlopen error [SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol ("
+  }
+ ],
+ "source_count": 2,
+ "divergent": false,
+ "spread": 0.0023,
+ "checked_at": "2026-11-25 01:14:41",
+ "checked_ts": 1795540481.458353
+}

@@ -1,0 +1,10 @@
+{
+ "settings": {
+  "channel": "domestic_wholesale",
+  "fx_mode": "auto",
+  "rebate": 0.0,
+  "fixed_fee": null,
+  "currency": "USD"
+ },
+ "rows": {}
+}
