@@ -53,6 +53,8 @@ function stageRenderer(destination) {
     `--ui-panel-header-height:${panelHeader}; --ui-control-size:${control};`)
   style = replaceBetween(style, '.panel.dragging{', '.drop-ghost{',
     readFileSync(path.join(__dirname, 'panel-motion.css'), 'utf8') + '\n')
+  // Use the same in-app motion setting as vertical expansion and tab switching.
+  style = replace(style, '@media(prefers-reduced-motion:reduce){.panel-expand svg g{transition:none}}', '')
   writeFileSync(styleFile, style)
   appendFileSync(styleFile, `
 #enterprise-all-scenes { width:8em; }
@@ -128,6 +130,18 @@ body.enterprise-account-visible #btn-toolbar-overflow {
     }
     drag.target = next
 `)
+  tabs = replace(tabs, '    if (drag.target?.rect) {', `    if (drag.target?.rect && window.enterpriseWorkbench) {
+      if (drag.previewSlot !== drag.target.slot) {
+        drag.preview?.remove()
+        drag.preview = window.enterprisePanelMotion.showSplit(drag.button, drag.target.rect)
+      }
+      drag.previewSlot = drag.target.slot
+      return
+    }
+    drag.previewSlot = undefined
+    if (drag.target?.rect) {`)
+  tabs = replace(tabs, '    if (!drag.moved && Math.hypot', `    if ((event.pointerType === 'mouse' && !(event.buttons & 1)) || !drag.button.isConnected) return cancel()
+    if (!drag.moved && Math.hypot`)
   tabs += '\n' + readFileSync(path.join(__dirname, 'panel-motion.js'), 'utf8')
   writeFileSync(tabsFile, replace(tabs, 'window.sourcePanelTabs = { storageKey', 'window.sourcePanelTabs = { activate, entries, storageKey'))
 
@@ -965,6 +979,8 @@ async function showSettings() {
   source = replace(source, "  } else {\n    setStatus('界面预览 · 不连接业务服务', false)", "  } else if (window.enterpriseWorkbench) {\n    setStatus('企业工作区', false)\n  } else {\n    setStatus('界面预览 · 不连接业务服务', false)")
   // Legacy .dragging means the native pane is physically moving, so the
   // bridge hides its guests. A header preview leaves all view bounds intact.
+  source = replace(source, '    if (!pending || e.pointerId !== pending.pointerId) return', `    if (!pending || e.pointerId !== pending.pointerId) return
+    if (e.pointerType === 'mouse' && !(e.buttons & 1)) return cancel()`)
   source = replace(source, "panel.classList.add('dragging')", "panel.classList.add('tl-panel-lift')")
   source = replace(source, "panel.classList.remove('dragging')", "panel.classList.remove('tl-panel-lift')")
   // Keep web contents in their original slots while dragging. Translating

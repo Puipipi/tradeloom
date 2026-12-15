@@ -42,7 +42,12 @@
     chip.setAttribute('aria-hidden', 'true')
     chip.textContent = (button || panel.querySelector('.pi-component-tabs [aria-selected=true]') ||
       panel.querySelector('.panel-title'))?.textContent?.trim() || '移动面板'
-    document.body.append(chip)
+    const native = Boolean(window.enterpriseWorkbench)
+    const rail = panel.querySelector('.panel-header')
+    if (native) {
+      chip.classList.add('tl-drag-in-header')
+      rail.append(chip)
+    } else document.body.append(chip)
     const size = chip.getBoundingClientRect()
     const bounds = panel.getBoundingClientRect()
     const header = panel.querySelector('.panel-header')
@@ -54,13 +59,45 @@
       move(x, y) {
         const left = Math.max(4, Math.min(x + 13, window.innerWidth - size.width - 5))
         const top = Math.max(4, Math.min(y + 16, window.innerHeight - size.height - 5))
-        chip.style.transform = 'translate3d(' + left + 'px,' + top + 'px,0)'
+        const dx = Math.max(0, Math.min(x - bounds.left, bounds.width - size.width - 5))
+        chip.style.transform = native ? 'translateX(' + dx + 'px)'
+          : 'translate3d(' + left + 'px,' + top + 'px,0)'
         marker.style.transform = 'translateX(' + Math.max(0, Math.min(x - bounds.left - 21, bounds.width - 42)) + 'px)'
       },
       remove() { marker.remove(); chip.remove() },
     }
   }
 
+
+  // A native view covers everything below its title bar, including HTML
+  // overlays. Draw a scaled plan in the header without changing hit testing.
+  function destinationHint(header, region, rect, label) {
+    const hint = document.createElement('span')
+    hint.className = 'panel-drop-hint'
+    hint.setAttribute('role', 'status')
+    const map = document.createElement('span')
+    map.className = 'tl-drop-map'
+    map.setAttribute('aria-hidden', 'true')
+    const tile = document.createElement('span')
+    Object.assign(tile.style, { left: 100 * (rect.left - region.left) / region.width + '%',
+      top: 100 * (rect.top - region.top) / region.height + '%',
+      width: 100 * rect.width / region.width + '%', height: 100 * rect.height / region.height + '%' })
+    map.append(tile)
+    hint.append(map, label)
+    header.append(hint)
+    return hint
+  }
+
+  function showSplit(button, rect) {
+    const header = button.closest('.panel-header')
+    const grid = header.closest('#grid').getBoundingClientRect()
+    const side = (start, size, extent, first, last) =>
+      size > extent * .82 ? '' : start + size / 2 < extent / 2 ? first : last
+    const x = side(rect.left - grid.left, rect.width, grid.width, '左', '右')
+    const y = side(rect.top - grid.top, rect.height, grid.height, '上', '下')
+    const position = x && y ? x + y + '角' : (x || y) ? (x || y) + '侧' : ''
+    return destinationHint(header, grid, rect, '松开将「' + button.textContent.trim() + '」移到' + (position || '独立面板'))
+  }
 
   function showDrop(source, target) {
     const panel = target.panel
@@ -76,23 +113,11 @@
     preview.setAttribute('aria-hidden', 'true')
     Object.assign(preview.style, { left: rect.left + 'px', top: rect.top + 'px',
       width: rect.width + 'px', height: rect.height + 'px' })
-    document.body.append(preview)
-    const element = document.createElement('span')
-    element.className = 'panel-drop-hint'
-    element.setAttribute('role', 'status')
-    const map = document.createElement('span')
-    map.className = 'tl-drop-map'
-    map.setAttribute('aria-hidden', 'true')
-    const tile = document.createElement('span')
-    Object.assign(tile.style, { left: 100 * (rect.left - region.left) / region.width + '%',
-      top: 100 * (rect.top - region.top) / region.height + '%',
-      width: 100 * rect.width / region.width + '%', height: 100 * rect.height / region.height + '%' })
-    map.append(tile)
-    element.append(map, insert ? target.direction + '插入' : '交换位置')
-    header.append(element)
+    if (!window.enterpriseWorkbench) document.body.append(preview)
+    const element = destinationHint(header, region, rect, insert ? target.direction + '插入' : '交换位置')
     panel.classList.add('snap-target')
     return { element, panel, preview }
   }
 
-  window.enterprisePanelMotion = { tabRect, switchTab, showDrop, startDrag }
+  window.enterprisePanelMotion = { tabRect, switchTab, showDrop, showSplit, startDrag }
 })()

@@ -158,6 +158,4 @@
 #scenario-tabs .tab .tab-label { flex:none; font-weight:600; }
 #scenario-tabs .tab:not(.tab-collapsed) .tab-detach { flex:none; width:16px; margin:0; padding:0; }
 #scenario-tabs .tab:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
-@media (prefers-reduced-motion:reduce) {
-  #scenario-tabs .tab, #scenario-tabs .tab *, #grid .panel-header * { transition:none; }
-}
+/* The workbench motion switch sets html.reduce-motion for all transitions. */
