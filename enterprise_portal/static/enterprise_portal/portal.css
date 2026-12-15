@@ -14,8 +14,8 @@
   min-height:40px
 }
 .portal .primary {
-  background:var(--accent);
-  border-color:var(--accent);
+  background:#2655bd;
+  border-color:#2655bd;
   color:#fff;
   font-weight:600
 }
@@ -208,14 +208,6 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
-@media (prefers-color-scheme: dark) {
-  :root:not([data-color-scheme=light]) .portal .primary {
-    color: #0b0d12;
-  }
-}
-
-:root[data-color-scheme=dark] .portal .primary { color:#0b0d12 }
-
 .registrar-setup .factory-choices label { display:flex; flex-direction:row; align-items:center; justify-content:flex-start; gap:10px; padding:8px 0; overflow-wrap:anywhere; }
 .registrar-setup .factory-choices input[type="checkbox"] { width:20px; height:20px; min-height:20px; margin:0; flex-shrink:0; }
 
