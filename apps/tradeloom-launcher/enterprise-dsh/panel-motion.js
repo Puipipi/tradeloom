@@ -34,8 +34,8 @@
     animation.onfinish = animation.oncancel = () => line.remove()
   }
 
-  // Keep live native surfaces anchored. Only a noninteractive name chip
-  // follows the pointer. The header marker remains visible over native views.
+  // Keep live native surfaces anchored. The desktop host floats a temporary
+  // image above its native panes. The shell alone uses a lightweight label.
   function startDrag(panel, button) {
     const chip = document.createElement('div')
     chip.className = 'tl-drag-chip'
@@ -48,6 +48,18 @@
       chip.classList.add('tl-drag-in-header')
       rail.append(chip)
     } else document.body.append(chip)
+    const float = window.enterpriseWorkbench?.dragPreview
+    const edges = element => {
+      if (!element) return null
+      const {left,top,right,bottom} = element.getBoundingClientRect()
+      return [left,top,right,bottom]
+    }
+    const selected = !button || button.getAttribute('aria-selected') === 'true'
+    const titleRect = edges(button || rail)
+    const bodyRect = selected ? edges(panel.querySelector('.panel-content')) : null
+    const local = !!panel.querySelector('.tl-workflow-directory:not([hidden])')
+    let first = true
+    if (float) chip.style.display = 'none'
     const size = chip.getBoundingClientRect()
     const bounds = panel.getBoundingClientRect()
     const header = panel.querySelector('.panel-header')
@@ -57,6 +69,11 @@
     header?.append(marker)
     return {
       move(x, y) {
+        if (float) {
+          if (first) float([x,y],titleRect,bodyRect,local)
+          else float([x,y])
+          first = false
+        }
         const left = Math.max(4, Math.min(x + 13, window.innerWidth - size.width - 5))
         const top = Math.max(4, Math.min(y + 16, window.innerHeight - size.height - 5))
         const dx = Math.max(0, Math.min(x - bounds.left, bounds.width - size.width - 5))
@@ -64,7 +81,7 @@
           : 'translate3d(' + left + 'px,' + top + 'px,0)'
         marker.style.transform = 'translateX(' + Math.max(0, Math.min(x - bounds.left - 21, bounds.width - 42)) + 'px)'
       },
-      remove() { marker.remove(); chip.remove() },
+      remove() { float?.(null); marker.remove(); chip.remove() },
     }
   }
 

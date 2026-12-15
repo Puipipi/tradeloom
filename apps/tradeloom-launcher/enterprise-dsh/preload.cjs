@@ -66,6 +66,7 @@ contextBridge.exposeInMainWorld('enterpriseWorkbench', {
   },
   windowAction: action => ipcRenderer.invoke('enterprise-dsh:window', action),
   setPanelTheme: theme => ipcRenderer.send('enterprise-dsh:theme', theme),
+  dragPreview: (point, header, body, local) => ipcRenderer.send('enterprise-dsh:drag-preview', point, header, body, local),
   placePanel: (id, rect, generation, tabbed) => ipcRenderer.send('enterprise-dsh:place', [id, rect, generation, tabbed]),
   onAccessTab: handler => {
     const receive = (_event, id, version) => handler(id, version)

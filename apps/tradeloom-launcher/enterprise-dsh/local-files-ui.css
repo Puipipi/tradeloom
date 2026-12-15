@@ -159,3 +159,45 @@
 #scenario-tabs .tab:not(.tab-collapsed) .tab-detach { flex:none; width:16px; margin:0; padding:0; }
 #scenario-tabs .tab:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
 /* The workbench motion switch sets html.reduce-motion for all transitions. */
+
+/* Use the workbench scale for all component captions and file actions. */
+#grid .panel-header :is(.pi-component-tabs button,.panel-title,.business-assistant-tabs button),
+#scenario-tabs .tab-label, #enterprise-all-scenes, #enterprise-return-workbench, #enterprise-publication-entry {
+  font-size:var(--ui-font-tab-size,13px); line-height:1.35;
+}
+#grid .panel-header .pi-component-tabs button { padding:2px 7px; font-weight:500; }
+#grid .panel-header .pi-component-tabs button[aria-selected=true] { font-weight:600; color:var(--accent); }
+#grid .tl-workflow-file-head-actions { gap:5px; min-width:0; }
+#grid .tl-workflow-file-path-badge {
+  font:400 var(--ui-font-size,13px)/1.4 var(--ui-font,"Segoe UI","Microsoft YaHei",sans-serif);
+  background:var(--bg-panel);color:var(--text-dim);border-color:var(--border);
+  max-width:none; padding:1px 7px;border-radius:5px;
+}
+#grid .tl-workflow-directory-tool, #grid .tl-workflow-directory-preview-empty button {
+  font:500 var(--ui-font-size,13px)/1.35 var(--ui-font,"Segoe UI","Microsoft YaHei",sans-serif);
+  min-height:23px; padding:2px 8px; border:1px solid var(--border);color:var(--text);
+  background:var(--bg-panel);border-radius:5px;
+}
+#grid .tl-workflow-directory-tool:hover:not(:disabled),#grid .tl-workflow-directory-preview-empty button:hover {
+  border-color:var(--accent);color:var(--accent);background:var(--surface-hover);
+}
+#grid .tl-workflow-directory-preview-empty { font-size:var(--ui-font-size,13px);line-height:1.55; }
+#grid .tl-workflow-directory-preview-empty strong {font-size:calc(var(--ui-font-size,13px) + 1px)}
+#grid .tl-workflow-file-head-tools button { width:26px;min-width:26px;padding:1px 3px; }
+#grid .panel-header.tl-workflow-file-header:has(.pi-component-tabs) .tl-workflow-file-head-actions { padding:3px 5px 5px 0; }
+#grid .panel-header.tl-workflow-file-header:has(.pi-component-tabs) > .enterprise-local-route { margin-bottom:2px; }
+@container (min-width:760px) {
+  #grid .panel-header.tl-workflow-file-header:has(.pi-component-tabs) .tl-workflow-file-head-actions {
+    grid-column:4; grid-row:1; width:clamp(215px,32cqw,420px); padding:0 5px; justify-self:end;
+  }
+  #grid .panel-header.tl-workflow-file-header:has(.pi-component-tabs) > .enterprise-local-route {
+    grid-column:5;grid-row:1; margin:0 4px 0 0;
+  }
+}
+@container (max-width:440px) {
+  #grid .panel-header .pi-component-tabs { gap:1px; }
+  #grid .panel-header .pi-component-tabs button { padding-inline:4px; }
+  #grid .panel-header .pi-component-tabs button:not([aria-selected=true]) { flex:0 1 auto; min-width:4em; }
+  #grid .panel-header .pi-component-tabs button[aria-selected=true] { max-width:100%; }
+  #grid .tl-workflow-file-path-badge {font-size:max(12px,calc(var(--ui-font-size,13px) - 1px));}
+}

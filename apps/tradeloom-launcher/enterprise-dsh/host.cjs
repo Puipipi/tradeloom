@@ -8,7 +8,7 @@ const { projectWorkbench, originalPaneRoutes } = require('./projection.cjs')
 const { attachAssistantGuest } = require('./assistant-guest.cjs')
 const { createLocalFiles } = require('./local-files.cjs')
 const { createProviderWindows } = require('./provider-windows.cjs')
-const { panelThemeVariables, isThemePreference, createAccountThemeStore } = require('./panel-theme.cjs')
+const { desktopPanelStyle, panelThemeVariables, isThemePreference, createAccountThemeStore } = require('./panel-theme.cjs')
 const { workflowTicketURL, workflowTicket, previewWorkflowTicket } = require('./workflow-start.cjs')
 const { taskIdPattern, inboxPath, safeClaim, deliveryPrompt, fetchInbox, postDelivery } = require('./sitemap-delivery.cjs')
 const { legacyLayoutAvailable, readLegacyLayout, resolveLegacyLayoutLocalAppData } = require('./legacy-layout-import.cjs')
@@ -437,6 +437,7 @@ async function openEnterpriseWorkbench({
   const recheck = setInterval(() => { void authorize() }, 15000)
   recheck.unref()
   win.once('closed', () => {
+    clearDragPreview()
     lifecycle.abort()
     clearInterval(recheck)
     panelThemeState.listeners.delete(refreshPanelThemes)
@@ -450,6 +451,97 @@ async function openEnterpriseWorkbench({
       try { rmSync(temporary, { recursive: true, force: true }) } catch { /* Chromium may still be closing file handles. */ }
     }
   })
+
+  // Electron paints native panes above the HTML shell. A window-local image
+  // can follow the pointer over both, without moving or hiding live content.
+  // No pixels are sent to a renderer, written to disk or reused on another drag.
+  let dragPreview
+  function clearDragPreview() {
+    const state = dragPreview
+    dragPreview = undefined
+    if (!state) return
+    clearTimeout(state.timer)
+    if (!win.isDestroyed() && state.box) win.contentView.removeChildView(state.box)
+  }
+  function positionDragPreview(state) {
+    const { width, height } = win.getContentBounds()
+    const near = (n, size, limit) => Math.max(0, Math.min(limit - size,
+      Math.round(n + 16 + size > limit ? n - size - 16 : n + 16)))
+    state.box.setBounds({ x: near(state.x, state.width, width), y: near(state.y, state.height, height),
+      width: state.width, height: state.height })
+  }
+  async function buildDragPreview(state, header, body) {
+    const { ImageView, View } = require('electron')
+    if (!ImageView || !View || !contents.capturePage) return
+    const current = () => dragPreview === state && stillCurrent() && !accountVisible &&
+      activeScene === state.scene && win.isFocused()
+    const clip = (rect, width, height) => ({ ...rect, width: Math.min(rect.width, width), height: Math.min(rect.height, height) })
+    // Limit the header to the title. Don't copy the private controls at its right.
+    const title = await contents.capturePage(clip(header, 260, 32))
+    if (!current() || title.isEmpty()) return
+    const box = new View()
+    box.setBackgroundColor(panelThemeState.variables['--wb-theme-accent'] || '#4967d1')
+    box.setBorderRadius?.(8)
+    const add = (image, y, width, height) => {
+      const view = new ImageView()
+      view.setImage(image.resize({ width, height, quality: 'good' }))
+      view.setBounds({ x: 2, y, width, height })
+      box.addChildView(view)
+    }
+    const w = Math.min(header.width, 260)
+    const h = Math.min(header.height, 32)
+    add(title, 2, w, h)
+    state.width = w + 4
+    state.height = h + 4
+    state.box = box
+    positionDragPreview(state)
+    win.contentView.addChildView(box)
+    if (!body || body.width < 48 || body.height < 28 || mode !== 'personal') return
+    const entry = [...panels].find(([, p]) => p.bounds &&
+      Math.abs(p.bounds.x - body.x) <= 3 && Math.abs(p.bounds.y - body.y) <= 3 &&
+      Math.abs(p.bounds.width - body.width) <= 4 && Math.abs(p.bounds.height - body.height) <= 4)
+    const [id, owner] = entry || []
+    const guest = owner?.view?.webContents
+    const allowed = () => current() && panels.get(id) === owner && owner?.bounds && owner.ready &&
+      !owner.tabbed && !owner.parked && !owner.assistantWindow && owner.view.getVisible() &&
+      activePanel(id) && guest && !guest.isDestroyed() && !guest.isLoadingMainFrame() &&
+      projection.routes.has(id) && guest.getURL() === base + projection.routes.get(id)
+    if (owner && !allowed()) return
+    if (!owner && !state.local) return
+    const src = owner ? { ...owner.bounds, x: 0, y: 0 } : body
+    const crop = clip(src, Math.min(640, w * 2), Math.min(256, Math.round(src.width * .5)))
+    const snapshot = await (guest || contents).capturePage(crop)
+    if (!current() || (owner && !allowed()) || snapshot.isEmpty()) return
+    const height = Math.max(1, Math.min(128, Math.round(w * crop.height / crop.width)))
+    add(snapshot, h + 2, w, height)
+    state.height += height
+    positionDragPreview(state)
+  }
+  win.on('blur', clearDragPreview)
+  win.on('hide', clearDragPreview)
+  contents.on('render-process-gone', clearDragPreview)
+  contents.ipc.on('enterprise-dsh:drag-preview', (event, point, header, body, local) => {
+    if (!localSender(event)) return
+    if (point === null) return clearDragPreview()
+    if (!Array.isArray(point) || point.length !== 2 || !point.every(Number.isFinite)
+        || accountVisible || !win.isFocused()) return clearDragPreview()
+    const [x, y] = point
+    if (header) {
+      clearDragPreview()
+      const title = panelBounds(header, win)
+      if (!title || title.height > 120 || title.width < 16) return
+      const state = dragPreview = { x, y, scene: activeScene, local: local === true }
+      state.timer = setTimeout(clearDragPreview, 30000)
+      void buildDragPreview(state, title, panelBounds(body, win)).catch(() => {
+        if (dragPreview === state) clearDragPreview()
+      })
+    } else if (dragPreview) {
+      Object.assign(dragPreview, { x, y })
+      if (dragPreview.box) positionDragPreview(dragPreview)
+    }
+  })
+
+
 
   function localSender(event) {
     return stillCurrent() && event.senderFrame === contents.mainFrame && event.senderFrame?.url === localPage.href
@@ -523,6 +615,7 @@ async function openEnterpriseWorkbench({
       resetNativeEditTarget()
       memory?.close()
     }
+    if (activeScene !== id) clearDragPreview()
     activeScene = id
     if (id !== workflowScene) startingWorkflow?.abort()
     if (id !== workflowScene) closeNodeEditor(panels.get(workflowPanel))
@@ -1023,6 +1116,7 @@ async function openEnterpriseWorkbench({
       memory?.close()
     }
     if (visible && !accountVisible) orderVisibility++
+    if (visible) clearDragPreview()
     accountVisible = visible
     for (const panel of panels.values()) placeView(panel)
     if (account?.view && !win.isDestroyed()) {
@@ -1266,6 +1360,12 @@ async function openEnterpriseWorkbench({
           && (${JSON.stringify(exactURL || '')} === '' || location.href === ${JSON.stringify(exactURL || '')})
           && document.contentType === 'text/html') {
         document.documentElement.dataset.tradeloomDesktop = '1'
+        if (typeof CSSStyleSheet === 'function' && document.adoptedStyleSheets && !document.documentElement.dataset.tradeloomTypeset) {
+          const sheet = new CSSStyleSheet()
+          sheet.replaceSync(${JSON.stringify(desktopPanelStyle)})
+          document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet]
+          document.documentElement.dataset.tradeloomTypeset = '1'
+        }
         document.documentElement.dataset.colorScheme = ${JSON.stringify(panelThemeState.colorScheme)}
         for (const [key, value] of Object.entries(${JSON.stringify(panelThemeState.variables)})) {
           document.documentElement.style.setProperty(key, value)
