@@ -454,14 +454,16 @@ async function openEnterpriseWorkbench({
 
   // Electron paints native panes above the HTML shell. A window-local image
   // can follow the pointer over both, without moving or hiding live content.
-  // No pixels are sent to a renderer, written to disk or reused on another drag.
+  // Only an isolated, disposable preview receives pixels. No shell or business page does.
   let dragPreview
   function clearDragPreview() {
     const state = dragPreview
     dragPreview = undefined
     if (!state) return
     clearTimeout(state.timer)
-    if (!win.isDestroyed() && state.box) win.contentView.removeChildView(state.box)
+    if (!win.isDestroyed() && state.attached) win.contentView.removeChildView(state.box)
+    const preview = state.box?.webContents
+    if (preview && !preview.isDestroyed()) preview.close()
   }
   function positionDragPreview(state) {
     const { width, height } = win.getContentBounds()
@@ -471,31 +473,47 @@ async function openEnterpriseWorkbench({
       width: state.width, height: state.height })
   }
   async function buildDragPreview(state, header, body) {
-    const { ImageView, View } = require('electron')
-    if (!ImageView || !View || !contents.capturePage) return
+    const { WebContentsView } = require('electron')
+    if (!WebContentsView || !contents.capturePage) return
     const current = () => dragPreview === state && stillCurrent() && !accountVisible &&
       activeScene === state.scene && win.isFocused()
     const clip = (rect, width, height) => ({ ...rect, width: Math.min(rect.width, width), height: Math.min(rect.height, height) })
     // Limit the header to the title. Don't copy the private controls at its right.
     const title = await contents.capturePage(clip(header, 260, 32))
     if (!current() || title.isEmpty()) return
-    const box = new View()
-    box.setBackgroundColor(panelThemeState.variables['--wb-theme-accent'] || '#4967d1')
+    const box = new WebContentsView({ webPreferences: {
+      sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true,
+      partition: 'tradeloom-drag-preview', devTools: false, backgroundThrottling: false,
+    } })
+    state.box = box
+    const preview = box.webContents
+    preview.setWindowOpenHandler(() => ({ action: 'deny' }))
+    preview.on('will-navigate', event => event.preventDefault())
+    const border = panelThemeState.variables['--wb-theme-accent'] || '#4967d1'
+    box.setBackgroundColor(border)
     box.setBorderRadius?.(8)
-    const add = (image, y, width, height) => {
-      const view = new ImageView()
-      view.setImage(image.resize({ width, height, quality: 'good' }))
-      view.setBounds({ x: 2, y, width, height })
-      box.addChildView(view)
-    }
     const w = Math.min(header.width, 260)
     const h = Math.min(header.height, 32)
-    add(title, 2, w, h)
     state.width = w + 4
     state.height = h + 4
-    state.box = box
     positionDragPreview(state)
+    const html = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; style-src \'unsafe-inline\'">' +
+      '<style>body{margin:2px;overflow:hidden;background:' + border + '}img{display:block;width:100%}</style><body>'
+    await preview.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html))
+    if (!current()) return
+    const add = (image, height) => preview.executeJavaScript(`
+      (async () => {
+        const img = new Image()
+        img.src = ${JSON.stringify(image.toDataURL())}
+        img.height = ${height}
+        document.body.append(img)
+        await img.decode()
+      })()
+    `)
     win.contentView.addChildView(box)
+    state.attached = true
+    await add(title, h)
+    if (!current()) return
     if (!body || body.width < 48 || body.height < 28 || mode !== 'personal') return
     const entry = [...panels].find(([, p]) => p.bounds &&
       Math.abs(p.bounds.x - body.x) <= 3 && Math.abs(p.bounds.y - body.y) <= 3 &&
@@ -510,10 +528,11 @@ async function openEnterpriseWorkbench({
     if (!owner && !state.local) return
     const src = owner ? { ...owner.bounds, x: 0, y: 0 } : body
     const crop = clip(src, Math.min(640, w * 2), Math.min(256, Math.round(src.width * .5)))
-    const snapshot = await (guest || contents).capturePage(crop)
-    if (!current() || (owner && !allowed()) || snapshot.isEmpty()) return
+    const snapshot = await (guest || contents).capturePage(crop).catch(() => null)
+    if (!current() || (owner && !allowed()) || !snapshot || snapshot.isEmpty()) return
     const height = Math.max(1, Math.min(128, Math.round(w * crop.height / crop.width)))
-    add(snapshot, h + 2, w, height)
+    await add(snapshot, height)
+    if (!current() || (owner && !allowed())) return
     state.height += height
     positionDragPreview(state)
   }
