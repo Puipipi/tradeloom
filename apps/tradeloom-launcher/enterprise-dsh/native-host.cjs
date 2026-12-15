@@ -155,6 +155,16 @@ function send(child, message) {
   try { child.send(message, () => {}) } catch { /* Process disconnected during this send. */ }
 }
 
+// Track only children started by this application instance. Finish the
+// existing graceful shutdown protocol before Electron releases the tray.
+const hostStops = new Set()
+let draining = false
+async function stopNativeHosts() {
+  draining = true
+  await Promise.all([...hostStops].map(stop => stop()))
+}
+function allowNativeHosts() { draining = false }
+
 /**
  * Main process only. authorizeRequest must check the owning registered guest or
  * isolated protocol session and current Enterprise policy. authorizeGuest receives
@@ -170,6 +180,7 @@ async function startNativeHost({ runtime, profileRoot, authorizeRequest, authori
       || (authorizeGuest !== undefined && typeof authorizeGuest !== 'function')) {
     throw new TypeError('Native DSH requires an owned lifecycle and request authority')
   }
+  if (draining) throw new Error('Application closing')
   const lifetime = new AbortController()
   const startup = AbortSignal.any([signal, lifetime.signal, AbortSignal.timeout(30000)])
   startup.throwIfAborted()
@@ -180,6 +191,7 @@ async function startNativeHost({ runtime, profileRoot, authorizeRequest, authori
   try {
     const deepSeekKey = await readDeepSeekKey?.()
     startup.throwIfAborted()
+    if (draining) throw new Error('Application closing')
     child = spawn(prepared.carrier, prepared.argv, {
       cwd: prepared.project, env: {
         ...hostEnvironment(prepared),
@@ -278,10 +290,12 @@ async function startNativeHost({ runtime, profileRoot, authorizeRequest, authori
       send(child, { type: 'native-import-confirmation-response', requestId: message.requestId, allowed: false })
     }
   })
+  hostStops.add(stop)
   child.on('error', revoke)
   child.once('disconnect', revoke)
   child.once('close', () => {
     prepared.releaseProfile()
+    hostStops.delete(stop)
     exited.resolve()
     revoke()
   })
@@ -593,4 +607,4 @@ async function startNativeHost({ runtime, profileRoot, authorizeRequest, authori
   })
 }
 
-module.exports = { startNativeHost }
+module.exports = { startNativeHost, stopNativeHosts, allowNativeHosts }

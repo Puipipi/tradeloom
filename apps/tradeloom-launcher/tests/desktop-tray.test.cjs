@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict')
 const { test } = require('node:test')
 const { EventEmitter } = require('node:events')
-const { createDesktopTray } = require('../enterprise-dsh/desktop-tray.cjs')
+const { createDesktopTray, requestDesktopQuit, isDesktopQuitting } = require('../enterprise-dsh/desktop-tray.cjs')
 
 async function fixture(options = {}) {
   const app = new EventEmitter()
@@ -110,4 +110,21 @@ test('exit waits for confirmed stop, rejects busy or failed stops, coalesces rep
 test('no hidden app when native tray cannot be created', async () => {
   const app = { getFileIcon: async () => ({ isEmpty: () => true }) }
   assert.equal(await createDesktopTray({ app }, { title: 'Test' }), null)
+})
+
+test('menu and tray share the stop check and let detached windows close only on confirmed exit', async () => {
+  let attempts = 0
+  const { app, icon, quitCount } = await fixture({
+    stop: async () => ({ ok: true, running: false, database_running: ++attempts === 1 }),
+  })
+  let allowed = false
+  app.on('before-quit', () => { allowed = isDesktopQuitting(app) })
+  await requestDesktopQuit(app)
+  assert.equal(isDesktopQuitting(app), false)
+  assert.equal(icon.tip, 'Test')
+  assert.equal(quitCount(), 0)
+  await requestDesktopQuit(app)
+  assert.equal(attempts, 2)
+  assert.equal(allowed, true)
+  assert.equal(quitCount(), 1)
 })

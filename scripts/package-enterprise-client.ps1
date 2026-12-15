@@ -20,6 +20,8 @@ foreach ($file in @('main.cjs','startup-presentation.cjs','preload.cjs','rendere
 & (Join-Path $PSScriptRoot 'stage-enterprise-dsh.ps1') -ApplicationRoot $appRoot -OriginalDshArchive $OriginalDshArchive -OriginalStage617Archive $OriginalStage617Archive
 if ($Edition -ne 'generic') { [IO.File]::WriteAllText((Join-Path $appRoot 'edition.json'), ('{"edition":"' + $Edition + '"}'), (New-Object Text.UTF8Encoding($false))) }
 Move-Item -LiteralPath (Join-Path $outputRoot 'electron.exe') -Destination (Join-Path $outputRoot 'TradeLoom 企业服务器客户端.exe')
+& python -B (Join-Path $PSScriptRoot 'set-windows-icon.py') (Join-Path $outputRoot 'TradeLoom 企业服务器客户端.exe') (Join-Path $appRoot 'enterprise-dsh\workbench.ico')
+if ($LASTEXITCODE) { throw 'Cannot set the Personal application icon.' }
 $runtimeNote = if ($Edition -ne 'factory' -and $OriginalStage617Archive) {
   '本包另附 Stage 6.17 原生 DSH 工作区和设置，供授权老板按需打开，使用独立账号配置目录。'
 } elseif ($Edition -ne 'factory' -and $OriginalDshArchive) {

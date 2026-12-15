@@ -99,7 +99,8 @@ Copy-Item -LiteralPath $runtime -Destination (Join-Path $output 'enterprise-runt
 $shell = Join-Path $output 'server-workbench'
 New-Item -ItemType Directory -Path $shell | Out-Null
 Get-ChildItem -LiteralPath $electron -Force | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $shell -Recurse }
-Move-Item -LiteralPath (Join-Path $shell 'electron.exe') -Destination (Join-Path $shell $(if ($Edition -eq 'LocalOwner') { 'TradeLoom Local Owner.exe' } else { 'TradeLoom Enterprise Server.exe' }))
+$desktopExe = (Join-Path $shell $(if ($Edition -eq 'LocalOwner') { 'TradeLoom Local Owner.exe' } else { 'TradeLoom Enterprise Server.exe' }))
+Move-Item -LiteralPath (Join-Path $shell 'electron.exe') -Destination $desktopExe
 $app = Join-Path $shell 'resources\app'
 New-Item -ItemType Directory -Path $app | Out-Null
 foreach ($file in @('package.json','entry.cjs','main.cjs','startup-presentation.cjs','preload.cjs','backend.cjs','local-account.cjs','local-owner-edition.cjs','index.html','renderer.js','workbench.css', 'client-endpoint.cjs','client-endpoint.html','connection-protocol.cjs',
@@ -114,5 +115,7 @@ if ($Edition -eq 'LocalOwner') {
   $manifest | Add-Member -NotePropertyName productName -NotePropertyValue 'TradeLoom Local Owner' -Force
   [IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json -Depth 20), [Text.UTF8Encoding]::new($false))
 }
-& (Join-Path $PSScriptRoot 'stage-enterprise-dsh.ps1') -ApplicationRoot $app -OriginalDshArchive $OriginalDshArchive -OriginalStage617Archive $OriginalStage617Archive
+& (Join-Path $PSScriptRoot 'stage-enterprise-dsh.ps1') -ApplicationRoot $app -Brand $(if ($Edition -eq 'Server') { 'server' } else { 'workbench' }) -OriginalDshArchive $OriginalDshArchive -OriginalStage617Archive $OriginalStage617Archive
+& python -B (Join-Path $PSScriptRoot 'set-windows-icon.py') $desktopExe (Join-Path $app 'enterprise-dsh\workbench.ico')
+if ($LASTEXITCODE) { throw 'Cannot set the workbench application icon.' }
 Write-Output "Package: $output"

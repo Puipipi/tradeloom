@@ -33,37 +33,44 @@ async function verifyTree(root, files, signal) {
   // Keep reads bounded. Always verify every byte on a new host launch.
   // Resolve and read different files concurrently. A directory is always
   // checked before descending. Never cache a verdict across launches.
-  const pending = new Set()
-  let failure
-  async function check(filename, file) {
-    if (await realpath(filename) !== filename) incompatible(file.path)
-    await verifyFile(filename, file, signal)
-  }
-  async function walk(directory, prefix) {
-    for (const item of await readdir(directory, { withFileTypes: true })) {
-      signal.throwIfAborted()
-      if (failure) throw failure
-      const relative = prefix + item.name
-      const filename = path.join(directory, item.name)
-      if (ordinaryDirectory(item)) {
-        if (await realpath(filename) !== filename) incompatible(relative)
-        await walk(filename, relative + '/')
-      } else if (item.isFile() && relative === manifestName) {
-        if (await realpath(filename) !== filename) incompatible(relative)
-      } else {
-        const file = expected.get(relative)
-        if (!item.isFile() || !file) incompatible(relative)
-        expected.delete(relative)
-        const job = check(filename, file).catch(error => { failure ??= error })
-          .finally(() => pending.delete(job))
-        pending.add(job)
-        if (pending.size >= 8) await Promise.race(pending)
+  const pending = [{ filename: root, relative: '' }]
+  async function check({ filename, relative, file }) {
+    signal.throwIfAborted()
+    if (relative && await realpath(filename) !== filename) incompatible(relative)
+    if (file) return verifyFile(filename, file, signal)
+    if (relative === manifestName) return
+    const prefix = relative ? relative + '/' : ''
+    for (const item of await readdir(filename, { withFileTypes: true })) {
+      const name = prefix + item.name
+      const entry = { filename: path.join(filename, item.name), relative: name }
+      if (name === manifestName) {
+        if (!item.isFile()) incompatible(name)
+      } else if (!ordinaryDirectory(item)) {
+        entry.file = expected.get(name)
+        if (!item.isFile() || !entry.file) incompatible(name)
+        expected.delete(name)
       }
+      pending.push(entry)
     }
   }
-  try { await walk(root, '') } finally { await Promise.all(pending) }
+
+  // A single bounded queue overlaps directory discovery and file reads.
+  // On error drain only in-flight checks, never leave background reads behind.
+  await new Promise((resolve, reject) => {
+    let active = 0, failure
+    function pump() {
+      while (!failure && pending.length && active < 12) {
+        active++
+        check(pending.pop()).catch(error => { failure ??= error }).finally(() => {
+          active--
+          pump()
+        })
+      }
+      if (!active) failure ? reject(failure) : resolve()
+    }
+    pump()
+  })
   signal.throwIfAborted()
-  if (failure) throw failure
   if (expected.size !== 0) incompatible(expected.keys().next().value)
 }
 

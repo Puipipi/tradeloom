@@ -416,7 +416,9 @@ function mountWorkflowFiles(app, workflow, content, view, isCurrent) {
     toggle.textContent = label
     toggle.setAttribute('aria-pressed', 'false')
     toggle.addEventListener('pointerdown', event => event.stopPropagation())
-    header?.insertBefore(toggle, header.querySelector('.panel-controls'))
+    const fileActions = header?.querySelector('.tl-workflow-file-head-actions')
+    if (fileActions) fileActions.append(toggle)
+    else header?.insertBefore(toggle, header.querySelector('.panel-controls'))
 
     function displayRemote(open) {
       remote.hidden = !open

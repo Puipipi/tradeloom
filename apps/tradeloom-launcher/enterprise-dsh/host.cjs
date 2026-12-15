@@ -5,6 +5,7 @@ const path = require('node:path')
 const { setTimeout: delay } = require('node:timers/promises')
 const { pathToFileURL } = require('node:url')
 const { projectWorkbench, originalPaneRoutes } = require('./projection.cjs')
+const { requestDesktopQuit, isDesktopQuitting } = require('./desktop-tray.cjs')
 const { attachAssistantGuest } = require('./assistant-guest.cjs')
 const { createLocalFiles } = require('./local-files.cjs')
 const { createProviderWindows } = require('./provider-windows.cjs')
@@ -866,7 +867,7 @@ async function openEnterpriseWorkbench({
       }).catch(() => {})
     } }
     const items = name === 'application' ? [about, { type: 'separator' }, { label: '退出织贸', accelerator: 'Alt+F4', async click() {
-      if (await authorizedAction()) app.quit()
+      if (await authorizedAction()) await requestDesktopQuit(app)
     } }] : [
       ['撤销', 'undo', 'CmdOrCtrl+Z'], ['重做', 'redo', 'CmdOrCtrl+Y'], [],
       ['剪切', 'cut', 'CmdOrCtrl+X'], ['复制', 'copy', 'CmdOrCtrl+C'], ['粘贴', 'paste', 'CmdOrCtrl+V'],
@@ -1020,7 +1021,7 @@ async function openEnterpriseWorkbench({
       if (panel.assistantWindow === child && !panel.view.webContents.isDestroyed()) panel.view.webContents.focus()
     })
     child.on('close', event => {
-      if (panel.assistantWindow !== child) return
+      if (panel.assistantWindow !== child || isDesktopQuitting(require('electron').app)) return
       event.preventDefault()
       void authorize().then(allowed => { if (allowed) returnAssistant(id, panel, child) })
     })
@@ -1099,7 +1100,7 @@ async function openEnterpriseWorkbench({
       if (workflowWindow === child && !panel.view.webContents.isDestroyed()) panel.view.webContents.focus()
     })
     child.on('close', event => {
-      if (workflowWindow !== child) return
+      if (workflowWindow !== child || isDesktopQuitting(require('electron').app)) return
       event.preventDefault()
       void authorize().then(allowed => {
         if (allowed) returnWorkflowToDock(panel, child)

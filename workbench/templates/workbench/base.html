@@ -5,6 +5,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="csrf-token" content="{{ csrf_token }}">
+    <link rel="icon" href="{{ '/static/workbench/tradeloom-mark.svg'|business_url }}" type="image/svg+xml">
     <title>织贸助手（TradeWeave） · 产品资料工作台</title>
     {% block stylesheets %}<link rel="stylesheet" href="{{ '/static/workbench/styles.css?v=business-ui-scrollbars12-customer-ui1'|business_url }}">{% endblock %}
   </head>
@@ -13,7 +14,7 @@
     <div class="app-shell">
       {% if not business_embed %}<aside class="sidebar" aria-label="主导航">
         <a class="brand" href="{% business_path '/home' %}" data-testid="brand">
-          <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+          <img class="brand-mark" alt="" src="{{ '/static/workbench/tradeloom-mark.svg'|business_url }}" width="42" height="42">
           <span class="brand-copy"><strong>织贸助手（TradeWeave）</strong><small>产品资料工作台</small></span>
         </a>
         <nav class="main-nav" aria-label="主要业务板块" data-testid="main-nav">

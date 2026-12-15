@@ -1,12 +1,32 @@
 'use strict'
 
+const path = require('node:path')
+const { existsSync } = require('node:fs')
+const quitters = new WeakMap()
+const exiting = new WeakSet()
+
+// Editions without an active assistant have no host module to drain.
+function nativeHosts() {
+  return require.cache[require.resolve('./native-host.cjs')]?.exports
+}
+
+function requestDesktopQuit(app) {
+  const quit = quitters.get(app)
+  return quit ? quit() : app.quit()
+}
+
+function isDesktopQuitting(app) { return exiting.has(app) }
+
 // The application process owns this object. Only primary windows opt in,
 // never hidden browser-session hosts, setup helpers or modal dialogs.
-async function createDesktopTray({ app, Tray, Menu, dialog }, { title, stop, busy }) {
+async function createDesktopTray({ app, Tray, Menu, dialog, Notification }, { title, stop, busy }) {
   let icon
+  const file = path.join(__dirname, 'workbench.ico')
+  const branded = existsSync(file)
+  const setWindowIcon = (_event, win) => { if (!win.isDestroyed()) win.setIcon(file) }
   try {
-    const image = await app.getFileIcon(process.execPath, { size: 'small' })
-    if (image.isEmpty()) return null
+    const image = branded ? file : await app.getFileIcon(process.execPath, { size: 'small' })
+    if (!branded && image.isEmpty()) return null
     icon = new Tray(image)
     icon.setToolTip(title)
   } catch {
@@ -19,6 +39,25 @@ async function createDesktopTray({ app, Tray, Menu, dialog }, { title, stop, bus
   let quitting = false
   let restoring = false
   let notified = false
+  const artwork = path.join(__dirname, 'notification.png')
+  const hasArtwork = existsSync(artwork)
+  let notice
+  function notify(content) {
+    // Windows can stretch the small tray bitmap in a balloon. Give the
+    // notification its own full resolution artwork instead.
+    const showTip = () => {
+      if (!icon.isDestroyed()) icon.setToolTip(title + ' · ' + content)
+    }
+    try {
+      if (!hasArtwork || !Notification?.isSupported?.()) return showTip()
+      notice?.close()
+      const next = new Notification({ title, body: content, icon: artwork, silent: true })
+      notice = next
+      next.once('click', restore)
+      next.once('failed', () => { if (notice === next) showTip() })
+      next.show()
+    } catch { showTip() }
+  }
   function watch(win, enabled = () => true) {
     const activate = () => { if (enabled()) active = win }
     function hide(event) {
@@ -26,11 +65,9 @@ async function createDesktopTray({ app, Tray, Menu, dialog }, { title, stop, bus
       event.preventDefault()
       active = win
       win.hide()
-      if (!notified && typeof icon.displayBalloon === 'function') {
+      if (!notified) {
         notified = true
-        try {
-          icon.displayBalloon({ title, content: '已收至系统托盘。双击图标恢复，右键可彻底退出。', noSound: true })
-        } catch { /* Windows notifications may be disabled. */ }
+        notify('已收至系统托盘。双击图标恢复，右键可彻底退出。')
       }
     }
     function detach() {
@@ -65,6 +102,23 @@ async function createDesktopTray({ app, Tray, Menu, dialog }, { title, stop, bus
       if (!quitting && active === win) dialog.showErrorBox(title, '窗口暂时无法恢复，请稍后重试。')
     } finally { restoring = false }
   }
+  const exitLabel = stop ? '彻底退出（同时停止本机服务）' : '彻底退出'
+  let exitItem
+  function progress(label) {
+    if (icon.isDestroyed()) return
+    icon.setToolTip(label ? title + ' · ' + label : title)
+    if (exitItem) {
+      exitItem.enabled = !label
+      exitItem.label = label || exitLabel
+    }
+  }
+  function resetExit(reason) {
+    quitting = false
+    exiting.delete(app)
+    nativeHosts()?.allowNativeHosts()
+    progress('')
+    dialog.showErrorBox(title, reason)
+  }
   async function exit() {
     if (closing || quitting) return
     if (busy?.()) {
@@ -72,35 +126,54 @@ async function createDesktopTray({ app, Tray, Menu, dialog }, { title, stop, bus
       return
     }
     closing = true
+    let reason = '未能确认本机服务已停止，已保留托盘入口。请检查服务状态后重试。'
     try {
       if (stop) {
-        icon.setToolTip(title + ' · 正在停止本机服务')
+        progress('正在停止本机服务，请稍候…')
+        notify('正在关闭本机服务和数据库，完成后将自动退出。')
         const result = await stop()
         if (!result?.ok || (result.installed !== false &&
             (result.running !== false || result.database_running !== false))) {
+          if (result?.running || result?.database_running) {
+            reason = (result.running ? '网页服务' : '数据库') + '仍在运行，已保留托盘入口。请等待片刻再重试。'
+          }
           throw new Error('Shutdown not confirmed')
         }
       }
+      progress('正在关闭助手…')
+      reason = '助手尚未关闭，已保留托盘入口。请稍后重试。'
+      await nativeHosts()?.stopNativeHosts()
       quitting = true
+      exiting.add(app)
+      // A cancelled close must not permanently disable the exit command.
+      const watchdog = setTimeout(() => {
+        if (!icon.isDestroyed() && quitting) resetExit('有窗口阻止了退出。请打开窗口确认未保存的内容，再重试退出。')
+      }, 8000)
+      watchdog.unref?.()
+      app.once('will-quit', () => clearTimeout(watchdog))
       app.quit()
     } catch {
-      quitting = false
-      if (!icon.isDestroyed()) icon.setToolTip(title)
-      dialog.showErrorBox(title, '未能确认本机服务已停止，已保留托盘入口。请检查服务状态后重试。')
+      resetExit(reason)
     } finally { closing = false }
   }
   try {
-    icon.setContextMenu(Menu.buildFromTemplate([
+    const menu = Menu.buildFromTemplate([
       { label: title, enabled: false },
       { label: '打开窗口', click: restore },
       { type: 'separator' },
-      { label: stop ? '彻底退出（同时停止本机服务）' : '彻底退出', click: exit },
-    ]))
+      { id:'tray-exit', label:exitLabel, click:exit },
+    ])
+    exitItem = menu.getMenuItemById?.('tray-exit')
+    icon.setContextMenu(menu)
     icon.on('double-click', restore)
-    icon.on('balloon-click', restore)
     app.on('second-instance', restore)
-    app.on('before-quit', () => { quitting = true })
+    if (branded) app.on('browser-window-created', setWindowIcon)
+    quitters.set(app, exit)
+    app.on('before-quit', () => { quitting = true; exiting.add(app) })
     app.once('will-quit', () => {
+      notice?.close()
+      quitters.delete(app)
+      app.removeListener('browser-window-created', setWindowIcon)
       app.removeListener('second-instance', restore)
       if (!icon.isDestroyed()) icon.destroy()
     })
@@ -111,4 +184,4 @@ async function createDesktopTray({ app, Tray, Menu, dialog }, { title, stop, bus
   }
 }
 
-module.exports = { createDesktopTray }
+module.exports = { createDesktopTray, requestDesktopQuit, isDesktopQuitting }

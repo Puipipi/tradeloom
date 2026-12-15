@@ -271,44 +271,7 @@ html[data-business-iframe="true"] {
   text-decoration: none;
 }
 
-.brand-mark {
-  position: relative;
-  flex: 0 0 auto;
-  width: 42px;
-  height: 42px;
-  overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--line) 40%, transparent);
-  border-radius: 10px;
-  background: var(--surface);
-}
-
-.brand-mark i {
-  position: absolute;
-  width: 26px;
-  height: 7px;
-  border: 2px solid var(--ink);
-  border-radius: 999px;
-}
-
-.brand-mark i:nth-child(1) {
-  left: 7px;
-  top: 11px;
-  transform: rotate(18deg);
-}
-
-.brand-mark i:nth-child(2) {
-  right: 6px;
-  top: 17px;
-  border-color: var(--teal);
-  transform: rotate(-18deg);
-}
-
-.brand-mark i:nth-child(3) {
-  left: 9px;
-  bottom: 8px;
-  border-color: var(--amber);
-  transform: rotate(4deg);
-}
+.brand-mark { flex: none; object-fit: contain; }
 
 .brand strong,
 .brand small {

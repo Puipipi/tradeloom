@@ -40,9 +40,14 @@ function stageRenderer(destination) {
   <script src="replica-ui/local-files-ui.js"></script>
   <script src="replica-ui/renderer.js">`)
   entry = replace(entry, '<div class="titlebar-drag">', '<div class="titlebar-drag"><span id="enterprise-dsh-progress" role="status" aria-live="polite" hidden></span><button class="tb-btn" id="enterprise-return-workbench" type="button" hidden>返回工作台</button><button class="tb-btn" id="enterprise-publication-entry" type="button" hidden>公网发布</button>')
-  entry = replace(entry, '<nav id="scenario-tabs"></nav>', `<nav id="scenario-tabs"></nav>
-      <select id="enterprise-all-scenes" aria-label="全部场景" title="全部场景" hidden></select>
-      <button type="button" id="enterprise-owner-management" hidden>服务器管理 · 人员管理</button>`)
+  // Keep the native buttons and IPC. The existing resize handler publishes data-maximized.
+  const caption = (shape, name = '') =>
+    `<svg class="${name}" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.1" aria-hidden="true" focusable="false">${shape}</svg>`
+  const maximize = caption('<rect x="1.5" y="1.5" width="9" height="9" rx="1.3"/>', 'caption-maximize')
+  const restore = caption('<path d="M3.5 2.5v-.4a1 1 0 0 1 1-1h5.4a1 1 0 0 1 1 1v5.4a1 1 0 0 1-1 1h-.4"/><rect x="1.1" y="3.5" width="7.4" height="7.4" rx="1.2"/>', 'caption-restore')
+  entry = replace(entry, 'title="最小化">─</button>', 'title="最小化" aria-label="最小化">' + caption('<path d="M1 6.5h10"/>') + '</button>')
+  entry = replace(entry, 'title="最大化">□</button>', 'title="最大化" aria-label="最大化">' + maximize + restore + '</button>')
+  entry = replace(entry, 'title="关闭">✕</button>', 'title="关闭" aria-label="关闭">' + caption('<path d="m1.5 1.5 9 9m0-9-9 9"/>') + '</button>')
   writeFileSync(path.join(destination, 'source-entry.html'), entry)
   const styleFile = path.join(destination, 'replica-ui/style.css')
   let style = readFileSync(styleFile, 'utf8')
@@ -62,11 +67,7 @@ function stageRenderer(destination) {
 html:not(.reduce-motion) #enterprise-dsh-progress:not([hidden])::before { animation:enterprise-dsh-spin .85s linear infinite; }
 @keyframes enterprise-dsh-spin { to { transform:rotate(1turn); } }
 #enterprise-dsh-progress:not([hidden]) ~ .brand { display:none; }
-#enterprise-all-scenes { width:8em; }
-#enterprise-owner-management { white-space:nowrap; }
-#enterprise-owner-management, #enterprise-all-scenes { flex:none; color:var(--text); background:var(--bg);
-  font:inherit; border:1px solid var(--border); border-radius:6px; padding:4px 6px; cursor:pointer; }
-#enterprise-owner-management[hidden], #enterprise-all-scenes[hidden], #enterprise-return-workbench[hidden], #enterprise-publication-entry[hidden], body.enterprise-account-visible #ui-sidebar-toggle,
+#enterprise-return-workbench[hidden], #enterprise-publication-entry[hidden], body.enterprise-account-visible #ui-sidebar-toggle,
 body.enterprise-account-visible .titlebar-drag .brand, body.enterprise-account-visible .titlebar-ai,
 body.enterprise-account-visible #titlebar-action-controls > :not(#btn-theme),
 body.enterprise-account-visible #btn-toolbar-overflow {
@@ -247,75 +248,53 @@ body.enterprise-account-visible #btn-toolbar-overflow {
     if (!nav.contains(event.relatedTarget)) applyTabCollapse(nav)
   })
   // 悬停丝滑展开`)
-  // Show only whole tabs. The chooser retains the full authorized list, including
-  // overflow, while tabListOf still preserves the complete saved drag order.
+  // Keep every authorized scene reachable, including when labels expand.
   source = replaceBetween(source, 'function measureTabWidths(nav) {', 'function initScenarioTabBar(opts)', `function measureTabWidths(nav) {
   if (!nav.clientWidth || nav.classList.contains('tabs-dragging')) return
-  const tabs = tabListOf(nav)
-  if (!tabs.length) return
-  // Measure intrinsic text, never the current animation frame. Keep the selected
-  // scene and enough room for one hover without changing the overflow set.
-  const gap = parseFloat(getComputedStyle(nav).columnGap) || 0
-  const active = tabs.findIndex(tab => tab.classList.contains('active'))
-  const widths = tabs.map(tab => {
+  const sizes = tabListOf(nav).map(tab => {
     const label = tab.querySelector?.('.tab-label')
     if (!label) return null
-    return { label, detach: !!tab.querySelector('.tab-detach') }
+    const width = Math.ceil(label.scrollWidth) + 2
+    const folded = Math.max(33, Math.ceil(tab.querySelector('.tab-ico').offsetWidth) + 16)
+    return { tab, width, folded, open: folded + 6 + width + (tab.querySelector('.tab-detach') ? 22 : 0) }
   })
-  for (const tab of tabs) tab.hidden = false
-  const sizes = widths.map((part, i) => {
-    if (!part) {
-      const width = Math.ceil(tabs[i].getBoundingClientRect().width)
-      return { open: width, folded: width }
-    }
-    const width = Math.ceil(part.label.scrollWidth) + 2
-    const folded = Math.max(33, Math.ceil(tabs[i].querySelector('.tab-ico').offsetWidth) + 16)
-    return { width, folded, open: folded + 6 + width + (part.detach ? 22 : 0) }
-  })
-  let space = nav.clientWidth + gap - (active < 0 ? 0 : sizes[active].open + gap)
-  let reserve = 0
-  for (const [i, tab] of tabs.entries()) {
-    const size = sizes[i]
-    if (widths[i]) {
-      tab.style.setProperty('--tab-w', size.open + 'px')
-      tab.style.setProperty('--tab-cw', size.folded + 'px')
-      tab.style.setProperty('--label-w', size.width + 'px')
-    }
-    if (i === active) continue
-    const extra = Math.max(reserve, size.open - size.folded)
-    tab.hidden = size.folded + gap + extra > space
-    if (!tab.hidden) { space -= size.folded + gap; reserve = extra }
+  for (const size of sizes) {
+    if (!size) continue
+    const { tab, width, folded, open } = size
+    tab.style.setProperty('--tab-w', open + 'px')
+    tab.style.setProperty('--tab-cw', folded + 'px')
+    tab.style.setProperty('--label-w', width + 'px')
   }
 }
 
-
-
 `)
   source = replace(source, '  initScenarioTabBar({ nav, persist: saveOrder })', `  if (!nav.enterpriseSceneObserver) {
-    nav.enterpriseSceneObserver = new ResizeObserver(() => measureTabWidths(nav))
+    const reveal = tab => {
+      if (nav.scrollWidth > nav.clientWidth) tab?.scrollIntoView({ block:'nearest', inline:'nearest' })
+    }
+    nav.enterpriseSceneObserver = new ResizeObserver(() => {
+      measureTabWidths(nav)
+      reveal(nav.querySelector('.tab.active'))
+    })
     nav.enterpriseSceneObserver.observe(nav)
     document.fonts?.ready.then(() => measureTabWidths(nav))
+    nav.addEventListener('transitionend', event => {
+      if (event.propertyName === 'width' && event.target.matches('.tab.active')) reveal(event.target)
+    })
+    // Use the same overflow behavior for scenes and component tabs.
+    const scrollStrip = event => {
+      const strip = event.target.closest?.('#scenario-tabs, .pi-component-tabs')
+      if (!strip || event.ctrlKey || event.shiftKey || !event.deltaY || event.deltaX
+          || strip.scrollWidth <= strip.clientWidth) return
+      const step = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? strip.clientWidth : 1
+      strip.scrollLeft += event.deltaY * step
+      event.preventDefault()
+    }
+    nav.addEventListener('wheel', scrollStrip, { passive:false })
+    document.getElementById('grid')?.addEventListener('wheel', scrollStrip, { passive:false })
   }
   initScenarioTabBar({ nav, persist: saveOrder })`)
-  source = source.replaceAll('tabListOf(nav).filter(x => x !== drag.tab)', 'tabListOf(nav).filter(x => !x.hidden && x !== drag.tab)')
   source = replace(source, '    tab.append(detach)', "    if (scene.id !== 'erpnext') tab.append(detach)")
-  source = replace(source, '  initScenarioTabBar({ nav, persist: saveOrder })', `  const chooser = document.getElementById('enterprise-all-scenes')
-  if (chooser && window.enterpriseWorkbench && !isSoloWindow() && sorted.length > 1) {
-    const prompt = new Option('全部场景', '')
-    prompt.disabled = true
-    chooser.replaceChildren(prompt, ...sorted.map(scene => new Option(scene.name, scene.id)))
-    chooser.selectedIndex = 0
-    chooser.hidden = false
-    chooser.onchange = () => {
-      const scene = byId.get(chooser.value)
-      chooser.selectedIndex = 0
-      if (scene) {
-        persistActiveScene(scene.id)
-        loadScenario(scene.id)
-      }
-    }
-  } else if (chooser) chooser.hidden = true
-  initScenarioTabBar({ nav, persist: saveOrder })`)
   source = replace(source, '  updateSidebarScene(scene)', `  updateSidebarScene(scene)
   measureTabWidths(nav)`)
   // Mark a commit attempt as handled before creating the panels. A thrown
@@ -873,13 +852,6 @@ function showERPNextService() {`)
     enterpriseApplicationMenus = config.applicationMenus === true
     enterpriseLocalOwnerEdition = config.localOwnerEdition === true
     enterpriseLocalOwnerServer = enterpriseLocalOwnerEdition && config.mode === 'server'
-    const ownerManagement = document.getElementById('enterprise-owner-management')
-    if (ownerManagement && enterpriseLocalOwnerEdition && !isSoloWindow()) {
-      ownerManagement.hidden = false
-      ownerManagement.textContent = enterpriseLocalOwnerServer ? '返回老板工作台' : '服务器管理 · 人员管理'
-      ownerManagement.title = enterpriseLocalOwnerServer ? '返回老板工作台' : '进入服务器管理，在“账号与权限”中管理员工'
-      ownerManagement.onclick = switchLocalOwnerEdition
-    }
     if (enterpriseApplicationMenus) {
       function trackLocalEditFocus(event) {
         const target = event.target

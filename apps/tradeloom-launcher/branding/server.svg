@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="base" x2=".8" y2="1">
+      <stop stop-color="#3948aa"/><stop offset="1" stop-color="#162062"/>
+    </linearGradient>
+    <linearGradient id="silk" x2=".25" y2="1">
+      <stop stop-color="#b3edff"/><stop offset="1" stop-color="#4bb3ff"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="62" height="62" rx="15" fill="url(#base)"/>
+  <g transform="translate(0 -1) scale(0.91)">
+  <path d="M14 23l5.6-8h30.8l-5.6 8H14Z" fill="#fff"/>
+  <g transform="translate(0 0)">
+  <path d="M24 23h10v25.5l-10 7Z" fill="#fff"/>
+  <path d="M24 23h10v5l-10 4Z" fill="#a2bccf" opacity=".5"/>
+  <path d="M16 34l10-7v12l-10 7Z" fill="url(#silk)"/>
+  <path d="M26 27l8 6v12l-8-6Z" fill="#1681d9"/>
+  <path d="M34 33l14-10v12L34 45Z" fill="url(#silk)"/>
+  </g>
+  </g>
+  <g fill="#ecf5ff"><rect x="37" y="43" width="19" height="6" rx="1.5"/><rect x="37" y="51" width="19" height="6" rx="1.5"/></g><path fill="#192968" d="M39 45h8v2h-8zM39 53h8v2h-8zM51 45h3v2h-3zM51 53h3v2h-3z"/>
+</svg>

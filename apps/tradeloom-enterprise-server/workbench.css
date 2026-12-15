@@ -8,6 +8,8 @@
 body { margin:0; padding:24px; background:var(--bg); color:var(--text); font:14px/1.6 "Segoe UI","Microsoft YaHei",system-ui,sans-serif; }
 main { max-width:448px; margin:0 auto; padding:24px; background:var(--panel); border:1px solid var(--border); border-radius:8px; }
 header { margin-bottom:24px; }
+    header h1 { display:flex; align-items:center; gap:10px; }
+    header h1::before { content:""; flex:none; width:32px; height:32px; background:url("enterprise-dsh/notification.png") center/contain no-repeat; }
 h1 { margin:0; font-size:24px; line-height:1.4; font-weight:600; }
 h2 { margin:0 0 12px; font-size:17px; line-height:1.4; font-weight:600; }
 p { margin:8px 0 0; color:var(--dim); overflow-wrap:anywhere; }

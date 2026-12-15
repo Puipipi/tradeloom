@@ -1,7 +1,8 @@
 ﻿param(
   [Parameter(Mandatory)][string]$ApplicationRoot,
   [string]$OriginalDshArchive,
-  [string]$OriginalStage617Archive
+  [string]$OriginalStage617Archive,
+  [ValidateSet('workbench','server')][string]$Brand = 'workbench'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -42,3 +43,9 @@ Copy-Item -LiteralPath $catalog -Destination $destination
 Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $catalog) 'local-directory.cjs') -Destination $destination
 & node (Join-Path $adapter 'stage-renderer.cjs') $renderer
 if ($LASTEXITCODE -ne 0) { throw '企业工作台渲染器的生成失败。' }
+
+$mark = Join-Path $launcher "branding\$Brand"
+Copy-Item -LiteralPath "$mark.ico" -Destination (Join-Path $destination 'workbench.ico')
+Copy-Item -LiteralPath "$mark.svg" -Destination (Join-Path $renderer 'replica-ui\assets\tradeloom-mark.svg') -Force
+Copy-Item -LiteralPath "$mark.png" -Destination (Join-Path $destination 'notification.png')
+Copy-Item -LiteralPath "$mark.svg" -Destination (Join-Path $renderer 'replica-ui\tradeloom-mark.svg') -Force

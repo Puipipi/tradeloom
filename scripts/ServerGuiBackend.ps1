@@ -539,7 +539,7 @@ try {
     $scope | ConvertTo-Json -Compress
     exit 0
   }
-  $state = Get-OwnedState -AllowUnhealthy:$management -AllowStaleWebPid:($operation -in @('status','status-console-target','start')) -AllowStoppedDatabase:($operation -eq 'start') -BatchListeners:($operation -in @('status','status-console-target','company-read') -or $Action -eq 'start') -IncludeConsoleTarget:($Action -in @('status-console-target','manage-status','company-read'))
+  $state = Get-OwnedState -AllowUnhealthy:$management -AllowStaleWebPid:($operation -in @('status','status-console-target','start')) -AllowStoppedDatabase:($operation -eq 'start') -BatchListeners:($operation -in @('status','status-console-target','company-read','stop') -or $Action -eq 'start') -IncludeConsoleTarget:($Action -in @('status-console-target','manage-status','company-read'))
   if ($backup) {
     if (-not ($state.running -and $state.healthy)) { throw 'The owned server is not healthy.' }
     $payload = [Console]::ReadLine()
@@ -612,7 +612,7 @@ try {
   $connectorStopped = $true
   if ($management -and $operation -in @('stop','restart')) {
     & (Join-Path $PSScriptRoot 'Stop-EnterpriseServer.ps1') -DataRoot $root -ConnectorStopped ([ref]$connectorStopped) *> $null
-    $state = Get-OwnedState -AllowUnhealthy
+    $state = Get-OwnedState -AllowUnhealthy -BatchListeners
     if ($state.running -or $state.database_running) { throw '停止后仍检测到本安装服务；未继续重启，请刷新状态。' }
   }
   if ($operation -in @('start','restart')) {

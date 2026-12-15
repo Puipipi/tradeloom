@@ -615,6 +615,7 @@ async function start() {
     })
     let starting = true
     if (useTray) {
+      app.setAppUserModelId(localOwner ? 'TradeLoom.LocalOwner' : 'TradeLoom.Server')
       desktopTray = await require('./enterprise-dsh/desktop-tray.cjs').createDesktopTray(require('electron'), {
         title: localOwner ? '织贸工作台 · 老板合并版' : '织贸工作台 · 服务端',
         busy: () => starting || openClientEndpoint.isActivating() ||

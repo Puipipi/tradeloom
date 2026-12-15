@@ -3,7 +3,7 @@ const { createHash } = require('node:crypto')
 const grantHeader = 'x-tradeloom-origin-grant'
 const maximumBody = 2 * 1024 * 1024
 const maximumGrants = 128
-const endpoints = new Set(['session/list', 'session/projections', 'session/follow', 'session/page', 'session/prompt', 'session/cancel'])
+const endpoints = new Set(['session/modelCatalog', 'session/selectModel', 'session/list', 'session/projections', 'session/follow', 'session/page', 'session/prompt', 'session/cancel'])
 const seatKeys = ['scope', 'guestId', 'generation', 'sceneId', 'panelId', 'sessionId', 'bindingRevision']
 
 function roleSeat(value) {
@@ -34,9 +34,11 @@ function scopedBody(endpoint, bytes, seat) {
   if (envelope?.type !== 'client-request' || envelope.method !== endpoint
       || typeof envelope.rpcId !== 'string' || !envelope.rpcId.length || envelope.rpcId.length > 128
       || !payload || typeof payload !== 'object' || Array.isArray(payload)) return false
+  if (Object.keys(payload).length !== 1) return false
   const args = payload.args
+  if (endpoint === 'session/modelCatalog') return plainRecord(args) && Object.keys(args).length === 0
   const operand = endpoint === 'session/list' ? '_request' : 'request'
-  if (Object.keys(payload).length !== 1 || !plainRecord(args) || Object.keys(args).length !== 1
+  if (!plainRecord(args) || Object.keys(args).length !== 1
       || !plainRecord(args[operand])) return false
   const request = args[operand]
   if (endpoint === 'session/list') return Object.keys(request).length === 0

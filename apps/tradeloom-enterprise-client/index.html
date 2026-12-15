@@ -16,6 +16,8 @@
     h1 { margin:0; font-size:24px; line-height:1.4; font-weight:600; }
     p { margin:8px 0 0; color:var(--dim); }
     header { margin-bottom:24px; }
+    header h1 { display:flex; align-items:center; gap:10px; }
+    header h1::before { content:""; flex:none; width:32px; height:32px; background:url("enterprise-dsh/notification.png") center/contain no-repeat; }
     .fields { display:grid; gap:16px; }
     label { display:block; margin-bottom:6px; font-weight:500; }
     input { width:100%; min-height:40px; padding:8px 10px; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:5px; font:inherit; }

@@ -61,6 +61,21 @@ test('staged Server scene tabs have distinct icons when collapsed', t => {
   assert.match(source, /nav\.addEventListener\('mouseover',[^}]*applyTabCollapse\(nav, t\)/)
   assert.match(source, /nav\.addEventListener\('mouseout',[^}]*applyTabCollapse\(nav\)/)
   const entryHtml = readFileSync(path.join(destination, 'source-entry.html'), 'utf8')
+  // local-files-ui.css loads last. A fixed-width override here used to undo
+  // the animation even though every check against style.css passed.
+  const finalCss = readFileSync(path.join(destination, 'replica-ui/local-files-ui.css'), 'utf8')
+  assert.doesNotMatch(finalCss, /#scenario-tabs \.tab\s*\{[^}]*width:\s*max-content/)
+  assert.doesNotMatch(finalCss, /#scenario-tabs \.tab \.tab-label\s*\{[^}]*(?:max-width:\s*none|opacity:\s*1)/)
+  assert.match(finalCss, /#scenario-tabs \.tab:not\(\.tab-dragging\)[^{]*\{[^}]*width \.24s[^}]*gap \.24s/)
+  for (const id of ['min', 'max', 'close']) {
+    assert.match(entryHtml, new RegExp('id="btn-' + id + '"[^>]*aria-label="[^"]+"><svg'))
+  }
+  assert.match(finalCss, /--tl-caption-size:var\(--ui-font-title-size,11\.5px\)/)
+  assert.match(finalCss, /--tl-tool-size:calc\(var\(--tl-caption-size\) - 1px\)/)
+  assert.match(finalCss, /--tl-path-size:calc\(var\(--tl-caption-size\) - 1\.5px\)/)
+  assert.doesNotMatch(finalCss, /button\[aria-selected=true\]\s*\{[^}]*\scolor:var\(--accent\)/)
+  assert.match(entryHtml, /class="caption-restore"/)
+  assert.match(finalCss, /#btn-max\[data-maximized="true"\] \.caption-maximize\s*\{\s*display:none/)
   assert.match(entryHtml, /id="enterprise-publication-entry"[^>]*hidden>公网发布/)
   assert.match(source, /publicationEntry\.hidden = !enterpriseServerConnection/)
   assert.match(source, /function clearScene\(reason\)/)
@@ -494,21 +509,8 @@ test('staged DSH tools expose Local Owner mode switches only when the authentica
   assert.match(source, /switchLocalOwnerEdition\(\)/)
   assert.match(source, /window\.enterpriseWorkbench\.switchLocalOwnerEdition\(target\)/)
   const entry = readFileSync(path.join(destination, 'source-entry.html'), 'utf8')
-  assert.match(entry, /id="enterprise-owner-management" hidden>服务器管理 · 人员管理/)
-  const setup = source.slice(source.indexOf('    enterpriseLocalOwnerEdition = config.localOwnerEdition'),
-    source.indexOf('    if (enterpriseApplicationMenus) {', source.indexOf('    enterpriseLocalOwnerEdition = config.localOwnerEdition')))
-  for (const [mode, localOwnerEdition, solo, expected] of [
-    ['personal', true, false, '服务器管理 · 人员管理'], ['server', true, false, '返回老板工作台'],
-    ['personal', false, false], ['server', false, false], ['personal', true, true],
-  ]) {
-    const button = { hidden: true }
-    const switchLocalOwnerEdition = () => {}
-    runInNewContext(setup, { config: { mode, localOwnerEdition }, isSoloWindow: () => solo,
-      document: { getElementById: () => button }, switchLocalOwnerEdition })
-    assert.equal(button.hidden, !expected)
-    assert.equal(button.textContent, expected)
-    assert.equal(button.onclick, expected ? switchLocalOwnerEdition : undefined)
-  }
+  assert.doesNotMatch(entry, /enterprise-owner-management|enterprise-all-scenes/)
+  assert.doesNotMatch(source, /getElementById\('enterprise-owner-management'\)/)
 })
 
 test('Server scene switches restore a verified overview and reject stale views before exposure', async t => {
@@ -2326,7 +2328,7 @@ test('component groups respect scene layout, explicit splits and permission chan
   assert.equal(api.groups(scene)[0].active, 'preview')
 })
 
-test('enterprise navigation projects only granted documents, with a text chooser and legible default tabs', t => {
+test('enterprise navigation projects only granted documents, with scrollable tabs and legible default tabs', t => {
   const { stageRenderer } = require('../enterprise-dsh/stage-renderer.cjs')
   const root = mkdtempSync(path.join(tmpdir(), 'tl-business-nav-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
@@ -2393,32 +2395,29 @@ test('enterprise navigation projects only granted documents, with a text chooser
   assert.ok(!projectWorkbench(verified, 'personal', false, false).routes.has('erpnext/business-main'))
   const server = projectWorkbench({ ...verified, workbench: { server: ['connections', 'operations'] } }, 'server')
   assert.deepEqual([...server.routes], [['connections', '/enterprise/console/panes/connections/'], ['operations', '/enterprise/console/panes/operations/']])
-  const widths = [83.3, 105, 103, 88]
-  const tabs = widths.map((width, i) => ({ classList: { contains: key => key === 'active' && i === 3 },
-    getBoundingClientRect() { return { width: this.hidden ? 0 : width } } }))
+  const tabs = [83.3, 105, 103, 88].map(scrollWidth => ({
+    style: { setProperty(key, value) { this[key] = value } },
+    querySelector: selector => selector === '.tab-label' ? { scrollWidth } : { offsetWidth:16 },
+  }))
   const measure = runInNewContext(renderer.slice(renderer.indexOf('function measureTabWidths(nav)'),
-    renderer.indexOf('function initScenarioTabBar(opts)')) + ';measureTabWidths',
-    { tabListOf: () => tabs, getComputedStyle: () => ({ columnGap: '4px' }) })
-  const nav = { clientWidth: 180, classList: { contains: () => false } }
-  measure(nav)
-  assert.deepEqual(tabs.map(tab => tab.hidden), [false, true, true, false])
-  nav.clientWidth = 400
-  measure(nav)
-  assert.ok(tabs.every(tab => !tab.hidden))
-  const chooser = { replaceChildren(...options) { this.options = options } }
-  const selected = []
-  const choose = renderer.slice(renderer.indexOf("  const chooser = document.getElementById('enterprise-all-scenes')"),
-    renderer.indexOf('  initScenarioTabBar({ nav, persist: saveOrder })'))
-  const sorted = member.data.scenes
-  runInNewContext(choose, { window: { enterpriseWorkbench: {} }, document: { getElementById: () => chooser },
-    sorted, byId: new Map(sorted.map(s => [s.id, s])), isSoloWindow: () => false, persistActiveScene() {},
-    Option: function (name, id) { Object.assign(this, { name, id }) }, loadScenario: id => selected.push(id) })
-  assert.equal(chooser.options[0].name, '全部场景')
-  for (const value of ['trade-operations', 'trade-tasks']) {
-    chooser.value = value
-    chooser.onchange()
+    renderer.indexOf('function initScenarioTabBar(opts)')) + ';measureTabWidths', { tabListOf: () => tabs })
+  for (const clientWidth of [180, 400]) {
+    measure({ clientWidth, classList: { contains: () => false } })
+    assert.ok(tabs.every(tab => !tab.hidden && tab.style['--tab-cw'] === '33px'))
+    assert.deepEqual(tabs.map(tab => tab.style['--label-w']), ['86px', '107px', '105px', '90px'])
   }
-  assert.deepEqual(selected, ['trade-tasks'])
+  const scrollStrip = runInNewContext(renderer.slice(renderer.indexOf('    const scrollStrip = event =>'),
+    renderer.indexOf("    nav.addEventListener('wheel', scrollStrip")) + ';scrollStrip')
+  const strip = { scrollWidth:400, clientWidth:180, scrollLeft:0 }
+  let handled = 0
+  const event = { target:{ closest:() => strip }, deltaY:2, deltaMode:1, preventDefault() { handled++ } }
+  scrollStrip(event)
+  scrollStrip({ ...event, ctrlKey:true })
+  strip.clientWidth = 400
+  scrollStrip(event)
+  assert.equal(handled, 1)
+  assert.equal(strip.scrollLeft, 32)
+  assert.doesNotMatch(renderer, /enterprise-all-scenes/)
 })
 
 test('generated workbench keeps the dragged panel in place and animates only the selected tab marker', t => {
@@ -2459,4 +2458,31 @@ test('generated workbench keeps the dragged panel in place and animates only the
   reduced = true
   scope.enterprisePanelMotion.switchTab(before, target)
   assert.equal(marker, null)
+})
+
+test('role model picker permits only the empty catalog and current session selection', async () => {
+  const { createRoleGrantTransport } = require('../enterprise-dsh/native-host-origin-grant.cjs')
+  const seat = { scope:'role', guestId:1, generation:1, sceneId:'products',
+    panelId:'native-chat', sessionId:'current', bindingRevision:'1' }
+  const sent = []
+  const transport = createRoleGrantTransport({
+    connected:true,
+    send({ requestId, request }) {
+      sent.push(request.endpoint)
+      transport.accept({ requestId, grant: { token:String(requestId).repeat(43),
+        hostEpoch:'test', expiresAt:Date.now() + 10000 } })
+    },
+  }, new AbortController().signal, () => seat)
+  const issue = (method, args, extra = {}) => transport.issue({}, {
+    endpoint:method, httpMethod:'POST', bodyBytes:Buffer.from(JSON.stringify({
+      type:'client-request', method, rpcId:'test', payload:{ args, ...extra },
+    })),
+  })
+  await issue('session/modelCatalog', {})
+  await issue('session/selectModel', { request:{ sessionId:'current', provider:'sample', model:'test' } })
+  await assert.rejects(issue('session/modelCatalog', { request:{} }), /unavailable/)
+  await assert.rejects(issue('session/modelCatalog', {}, { extra:true }), /unavailable/)
+  await assert.rejects(issue('session/selectModel', { request:{ sessionId:'other' } }), /unavailable/)
+  await assert.rejects(issue('session/unknown', { request:{ sessionId:'current' } }), /unavailable/)
+  assert.deepEqual(sent, ['session/modelCatalog', 'session/selectModel'])
 })

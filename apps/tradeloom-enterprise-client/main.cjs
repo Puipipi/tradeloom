@@ -960,6 +960,7 @@ app.whenReady().then(async () => {
   }
   if (process.platform === 'win32' && app.isPackaged && !presentation && !SMOKE_STANDALONE && !SMOKE_ENTERPRISE) {
     if (!app.requestSingleInstanceLock()) { app.quit(); return }
+    app.setAppUserModelId('TradeLoom.Personal')
     desktopTray = await require('./enterprise-dsh/desktop-tray.cjs').createDesktopTray(require('electron'), {
       title: '织贸工作台 · 个人端',
       busy: () => Boolean(settingsWindow && !settingsWindow.isDestroyed() && pendingSignIns.has(settingsWindow.webContents)),
