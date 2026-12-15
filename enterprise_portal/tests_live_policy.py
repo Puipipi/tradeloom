@@ -82,8 +82,8 @@ class LivePolicyTests(EmailVerifiedTestCase):
         url = "/enterprise/capabilities/?ui=1"
         owner = self.client.get(url).json()["workbench"]
         self.assertEqual(owner, {
-            "personal": ["records", "products", "customers", "quotations", "orders", "workflows", "deliveries"],
-            "server": ["console", "accounts", "groups", "permissions", "database", "credentials"],
+            "personal": ["records", "products", "customers", "quotations", "orders", "workflows", "deliveries", "trade-operations"],
+            "server": ["console", "accounts", "groups", "permissions", "database", "connections", "operations", "credentials"],
             "agents": ["server-operations"],
         })
         registrar_group = Group.objects.get(name="工厂登记员")
@@ -104,6 +104,51 @@ class LivePolicyTests(EmailVerifiedTestCase):
             self.assertEqual(response.status_code, 403, blocked)
         self.client.logout()
         self.assertEqual(self.client.get(url).status_code, 302)
+
+    def test_owner_subpages_and_diagnostic_role(self):
+        for path in ("business/quotation-sourcing/", "business/quotation-drafts/",
+                     "workbench/panes/trade-operations/", "workbench/panes/trade-shipping/",
+                     "workbench/panes/trade-operations/?directory=suppliers",
+                     "workbench/panes/trade-operations/?directory=buyers",
+                     "workbench/panes/trade-operations/?directory=staff"):
+            response = self.client.get("/enterprise/" + path)
+            self.assertContains(response, 'href="/enterprise/workbench/panes/overview/"', msg_prefix=path)
+            self.assertContains(response, "返回工作总览", msg_prefix=path)
+        self.user.groups.add(Group.objects.get(name="服务运维员"))
+        snapshot = self.client.get("/enterprise/capabilities/?ui=1").json()
+        self.assertNotIn("orders", snapshot["workbench"]["personal"])
+        self.assertFalse(snapshot["capabilities"]["order_followup"])
+        for path in ("business/orders/", "workbench/panes/orders/", "business/api/orders"):
+            self.assertEqual(self.client.get("/enterprise/" + path).status_code, 403, path)
+
+    def test_assigned_order_visibility_and_revocation(self):
+        from .models import TradeOrder, TradeAssignment
+        member = get_user_model().objects.create_user("assigned", email="assigned@example.invalid")
+        def make_order(number):
+            return TradeOrder.objects.create(owner=self.user, number=number, customer="Demo",
+                                             due="2026-12-30", currency="USD")
+        order, other = make_order("QA-57"), make_order("QA-58")
+        self.client.force_login(member)
+        url = "/enterprise/capabilities/?ui=1"
+        tasks = "/enterprise/workbench/panes/trade-tasks/"
+        self.assertNotIn("trade-tasks", self.client.get(url).json()["workbench"]["personal"])
+        assignment = TradeAssignment.objects.create(member=member, order=order, duty="material")
+        snapshot = self.client.get(url).json()
+        self.assertIn("trade-tasks", snapshot["workbench"]["personal"])
+        self.assertEqual(snapshot["workbench"]["server"], [])
+        page = f"{tasks}?order={order.pk}&tab=material"
+        self.assertEqual(self.client.get(page).status_code, 200)
+        self.assertEqual(self.client.get(f"{tasks}?order={other.pk}").status_code, 404)
+        self.assertEqual(self.client.get(f"{tasks}?order={order.pk}&tab=payment").status_code, 403)
+        self.assertEqual(self.client.get("/enterprise/business/quotation-sourcing/").status_code, 403)
+        assignment.duty = "report"
+        assignment.save()
+        self.assertNotEqual(snapshot["ui_revision"], self.client.get(url).json()["ui_revision"])
+        self.assertEqual(self.client.get(page).status_code, 403)
+        assignment.delete()
+        self.assertNotIn("trade-tasks", self.client.get(url).json()["workbench"]["personal"])
+        self.assertEqual(self.client.get(tasks).status_code, 403)
+        self.assertEqual(self.client.post(page, {}).status_code, 403)
 
     def test_server_pages_embed_current_snapshot_and_local_scope_is_not_expanded(self):
         revision = self.client.get("/enterprise/capabilities/?ui=1").json()["ui_revision"]

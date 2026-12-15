@@ -1,17 +1,28 @@
-{% load static %}<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>供应商询价与回复</title><link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}"><link rel="stylesheet" href="{% static 'enterprise_portal/portal.css' %}"></head><body class="portal business-page">
-<header class="portal-header"><h1>供应商询价与回复</h1>{% if can_find %}<a href="{% url 'enterprise-trade-operations' %}?directory=suppliers">找供应商 · 查看货源</a>{% endif %}<a href="{% url 'enterprise-owner-quote-drafts' %}">返回个人报价草稿</a></header><main class="portal-content">
-<p>此处只保存老板登记的询价需求和供应商回复，生成可复制的询价草稿，不会联系供应商或发送消息。回复与客户报价均为当前老板私有。</p>
+{% load static %}<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>供应商询价与回复</title><link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}"><link rel="stylesheet" href="{% static 'enterprise_portal/portal.css' %}"></head><body class="portal business-page quote-page sourcing-page">
+<header class="portal-header">
+<a class="tl-home" href="{% url 'enterprise-workbench-overview' %}"><span aria-hidden="true">←</span> 返回工作总览</a>
+<div class="quote-heading"><h1>供应商询价与回复</h1><p>采购询价</p></div>
+<nav aria-label="询价相关操作">{% if can_find %}<a href="{% url 'enterprise-trade-operations' %}?directory=suppliers">找供应商 · 查看货源</a>{% endif %}<a href="{% url 'enterprise-owner-quote-drafts' %}">个人报价草稿</a></nav></header><main class="portal-content">
+<ol class="quote-steps" aria-label="采购询价步骤">
+  <li{% if not selected %} aria-current="step"{% endif %}><span>1</span>填写询价需求</li>
+  <li{% if selected and not replies %} aria-current="step"{% endif %}><span>2</span>登记供应商回复</li>
+  <li{% if selected and replies %} aria-current="step"{% endif %}><span>3</span>比较成本并报价</li>
+</ol>
+<p class="quote-note">询价草稿由你复制发给供应商，系统不会自动发送。回复与客户报价仅当前老板可见。</p>
 {% if error %}<p role="alert">{{ error }}</p>{% endif %}
 {% if source_error %}<p>询盘来源已变化，未创建询价记录。请从客户资料页重新打开。</p>{% else %}
-<section><h2>新建询价需求</h2>{% if source_origin %}<p>来源：当前已复核可准备报价的客户询盘。保存时会再次核对来源状态。</p>{% endif %}
+<section class="new-request"><h2>新建询价需求</h2>{% if source_origin %}<p>来源：当前已复核可准备报价的客户询盘。保存时会再次核对来源状态。</p>{% endif %}
 <form method="post" action="{% url 'enterprise-owner-quote-sourcing' %}">{% csrf_token %}<input type="hidden" name="action" value="create_sourcing"><input type="hidden" name="request_key" value="{{ request_key }}">{% if source_token %}<input type="hidden" name="source_token" value="{{ source_token }}">{% endif %}
-<label>客户称呼<input name="customer_label" maxlength="160" required value="{{ initial.customer_label }}"></label>
-<label>商品<input name="item_label" maxlength="200" required value="{{ initial.item_label }}"></label>
-<label>已确认规格与颜色<input name="specification" value="{{ prefill.specification }}" maxlength="500" required></label>
+<div class="quote-fields"><label>客户称呼<input placeholder="客户或项目简称" name="customer_label" maxlength="160" required value="{{ initial.customer_label }}"></label>
+<label>商品<input placeholder="商品名称或款号" name="item_label" maxlength="200" required value="{{ initial.item_label }}"></label>
+<label>已确认规格与颜色<input placeholder="如 25 毫米，藏青色" name="specification" value="{{ prefill.specification }}" maxlength="500" required></label>
 <label>报价单位<select name="quote_unit" required><option value="">请选择</option><option value="m" {% if initial.quote_unit == 'm' %}selected{% endif %}>米 (m)</option><option value="yd" {% if initial.quote_unit == 'yd' %}selected{% endif %}>码 (yd)</option><option value="pc" {% if initial.quote_unit == 'pc' %}selected{% endif %}>件 (pc)</option></select></label>
 <label>供货方案<select name="mode" required><option value="stock">现货</option><option value="dye">按确认规格染色</option></select></label>
-<fieldset><legend>向供应商询价的数量档（1 至 5 档）</legend>{% for i in "12345" %}<label>数量档 {{ i }}<input name="quantity_{{ i }}" inputmode="decimal" {% if forloop.first %}value="{{ prefill.qty }}" required{% endif %}></label>{% endfor %}</fieldset>
-<button type="submit">保存需求并生成询价草稿</button></form></section>
+</div>
+<fieldset class="quote-tiers"><legend>询价数量</legend>
+<p>至少填一档，最多五档。按从小到大的顺序填写，便于比较不同采购量的单价。</p>
+<div class="quote-quantities">{% for i in "12345" %}<label>数量档 {{ i }}<input name="quantity_{{ i }}" inputmode="decimal" {% if forloop.first %}value="{{ prefill.qty }}" required{% endif %}></label>{% endfor %}</div></fieldset>
+<div class="quote-action"><button class="primary" type="submit">保存需求并生成询价草稿</button></div></form></section>
 {% endif %}
 {% if selected %}<section><h2>询价 {{ selected.pk }}</h2><p>{{ requirements.customer_label }} · {{ requirements.item_label }} · {{ requirements.specification }} · {{ requirements.get_mode|default:requirements.mode }} · {{ requirements.quantities|join:"、" }} {{ requirements.quote_unit }}</p>
 <label>可复制询价草稿<textarea readonly rows="4">{{ selected.rfq_text }}</textarea></label>

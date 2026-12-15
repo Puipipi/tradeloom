@@ -585,6 +585,8 @@ test('Server scene switches restore a verified overview and reject stale views b
   assert.ok(directory.webContents.getURL().endsWith('/panes/members/'))
   await navigate('/enterprise/console/people/accounts/new/?from_group=2', false)
   await navigate('/admin/auth/user/add/', true)
+  await navigate('/enterprise/business/quotation-sourcing/', true)
+  await navigate('/enterprise/workbench/panes/overview/', true)
   await navigate('/enterprise/console/panes/groups/', true)
   assert.equal(groupsView.webContents.getURL(), 'https://example.test/enterprise/console/panes/groups/')
   remove('members', 'discard')
@@ -1379,7 +1381,9 @@ test('the isolated host themes fixed panes and opens authenticated previews in t
     await guest.loadURL('https://example.test/enterprise/')
     ipc.emit('enterprise-dsh:theme', { senderFrame: mainFrame }, light)
     assert.equal(guest.scripts.length, 3)
-    for (const pathname of ['/enterprise/business/products/', '/enterprise/business/batches/legacy-batch_01/',
+    for (const pathname of ['/enterprise/business/quotation-drafts/from-trial/0123456789abcdef0123456789abcdef/',
+      '/enterprise/business/market-trials/0123456789abcdef0123456789abcdef/prospecting/',
+      '/enterprise/business/quotation-sourcing/', '/enterprise/business/products/', '/enterprise/business/batches/legacy-batch_01/',
       '/enterprise/business/batches/4ca576df2cb149ddbac5d0e1eb3cae3f/', '/enterprise/workbooks/',
       '/enterprise/workbench/panes/products/legacy-product_01/',  '/enterprise/workbench/panes/customers/',
       '/enterprise/workbench/panes/customers/4ca576df2cb149ddbac5d0e1eb3cae3f/',
@@ -1852,6 +1856,15 @@ test('the isolated host themes fixed panes and opens authenticated previews in t
   } finally { ownerHome.destroy() }
 
   policy = { ...verified, workbench: { ...verified.workbench, personal: ['records'] } }
+  policy = { ...policy, role: 'registrar' }
+  const limited = await openEnterpriseWorkbench({
+    BrowserWindow: Window, WebContentsView: View, origin: 'https://example.test', session, mode: 'personal',
+    localFilePlatform: {},
+  })
+  try {
+    assert.equal(limited.webContents.ipc.handlers.has('enterprise-dsh:local-files'), false)
+  } finally { limited.destroy() }
+  policy = { ...policy, role: verified.role }
   const overviewOnly = await openEnterpriseWorkbench({
     BrowserWindow: Window, WebContentsView: View, origin: 'https://example.test', session, mode: 'personal',
   })

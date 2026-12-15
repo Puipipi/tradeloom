@@ -8,8 +8,8 @@
   <link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}">
   <link rel="stylesheet" href="{% static 'enterprise_portal/portal.css' %}">
 </head>
-<body class="portal business-page">
-  <header class="portal-header">
+<body class="portal business-page quote-page">
+  <header class="portal-header"><a class="tl-home" href="{% url 'enterprise-workbench-overview' %}"><span aria-hidden="true">←</span> 返回工作总览</a>
     <h1>关联已核验客户事件</h1>
     <a href="{% url 'enterprise-workbench-products' %}#market-trial-{{ trial.pk }}">返回此项市场试验</a>
   </header>

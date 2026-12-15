@@ -394,3 +394,63 @@
   flex-shrink: 0;
   min-height: 0;
 }
+
+/* Shared quotation pages retain the desktop palette and fit docked panels. */
+.quote-page .portal-header {
+  flex-wrap:wrap;justify-content:flex-start;gap:12px 20px;
+  padding:16px max(20px,calc((100vw - 1120px)/2));
+}
+.quote-page .portal-header h1 {margin:0;font-size:20px;line-height:1.4}
+.quote-page .quote-heading {display:flex;flex-direction:column;gap:2px}
+.quote-page .quote-heading p {order:-1;color:var(--dim);font-size:13px;margin:0}
+.quote-page .portal-header nav {margin-left:auto;display:flex;flex-wrap:wrap;gap:8px}
+.quote-page .portal-header a,.portal a[data-tl-panel-home] {
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  color:var(--text);padding:6px 11px;min-height:34px;border:1px solid var(--border);
+  background:var(--panel);border-radius:7px;text-decoration:none;font-weight:500;
+}
+.quote-page .portal-header a:hover,.portal a[data-tl-panel-home]:hover {border-color:var(--accent);background:var(--soft)}
+.quote-page .portal-header .tl-home {color:var(--accent);font-weight:600}
+.quote-page .portal-content {padding:20px 24px}
+.quote-page .portal-content section {padding:clamp(14px,2vw,24px);border:1px solid var(--border);border-radius:12px}
+.quote-page .portal-content :is(h2,h3) {margin-top:0}
+.quote-page .portal-content h3 {margin:22px 0 12px}
+.quote-page :is(label,fieldset,form) {min-width:0;max-width:100%}
+.quote-page :is(input:not([type=radio],[type=checkbox]),textarea,select) {
+  font:inherit;background:var(--bg);color:var(--text);padding:7px 10px;border:1px solid var(--border);
+  border-radius:6px;min-width:0;max-width:100%;
+}
+.quote-page textarea {width:100%;resize:vertical}
+.quote-page fieldset {margin:14px 0;padding:14px;border:1px solid var(--border);border-radius:9px}
+.quote-page legend {padding:0 7px;font-weight:600}
+.quote-page .quote-steps {
+  display:flex;gap:12px 22px;align-items:center;flex-wrap:wrap;
+  list-style:none;margin:0 0 10px;padding:0;
+}
+.quote-steps li {display:flex;align-items:center;gap:7px;color:var(--dim);margin:0;padding:0}
+.quote-steps li span {border-radius:50%;background:var(--panel);border:1px solid var(--border);display:grid;place-items:center;width:25px;height:25px}
+.quote-steps [aria-current] {color:var(--text);font-weight:600}
+.quote-steps [aria-current] span {color:white;background:#2655bd;border-color:transparent}
+.quote-page .quote-note {margin:0 0 18px;color:var(--dim);max-width:none}
+.quote-page .new-request form {display:block;margin:0}
+.quote-fields,.quote-quantities {display:grid;gap:14px;grid-template-columns:repeat(2,minmax(0,1fr))}
+.quote-fields label:nth-child(3) {grid-column:1/-1}
+.quote-page .new-request label {display:grid;gap:5px;margin:0;min-width:0}
+.quote-page .new-request :is(input,select) {width:100%}
+.quote-page .quote-tiers {margin:22px 0 16px;background:var(--bg);padding:12px 16px 16px}
+.quote-page .quote-tiers p {margin:0 0 12px;color:var(--dim);max-width:none}
+.quote-page .quote-tiers input {background:var(--panel)}
+.quote-page .quote-quantities {grid-template-columns:repeat(auto-fit,minmax(min(125px,100%),1fr))}
+.quote-action {display:flex;justify-content:flex-end}
+.quote-page .table-wrap {overflow:auto}
+@media(min-width:940px){
+  .quote-fields {grid-template-columns:1.1fr 1.15fr 1.6fr .85fr 1fr}
+  .quote-fields label:nth-child(3) {grid-column:auto}
+}
+@media(max-width:560px){
+  .quote-page .portal-header,.quote-page .portal-content {padding:12px}
+  .quote-page .portal-header nav {margin:0}
+  .quote-page .quote-fields {grid-template-columns:1fr}
+  .quote-page .quote-steps {gap:8px;display:grid}
+  .quote-page .quote-action button {width:100%}
+}

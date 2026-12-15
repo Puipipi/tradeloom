@@ -61,7 +61,7 @@ def capability_policy(user):
     capabilities["customer_action_decide"] = insights and user.has_perm("workbench.change_customeraction")
     # The existing API also returns source text, production instructions, payment
     # amounts and optional ERPNext data. Keep its accepted Owner-only boundary.
-    capabilities["order_followup"] = capabilities["local_workbench"] or owner
+    capabilities["order_followup"] = owner_workflows and capabilities["business_data"]
     return capabilities
 
 
@@ -88,7 +88,7 @@ def permission_rows(user):
         ("workbook_requirement_edit", "工作簿生产要求", "workbook_requirement_read", "workbook_requirement_edit", "仅本人工作簿候选的生产要求、修订和文字依据"),
         ("workbook_requirement_confirm", "工作簿生产要求确认", "workbook_requirement_read", "workbook_requirement_confirm", "仅本人已补齐出处的当前生产要求版本"),
         ("workbook_execution_plans", "工作簿物料与工序计划", "workbook_requirement_read", "workbook_plan_edit", "仅本人已确认的生产要求版本；计划始终为草稿"),
-        ("order_followup", "订单与生产跟进", "order_followup", None, "完整订单编号精确查询；完整响应含客户来源原文、生产指令、回款及可选 ERPNext 记录，本轮仅企业老板或现有 local_workbench 能力可读；只读，不写入订单或 ERP"),
+        ("order_followup", "订单与生产跟进", "order_followup", None, "完整订单编号精确查询；完整响应含客户来源原文、生产指令、回款及可选 ERPNext 记录，本轮仅具备业务数据和工作流权限的老板可读；只读，不写入订单或 ERP"),
         ("erpnext_status", "ERPNext 连接状态", "erpnext_status", None, "企业老板可检查服务端已配置的 ERPNext 连接并读取状态；不显示连接配置或凭据"),
         ("customer_directory", "服务端客户名录", "customer_data", None, "当前未合并客户名称与时间；不含联系方式、备注或原始来源"),
         ("customer_aliases", "已确认客户别名", "customer_alias_data", None, "个人端可查询已确认别名及其当前归并后的客户；需具备客户名录权限"),
@@ -223,10 +223,10 @@ def ui_policy_snapshot(user):
     caps = capability_policy(user)
     from .models import TradeAssignment
     assignments = list(TradeAssignment.objects.filter(member=user).order_by("pk").values_list(
-        "pk", flat=True)) if trade_member(user) else []
+        "pk", "order_id", "duty")) if trade_member(user) else []
     caps["trade_tasks"] = bool(assignments)
     groups = list(user.groups.order_by("pk").values_list("pk", "name"))
-    state = {"duties": assignments, "user": user.pk, "active": user.is_active, "staff": user.is_staff,
+    state = {"duties": [(pk, str(order), duty) for pk, order, duty in assignments], "user": user.pk, "active": user.is_active, "staff": user.is_staff,
              "superuser": user.is_superuser, "groups": groups,
              "permissions": sorted(user.get_all_permissions()), "capabilities": caps}
     revision = hashlib.sha256(json.dumps(state, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -234,8 +234,8 @@ def ui_policy_snapshot(user):
     registrar = "工厂登记员" in names
     owner = is_enterprise_owner(user)
     conflict = registrar and "企业老板" in names
-    can_view_accounts = owner or (user.is_staff and user.has_perm("auth.view_user"))
-    console = not registrar and bool(caps["server_ops"] or can_view_accounts)
+    can_view_accounts = owner or (user.is_active and user.is_staff and user.has_perm("auth.view_user"))
+    console = user.is_active and not registrar and bool(caps["server_ops"] or can_view_accounts)
     return {
         "ui_revision": revision,
         "capabilities": caps,

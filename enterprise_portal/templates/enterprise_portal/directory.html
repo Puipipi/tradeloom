@@ -8,7 +8,7 @@
 {% include "enterprise_portal/live_permissions.html" %}</head><body><main class="trade">
 {% url 'enterprise-trade-operations' as ops %}
 <header><div><small>业务总览　/　{{ label }}名录</small><h1>{{ title }}</h1></div>
-<a href="{% url 'enterprise-workbench-overview' %}">回到总览</a><a href="{{ ops }}">生产与采购</a>
+<a class="tl-home" href="{% url 'enterprise-workbench-overview' %}"><span aria-hidden="true">←</span> 返回工作总览</a><a href="{{ ops }}">生产与采购</a>
 {% if book == 'buyers' %}<a href="{% url 'enterprise-prospect-discovery' %}">按目标市场寻找新客户 →</a>
 {% elif book == 'suppliers' %}<a href="{% url 'enterprise-owner-quote-sourcing' %}">询价与回复 →</a>{% endif %}</header>
 {% if saved %}<p class="ok" role="status">已保存。可以在下方名录里继续跟进。</p>{% endif %}

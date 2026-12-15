@@ -9,7 +9,7 @@
 <header><div><small>{{ title }}{% if order %}　/　{{ order.number }}{% endif %}</small>
 <h1>{% if order %}{% if limited %}{{ heading }}{% else %}{{ order.customer }}{% if order.market %} · {{ order.market }}{% endif %}{% endif %}{% else %}{{ title }}{% endif %}</h1></div>
 {% if order %}<a href="{{ request.path }}">全部单据</a>
-{% if not limited %}{% if part == 'operations' %}<a href="{% url 'enterprise-trade-shipping' %}?order={{ order.pk }}">出货与收款 →</a>{% else %}<a href="{% url 'enterprise-trade-operations' %}?order={{ order.pk }}&tab=report">查看生产进度</a>{% endif %}{% endif %}{% endif %}{% if not limited %}<a href="{% url 'enterprise-workbench-overview' %}">业务总览</a>{% endif %}</header>
+{% if not limited %}{% if part == 'operations' %}<a href="{% url 'enterprise-trade-shipping' %}?order={{ order.pk }}">出货与收款 →</a>{% else %}<a href="{% url 'enterprise-trade-operations' %}?order={{ order.pk }}&tab=report">查看生产进度</a>{% endif %}{% endif %}{% endif %}{% if not limited %}<a class="tl-home" href="{% url 'enterprise-workbench-overview' %}"><span aria-hidden="true">←</span> 返回工作总览</a>{% endif %}</header>
 {% if not order %}
 {% if part == "operations" %}
 <nav class="tabs"><a href="?directory=suppliers">找供应商</a><a href="?directory=buyers">找客户</a><a href="?directory=staff">人员与分工</a><a href="{% url 'enterprise-owner-quote-sourcing' %}">采购询价</a><a href="{% url 'enterprise-owner-quote-drafts' %}">客户报价</a></nav>

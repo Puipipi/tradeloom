@@ -22,3 +22,17 @@
 .trade .order input[readonly]{cursor:text}
 @media(max-height:480px){.trade .save-bar{position:static}}
 @media print{.trade :is(form,.tabs,header a,button){display:none}}
+
+.trade header>a,.trade .tabs a {
+  display:inline-flex;align-items:center;gap:6px;min-height:34px;padding:5px 11px;
+  border:1px solid var(--border);border-radius:7px;background:var(--panel);color:var(--text);
+}
+.trade header .tl-home {order:-1;font-weight:600;color:var(--accent)}
+.trade header>a:hover,.trade .tabs a:hover {border-color:var(--accent);background:var(--soft)}
+.trade header {border-bottom:1px solid var(--border);padding-bottom:14px}
+.trade .tabs {gap:8px}
+.trade .tabs [aria-current] {font-weight:600;border-color:var(--accent)}
+.trade input::placeholder,.trade textarea::placeholder {color:var(--dim);opacity:1}
+.trade button.primary {color:#fff;background:#2655bd}
+.trade button.primary:hover {background:#19479f}
+@media(max-width:580px){.trade header>div{flex-basis:100%}.trade section{padding:12px}}

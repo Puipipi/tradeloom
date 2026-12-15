@@ -26,6 +26,7 @@ const themedPersonalPaths = new Set([
   '/enterprise/workbench/panes/customers/',
   '/enterprise/workbench/panes/customers/candidates/',
 ])
+const marketQuotePath = /^\/enterprise\/business\/(?:quotation-drafts\/from-trial\/[a-f0-9]{32}|market-trials\/[a-f0-9]{32}\/prospecting)\/$/
 const ownerSourcingPath = /^\/enterprise\/business\/quotation-sourcing\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\/$/
 const ownerMarketTrialEventsPath = /^\/enterprise\/business\/market-trials\/[a-f0-9]{32}\/customer-events\/$/
 const personalUuidDetailPath = /^\/enterprise\/(?:workbooks|portable-canvas)\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\/$/
@@ -619,7 +620,7 @@ async function openEnterpriseWorkbench({
     } catch { return { ok: false, reason: 'reader_failed' } }
     finally { readingLegacyLayout = false }
   })
-  const localFiles = mode === 'personal' && localFilePlatform
+  const localFiles = mode === 'personal' && !projection.registrar && localFilePlatform
     ? createLocalFiles({
       platform: localFilePlatform, win, authorize, localSender,
       scenes: projection.scenes.filter(scene => (!sceneId || scene.id === sceneId)
@@ -1366,19 +1367,50 @@ async function openEnterpriseWorkbench({
       && !current.hash && (!current.search || /^\?page=(?:[1-9][0-9]{0,3}|10000)$/.test(current.search))
     const knownPage = themedPanePaths.has(pathname) || (mode === 'server'
       ? themedServerPaths.has(pathname) || peopleFormPath.test(pathname)
-      : themedPersonalPaths.has(pathname) || ownerSourcingPath.test(pathname) || marketTrialEventsPage || personalUuidDetailPath.test(pathname)
+      : themedPersonalPaths.has(pathname) || ownerSourcingPath.test(pathname) || marketQuotePath.test(pathname) || marketTrialEventsPage || personalUuidDetailPath.test(pathname)
         || workflowDetailPath.test(pathname) || (!current.search && batchDetailPath.test(pathname))
         || productDetailPath.test(pathname) || customerDetailPath.test(pathname) || customerOperationPath.test(pathname)
         || sourcePaneDetailPath.test(pathname) || referencePaneDetailPath.test(pathname))
     if (!knownPage || current.origin !== base || current.username || current.password) return
     // The origin and path are checked again inside the document in case it navigates
     // before this code runs. The guest gets no access to the local preload or IPC.
+    // The destination comes only from this panel's authorized projection.
+    // Never follow referrers, browser history or a return URL in the query.
+    const start = mode === 'server' ? projection.routes.get('console')
+      : route === originalPaneRoutes.sources ? route : projection.routes.get('center/business-main')
+    const returnPath = pathname !== route && !exactURL && route.startsWith('/enterprise/') ? route : ''
+    const label = route === originalPaneRoutes.overview ? '返回工作总览'
+      : route === '/enterprise/console/panes/overview/' ? '返回服务总览' : '返回本面板首页'
     return guest.executeJavaScript(`
       if (location.origin === ${JSON.stringify(base)}
           && location.pathname === ${JSON.stringify(pathname)}
           && (${JSON.stringify(exactURL || '')} === '' || location.href === ${JSON.stringify(exactURL || '')})
           && document.contentType === 'text/html') {
         document.documentElement.dataset.tradeloomDesktop = '1'
+        const start = ${JSON.stringify(start || '')}
+        if (document.querySelectorAll) {
+          for (const a of document.querySelectorAll('a[href="/enterprise/"]')) {
+            if (!start || start === location.pathname) a.remove()
+            else {
+              a.setAttribute('href', start)
+              a.textContent = ${JSON.stringify(mode === 'server' ? '返回服务总览' : start === originalPaneRoutes.overview ? '返回工作总览' : '返回本面板首页')}
+            }
+          }
+        }
+        const home = ${JSON.stringify(returnPath)}
+        if (home && document.body && document.querySelectorAll && !document.querySelector('[data-tl-panel-home]')) {
+          const existing = Array.from(document.querySelectorAll('a[href]')).find(a =>
+            a.getAttribute('href') === home && a.getClientRects().length && !a.closest('details:not([open])'))
+          if (!existing) {
+            const link = document.createElement('a')
+            link.dataset.tlPanelHome = '1'
+            link.href = location.origin + home
+            link.textContent = '← ' + ${JSON.stringify(label)}
+            const bar = document.querySelector('.portal-header, main.trade > header, .panel-heading')
+            if (bar) bar.append(link)
+            else document.body.prepend(link)
+          }
+        }
         if (typeof CSSStyleSheet === 'function' && document.adoptedStyleSheets && !document.documentElement.dataset.tradeloomTypeset) {
           const sheet = new CSSStyleSheet()
           sheet.replaceSync(${JSON.stringify(desktopPanelStyle)})
@@ -1920,6 +1952,17 @@ async function openEnterpriseWorkbench({
       let allowedPath
       if (panePath === null) {
         allowedPath = Boolean(previewTarget(url.href))
+      } else if (mode === 'server') {
+        // A console session may also belong to an owner. Keep business navigation in Personal.
+        const people = peopleFormPath.test(pathname) &&
+          projection.routes.has(pathname.startsWith('/enterprise/console/people/accounts/') ? 'accounts' : 'groups')
+        const monitor = projection.owner && projection.routes.has('operations') &&
+          /^\/enterprise\/workbench\/assistant\/(?:dns-monitors|sitemap-monitors|sitemap-events|sitemap-review-tasks|sitemap-deliveries|mailbox-monitor)\//.test(pathname)
+        allowedPath = [...projection.routes.values()].includes(pathname) || people || monitor
+          || (projection.routes.has('console') && pathname === '/enterprise/console/')
+          || (projection.routes.has('accounts') && pathname === '/enterprise/console/registrars/')
+      } else if (projection.registrar) {
+        allowedPath = pathname === originalPaneRoutes.overview
       } else if (panePath === originalPaneRoutes.tasks || pathname === originalPaneRoutes.tasks) {
         allowedPath = panePath === originalPaneRoutes.tasks && pathname === panePath
       } else if (pathname === erpNextStatusPath) {
@@ -1933,7 +1976,8 @@ async function openEnterpriseWorkbench({
       } else if (panePath === originalPaneRoutes.sources) {
         allowedPath = pathname === panePath || sourcePaneDetailPath.test(pathname) || sourceDownloadPath.test(pathname)
       } else {
-        allowedPath = (pathname.startsWith('/enterprise/') && (mode === 'server' || !management))
+        allowedPath = pathname.startsWith('/enterprise/') && !management
+          && pathname !== '/enterprise/' && !pathname.startsWith('/enterprise/workbench/assistant/')
       }
       if (url.origin !== base || !allowedPath || url.username || url.password) event.preventDefault()
       if (logout) closeFor('signed-out')

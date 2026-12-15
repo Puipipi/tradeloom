@@ -6,7 +6,7 @@
 <link rel="stylesheet" href="{% static 'enterprise_portal/trade.css' %}">
 {% include "enterprise_portal/live_permissions.html" %}</head>
 <body><main class="trade">
-<header><div><small>单据核对　/　{{ order.number }}</small><h1>{{ order.customer }} · {{ label }}</h1></div>
+<header><a class="tl-home" href="{% url 'enterprise-workbench-overview' %}"><span aria-hidden="true">←</span> 返回工作总览</a><div><small>单据核对　/　{{ order.number }}</small><h1>{{ order.customer }} · {{ label }}</h1></div>
 <a href="{% url 'enterprise-trade-operations' %}?order={{ order.pk }}&tab=material">备料与采购</a>
 <a href="{% url 'enterprise-trade-operations' %}?order={{ order.pk }}&tab=stock">收货与领料</a>
 <a href="{% url 'enterprise-trade-shipping' %}?order={{ order.pk }}&tab=ship">出运</a>

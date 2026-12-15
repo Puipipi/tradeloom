@@ -199,6 +199,45 @@ html[data-tradeloom-desktop] body form input[type=file]::file-selector-button {
  html[data-tradeloom-desktop] body .journey nav {grid-template-columns:minmax(0,1fr)}
  html[data-tradeloom-desktop] body .panel-heading {flex-wrap:wrap;gap:8px}
 }
+/* Preserve hierarchy and usable contrast on both fixed and system themes. */
+html[data-tradeloom-desktop][data-color-scheme=light] {
+  color-scheme:light;--tl-link:#264fa8;--tl-secondary:#52637a;--tl-alert:#993d10;
+  --tl-ink:#1e293b;--tl-field:#fff;--tl-outline:#bac7d8
+}
+html[data-tradeloom-desktop][data-color-scheme=dark] {
+  color-scheme:dark;--tl-link:#a6c5ff;--tl-secondary:#b5c1d3;--tl-alert:#ffc585;
+  --tl-ink:#e8edf6;--tl-field:#181f2c;--tl-outline:#47566e
+}
+html[data-tradeloom-desktop][data-color-scheme] {
+  --dim:var(--tl-secondary);--text:var(--tl-ink);
+  --wb-theme-muted:var(--tl-secondary) !important;
+  --wb-theme-accentStrong:var(--tl-link) !important
+}
+html[data-tradeloom-desktop] body :is(.portal-header,.trade,.journey,.portal-content,.entry-form-section) {
+  --accent:var(--tl-link);color:var(--tl-ink)
+}
+html[data-tradeloom-desktop] body :is(.journey nav b,.journey .jr-row b,.tl-home,a[data-tl-panel-home]) {color:var(--tl-link)}
+html[data-tradeloom-desktop] body :is(.trade em,.trade .errorlist,.quote-page [role=alert]) {color:var(--tl-alert)}
+html[data-tradeloom-desktop] body :is(input,textarea)::placeholder {color:var(--tl-secondary);opacity:1}
+html[data-tradeloom-desktop] body form :is(input:not([type=radio],[type=checkbox],[type=range],[type=color],[type=hidden]),textarea,select) {
+  color:var(--tl-ink);background-color:var(--tl-field);border-color:var(--tl-outline)
+}
+html[data-tradeloom-desktop] body :is(select option,select optgroup) {background:var(--tl-field);color:var(--tl-ink)}
+html[data-tradeloom-desktop] body :is(.quote-action,.trade,.portal-content) form button.primary,
+html[data-tradeloom-desktop] body .quote-action button.primary {
+  background:#2655bd;color:#fff;border-color:transparent;font-weight:600;padding:7px 15px
+}
+html[data-tradeloom-desktop] body :is(.trade,.quote-page,.portal-content) button.primary:not(:disabled):hover {
+  background:#19479f;color:#fff
+}
+html[data-tradeloom-desktop] body a[data-tl-panel-home] {
+  display:inline-flex;align-items:center;min-height:32px;padding:4px 10px;
+  border-radius:6px;background:var(--tl-surface);border:1px solid var(--tl-line);
+  font-size:var(--tl-body);font-weight:600;text-decoration:none
+}
+html[data-tradeloom-desktop] body>a[data-tl-panel-home] {margin:10px 14px 0}
+html[data-tradeloom-desktop] body a[data-tl-panel-home]:hover {border-color:var(--tl-link)}
+
 `
 
 module.exports = {
