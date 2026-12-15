@@ -1,6 +1,6 @@
 {
   "name": "tradeloom-enterprise-server",
-  "version": "0.1.0",
+  "version": "6.18.0-rc.60",
   "private": true,
   "main": "entry.cjs",
   "tradeloomCuaSecondaryInactive": 1,

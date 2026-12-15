@@ -1,6 +1,6 @@
 {
   "name": "tradeloom-enterprise-client",
-  "version": "0.1.0",
+  "version": "6.18.0-rc.60",
   "private": true,
   "description": "Standalone Electron client for a separately hosted TradeLoom enterprise server",
   "main": "main.cjs",
