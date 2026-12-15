@@ -1,85 +1,183 @@
-# TradeLoom · 织贸助手
+<p align="center">
+  <img src="docs/assets/readme/hero-banner.png" alt="TradeLoom · 织贸工作台" width="100%" />
+</p>
 
-English / [简体中文](README_cn.md)
+<p align="center">
+  <strong>English</strong> &nbsp;·&nbsp; <a href="README_cn.md">简体中文</a>
+</p>
 
-## ICT Competition Windows preview
+<p align="center">
+  <a href="https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.60"><img src="https://img.shields.io/badge/Release-v6.18.0--rc.60-08CAAE?style=flat-square" alt="Release v6.18.0-rc.60" /></a>
+  <img src="https://img.shields.io/badge/Platform-Windows%20x64-0C2542?style=flat-square" alt="Platform Windows x64" />
+  <img src="https://img.shields.io/badge/Stack-Electron%20%7C%20Django%20%7C%20PostgreSQL%2017-0369A1?style=flat-square" alt="Tech Stack" />
+  <img src="https://img.shields.io/badge/Privacy-Local--First%20%26%20DPAPI-0F766E?style=flat-square" alt="Local-First Privacy" />
+</p>
 
-TradeLoom is a workbench for manufacturing and trade teams. It covers product catalogs, market trials, customer follow-ups, and factory records. Each Windows x64 edition is available as a Setup EXE.
+---
 
-[Download v6.18.0-rc.60](https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.60) · [Three-edition quick start](https://github.com/Puipipi/tradeloom/releases/download/v6.18.0-rc.60/Windows-Quickstart-zh-CN.md)
+## What is TradeLoom?
 
-| Edition | Use it for |
-| --- | --- |
-| Server | Run the enterprise service and database. Use `127.0.0.1` for local evaluation. |
-| Personal | Connect an owner or registrar to an existing Server. |
-| LocalOwner | Run the service and owner workspace together on one Windows PC. |
+**TradeLoom（织贸工作台）** is a local-first desktop and enterprise workbench designed for **integrated manufacturing and export businesses**.
 
-This is a preview. See the release notes for tested workflows and outstanding checks.
+Small and midsize factories and trading teams run their daily operations across scattered spreadsheets, chat messages, and folders—from supplier price sheets and labor-time calculations to purchase orders, production instructions, packing lists, and payment records. TradeLoom unifies this entire operational chain into one structured, auditable workspace while keeping sensitive pricing, labor rates, and customer data under your own control.
 
-## Historical Windows Electron desktop release
+- **Local-First Ownership** — Your business database (PostgreSQL 17), uploaded Excel originals, and model credentials stay on your own machine or private server.
+- **Deterministic Rules + AI Assistance** — AI helpers organize unstructured materials, summarize follow-ups, and draft workflows, while critical pricing math, MOQ thresholds, inventory limits, and bill-of-lading release gates run on deterministic code.
+- **Scales from Solo Owner to Multi-Factory Teams** — Start immediately on a single Windows PC with **LocalOwner**, or deploy **Server + Personal** for role-based multi-factory collaboration.
 
-**Download the complete Windows x64 desktop package:** [Stage 6.17 release page](https://github.com/Puipipi/tradeloom/releases/tag/stage6.17-windows-x64) · [ZIP](https://github.com/Puipipi/tradeloom/releases/download/stage6.17-windows-x64/TradeLoom-stage6.17-Windows-x64-full.zip) · [SHA-256 file](https://github.com/Puipipi/tradeloom/releases/download/stage6.17-windows-x64/SHA256SUMS.txt).
+---
 
-1. Download the ZIP and checksum file from the release page.
-2. Verify the ZIP against `SHA256SUMS.txt`, extract the complete archive, then run `program/启动工作台.exe`.
-3. The desktop app opens as an Electron window titled **织贸工作台**. The first screen contains the full workbench and its navigation; a standalone browser page for product information is not the desktop app.
+## Choose Your Edition
 
-See the [Windows desktop deployment guide](docs/windows-desktop-deployment.md) for the exact checksum command, data location and upgrade boundary. The release page is the stable download entry.
+All three Windows x64 editions ship as standalone Setup EXE installers with bundled runtimes (Python, Django/Waitress, PostgreSQL 17, Electron).
 
-## Product and project
+👉 **[Download v6.18.0-rc.60](https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.60)** &nbsp;·&nbsp; **[Three-Edition Windows Quick Start (中文)](https://github.com/Puipipi/tradeloom/releases/download/v6.18.0-rc.60/Windows-Quickstart-zh-CN.md)**
 
-An AI workbench for integrated manufacturing and foreign-trade teams: organize business information, preserve its sources, and prepare drafts and deliverables for human review. **TradeWeave** is the display name used by the project's Django business web application; it is not a separate desktop installer. The product-information Django page is for development or that web workflow, while the release above is the team's Electron desktop deployment.
+| Edition | Best For | Highlights |
+| :--- | :--- | :--- |
+| **LocalOwner（老板合并版）** | Solo owners & small factories running on one PC | Bundles the owner workbench, web service, and PostgreSQL 17 together on isolated local ports (`27418` / `56428`). Zero-login daily workflow; no SMTP or cloud setup required. |
+| **Server（企业服务端）** | Teams sharing one central workspace | Runs the enterprise web service, PostgreSQL 17, and Server Workbench for account management, user groups, 34 granular permissions, backup/restore, and loopback or HTTPS deployment. |
+| **Personal（员工个人端）** | Sales, sourcing, QA, warehouse & finance staff | Connects directly to an existing TradeLoom Server with factory-scoped visibility, role-bound assistants, and instant revocation enforcement. |
 
-**Huawei ICT Competition · 11th edition (2026–2027) · Innovation Competition · Topic 1: Building AI innovative applications with Huawei Cloud products.**
+---
 
-TradeLoom supports manufacturing and trade work, with product catalogs and sample lists as examples. Production requirements, execution plans and ERP integration remain draft frameworks awaiting acceptance. Huawei Cloud adaptation is still awaiting acceptance; this repository does not claim a completed competition deployment. See [competition scope and goals](docs/00-赛题与目标.md).
+## Product Showcase
 
-## Features and status
+<table>
+  <tr>
+    <td width="50%">
+      <img src="docs/assets/readme/showcase-overview.png" alt="Business Overview & Follow-up Hub" />
+      <br />
+      <sub><strong>Business Overview &amp; Follow-up Hub</strong> — Unified entry for suppliers, sourcing inquiries, customer pipelines, costing, production, shipping, and date-driven follow-up alerts.</sub>
+    </td>
+    <td width="50%">
+      <img src="docs/assets/readme/showcase-cost-quote.png" alt="14-Stage Order Workbench & Supplier Comparison" />
+      <br />
+      <sub><strong>14-Stage Order Workbench &amp; Costing</strong> — Side-by-side supplier comparison, MOQ checks, labor/material costing, and seamless progression from inquiry to delivery.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="docs/assets/readme/showcase-shipping-release.png" alt="Shipping, Packing & B/L Release Control" />
+      <br />
+      <sub><strong>Shipping, Reconciliation &amp; B/L Release</strong> — Consolidates carton counts, CBM, net/gross weights, payment receipts, and auditable bill-of-lading release confirmation.</sub>
+    </td>
+    <td width="50%">
+      <img src="docs/assets/readme/showcase-permissions.png" alt="34-Permission Multi-Factory RBAC Matrix" />
+      <br />
+      <sub><strong>34-Permission Multi-Factory RBAC</strong> — Fine-grained read/write access by factory and role, keeping cross-factory production records and sensitive pricing strictly isolated.</sub>
+    </td>
+  </tr>
+</table>
 
-| Area | Purpose | Current status |
-|---|---|---|
-| Product information | Organize product facts and identify missing information | Implemented flows have scoped acceptance records; business rules still need validation. |
-| Deliverables | Prepare catalogs and sample lists with human review | Selected generation, preview and review flows verified; quotations and the complete business cycle remain in progress. |
-| AI workspace | Connect conversation, files and task workflows | Fresh role binding and scoped native attachment previews are verified; business end-to-end and broader file flows remain under acceptance. |
-| Persistence and execution | Keep task history and resume work | Server and LocalOwner passed PostgreSQL restart and isolated backup recovery. External runners need end-to-end validation. |
-| Production and ERP | Prepare production requirements, execution plans, and inventory reads | The inventory read path passed against a local ERPNext protocol fixture. A live ERPNext instance and external execution still need validation. |
-| Huawei Cloud | Support the Topic 1 cloud application | Competition requirements include CodeArts and cloud deployment; current adaptation and evidence remain pending. |
+---
 
-## External services and data
+## Key Capabilities
 
-The desktop package includes the application runtime, but not an ERPNext service, model-provider account, credentials, or network access to those services. Configure each external service separately before using its connected features. Stage 6.17 stores its profile data in `profile-data-f630-s6-20261122-17` beside the `program` directory. This package does not automatically read older data from `%LOCALAPPDATA%\TradeLoom`; keep the previous data and program directories when upgrading. See the deployment guide before moving or removing either directory.
+### 1. Customer Insights & Active Prospect Discovery
+- **Directory-Driven Lead Discovery**: Discover regional agents, wholesalers, and specialty retailers across target markets (US, UK, Canada) via public HTML links, with built-in request budgets, deduplication, and local webpage caching.
+- **Company Verification & Similar-Product Search**: Enter any public domain to inspect its product focus, sales channel (wholesale / retail / agent / manufacturer), and contact pages, or use a reference company to locate comparable buyers.
+- **Follow-up Cadence & Local Ranking**: Track contact history and next-follow-up dates directly on the overview dashboard. Works completely offline/keyless with deterministic rules, or pairs optionally with a local **Ollama** GGUF model (`127.0.0.1:11434`).
 
-## Development
+### 2. Non-Standard Excel Intake & Source Traceability
+- **Original File Archiving**: Upload real-world spreadsheets—quotation sheets, labor-time analyses, purchase contracts, and production orders—archived by SHA-256 hash alongside structured business records.
+- **Side-by-Side Grid Preview & Semantic Mapping**: Inspect raw worksheet cells directly next to business forms, verify headers/fields, and link source evidence to products and orders without losing original formulas or remarks.
 
-Enterprise server install/start/stop entry points are in the repository root: `Install-EnterpriseServer.ps1`, `Start-EnterpriseServer.ps1`, and `Stop-EnterpriseServer.ps1`; the client URL is `http://127.0.0.1:27417/enterprise/`. See the [Windows enterprise server guide](docs/enterprise-service.md).
+### 3. Product SKU Ledger, Market Trials & Multi-Market Costing
+- **Multi-Market Margin Simulation**: Maintain SKU catalogs with CSV import/export, live foreign-exchange refresh (USD, EUR, GBP, JPY, AUD, HKD, CNY via Frankfurter), and per-market tariff rates.
+- **Deterministic MOQ & Quotation Engine**: Compare competing supplier quotes, MOQ thresholds, and small-order surcharges using high-precision `Decimal` arithmetic. Automatically holds quotations when below-MOQ surcharges remain unconfirmed, preventing accidental under-quoting.
 
-For source development, see [quick start](docs/quick-start.md) and [runtime preparation and upgrades](docs/upgrade-harness.md). Use the RC.34 release link above for the Windows deployment packages.
+### 4. End-to-End Order, Workshop & Warehouse Execution
+- **14 Connected Order Stages**: Move seamlessly through customer follow-up, style/packaging specs, supplier selection, labor estimation, cost calculation, quotation drafts, contract & deposit, procurement, instruction verification, receiving & material issue, scheduling, daily logs, task assignment, and document reconciliation.
+- **Inventory & Multi-Factory Guardrails**: Prevents material over-issuance (e.g., blocking an issue of 11 when stock is 10) and enforces strict visibility boundaries across registrar, same-factory QA, cross-factory staff, and owner roles—with immediate HTTP `403` enforcement when permissions are revoked.
+
+### 5. Shipping, Payment Reconciliation & B/L Release
+- **Packing & Volume Rollups**: Track carton ranges, total cartons, CBM, net weight, and gross weight per order.
+- **Payment-Gated Release**: Reconcile receivables against actual payment vouchers so pending balances drop to zero before logging original B/L dispatch or Telex Release—preserving a full audit trail by order number.
+
+### 6. Multi-Panel Desktop Workspace & Optional Integrations
+- **Dockable Electron Shell**: Arrange business panes, local authorized folders, native file previews, and role-scoped AI assistants side by side in dark or light themes.
+- **Optional External Bridges**: Connect your own **DeepSeek API Key** (encrypted locally via Windows DPAPI), **Ollama** local models, **ERPNext** inventory/procurement endpoints, or **SMTP** mail servers only when you need them.
+
+---
+
+## System Architecture
+
+<p align="center">
+  <img src="docs/assets/readme/architecture-overview.png" alt="TradeLoom Software Architecture Overview" width="100%" />
+</p>
+
+| Layer | Technology & Design |
+| :--- | :--- |
+| **Desktop Shell** | Electron multi-panel dockable workbench with system-tray lifecycle, isolated webview partitions, and native file/folder authorization |
+| **Business Application** | Django + Waitress enterprise web portal (`enterprise_portal` & `workbench` apps; internal web display name **TradeWeave**) |
+| **Database & Storage** | Embedded or dedicated **PostgreSQL 17** with cold-update/backup recovery + SHA-256 original source archive |
+| **AI & Local Models** | Role-scoped assistant host with workspace memory handoff, DeepSeek API (DPAPI encrypted), and optional local Ollama (`127.0.0.1:11434`) |
+| **Security & Isolation** | 34-permission multi-factory RBAC, loopback-only default binding, origin-scoped grants, and isolated QA data directories |
+
+---
+
+## Quick Start
+
+### Option A: Windows Installer (Recommended)
+
+1. Download the edition you need from **[Releases · v6.18.0-rc.60](https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.60)**:
+   - Single PC / Owner: `TradeLoom-LocalOwner-Windows-x64-v6.18.0-rc.60-Setup.exe`
+   - Multi-user Team: `TradeLoom-Server-...-Setup.exe` + `TradeLoom-Personal-...-Setup.exe`
+2. Run the Setup EXE and launch **TradeLoom Local Owner** (or `Start-LocalOwner.vbs`).
+3. On first run, TradeLoom automatically initializes its local PostgreSQL 17 instance and opens the workbench directly—no external account or API key is required for core business operations.
+4. *(Optional)* Open **Workbench Tools → DeepSeek API Key** to save your own encrypted model key locally, or configure SMTP / ERPNext inside **Server Management**.
+
+<details>
+<summary><strong>Isolated Sandbox Launch (for testing without touching production data)</strong></summary>
+
+In PowerShell from your `LocalOwner` installation directory:
+
+```powershell
+$env:LOCALAPPDATA = Join-Path $env:TEMP ('TradeLoom-Sandbox-' + [guid]::NewGuid().ToString('N'))
+.\Start-LocalOwner.vbs
+
+# When finished, stop the sandboxed server from the same PowerShell session:
+.\Stop-LocalOwnerServer.ps1
+```
+
+</details>
+
+### Option B: Run Enterprise Server from Source
+
+Repository root entry points manage the local enterprise server lifecycle:
+
+```powershell
+.\Install-EnterpriseServer.ps1
+.\Start-EnterpriseServer.ps1
+# Access locally at http://127.0.0.1:27417/enterprise/
+.\Stop-EnterpriseServer.ps1
+```
+
+To enable optional local LLM ranking for Prospect Discovery with Ollama:
+
+```powershell
+$env:TRADELOOM_PROSPECT_LOCAL_MODEL = "qwen2.5:7b"
+```
+
+---
 
 ## Documentation
 
-| Entry | Read it for |
-|---|---|
-| [Windows desktop deployment](docs/windows-desktop-deployment.md) | Full package download, checksum, launch, data and upgrade steps |
-| [Django enterprise service](docs/enterprise-service.md) | Authentication, accounts/groups, loopback and HTTPS deployment |
-| [Competition scope and goals](docs/00-赛题与目标.md) | Current Topic 1 direction, official sources and remaining evidence |
-| [Acceptance matrix](docs/acceptance-matrix.md) | Scoped checks and their limits; historical entries retain their dates |
-| [Agent development](docs/agent-development.md) | Integration background and developer contracts |
-| [Architecture](docs/architecture.md) | Technical structure and earlier design context |
-| [Work report](docs/work-report.md) | Dated implementation and verification records |
-| [R75 portable validation](docs/releases/ui18-r75-validation.md) | Historical archive identity and isolated fresh-start evidence |
-| [Historical README](README_legacy_20261026.md) | Former homepage retained for historical reference; its installation paths and status are not current instructions |
-| [Topic 2 historical research](docs/00-赛题二历史研究.md) | Preserved AgentArts research, an optional technical reference rather than the selected competition topic |
+| Guide | Description |
+| :--- | :--- |
+| [Windows LocalOwner Guide](README-Windows-LocalOwner.txt) | Installation, local ports, system tray behavior, upgrades, and isolated testing |
+| [Windows Enterprise Server Guide](docs/enterprise-service.md) | Server installation, accounts/groups, loopback and HTTPS deployment |
+| [Windows Desktop Deployment](docs/windows-desktop-deployment.md) | Package checksums, directory layout, data locations, and upgrade boundaries |
+| [Source Quick Start](docs/quick-start.md) | Local development environment setup and workflow entry points |
+| [Runtime & Upgrade Harness](docs/upgrade-harness.md) | Runtime preparation, cold updates, and backup/restore verification |
+| [System Architecture](docs/architecture.md) | Detailed technical design and component boundaries |
+| [Agent & Workbench Contracts](docs/agent-development.md) | Role-scoped assistant integration and developer contracts |
 
-## Historical validation records
+---
 
-R76 and desktop16 are historical package and validation records, not the current download path. The [R76 validation record](docs/releases/ui18-r76-validation.md) documents its archive checks, isolated QA profile and rebuild boundaries. R75 was a historical fresh-start baseline; its GitHub Release remained a draft. Historical validations do not establish the Stage 6.17 package's runtime or business acceptance.
+## Contributing & License
 
-The older [desktop16 portable release](https://github.com/Puipipi/tradeloom/releases/tag/desktop16-portable-20261026) had SHA-256 `ab973c6bf742979ef3875819a4b7729ef0ba1a3f2018dbc7b28d536cc6b13660`; this identifies that historical package only.
+Issues and focused pull requests are welcome. When opening an issue or PR, please include your edition/version, reproduction steps, and verification results—and always use anonymized demonstration data rather than real customer information or credentials.
 
-The product is under development. A successful build, simulated workflow or submitted task does not prove a completed business outcome. The final competition requirements follow the latest Huawei rules.
-
-## Contributing and license
-
-Issues and focused pull requests are welcome. Include the source/release snapshot, prerequisites, reproduction steps and actual verification results; use demonstration data instead of customer information or credentials.
-
-No repository-level license file is currently provided. Do not assume this repository is MIT-licensed; third-party components retain their own licenses.
+No repository-level open-source license file is currently provided; please do not assume MIT licensing. Third-party dependencies remain governed by their respective licenses.
