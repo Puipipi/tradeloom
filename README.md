@@ -4,9 +4,9 @@ English / [简体中文](README_cn.md)
 
 ## ICT Competition Windows preview
 
-TradeLoom is a workbench for manufacturing and trade teams. It covers product catalogs, market trials, customer follow-ups, and factory records. Each Windows x64 edition is available as a Setup EXE or a portable ZIP.
+TradeLoom is a workbench for manufacturing and trade teams. It covers product catalogs, market trials, customer follow-ups, and factory records. Each Windows x64 edition is available as a Setup EXE.
 
-[Download v6.18.0-rc.34](https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.34) · [Three-edition quick start](https://github.com/Puipipi/tradeloom/releases/download/v6.18.0-rc.34/Windows-Quickstart-zh-CN.md)
+[Download v6.18.0-rc.60](https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.60) · [Three-edition quick start](https://github.com/Puipipi/tradeloom/releases/download/v6.18.0-rc.60/Windows-Quickstart-zh-CN.md)
 
 | Edition | Use it for |
 | --- | --- |
@@ -14,7 +14,7 @@ TradeLoom is a workbench for manufacturing and trade teams. It covers product ca
 | Personal | Connect an owner or registrar to an existing Server. |
 | LocalOwner | Run the service and owner workspace together on one Windows PC. |
 
-Local workflows, role boundaries, and upgrades have scoped validation. See the release notes for public sign-in and external service checks still pending.
+This is a preview. See the release notes for tested workflows and outstanding checks.
 
 ## Historical Windows Electron desktop release
 

@@ -4,9 +4,9 @@
 
 ## ICT 初赛 Windows 预发行
 
-织贸工作台面向工贸一体团队，覆盖商品与 SKU、市场试验、客户跟进和工厂记录。Windows x64 提供三版，均可使用 Setup EXE 或解压 ZIP。
+织贸工作台面向工贸一体团队，覆盖商品与 SKU、市场试验、客户跟进和工厂记录。Windows x64 提供三版，各自提供 Setup EXE 安装包。
 
-[下载 v6.18.0-rc.34](https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.34) · [三版快速入门](https://github.com/Puipipi/tradeloom/releases/download/v6.18.0-rc.34/Windows-Quickstart-zh-CN.md)
+[下载 v6.18.0-rc.60](https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.60) · [三版快速入门](https://github.com/Puipipi/tradeloom/releases/download/v6.18.0-rc.60/Windows-Quickstart-zh-CN.md)
 
 | 版本 | 使用方式 |
 | --- | --- |
@@ -14,7 +14,7 @@
 | Personal 个人端 | 老板或登记员连接已启动的 Server。 |
 | LocalOwner 老板合并版 | 在同一台 Windows 电脑运行服务及老板工作台。 |
 
-本机业务、角色权限和升级已分项验证。真实公网角色和外部服务的待验项目见 Release。
+本次为预发行版。分项验证结果及未覆盖的情形见发布说明。
 
 ## 历史 Windows Electron 桌面版
 

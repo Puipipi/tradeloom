@@ -48,6 +48,7 @@ function loginWindowHarness(presentation = null) {
   const show = main.slice(main.indexOf('function showClientWindow('), main.indexOf("app.setName("))
   const begin = runInNewContext('let settingsWindow = null, requestSettingsPresentation;\n' + show + block + '\nlocalSettingsWindow', {
     presentation,
+    desktopTray: { watch(win, enabled) { win.canHideInTray = enabled } },
     productWindow: null, workbenchBoundsByProduct: new WeakMap(),
     BrowserWindow: Window, path, __dirname, session: { fromPartition: () => ({}) }, SETTINGS_PARTITION: 'isolated',
     settingsWindows: new Set(), pendingSignIns: new Set(), emailChallenges: new Map(), SMOKE_STANDALONE: false,
@@ -62,6 +63,7 @@ test('a visible login request waits for both load and first paint and reuses a r
   const { begin, windows, timers } = loginWindowHarness()
   const win = begin(false)
   assert.equal(win.options.show, false)
+  assert.equal(win.canHideInTray(), true)
   assert.equal(timers.size, 0)
   assert.equal(begin(), win)
   assert.equal(timers.size, 1)
