@@ -1,0 +1,74 @@
+<section id="erp">
+<h2>按单协作 · 标准物料与审批</h2>
+{% if tab == "assign" %}
+<p>在下方“分配工作”按单授权。业务录入款式，PMC 核对指令，采购备料，仓库收发，生产填日报，财务对账。发货、放单由负责人办理。</p>
+{% if erp_can_configure %}
+<details {% if erp_seed %}open{% endif %}><summary>预设标准物料与款式 BOM</summary>
+<p>按款录入，每款最多 50 项。先给生产人员分配日报，再授权其为本单排产、领料。新配置会要求该款重新交单并重新审核。</p>
+{% if erp_templates %}<details><summary>从本人最近的配置带入，核对后保存</summary>
+{% for r in erp_templates %}<p><a href="?order={{ order.pk }}&amp;tab=assign&amp;erp_template={{ r.pk }}#erp">{{ r.order.number }} · {{ r.details.item }} · #{{ r.pk }}</a></p>{% endfor %}
+</details>{% endif %}
+<form method="post" action="?order={{ order.pk }}&amp;tab=assign#erp">{% csrf_token %}
+<input type="hidden" name="revision" value="{{ order.revision }}">
+<label>款号<input name="item" maxlength="120" required value="{{ erp_seed }}"></label>
+<label>每行填写 物料编码|名称规格|单位|单件用量<textarea name="components" required rows="4" maxlength="12000" placeholder="M01|红色织带|码|1.5">{{ erp_lines }}</textarea></label>
+<label>指定排产和领料的生产账号<select name="producer" required><option value="">选择本单生产账号</option>{% for person in erp_producers %}<option>{{ person }}</option>{% endfor %}</select></label>
+<label><input type="checkbox" name="confirmed" required>确认本款配置与本单授权，业务可选款并提交生产单</label>
+<button name="action" value="erp_bom">保存标准配置</button>
+</form></details>
+{% if erp_active and not erp_cancelled %}
+<details><summary>采购前撤销协作</summary>
+<form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
+<label>撤销原因<input name="note" maxlength="180" required></label>
+<label><input type="checkbox" name="confirmed" required>暂停本单后续生产，保留历史。重新配置才恢复。</label>
+<button name="action" value="erp_cancel">撤销本次协作</button></form></details>{% endif %}
+{% endif %}
+{% if erp_active and not erp_cancelled %}
+<p>本单指定排产与领料账号　{{ erp_assignee|default:"授权已失效，请重新指定" }}</p>
+<details><summary>重新指定排产与领料人员</summary>
+<form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
+<label>已分配本单生产日报的账号<select name="producer" required><option value="">选择本单生产账号</option>{% for person in erp_producers %}<option>{{ person }}</option>{% endfor %}</select></label>
+<label><input type="checkbox" name="confirmed" required>本单仅授权此生产账号排产领料，撤回日报同时失效</label>
+<button name="action" value="erp_producer">更新生产授权</button></form></details>{% endif %}
+{% endif %}
+{% if erp_active %}
+{% if erp_cancelled %}<aside>协作已撤销，保留历史。请联系负责人重新配置。</aside>
+{% elif tab != "payment" %}
+<p>{% if erp_reviewed %}生产指令已核对。{% elif erp_approved %}PMC 已通过。采购按审核清单登记，齐备后请再次核对生产指令。{% else %}等待业务提交或 PMC 核对。{% endif %}</p>
+{% endif %}
+{% for r in erp_rows %}
+<details open><summary>{{ r.code }} · 配置 #{{ r.bom }} · {% if r.qty %}{{ r.qty }} 件{% else %}待业务提交{% endif %}</summary>
+{% if r.sheet %}<a href="?order={{ order.pk }}&amp;tab={{ tab }}&amp;erp_sheet={{ r.sheet }}" download>下载本版生产单 #{{ r.sheet }}</a>{% endif %}
+{% for c in r.rows %}<p>{{ c.material }} · {{ c.name }} · 每件 {{ c.usage }} {{ c.unit }}{% if c.total %} · 净需 {{ c.total }} {{ c.unit }}（另备另计）{% endif %}
+{% if erp_pmc_id %}<a href="?order={{ order.pk }}&amp;tab=material&amp;erp_line={{ c.material|urlencode }}&amp;erp_pmc={{ erp_pmc_id }}#step-form">带入这项配置</a>{% endif %}</p>{% endfor %}
+</details>{% endfor %}
+{% for r in erp_decisions %}<p>PMC #{{ r.pk }} · {% if r.pk != erp_verdict.pk or erp_cancelled %}历史 · {% endif %}{{ r.details.decision }} · {{ r.details.note }}</p>{% endfor %}
+{% if tab == "review" and not erp_verdict and not erp_cancelled %}
+<form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
+<label>采购前 PMC 核料<select name="decision" required><option value="">请选择</option><option>退回修改</option><option>核对通过</option></select></label>
+<label>审核意见（业务可见）<input name="note" maxlength="180" required></label>
+<label><input type="checkbox" name="confirmed" required>已逐款核对生产单、用量、数量及配置</label>
+<button name="action" value="erp_pmc">保存采购前审核</button></form>
+{% endif %}
+{% if erp_plan %}
+<details><summary>登记排单</summary><form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
+{% include "enterprise_portal/trade_fields.html" with form=erp_plan %}
+<label><input type="checkbox" name="confirmed" required>核实款号、工位、日期和产能</label><button name="action" value="erp_plan">保存排单</button></form></details>
+<details><summary>按排单领料</summary>{% for code,amount,unit in erp_available %}<p>{{ code }} · 可领 {{ amount }} {{ unit }}</p>{% endfor %}
+<form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
+{% include "enterprise_portal/trade_fields.html" with form=erp_stock %}
+<label><input type="checkbox" name="confirmed" required>确认实际领取数量</label><button name="action" value="erp_issue">登记领料</button></form></details>
+{% endif %}
+{% if tab == "assign" or tab == "payment" %}
+{% if erp_balance %}
+<p>出运 #{{ erp_balance.shipment }} · 合同 #{{ erp_balance.contract }} · 应收 {{ erp_balance.expected }} · 净收 {{ erp_balance.paid }} · 差额 {{ erp_balance.balance }} {{ order.currency }} · {% if erp_done %}{{ erp_balance.result }}{% else %}待核对{% endif %}</p>
+{% if tab == "payment" and not erp_done and not released %}
+<form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
+<label>核对凭据或差异说明<input name="note" maxlength="180" required></label>
+<label><input type="checkbox" name="confirmed" required>已核对本单合同、出运与收退款。差额不为零时只记录差异，不代替放单。</label>
+<button name="action" value="erp_reconcile">记录核销结果</button></form>{% endif %}
+{% else %}<p>出运并核实合同金额后可登记核销。</p>{% endif %}
+{% for r in erp_history %}<p>历史 #{{ r.pk }} · {{ r.created|date:"Y-m-d H:i" }} · 经办 #{{ r.actor_id }} · {{ r.details.basis.result }} · 净收 {{ r.details.basis.paid }} · 差额 {{ r.details.basis.balance }} · 流水 {{ r.details.basis.payments|join:"、" }} · {{ r.details.note }}</p>{% endfor %}
+{% endif %}
+{% endif %}
+</section>

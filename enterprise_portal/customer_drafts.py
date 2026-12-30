@@ -1,6 +1,41 @@
 """Preview-only sales notes. No delivery, tracking, model calls or address lookup."""
 from django import forms
 
+from .customer_draft_choice import PURPOSES, TONES
+
+
+# Warm optional preface, product-specific topic and one bounded question.
+PHRASES = {
+    "zh": {
+        "warm": "祝您近来一切顺利。", "new": "想向您介绍一款新品：{item}。",
+        "update": "想和您核对一下{item}的资料需求。",
+        "specs": "您想先了解哪些规格？", "colours": "有哪些颜色是您想优先了解的？",
+        "samples": "您想了解如何看样吗？", "swatches": "您需要色卡信息吗？",
+        "timing": "什么时候方便您了解详情？", "pause": "您希望我们暂缓这类更新吗？",
+    },
+    "en": {
+        "warm": "I hope you’re doing well.", "new": "I’d like to introduce a new product: {item}.",
+        "update": "I’m checking what information you need about {item}.",
+        "specs": "Which specifications would you like to see?", "colours": "Which colours interest you most?",
+        "samples": "Would you like information about samples?", "swatches": "Would colour swatch details help?",
+        "timing": "When would it be convenient to discuss this?", "pause": "Would you prefer a pause in updates?",
+    },
+    "es": {
+        "warm": "Espero que se encuentre bien.", "new": "Me gustaría presentarle una novedad: {item}.",
+        "update": "Quisiera saber qué información necesita sobre {item}.",
+        "specs": "¿Qué especificaciones le interesan?", "colours": "¿Qué colores prefiere?",
+        "samples": "¿Le interesa recibir información sobre muestras?", "swatches": "¿Le interesa la carta de colores?",
+        "timing": "¿Cuándo le vendría bien hablar de ello?", "pause": "¿Prefiere que hagamos una pausa en los envíos?",
+    },
+    "fr": {
+        "warm": "J’espère que vous allez bien.", "new": "Je souhaite vous présenter une nouveauté : {item}.",
+        "update": "Je souhaite savoir quelles informations vous seraient utiles sur ce produit : {item}.",
+        "specs": "Quelles caractéristiques souhaitez-vous connaître ?", "colours": "Quelles couleurs préférez-vous ?",
+        "samples": "Souhaitez-vous des précisions sur les échantillons ?", "swatches": "Un nuancier vous serait-il utile ?",
+        "timing": "Quand pourrions-nous en discuter ?", "pause": "Préférez-vous suspendre ces messages pour le moment ?",
+    },
+}
+
 
 TEXTS = {
     "zh": ("您好", "新品介绍", "商品资料更新",
@@ -36,6 +71,9 @@ class UpdateDraftForm(forms.Form):
     product = forms.RegexField(label="可对外使用的品名（请按所选语言填写）", max_length=160,
         regex=r"^[^\x00-\x1f\x7f\u2028\u2029]+\Z", error_messages={"invalid":"品名请写在一行。"})
 
+    purpose = forms.ChoiceField(label="AI 提问方向（仅用于 AI 辅助）", choices=PURPOSES, required=False)
+    tone = forms.ChoiceField(label="AI 语气", choices=TONES, required=False)
+
     def __init__(self, owner, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.owner = owner
@@ -47,10 +85,15 @@ class UpdateDraftForm(forms.Form):
             raise forms.ValidationError("请核对本人在用的商品编码及大小写。")
         return code
 
-    def preview(self):
+    def preview(self, selection=None):
         data = self.cleaned_data
         greeting, new, update, intro, follow, stop = TEXTS[data["locale"]]
         title, body = (new, intro) if data["topic"] == "new" else (update, follow)
+        if selection:
+            phrases = PHRASES[data["locale"]]
+            parts = [phrases["warm"]] if selection["opening"] == "warm" else []
+            parts.extend([phrases[data["topic"]], phrases[selection["ask"]]])
+            body = ("" if data["locale"] == "zh" else " ").join(parts)
         return {"subject":title + " · " + data["product"],
                 "body":"\n\n".join([greeting + ("，" if data["locale"]=="zh" else ","),
                                       body.format(item=data["product"]), stop])}

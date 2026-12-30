@@ -24,17 +24,21 @@
 {% endif %}</details></section>{% endif %}
 <section>
 <form method="get" class="bar"><input type="hidden" name="directory" value="{{ book }}">{% if target %}<input type="hidden" name="order" value="{{ target.pk }}">{% endif %}
-<input name="q" type="search" aria-label="搜索名录" value="{{ q }}" placeholder="{% if book == 'staff' %}搜姓名、岗位或工位{% else %}搜名称、产品或地区{% endif %}" size="32"><button>查找</button>
-{% if q or material %}<a href="?directory={{ book }}{{ suffix }}">清除</a>{% endif %}<small>已保存 {{ page.paginator.count }} 条{% if book != 'staff' and not material %}　·　公开线索 {{ links|length }} 条{% endif %}</small></form>
+<input name="q" type="search" aria-label="搜索名录" value="{{ q }}" placeholder="{% if book == 'staff' %}搜姓名、岗位或工位{% else %}搜名称、产品或地区{% endif %}" size="32">
+{% if supply %}<input name="material" aria-label="精确材料及规格" value="{{ material }}" placeholder="精确材料及规格" maxlength="96">
+<label><input type="checkbox" name="attention" value="1"{% if attention %} checked{% endif %}>证照已过期或 30 天内到期</label>{% endif %}
+<button>查找</button>
+{% if q or material or attention %}<a href="?directory={{ book }}{{ suffix }}">清除</a>{% endif %}<small>已保存 {{ page.paginator.count }} 条{% if book != 'staff' and not material %}　·　公开线索 {{ links|length }} 条{% endif %}</small></form>
 {% if material %}<p role="status"><strong>{{ material }}</strong> · {{ supply_note }} 不会自动换厂或修改订单。</p>{% endif %}
 {% if book == 'staff' %}<p>这里登记岗位、排班和交接事项，不会自动开通账号。合并版请从右上角「工作台工具」进入「服务器管理」，分离版请联系服务端管理员。在「账号与权限」开通账号后，再回到订单里「分配工作」。</p>{% endif %}
 <details id="card" {% if expanded %}open{% endif %}><summary>{% if selected %}编辑资料{% else %}＋ 登记{{ label }}{% endif %}</summary>
-<form method="post">{% csrf_token %}<input type="hidden" name="version" value="{{ selected.version }}">
+<form method="post">{% csrf_token %}<input type="hidden" name="version" value="{% if supply %}{{ supplier_edit_version }}{% else %}{{ selected.version }}{% endif %}">
 {% include 'enterprise_portal/trade_fields.html' %}
 {% if period %}{% include 'enterprise_portal/trade_fields.html' with form=period %}
 <p>候选和待到岗人员不会计入在岗人数。到岗后请手动确认在岗。排班按登记的姓名或班组全名核对起止日，未录日期不限制。</p>{% endif %}
 {% if supply %}<details {% if supply.errors %}open{% endif %}><summary>联系人、账期与主备材料</summary>
-<p>相同规格请用相同名称。保存后点材料名称，可查看同种材料的其他厂家。暂停合作的厂家仍留档，不计入可用名单。</p>
+<p>主营品类填在产品与规格，来源请填 1688 店铺、行业活动或其他可追溯依据。每种规格可登记 1–2 家固定主供和多家备选。相同规格请用相同名称。保存后点材料名称，可查看同种材料的其他厂家。暂停合作的厂家仍留档，不计入可用名单。</p>
+<p>有效期按证照原件填写，不明确或长期请留空并在备注说明。日期只用于提醒，不代表资质审核或自动停用。</p>
 {% include 'enterprise_portal/trade_fields.html' with form=supply %}</details>{% endif %}
 <button class="primary">保存资料</button>　<a href="?directory={{ book }}{{ edit_suffix }}">取消</a></form></details></section>
 {% if page %}<section><h2>我的{{ label }}</h2>
@@ -43,7 +47,10 @@
 {% if period %}<span>{{ row.period.employment }} {% if row.period.first_day %}{{ row.period.first_day|date:"Y-m-d" }} 到岗{% endif %}
 {% if row.period.last_day %}至 {{ row.period.last_day|date:"Y-m-d" }}{% endif %}</span>
 {% if row.unavailable %}<small>今天不可选 · {{ row.unavailable }}</small>{% endif %}{% endif %}
-{% if supply %}{% for item in row.supplies.all %}
+{% if supply %}<span>{{ row.supplier.channel }} {{ row.source }}</span>
+{% if row.supplier.availability %}<span>{{ row.supplier.availability }}</span>{% endif %}
+{% if row.date_notice %}<strong>{{ row.date_notice }}</strong>{% endif %}
+{% for item in row.supplies.all %}
 <a href="?directory=suppliers&amp;material={{ item.material|urlencode }}{{ suffix }}">{% if item.primary %}主供{% else %}备供{% endif %} · {{ item.material }}</a>
 {% endfor %}{% endif %}
 {% if row.next_day %}<span>{% if row.next_day <= today %}今天需处理 · {% endif %}{{ row.next_day|date:"Y-m-d" }}</span>{% endif %}
@@ -51,7 +58,7 @@
 {% if book == "suppliers" %}<a href="?directory=suppliers&amp;quality_history={{ row.pk }}{{ suffix }}">品质记录</a>{% endif %}
 {% if row.status not in inactive and not row.unavailable %}
 {% if book == 'buyers' %}<a href="{{ ops }}?buyer={{ row.pk }}">带入新单 →</a>
-{% elif book == 'suppliers' %}{% if target %}<a href="?order={{ target.pk }}&tab=offer&vendor={{ row.pk }}">带回比价 →</a>{% else %}<a href="{{ ops }}?vendor={{ row.pk }}">选单比价 →</a>{% endif %}
+{% elif book == 'suppliers' %}{% if target %}<a href="?order={{ target.pk }}&tab=offer&vendor={{ row.pk }}{% if material %}&amp;supply_for={{ material|urlencode }}{% endif %}">带回比价 →</a>{% else %}<a href="{{ ops }}?vendor={{ row.pk }}{% if material %}&amp;supply_for={{ material|urlencode }}{% endif %}">选单比价 →</a>{% endif %}
 {% else %}<a href="{{ ops }}?staff={{ row.pk }}">选单排班 →</a>{% endif %}{% endif %}</div>{% endfor %}
 {% if book == 'staff' %}
 {% if page.has_other_pages %}<nav class="bar" aria-label="人员名录分页">
@@ -59,8 +66,8 @@
 {% if page.has_next %}<a href="{% querystring staff_query page=page.next_page_number %}">下一页</a>{% endif %}
 </nav>{% endif %}
 {% else %}
-<div class="bar">{% if page.has_previous %}<a href="?directory={{ book }}&q={{ q|urlencode }}{{ suffix }}{% if material %}&amp;material={{ material|urlencode }}{% endif %}&page={{ page.previous_page_number }}">上一页</a>{% endif %}
-{% if page.has_next %}<a href="?directory={{ book }}&q={{ q|urlencode }}{{ suffix }}{% if material %}&amp;material={{ material|urlencode }}{% endif %}&page={{ page.next_page_number }}">下一页</a>{% endif %}</div>
+<div class="bar">{% if page.has_previous %}<a href="?directory={{ book }}&q={{ q|urlencode }}{{ suffix }}{% if material %}&amp;material={{ material|urlencode }}{% endif %}{% if attention %}&amp;attention=1{% endif %}&page={{ page.previous_page_number }}">上一页</a>{% endif %}
+{% if page.has_next %}<a href="?directory={{ book }}&q={{ q|urlencode }}{{ suffix }}{% if material %}&amp;material={{ material|urlencode }}{% endif %}{% if attention %}&amp;attention=1{% endif %}&page={{ page.next_page_number }}">下一页</a>{% endif %}</div>
 {% endif %}</section>{% endif %}
 {% if links %}<section><h2>{% if book == 'buyers' %}潜在销售渠道{% else %}候选供应商{% endif %} · 丝带与包装</h2>
 <p>来自公开商品页，未核实合作意愿。可复制网址在浏览器核对，也可以自行登记展会、转介绍等来源。保存到名录后不会自动联系对方。</p>

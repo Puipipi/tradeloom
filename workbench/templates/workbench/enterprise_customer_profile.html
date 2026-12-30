@@ -20,8 +20,16 @@
   </div>
   {% else %}<p data-testid="customer-profile-empty">还没有客户档案。<a href="{{ tab_urls.profile }}&amp;edit=1">补全档案</a></p>{% endif %}
   {% if not editing and not crm_profile.archived %}
-  <details id="buyer-evidence" class="crm-details"{% if buyer_form.is_bound or buyer_advice %} open{% endif %}>
+  <details id="buyer-evidence" class="crm-details"{% if buyer_form.is_bound or buyer_advice or public_buyer_hint %} open{% endif %}>
     <summary>买方身份与分级建议{% if buyer_advice %} · {{ buyer_advice.role }}{% endif %}</summary>
+    {% if public_buyer_hint and not buyer_form.is_bound %}
+      <p><strong>已存官网自述 · {{ public_buyer_hint.role }}</strong>{% if public_buyer_hint.grade %} · 仅按企业身份建议 {{ public_buyer_hint.grade }} 级{% endif %}</p>
+      {% for row in public_buyer_hint.sources %}
+        <blockquote>{{ row.statement }}</blockquote>
+        <p>读取时间 {{ row.read_at|date:"Y-m-d H:i" }} · <input readonly aria-label="公司简介出处" value="{{ row.url }}"></p>
+      {% endfor %}
+      <p>以上是本人的历史检索线索，未重新访问网站，不能证明采购意向。请先核对身份和时效，再在下方登记原话与依据。未修改已登记等级。</p>
+    {% endif %}
     {% if buyer_advice and not buyer_form.is_bound %}
     <p>{% if buyer_advice.grade %}建议 {{ buyer_advice.grade }} 级 · {% endif %}{{ buyer_advice.reason }} 本人登记等级为 {{ crm_profile.get_grade_display|default:"未分级" }}。</p>
     <form method="post">

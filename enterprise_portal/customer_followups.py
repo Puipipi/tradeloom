@@ -174,6 +174,9 @@ def owner_customer_followup_context(user, customer_id):
             # Presentation only. Keep the recorded decision and its source snapshot intact.
             action.status = "historical"
             action.label = f"历史建议（{action.display_label}）· 原订单别名已改派"
+        elif action.status == "suggested" and _legacy_no_cycle(action.prediction):
+            action.status = "historical"
+            action.label = "历史建议 · 无正数翻单周期，数据不足"
         action.decision_history = history
     actions.sort(key=lambda action: action.status not in ("suggested", "accepted"))
     predictions = list(OwnerCustomerFollowupPrediction.objects.filter(owner=user, customer_id=customer_id)
@@ -202,6 +205,12 @@ def owner_open_followup_counts(user, customer_ids):
     return owner_directory_followups(user, customer_ids)[0]
 
 
+def _latest_prediction(owner, today):
+    return OwnerCustomerFollowupPrediction.objects.filter(
+        owner=owner,customer_id=OuterRef("customer_id"),predicted_on__lte=today
+    ).order_by("-predicted_on","-created_at","-id").values("pk")[:1]
+
+
 def owner_directory_followups(user, customer_ids):
     """Resolve merged stops once for the directory's counts and private reminders."""
     blocked = paused_customers(user)
@@ -212,7 +221,15 @@ def owner_directory_followups(user, customer_ids):
         owner=user, customer_id__in=customer_ids,
     ).exclude(blocked).annotate(
         current_status=Coalesce(Subquery(latest), "status"))
-    rows = rows.exclude(pk__in=reassigned_followup_ids(user, customer_ids))
+    # A newer suggestion can supersede a suggestion, never an owner's
+    # accepted task. Keep both the decision and its historical evidence.
+    active_rule = Q(current_status=OwnerCustomerFollowupAction.Status.SUGGESTED,
+                    prediction__rule_id=FOLLOWUP_RULE_ID, prediction__rule_version=FOLLOWUP_RULE_VERSION)
+    current = Q(prediction_id=Subquery(_latest_prediction(user, timezone.localdate())),
+                prediction__outcome_record__isnull=True,
+                prediction__result=OwnerCustomerFollowupPrediction.Result.RECOMMENDED)
+    rows = rows.filter(~active_rule | current).exclude(pk__in=reassigned_followup_ids(user, customer_ids))
+    rows = rows.exclude(active_rule, prediction__input_snapshot__median_interval_days__in=["0", "0.0"])
     counts = dict(rows.filter(current_status__in=(OwnerCustomerFollowupAction.Status.SUGGESTED,
                                                   OwnerCustomerFollowupAction.Status.ACCEPTED))
                   .values("customer_id").annotate(total=Count("pk")).values_list("customer_id", "total"))
@@ -223,9 +240,7 @@ def reorder_review(owner,today,page_number=None):
     """Use the latest private suggestion only. Refresh evidence on request without creating actions."""
     from django.core.paginator import Paginator
     _require_owner(owner)
-    latest=OwnerCustomerFollowupPrediction.objects.filter(
-        owner=owner,customer_id=OuterRef("customer_id"),predicted_on__lte=today
-    ).order_by("-predicted_on","-created_at","-id").values("pk")[:1]
+    latest = _latest_prediction(owner, today)
     blocked=paused_customers(owner)
     last=OwnerCustomerFollowupActionDecision.objects.filter(
         owner=owner,action_id=OuterRef("pk")).order_by("-created_at","-id").values("status")[:1]
@@ -238,7 +253,8 @@ def reorder_review(owner,today,page_number=None):
     ).exclude(blocked).annotate(
         current_status=Coalesce(Subquery(last),"status")
     ).filter(current_status__in=("suggested","accepted")).order_by("prediction__predicted_on","pk"))
-    queue = queue.exclude(pk__in=reassigned_followup_ids(owner))
+    queue = queue.exclude(pk__in=reassigned_followup_ids(owner)).exclude(
+        current_status="suggested", prediction__input_snapshot__median_interval_days__in=["0", "0.0"])
     pages=Paginator(queue.select_related("customer","prediction"),5)
     if page_number is None:
         return dict(total=pages.count)
@@ -261,7 +277,15 @@ def reorder_review(owner,today,page_number=None):
     return dict(total=pages.count,page=page,rows=valid,skipped=len(page)-len(valid))
 
 
-def _compute(owner, customer_id, as_of):
+def _owner_result(facts):
+    # Three references may all belong to the same buying day. Keep their
+    # count and actual median without inferring a repeat cycle of zero days.
+    interval = facts["interval_value"]
+    return _followup_result(facts["order_count"], interval if interval and interval > 0 else None,
+                            facts["silence_value"])
+
+
+def _compute(owner, customer_id, as_of, *, historical_rule=False):
     customer = Customer.objects.filter(pk=customer_id, merged_into__isnull=True).first()
     if customer is None:
         raise CustomerError("customer_changed", 409)
@@ -269,7 +293,7 @@ def _compute(owner, customer_id, as_of):
     orders, ambiguous = _deduped_orders(valid)
     event_rows = [item["event"] for item in orders]
     facts = _order_facts(event_rows, as_of)
-    result, threshold = _followup_result(facts["order_count"], facts["interval_value"], facts["silence_value"])
+    result, threshold = _owner_result(facts)
     coverage_date = max((item["event"].occurred_on for item in valid), default=None)
     payload = {
         "owner_id": str(owner.pk), "customer_id": customer.pk, "predicted_on": as_of.isoformat(),
@@ -284,6 +308,13 @@ def _compute(owner, customer_id, as_of):
         "observation_end": coverage_date.isoformat() if coverage_date else None,
         "ambiguous_order_references": sorted(ambiguous), "unassigned_event_count": len(failed),
     }
+    if facts["interval_value"] is not None and facts["interval_value"] <= 0:
+        if historical_rule:
+            # Reproduce the old fingerprint only for a locked historical decision or outcome.
+            _, old_threshold = _followup_result(facts["order_count"], facts["interval_value"], facts["silence_value"])
+            payload["rule"]["threshold_days"] = _decimal_text(old_threshold)
+        else:
+            payload["rule"]["requires_positive_median"] = True
     identity_inputs = {
         key: payload[key] for key in (
             "owner_id", "customer_id", "predicted_on", "rule", "orders", "order_count",
@@ -399,7 +430,7 @@ def owner_followup_backtest(user, customer_id, start, end, step_days=30):
     for cutoff in dates:
         past, _ = _deduped_orders(valid, through=cutoff)
         facts = _order_facts([item["event"] for item in past], cutoff)
-        result, threshold = _followup_result(facts["order_count"], facts["interval_value"], facts["silence_value"])
+        result, threshold = _owner_result(facts)
         horizon_end = cutoff + timedelta(days=30)
         next_order, needs_review = _observe_order_window(valid, failed, cutoff, horizon_end)
         if next_order:
@@ -428,6 +459,13 @@ def owner_followup_backtest(user, customer_id, start, end, step_days=30):
             "unassigned_event_count": len(failed)}
 
 
+def _legacy_no_cycle(prediction):
+    return (prediction.rule_id == FOLLOWUP_RULE_ID and prediction.rule_version == FOLLOWUP_RULE_VERSION
+            and isinstance(prediction.input_snapshot, dict)
+            and prediction.input_snapshot.get("median_interval_days") in ("0", "0.0")
+            and not prediction.input_snapshot.get("rule", {}).get("requires_positive_median"))
+
+
 def reconcile_owner_followup_outcomes(user, customer_id, as_of=None):
     _require_owner(user)
     as_of = as_of or timezone.localdate()
@@ -441,7 +479,8 @@ def reconcile_owner_followup_outcomes(user, customer_id, as_of=None):
     for prediction in pending:
         # A prediction is reconcilable only while its frozen input order bindings remain exact.
         try:
-            _, _, _, frozen_hash, _ = _compute(user, customer_id, prediction.predicted_on)
+            _, _, _, frozen_hash, _ = _compute(
+                user, customer_id, prediction.predicted_on, historical_rule=_legacy_no_cycle(prediction))
         except CustomerError:
             continue
         if frozen_hash != prediction.inputs_hash:
@@ -494,7 +533,9 @@ def transition_owner_followup_action(user, customer_id, action_id, expected_stat
         if decision=="accept" and customer_paused(user,customer_id):
             raise CustomerError("followup_paused",409)
         try:
-            _, _, _, frozen_hash, _ = _compute(user, customer_id, action.prediction.predicted_on)
+            _, _, _, frozen_hash, _ = _compute(
+                user, customer_id, action.prediction.predicted_on,
+                historical_rule=decision != "accept" and _legacy_no_cycle(action.prediction))
         except CustomerError:
             raise CustomerError("prediction_stale", 409) from None
         if frozen_hash != action.prediction.inputs_hash:

@@ -16,10 +16,11 @@ from .customer_evidence import CustomerEvidenceError, verify_owner_inquiry_quote
 from .models import BusinessQuoteDraft, OwnerQuoteSourcing, OwnerSupplierReply
 from .owner_quotes import OwnerQuoteError, create_quote
 from .supplier_checks import offer_block
+from .supplier_conversion import YIELD_FIELDS, scales, yield_proof
 
 
 _CURRENCY = re.compile(r"^[A-Z]{3}$")
-_UNITS = {"yd", "m", "pc"}
+_UNITS = {"yd", "m", "pc", "kg"}
 _METRES_PER_YARD = Decimal("0.9144")
 
 
@@ -116,7 +117,7 @@ def create_sourcing(owner, data, *, source=None):
     if requirements["mode"] not in ("stock", "dye"):
         raise OwnerQuoteError("请选择现货或染色方案。")
     if requirements["quote_unit"] not in _UNITS:
-        raise OwnerQuoteError("供应商核价仅支持 m、yd 或 pc 单位；不猜测其他单位换算。")
+        raise OwnerQuoteError("供应商核价仅支持 m、yd、kg 或 pc 单位；不猜测其他单位换算。")
     payload = {"requirements": requirements, "origin": origin}
     digest = _digest(payload)
     prior = OwnerQuoteSourcing.objects.filter(owner=owner, request_key=key).first()
@@ -136,6 +137,14 @@ def create_sourcing(owner, data, *, source=None):
         raise OwnerQuoteError("同一表单编号已用于其他询价。", status=409) from None
 
 
+def freight_scope(basis, freight):
+    if basis not in ("", "exworks", "pingshan"):
+        raise OwnerQuoteError("请核对运费口径。")
+    if basis == "pingshan" and Decimal(freight) != 0:
+        raise OwnerQuoteError("已含运费到坪山，另计运费应填 0，不能重复加收。")
+    return "pingshan" if basis else "unspecified"
+
+
 @transaction.atomic
 def add_supplier_reply(owner, sourcing_id, data, applies_to):
     try:
@@ -152,7 +161,7 @@ def add_supplier_reply(owner, sourcing_id, data, applies_to):
         raise OwnerQuoteError("请填写三位大写回复币种代码。")
     unit = data.get("unit", "")
     if unit not in _UNITS:
-        raise OwnerQuoteError("供应商单位仅支持 m、yd 或 pc。")
+        raise OwnerQuoteError("供应商单位仅支持 m、yd、kg 或 pc。")
     if (unit == "pc") != (req["quote_unit"] == "pc"):
         raise OwnerQuoteError("件与长度之间没有获准的换算依据。")
     if not applies_to:
@@ -192,6 +201,10 @@ def add_supplier_reply(owner, sourcing_id, data, applies_to):
         "mode": data.get("mode"), "specification": _text(data.get("specification"), "供应商规格", 500),
         "applies_to": applies,
     }
+    basis = data.get("freight_basis", "")
+    if basis:
+        freight_scope(basis, terms["freight"])
+        terms["freight_basis"] = basis
     for field, values in (("sample_status", ("passed", "failed")), ("delivery_status", ("possible", "impossible"))):
         if data.get(field):
             if data[field] not in values:
@@ -199,6 +212,10 @@ def add_supplier_reply(owner, sourcing_id, data, applies_to):
             terms[field] = data[field]
     if terms["mode"] != req["mode"] or terms["specification"] != req["specification"]:
         raise OwnerQuoteError("回复规格或现货/染色方案与当前询价不匹配。")
+    if "kg" in (unit, req["quote_unit"]) and unit != req["quote_unit"]:
+        terms.update(yield_proof(req, data))
+    elif any(data.get(key) for key in YIELD_FIELDS):
+        raise OwnerQuoteError("仅公斤与长度互转时填写实测码数及其依据。")
     payload = {"sourcing_id": str(sourcing.pk), "terms": terms}
     digest = _digest(payload)
     prior = OwnerSupplierReply.objects.filter(owner=owner, request_key=key).first()
@@ -216,15 +233,6 @@ def add_supplier_reply(owner, sourcing_id, data, applies_to):
         if prior and prior.payload_digest == digest:
             return prior, False
         raise OwnerQuoteError("同一表单编号已用于其他供应商回复。", status=409) from None
-
-
-def _unit_scales(source, target):
-    if source == target:
-        return Decimal(1), Decimal(1)
-    meters = {"m": Decimal(1), "yd": _METRES_PER_YARD}
-    if source not in meters or target not in meters:
-        raise OwnerQuoteError("件数与长度之间缺少换算依据。")
-    return meters[source], meters[target]
 
 
 def _yard_budget(raw):
@@ -263,13 +271,14 @@ def _tier_costs(req, terms, qty, yard_budget):
     minimum_qty = max(value("min_quantity", "最低数量", positive=True),
                       value("moq_per_color", "单色起订量", positive=True))
     freight = value("freight", "本档总运费")
+    freight_scope(terms.get("freight_basis", ""), freight)
     sample_fee = value("sample_fee", "样品费用")
     with localcontext() as context:
-        context.prec = 60
+        context.prec = 100
         context.rounding = ROUND_CEILING
         # Keep the conversion ratio intact. Rounding 1 / 0.9144 first can
         # push an exact price over a cent boundary in the customer quote.
-        requested_scale, supplier_scale = _unit_scales(req["quote_unit"], terms["unit"])
+        requested_scale, supplier_scale = scales(req["quote_unit"], terms["unit"], req, terms)
         common_amount = amount * requested_scale
         minimum = minimum_qty * supplier_scale
         if common_amount < minimum:
@@ -303,6 +312,12 @@ def create_customer_quote(owner, sourcing_id, data, *, selected_replies):
     except (TypeError, ValueError):
         raise OwnerQuoteError("找不到此用户的询价记录。", status=404) from None
     yard_budget = _yard_budget(data.get("budget_yards_per_metre", ""))
+    worksheet = data.get("worksheet_yards_per_metre", "")
+    if worksheet:
+        if worksheet != "1.0936" or yard_budget is not None:
+            raise OwnerQuoteError("表内近似系数与安全预算只能选一种。")
+        yard_budget = Decimal(worksheet)
+    factor_key = "worksheet_yards_per_metre" if worksheet else "budget_yards_per_metre"
     request_data = {
         "sourcing_id": str(sourcing_uuid), "currency": data.get("quote_currency"),
         "valid_until": data.get("valid_until"), "price_precision": data.get("price_precision"),
@@ -312,7 +327,7 @@ def create_customer_quote(owner, sourcing_id, data, *, selected_replies):
     }
     # Missing and blank input must still replay quotes created before this option existed.
     if yard_budget is not None:
-        request_data["budget_yards_per_metre"] = format(yard_budget, "f")
+        request_data[factor_key] = format(yard_budget, "f")
     request_digest = _digest(request_data)
     prior_draft = BusinessQuoteDraft.objects.filter(owner=owner, create_request_key=request_key).first()
     if prior_draft:
@@ -358,7 +373,7 @@ def create_customer_quote(owner, sourcing_id, data, *, selected_replies):
             raise OwnerQuoteError("供应商回复币种须与报价币种一致；此流程不猜测汇率。")
         cost, budgeted = _tier_costs(req, terms, qty, yard_budget)
         if budgeted is not None:
-            budgets[qty] = {"budget_yards_per_metre": format(yard_budget, "f"),
+            budgets[qty] = {factor_key: format(yard_budget, "f"),
                             "physical_unit_cost": format(cost, "f")}
             cost = budgeted
         replies.append((qty, reply, cost))
@@ -375,7 +390,8 @@ def create_customer_quote(owner, sourcing_id, data, *, selected_replies):
                    "terms": reply.terms, "unit_cost": format(cost, "f"), **budgets.get(qty, {})}
                   for qty, reply, cost in replies],
         "sample_fee_policy": "explicitly_allocated_to_customer_quote_cost; separate nonzero fee unsupported",
-        "cost_rounding": ("按码计价的材料采用预算系数，单位成本向上保留 28 位小数" if budgets else
+        "cost_rounding": ("按码计价的材料采用表内近似系数 1.0936，单位成本向上保留 28 位小数" if worksheet else
+                          "按码计价的材料采用预算系数，单位成本向上保留 28 位小数" if budgets else
                           "Exact unit ratio, ROUND_CEILING unit cost at 28 decimal places"),
         "request_digest": request_digest,
         "currency": data["quote_currency"], "unit": req["quote_unit"],

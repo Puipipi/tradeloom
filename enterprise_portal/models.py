@@ -377,6 +377,20 @@ class OwnerSupplierReply(AppendOnlyModel):
                                 name="owner_supplier_reply_recent")]
 
 
+class OwnerSupplierEstimate(AppendOnlyModel):
+    """Internal price hypothesis. Never eligible as a supplier reply."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    sourcing = models.ForeignKey(OwnerQuoteSourcing, on_delete=models.PROTECT, related_name="estimates")
+    request_key = models.CharField(max_length=32)
+    terms = models.JSONField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["created_at", "id"]
+        constraints = [models.UniqueConstraint(fields=["sourcing", "request_key"],
+                                                name="supplier_estimate_request_uniq")]
+
+
 class OwnerCustomerEvidenceReview(AppendOnlyModel):
     """An owner's immutable review of an inquiry tied to that owner's workbook rows."""
 
@@ -1020,6 +1034,11 @@ class StaffPeriod(models.Model):
 
 
 class SupplierDetails(models.Model):
+    channel = models.CharField(max_length=24, blank=True)
+    license_until = models.DateField(null=True, blank=True)
+    qualification = models.CharField(max_length=180, blank=True)
+    qualification_until = models.DateField(null=True, blank=True)
+    availability = models.CharField(max_length=240, blank=True)
     contact = models.OneToOneField(TradeContact, related_name="supplier", on_delete=models.CASCADE, primary_key=True)
     person = models.CharField(max_length=80, blank=True)
     reach = models.CharField(max_length=160, blank=True)
@@ -1205,6 +1224,8 @@ class PurchaseReturn(models.Model):
     purchase = models.CharField(max_length=180)
     contact = models.CharField(max_length=80)
     sent = models.DateField()
+    start_basis = models.CharField(max_length=12, default="confirmed")
+    confidentiality_scope = models.CharField(max_length=16, blank=True)
     confirmed = models.DateField(null=True, blank=True)
     workdays = models.PositiveSmallIntegerField(default=1)
     days_off = models.TextField(blank=True, max_length=2000)
@@ -1219,6 +1240,19 @@ class PurchaseReturn(models.Model):
         constraints = [models.UniqueConstraint(
             fields=["order", "vendor", "purchase"], name="tl_return_per_purchase")]
         indexes = [models.Index(fields=["due"], name="tl_return_due")]
+
+
+class PurchaseAgreementRecord(AppendOnlyModel):
+    """Private record of the schedule and disclosure restrictions at one revision."""
+    record = models.ForeignKey(PurchaseReturn, on_delete=models.PROTECT, related_name="agreements")
+    revision = models.PositiveIntegerField()
+    event = models.CharField(max_length=12)
+    snapshot = models.JSONField()
+    recorded_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-revision"]
+        constraints = [models.UniqueConstraint(fields=["record", "revision"], name="purchase_agreement_revision")]
 
 
 class PurchaseDraft(models.Model):
@@ -1247,3 +1281,20 @@ class PurchaseReceipt(models.Model):
     filed_at = models.DateTimeField(auto_now_add=True)
     filename = models.CharField(max_length=150)
     content = models.BinaryField()
+
+
+
+class OwnerPostPlan(models.Model):
+    """One editable internal posting plan per owner and catalog identity, never a publishing job."""
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    sku_id = models.CharField(max_length=32)
+    source_stamp = models.CharField(max_length=64)
+    inputs = models.JSONField()
+    plan = models.JSONField()
+    revision = models.PositiveIntegerField(default=1)
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("owner", "sku_id"), name="owner_post_plan_unique"),
+        ]

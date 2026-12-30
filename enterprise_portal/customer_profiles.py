@@ -16,9 +16,11 @@ from workbench.customers.service import CustomerError, decide_alias, normalize_p
 from workbench.models import Customer, CustomerAlias
 from .models import OwnerCustomerCommunication, OwnerCustomerProfile
 from .customer_drafts import UpdateDraftForm, preferred_language
+from .buyer_suggestions import public_buyer_hint
 from .customer_buyer import BuyerEvidenceForm, recommend, record_buyer_evidence
 from .customer_breaks import customer_zone, normalize_breaks
-from . import customer_procurement
+from . import customer_loyalty as care, customer_procurement, customer_inquiry_intake as intake
+from .customer_contact_history import DIRECTIONS, record_direction, reply_monitor
 from .customer_routes import BuyerRouteForm, route_context, retire, season_route, StartSampleForm, cancel_sample
 from .models import BuyerRoute
 from .customer_outreach import paused, refresh_interval, waiting_until, contact_windows, pending_stops
@@ -131,6 +133,7 @@ class CommunicationForm(forms.Form):
     happened_on = forms.DateField(label="沟通日期", initial=timezone.localdate, widget=forms.DateInput(
         format="%Y-%m-%d", attrs={"type": "date"}))
     channel = forms.ChoiceField(label="方式", choices=OwnerCustomerCommunication._meta.get_field("channel").choices)
+    direction = forms.ChoiceField(label="沟通方向", choices=list(DIRECTIONS.items()), required=False)
     summary = forms.CharField(label="沟通内容", max_length=2000, widget=forms.Textarea(attrs={"rows": 3}))
     next_follow_up_on = forms.DateField(label="下次跟进", required=False, widget=forms.DateInput(attrs={"type": "date"}))
     resolves = forms.ChoiceField(label="同步完成已采纳建议", required=False, error_messages={
@@ -192,7 +195,8 @@ def _name_conflict(owner, normalized, customer_id=None):
 
 
 def _save_details(profile, data):
-    private = {key: profile.details[key] for key in ("reviewed_stops", "buyer_evidence", "procurement", "print_references")
+    private = {key: profile.details[key] for key in (
+        "reviewed_stops", "buyer_evidence", "procurement", "print_references", "contact_directions", "inquiries", "loyalty")
                if key in profile.details}
     stopped=profile.details.get("outreach")=="stop"
     gap=data.get("contact_gap")
@@ -260,7 +264,7 @@ def profile_context(user, customer_id, context, family):
     actions = context["actions"] if context["owner_followup_enabled"] else []
     logs = OwnerCustomerCommunication.objects.filter(profile__owner=user, profile__customer_id__in=family)
     previous = OwnerCustomerProfile.objects.filter(owner=user, customer_id__in=family).exclude(customer_id=customer_id)
-    wait=waiting_until(profile)
+    wait=waiting_until(profile, user, customer_id)
     pending = pending_stops(user, customer_id, profile)
     evidence = profile.details.get("buyer_evidence") if profile else None
     history=list(logs[:50])
@@ -269,15 +273,21 @@ def profile_context(user, customer_id, context, family):
     if current and current.profile_id != (profile.pk if profile else None):
         current = profile.communications.first() if profile else None
     return {
+        "care": care.context(profile, paused(profile) or bool(wait or pending)) if context["caps"]["batch_detail"] else {},
         "crm_profile": profile, "crm_revision": profile.revision if profile else 0,
         "profile_form": ProfileForm(initial=initial), "contacts": contacts,
         "contact_form": ContactForm(auto_id="contact_%s"), "status_choices": STATUSES,
+        "inquiry_form": intake.IntakeForm(profile) if profile and not profile.archived else None,
+        "inquiry_history": intake.history(user.pk, customer_id),
+        "reply_monitor": reply_monitor(logs, history),
         "communication_form": CommunicationForm(actions), "communications": history, "current_communication": current,
         "merged_stops": ",".join(map(str, pending)),
         "buyer_form": BuyerEvidenceForm(initial={**(evidence or {}), "external_purchase": ""}, auto_id="buyer_%s"),
         "buyer_history": evidence.get("history", []) if evidence else [],
         "buyer_advice": recommend(evidence),
-        **customer_procurement.procurement_context(profile, context["customer"]["display_name"]),
+        "public_buyer_hint": public_buyer_hint(profile, context["customer"]["display_name"]),
+        **customer_procurement.procurement_context(
+            profile, context["customer"]["display_name"], discovery=context["caps"].get("customer_insights", False)),
         "route_form": BuyerRouteForm(user, customer_id), "buyer_routes": route_context(user, customer_id, family),
         "update_form": (UpdateDraftForm(user, initial={"locale":preferred_language(profile)})
                         if profile and context["caps"]["batch_detail"] else None),
@@ -287,10 +297,10 @@ def profile_context(user, customer_id, context, family):
     }
 
 
-OPERATIONS = {"save_profile", "change_status", "primary_contact", "save_contact", "remove_contact",
+OPERATIONS = {*care.OPERATIONS, "save_profile", "change_status", "primary_contact", "save_contact", "remove_contact",
               "log_communication", "archive_profile", "assess_buyer", "apply_buyer_grade", "clear_buyer",
               "add_buyer_route", "confirm_buyer_route", "retire_buyer_route", "start_sample", "void_sample",
-              *customer_procurement.OPERATIONS}
+              "preview_inquiry", "confirm_inquiry", *customer_procurement.OPERATIONS}
 
 
 def change_profile(request, customer_id):
@@ -306,7 +316,7 @@ def change_profile(request, customer_id):
     if not CUSTOMER_ID.fullmatch(customer_id):
         return HttpResponseBadRequest("客户编号无效。")
     op = request.POST["operation"]
-    tab = "overview" if op in ("log_communication", "change_status") else "profile"
+    tab = "overview" if op in (*care.OPERATIONS, "log_communication", "change_status", "preview_inquiry", "confirm_inquiry") else "profile"
     draft = {"tab": tab}
     changed, buyer_message = True, ""
     try:
@@ -328,7 +338,25 @@ def change_profile(request, customer_id):
                 profile = OwnerCustomerProfile(owner=request.user, customer=customer, revision=0)
             if profile.archived and op != "archive_profile":
                 raise CustomerError("archived", 409)
-            if op == "save_profile":
+            if op in care.OPERATIONS:
+                if not caps["batch_detail"]:
+                    raise PermissionDenied
+                if not profile.pk or request.GET or request.FILES:
+                    raise CustomerError("invalid_fields", 400)
+                extra = ["care_ticket"]
+                if op == "save_care":
+                    form = care.CareForm(request.POST)
+            elif op in ("preview_inquiry", "confirm_inquiry"):
+                if not profile.pk or origin or request.GET or "email_file" in request.POST or (
+                        request.FILES and (op != "preview_inquiry" or set(request.FILES) != {"email_file"}
+                                          or len(request.FILES.getlist("email_file")) != 1)):
+                    raise CustomerError("invalid_fields", 400)
+                if op == "preview_inquiry":
+                    form = intake.IntakeForm(profile, request.POST, request.FILES)
+                    draft["inquiry_form"] = form
+                else:
+                    extra = ["reviewed", "ticket"]
+            elif op == "save_profile":
                 extra = ["merged_stops"]
                 # Old forms omit schedule fields. Bind saved values for validation and error redisplay.
                 fields = request.POST.copy()
@@ -353,6 +381,12 @@ def change_profile(request, customer_id):
             elif op == "assess_buyer":
                 form = BuyerEvidenceForm(request.POST, auto_id="buyer_%s")
                 draft.update(buyer_form=form, editing=False)
+            elif op == "import_procurement":
+                from .customer_shipments import ShipmentImportForm
+                if request.FILES:
+                    raise CustomerError("invalid_fields", 400)
+                form = ShipmentImportForm(profile, request.POST)
+                draft.update(shipment_form=form, editing=False)
             elif op == "add_procurement":
                 form = customer_procurement.ProcurementForm(profile, request.POST)
                 draft.update(procurement_form=form, editing=False)
@@ -398,7 +432,15 @@ def change_profile(request, customer_id):
                 raise CustomerError("invalid_form", 400)
             if op == "log_communication" and not check_followup_date(profile, form):
                 raise CustomerError("invalid_form",400)
-            if op == "save_profile":
+            if op == "preview_inquiry":
+                return render_detail(request, customer_id, profile_ui={
+                    "tab": "overview", "inquiry_review": intake.preview(profile, form),
+                })
+            if op in care.OPERATIONS:
+                care.change(profile, op, request.POST, form)
+            elif op == "confirm_inquiry":
+                intake.confirm(profile, request.POST)
+            elif op == "save_profile":
                 if form.cleaned_data.get("outreach") == "resume":
                     pending = pending_stops(request.user, customer_id, profile)
                     if request.POST.get("merged_stops", "") != ",".join(map(str, pending)):
@@ -425,7 +467,7 @@ def change_profile(request, customer_id):
                 cancel_sample(route,request.POST.get("record_id",""))
             elif op == "assess_buyer":
                 changed, buyer_message = record_buyer_evidence(profile, form.cleaned_data)
-            elif op == "add_procurement":
+            elif op in ("add_procurement", "import_procurement"):
                 form.record()
             elif op in customer_procurement.OPERATIONS:
                 customer_procurement.review(profile, op, request.POST)
@@ -451,10 +493,30 @@ def change_profile(request, customer_id):
                         request.user, customer_id, key, "accepted", "complete", uuid4().hex, "已登记沟通记录",
                     )
                     data["resolves"] = action
-                OwnerCustomerCommunication.objects.create(profile=profile, **data)
+                direction = data.pop("direction")
+                entry = OwnerCustomerCommunication.objects.create(profile=profile, **data)
+                record_direction(profile, entry, direction)
     except (CustomerError, IntegrityError) as exc:
         draft["crm_error"] = ("档案或建议已变化，请刷新核对后重试。" if getattr(exc, "status", 409) == 409
                               else "请检查表单内容后重试。")
+        if op in care.OPERATIONS:
+            draft["crm_error"] = {
+                "care_duplicate": "已有同类回访或同款新品计划，请修改原计划。",
+                "care_limit": "每份档案最多同时保留 12 项维护计划。",
+                "care_identity": "不能替换计划类型或商品，请先取消原计划。",
+                "care_interval": "回访周期不能短于档案中的最短联系间隔。",
+                "care_paused": "已暂停或尚在联系间隔内，请先核对档案。",
+                "care_sku": "商品已变化或不可用，请核对在用编码，取消失效计划后重新安排。",
+                "care_early": "计划尚未到复核日。",
+            }.get(getattr(exc, "code", None), draft["crm_error"])
+            if getattr(exc, "code", None) == "invalid_form":
+                draft["crm_error"] = "；".join(message for errors in form.errors.values() for message in errors)
+        if op in ("preview_inquiry", "confirm_inquiry"):
+            draft["inquiry_error"] = {
+                "inquiry_duplicate": "同一 SKU 的来源编号或正文已经登记，请核对已合并档案。",
+                "inquiry_full": "本档案已存 50 份询盘，不能继续添加。",
+                "inquiry_stale": "预览已失效或尚未勾选核对，请重新预览。",
+            }.get(getattr(exc, "code", ""), draft["crm_error"])
         if "communication_form" in draft and getattr(exc, "status", 409) == 409:
             draft["communication_conflict"] = True
             draft["crm_error"] = "档案或建议已变化，本次未新增沟通记录。请先核对下方跟进记录，已保存的内容无需再提交。"
@@ -475,6 +537,10 @@ def change_profile(request, customer_id):
     anchor = "#buyer-evidence" if op in ("assess_buyer", "apply_buyer_grade", "clear_buyer") else ""
     if op in ("add_buyer_route","confirm_buyer_route","retire_buyer_route","start_sample","void_sample"):
         anchor = "#buyer-routes"
+    if op in care.OPERATIONS:
+        anchor = "#care-plans"
+    if op == "confirm_inquiry":
+        anchor = "#inquiry-intake"
     if op in customer_procurement.OPERATIONS:
         anchor = "#customer-procurement"
     return redirect(f"{request.path}?{params.urlencode()}{anchor}")

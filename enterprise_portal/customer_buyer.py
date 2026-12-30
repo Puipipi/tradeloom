@@ -10,7 +10,9 @@ def _unavailable(value):
     text = unicodedata.normalize("NFKC", value or "").strip(" 。.!！？?").casefold()
     return (text in {"", "-", "—", "0", "无", "没有", "未知", "待核实", "暂无", "不确定", "否",
                      "无意向", "未提供", "来源不详", "不详", "none", "unknown", "n/a", "no", "tbd",
-                     "not available", "unavailable", "not provided"}
+                     "not available", "unavailable", "not provided",
+                     "unbekannt", "keine angabe", "keine angaben", "inconnu", "non renseigné", "aucun",
+                     "desconocido", "desconocida", "sin datos", "sin información"}
             or text.startswith(("尚未", "暂无", "没有", "无采购", "无询价", "未核实", "no ")))
 
 
@@ -76,29 +78,66 @@ def record_buyer_evidence(profile, incoming):
 
 # Match self-identification, not mentions of downstream buyers, partners or competitors.
 ROLES = {
-    "连锁卖场或超市": r"supermarket(?: chain)?s?|hypermarkets?|retail chain|chain of (?:retail )?stores|连锁(?:卖场|超市)|大型卖场|超市",
-    "批发商": r"wholesalers?|wholesale distributors?|批发商|mayoristas?",
-    "贸易商或代理": r"trading compan(?:y|ies)|(?:import|sales|buying|sourcing) agents?|贸易商|贸易公司|采购代理",
-    "品牌或零售商": r"retailers?|(?:retail )?brands?|零售商|品牌商|品牌方|minoristas?",
-    "同业生产商": r"manufacturers?|factor(?:y|ies)|生产商|生产厂家|制造商|工厂|fabricantes?",
-    "个人买家": r"personal buyer|individual (?:buyer|consumer)|private (?:buyer|customer)|个人买家|个人消费者",
+    "连锁卖场或超市": (
+        r"supermarket(?: chains?|s)?|hypermarkets?|retail chains?|chain of (?:retail )?stores|连锁(?:卖场|超市)|大型卖场|超市"
+        r"|supermarktketten?|supermarkt|einzelhandelskette|chaîne de supermarchés|supermarchés?|hypermarchés?"
+        r"|cadena de supermercados|supermercados?|hipermercados?"
+    ),
+    "批发商": r"wholesalers?|wholesale distributors?|批发商|mayoristas?|grosshändler(?:in)?|grossistes?",
+    "贸易商或代理": (
+        r"trading compan(?:y|ies)|(?:import|sales|buying|purchasing|sourcing) agents?|贸易商|贸易公司|采购代理|销售代理"
+        r"|handelsvertretung|handelsagentur|handelsvertreter(?:in)?|handelsunternehmen|einkaufsagent(?:ur|en)?"
+        r"|société de négoce|agence commerciale|agents? (?:commercial|commerciaux|d'achat[s]?)"
+        r"|empresa comercial|agencia comercial|agentes? (?:comerciales|comercial|de compras?)"
+    ),
+    "品牌或零售商": (
+        r"retailers?|(?:retail )?brands?|零售商|品牌商|品牌方|minoristas?|einzelhändler(?:in)?|marke"
+        r"|détaillant(?:e)?s?|marques?|marcas?"
+    ),
+    "同业生产商": r"manufacturers?|factor(?:y|ies)|生产商|生产厂家|制造商|工厂|fabricantes?|hersteller(?:in)?|fabrik|fabricants?|usine",
+    "个人买家": (
+        r"personal buyer|individual (?:buyer|consumer)|private (?:buyer|customer)|个人买家|个人消费者"
+        r"|privat(?:käufer|kunde|person)|particulier|particular|comprador particular"
+    ),
 }
-PREFIX = (r"(?:^|[\s，。；,;.!?])(?:(?:we (?:are|operate)|we're|i am|i'm|somos|soy)"
-          r"\s+(?:(?:a|an|the|leading|local|large|un|una)\s+){0,3}|"
-          r"(?:我们|我|本公司|我司)(?:是|为)(?:一家|一名|一个)?(?:专业|大型)?)")
-END = r"(?![a-z']|的)"
+ARTICLES = r"(?:(?:a|an|the|leading|local|large|un|una|une|des|ein|eine)\s+){0,3}"
+CURRENT = (r"(?:(?:today|currently|now|since (?:19|20)[0-9]{2}|heute|seit (?:19|20)[0-9]{2}|"
+           r"aujourd'hui|hoy|actualmente)\s+|目前|现在|如今)?")
+PREFIX = (r"(?:^|[,，])\s*" + CURRENT + r"(?:(?:we (?:are|operate)|we're|i am|i'm|somos|soy|wir sind|ich bin|"
+          r"nous sommes|je suis)\s+" + ARTICLES +
+          r"|(?:我们|我|本公司|我司)(?:是|为)(?:一家|一名|一个)?(?:专业|大型)?)")
+# Do not promote adjectival mentions (e.g. "brand consultant") or a buyer's supplier.
+END = (r"(?![a-zà-öø-ÿ]|['-]|的|供应商|合作方|客户|\s+(?:suppliers?|consultants?|partners?|customers?|"
+       r"service providers?|agents?|representatives?|employees?|associations?)\b)")
 PATTERNS = {role: re.compile(PREFIX + r"(?:" + token + ")" + END) for role, token in ROLES.items()}
-SECONDARY = {role: re.compile(r"\s*(?:and (?:also )?(?:an? )?|兼营|兼|同时也是)(?:" + token + ")" + END)
-             for role, token in ROLES.items()}
+JOIN = (r"\s*(?:(?:and|or|und|oder|et|ou|y|o)\s+(?:(?:also|auch|aussi|también)\s+)?"
+        r"(?:(?:we are|wir sind|nous sommes|somos)\s+)?|[&/、]\s*|兼营|兼|同时也是|和|或|也是)")
+# A bare second role can complete a list. A new clause like “采购代理另行联系” cannot.
+SECONDARY = {
+    role: re.compile(JOIN + ARTICLES + r"(?:" + token + ")" + END
+                     + r"|\s*[,，]\s*" + ARTICLES + r"(?:" + token + r")\s*(?=$|[,，])")
+    for role, token in ROLES.items()
+}
 # In "supermarket buying agent" the supermarket is the principal. Reduce
 # explicit compounds only for matching, keeping the original evidence intact.
 AGENCY_PRINCIPAL = re.compile(
     r"\b(?:supermarket(?: chain)?|hypermarket|retail chain|retailer|brand|wholesaler)(?:'s)?\s+"
-    r"(?=(?:buying|sourcing) agents?\b(?!'))"
-    r"|(?:连锁超市|连锁卖场|大型卖场|超市|零售商|品牌商|品牌方|批发商)(?:的)?(?=采购代理(?!的))"
+    r"(?=(?:buying|purchasing|sourcing) agents?\b(?!'))"
+    r"|(?:连锁超市|连锁卖场|大型卖场|超市|零售商|品牌商|品牌方|批发商)(?:的)?(?=(?:采购|销售)代理(?!的))"
 )
 PERSONAL = re.compile(r"\bfor (?:my )?personal use\b|仅供自用|个人自用")
-NEGATION = re.compile(r"\b(?:not|no longer|never|no somos)\b|并非|不是|不再|非自用")
+NEGATION = re.compile(
+    r"\b(?:not|no longer|never|no somos|no soy|nunca|kein(?:e|en|er|es)?|nicht|niemals|"
+    r"ne (?:sommes|suis)|pas|plus de)\b|并非|不是|不再|非自用|不属于"
+)
+
+
+def _positive_form(phrase):
+    """Identify the denied role so an earlier positive cannot win by position."""
+    phrase = re.sub(r"\b(?:not|no longer|never|kein(?:e|en|er|es)?|nicht(?: mehr)?|niemals|nunca)\s+", "", phrase)
+    phrase = re.sub(r"\b(?:ya )?no (somos|soy)\b", r"\1", phrase)
+    phrase = re.sub(r"\bne (sommes|suis) (?:pas|plus|jamais)\s+(?:de )?", r"\1 ", phrase)
+    return phrase.replace("不是", "是").replace("并非", "是").replace("不再是", "是").replace("不属于", "是")
 
 
 def recommend(data):
@@ -113,8 +152,7 @@ def recommend(data):
     roles, denied = set(), set()
     for phrase in re.split(r"[。；;!?\n.]+",text):
         if NEGATION.search(phrase):
-            positive = re.sub(r"\b(?:not|no longer|never)\s+", "", phrase)
-            positive = positive.replace("不是", "是").replace("并非", "是").replace("不再是", "是")
+            positive = _positive_form(phrase)
             denied.update(role for role, pattern in PATTERNS.items() if pattern.search(positive))
             continue
         for role, pattern in PATTERNS.items():

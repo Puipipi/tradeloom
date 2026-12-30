@@ -79,6 +79,83 @@ class MarketSampleTests(EmailVerifiedTestCase):
         self.assertEqual(reader.get(self.url).status_code, 403)
 
 
+    def test_country_comparison_uses_category_totals_and_local_denominators(self):
+        # In A the best single SKU is R3, while R1 + R2 lead as a category.
+        page = self.post(self.a, self.b, "甲地\tR3\t织带\t简约\t棉\t白\t精品\t卷\t9",
+                         "乙地\tR1\t缎带\t节庆\t涤纶\t红\t标准\t卷\t1",
+                         "乙地\tR3\t织带\t简约\t棉\t白\t精品\t卷\t3")
+        self.assertContains(page, "甲地 · 缎带 · 10/19 卷（52.63%）")
+        self.assertContains(page, "乙地 · 织带 · 3/4 卷（75.00%）")
+        self.assertContains(page, "乙地 · 缎带 · 1/4 卷（25.00%）")
+        self.assertContains(page, "相差 27.63 个百分点")
+        for name in ("简约", "棉", "白", "精品"):
+            self.assertContains(page, f"甲地 · {name} · 11/19 卷（57.89%）")
+        self.assertContains(page, "相差 17.11 个百分点")
+        self.assertEqual(page.context["market_regions"][0]["leaders"], ["R3"])
+        self.assertFalse(TradeStep.objects.exists())
+        self.assertNotContains(self.client.get(self.url), "甲地 · 缎带")
+
+    def test_incomplete_traits_do_not_win_or_erase_other_dimensions(self):
+        page = self.post(self.a.replace("红", "未知"), self.b,
+                         self.a.replace("甲地", "乙地"), self.b.replace("甲地", "乙地"))
+        self.assertContains(page, "甲地 · 颜色：未披露 1 款，涉及 8/10 卷")
+        self.assertNotContains(page, "甲地 · 白 · 2/10")
+        self.assertContains(page, "甲地 · 风格")
+        self.assertContains(page, "甲地 · 节庆 · 8/10 卷（80.00%）")
+        self.assertContains(page, "甲地 · 品类：仅一种取值")
+        self.assertContains(page, "各地占比相同")
+        self.assertNotContains(page, "颜色 · 同口径对照")
+
+    def test_scope_not_just_shared_units_or_labels(self):
+        page = self.post(self.a, self.b, self.a.replace("甲地", "乙地"),
+                         self.b.replace("甲地", "乙地").replace("白", "蓝"),
+                         self.a.replace("甲地", "丙地"), self.b.replace("甲地", "丙地")[:-1]+"-",
+                         self.a.replace("甲地", "丁地")[:-1]+"0", self.b.replace("甲地", "丁地")[:-1]+"0")
+        self.assertNotContains(page, "颜色 · 同口径对照")
+        self.assertContains(page, "风格 · 同口径对照")
+        self.assertContains(page, "丙地 · 销量不全")
+        self.assertContains(page, "丁地 · 没有正销量")
+        self.assertContains(page, "丙地 · 总量未知")
+        self.assertContains(page, "丁地 · 实销 0 卷")
+        self.assertNotContains(page, "丙地 · 节庆 ·")
+        self.assertNotContains(page, "丁地 · 节庆 ·")
+        self.assertContains(page, "取值不一致")
+
+    def test_exact_ties_escaping_and_zero_sales_bucket(self):
+        rows = [self.a, self.b[:-1]+"8"]
+        page = self.post(*rows, self.a.replace("甲地", "<B>"), self.b.replace("甲地", "<B>")[:-1]+"0")
+        self.assertContains(page, "甲地 · 颜色：并列")
+        self.assertContains(page, "甲地 · 白 · 8/16 卷（50.00%）")
+        self.assertContains(page, "甲地 · 红 · 8/16 卷（50.00%）")
+        self.assertContains(page, "&lt;B&gt; · 白 · 0/8 卷（0.00%）")
+        self.assertNotContains(page, "<B>")
+        self.assertContains(page, "相差 50.00 个百分点")
+
+    def test_three_regions_equal_high_shares_despite_different_volumes(self):
+        page = self.post(self.a, self.b,
+                         self.a.replace("甲地", "乙地")[:-1]+"4", self.b.replace("甲地", "乙地")[:-1]+"1",
+                         self.a.replace("甲地", "丙地")[:-1]+"1", self.b.replace("甲地", "丙地")[:-1]+"3")
+        self.assertContains(page, "甲地 · 红 · 8/10 卷（80.00%） · 并列最高")
+        self.assertContains(page, "乙地 · 红 · 4/5 卷（80.00%） · 并列最高")
+        self.assertContains(page, "相差 55.00 个百分点")
+        self.assertNotContains(page, "丙地 · 红 · 1/4 卷（25.00%） · 并列最高")
+
+    def test_no_cross_group_or_extrapolation_from_single_product(self):
+        page = self.post(self.a, self.b.replace("甲地", "乙地"))
+        self.assertContains(page, "暂无可对照的地区组")
+        self.assertContains(page, "甲地 · 品类：仅一种取值")
+        self.assertNotContains(page, "同口径对照")
+        self.assertContains(page, "不代表行业销量或消费者偏好")
+
+    def test_rounding_never_creates_ties_or_false_unanimity(self):
+        page = self.post(self.a[:-1]+"999999999", self.b[:-1]+"999999998",
+                         self.a.replace("甲地", "乙地")[:-1]+"999999998",
+                         self.b.replace("甲地", "乙地")[:-1]+"999999999")
+        self.assertNotContains(page, "甲地 · 颜色：并列")
+        self.assertContains(page, "相差不足 0.01 个百分点")
+        self.assertNotContains(page, "各地占比相同")
+
+
 class MarketGroupingTests(EmailVerifiedTestCase):
     setUpTestData = classmethod(flow.TradeHandoffTests.setUpTestData.__func__)
     verified_client = flow.TradeHandoffTests.verified_client

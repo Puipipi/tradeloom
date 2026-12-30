@@ -241,10 +241,18 @@ def evidence_bundle(user, order_id, revision, *, originals, copies=False):
         if not originals:
             contracts = contracts.defer("receipt__content")
         originals_count = copies_count = 0
+        from .deadlines import signing_summary, today
+        as_of = today()
         for i, contract in enumerate(contracts.iterator(chunk_size=1 if originals or copies else 50), 1):
             receipt = getattr(contract, "receipt", None)
             notes.append(f"采购 {i}　{contract.vendor}　{contract.purchase}　第 {contract.revision} 版")
             notes.append(f"发出 {contract.sent}　确认 {contract.confirmed or '未确认'}　应回签 {contract.due or '待定'}")
+            audit = signing_summary(contract, as_of)
+            notes.append(f"约定口径　{audit['start']} · {contract.workdays} 个工作日 · 指定截止日 {contract.override or '无'}"
+                         f" · {audit['agreed_status']}")
+            notes.append(f"发出后 1 个工作日参考　{audit['reference'] or '待核对'} · {audit['dispatch_status']}")
+            notes.append(f"保密生效日　{contract.secret_from or '未登记'} · 截至 {as_of} {audit['effect']} · {audit['scope']}")
+            notes.append("仅供内部核对，签章不授予向第三方提供或展示合同与款式的权限。")
             notes.append("约定　" + (contract.terms or "未登记"))
             if not receipt:
                 notes.append("未归档签章文件")

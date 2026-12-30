@@ -54,7 +54,8 @@ def wage_lines(order):
             if plan.get("station"):
                 process += f' · {plan["station"]}'
             label = f'#{step.pk} · {d["day"]} · {plan["item"]} {process} · {d["operator"]}'
-            reports[str(step.pk)] = dict(label=label, report=d, versions=[], item=plan["item"], process=process)
+            reports[str(step.pk)] = dict(label=label, report=d, versions=[], item=plan["item"], process=process,
+                                         operation=plan["process"])
         else:
             report = reports[str(d["report_id"])]
             report["versions"].append(d)
@@ -99,7 +100,9 @@ def totals(lines):
 def wage_review(request, order):
     lines = wage_lines(order)
     comparing = request.POST.get("action") == "wage_benchmark"
-    benchmark_form, comparison = benchmark(lines, request.POST if comparing else None, order.revision)
+    measurements = order.steps.filter(kind="labor").order_by("pk")
+    benchmark_form, comparison = benchmark(lines, request.POST if comparing else None,
+                                           order.revision, measurements)
     form = WageForm(request.POST if request.method == "POST" and not comparing else None)
     form.fields["report_id"].choices = [("", "请选择日报")] + [
         (key, row["label"] + f' · {row["report"]["hours"]} 人时 · {row["report"]["good"]} 合格件'

@@ -1,4 +1,40 @@
 {% include "enterprise_portal/trade_market_sample.html" %}
+<section id="market-annual">
+<details {% if annual_form.is_bound %}open{% endif %}>
+<summary>按年看目标市场的颜色、图案、风格与成交价位 · 外部样本</summary>
+<p>每批一个国家或地区，仅使用已获授权的非敏感资料。不要粘贴客户信息或内部订单。样本仅在企业服务端即时计算，不保存，不混入本账号的发票或上方市场样本。</p>
+<p>从表格复制九列，不含表头，最多 100 行。按已结束的自然年填写，年内样本编号唯一。每行一条独立价格观察，不能把同一批销量按件拆成多行。请统一各年颜色、图案和风格的写法，未披露填“未知”。</p>
+<div class="scroll"><table><thead><tr><th>年份</th><th>样本编号</th><th>颜色</th><th>图案</th><th>风格</th><th>币种</th><th>证据类型</th><th>实销量</th><th>单价</th></tr></thead>
+<tbody><tr><td>2024</td><td>示例01</td><td>大红</td><td>雪花</td><td>节庆</td><td>USD</td><td>成交</td><td>12</td><td>1.25</td></tr></tbody></table></div>
+<p>“成交”填实销量和对应单位的实际成交价，未知填 -，确认未售出填 0 且单价填 -。“标价”仅填挂牌价、实销量填 -，不参与任何成交统计。币种用 USD、EUR、CNY 等代码，不换汇。</p>
+<form method="post" action="?report=styles#market-annual" autocomplete="off">{% csrf_token %}
+{% include "enterprise_portal/trade_fields.html" with form=annual_form %}
+<button name="action" value="market_annual">比较年度样本</button>
+<a href="?report=styles#market-annual">清空年度样本</a></form>
+{% if annual_groups %}{% with unit=annual_basis.annual_unit %}
+<h3>{{ annual_basis.annual_market }} · {{ annual_basis.annual_source }}</h3>
+<p>{{ annual_basis.annual_scope }} · 每{{ unit }}单价。按年和币种分开，份额分母为该组全部实销量。仅与紧邻上年同币种、相同取值范围比较。排名和变化按未舍入的份额判断。</p>
+<p>每条正销量记录计一次价格，不以销量加权。组内正销量行单价齐全且至少 4 条才给出第 25 至 75 百分位和中位数。只反映样本内已成交的价格，不代表市场接受上限。</p>
+{% for g in annual_groups %}
+<h4>{{ g.year|stringformat:"d" }} 年 · {{ g.currency }}</h4>
+<p>成交口径 {{ g.actual }} 行，其中 {{ g.known }} 行有销量数据 · 排除标价 {{ g.listed }} 行</p>
+{% if g.reason %}<p>{{ g.reason }}，不计算该组占比、同比或成交价带。</p>
+{% else %}
+<p>合计 {{ g.total }} {{ unit }} · 有效单价 {{ g.n }} 行 · {% if g.missing %}成交单价缺失 {{ g.missing }} 行，不估算该组价带{% elif g.low != None %}中间一半 {{ g.band }} {{ g.currency }}/{{ unit }}，中位数 {{ g.midpoint }}{% else %}不足 4 行，不估算价带{% endif %}</p>
+<div class="scroll"><table><thead><tr><th>特征</th><th>样本内实销量与占比</th><th>上年同期与变化</th><th>该取值的成交单价</th></tr></thead><tbody>
+{% for dim in g.dimensions %}
+{% if dim.reason %}<tr><th>{{ dim.title }}</th><td colspan="3">{{ dim.reason }}</td></tr>{% endif %}
+{% for item in dim.rows %}
+<tr><th scope="row">{{ dim.title }} · {{ item.label }}{% if dim.single %} · 仅一种取值{% elif item.leader %} · {{ item.leader }}{% endif %}</th>
+<td>{{ item.qty }}/{{ g.total }} {{ unit }}（{{ item.share }}%）</td>
+<td>{% if item.previous != None %}上年 {{ item.previous }}/{{ item.previous_total }} {{ unit }}（{{ item.previous_share }}%） · {% if item.direction %}{{ item.direction }} {{ item.points }} 个百分点{% else %}占比持平{% endif %}{% else %}{{ dim.note|default:"不比较" }}{% endif %}</td>
+<td>{{ item.n }} 行 · {% if item.missing %}成交单价缺失 {{ item.missing }} 行{% elif item.low != None %}{{ item.band }} {{ g.currency }}/{{ unit }}，中位数 {{ item.midpoint }}{% else %}不足 4 行{% endif %}</td></tr>
+{% endfor %}{% endfor %}
+</tbody></table></div>
+{% endif %}{% endfor %}
+<p>广交会和下年度选样时，可先核对领先或占比上升的取值，再回到样本确认具体组合和价格。颜色、图案和风格分别统计，不可相加或拼成未经验证的畅销款。请复核供货、促销及样本覆盖变化。</p>
+{% endwith %}{% endif %}
+</details></section>
 <section>
 <div class="bar"><h2>按实际订单查同类款</h2><a href="?report=retail">查看或记录卖场零售价 →</a></div>
 <p>每单每款只看最新版本。选多道工艺时需同时满足，卷长在米和码之间换算。未分类的旧款可按款号查。选择“底布与颜色”可分开比较同色不同底布的成交价。</p>

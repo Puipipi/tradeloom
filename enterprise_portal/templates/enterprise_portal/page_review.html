@@ -10,8 +10,11 @@
   <section><h2>商品页自查</h2>
     {% if error %}<p role="alert">{{ error }}</p>{% else %}
     <p>只检查这份文件里的文字和标记。没有检查网站响应、动态加载的内容或实际收录情况。</p>
+    <p>先确认是否允许公开。内部页、样品保密页请保留访问限制和禁止收录设置。公开页请先排查错误的收录限制，再处理标题、摘要和图片说明。</p>
     <dl>{% for label,detail in checks %}<dt><strong>{{ label }}</strong></dt><dd>{{ detail }}</dd>{% endfor %}</dl>
+    <p>发布后在站长平台检查完整网址，记录核对日期、抓取结果和实际收录状态。若显示重复页，请先统一首选地址、类目链接和站点地图。重新提交后仍须核查。</p>
     {% endif %}
   </section>
+  <a href="{% url 'enterprise-catalog-images' %}?inbound=1">按实物选款，起草商品页与平台文案</a>
   <section><h3>检查另一页或安排推广</h3>{% include "enterprise_portal/page_review_form.html" %}</section>
 </main>{% include "enterprise_portal/live_permissions.html" %}</body></html>

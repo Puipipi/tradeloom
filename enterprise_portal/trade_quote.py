@@ -140,21 +140,29 @@ def defaults(source, tab, snapshot):
     if (tab == "material" and terms and len(snapshot["items"]) == 1
             and not snapshot["materials"] and not snapshot["firm_costs"]):
         item, row = next(iter(snapshot["items"].items()))
+        from .supplier_conversion import scales
+        from .owner_quotes import OwnerQuoteError
+        with localcontext() as context:
+            context.prec = 90
+            try:
+                requested, supplied = scales(q["quote_unit"], terms["unit"], {
+                    "item_label": q["item_label"], "specification": terms["specification"]}, terms)
+            except OwnerQuoteError:
+                return {}
         initial = dict(item=item, name=terms["specification"][:180], vendor=terms["supplier"],
-                       unit={"m": "米", "yd": "码", "pc": "件"}[terms["unit"]])
+                       unit={"m": "米", "yd": "码", "pc": "件", "kg": "公斤"}[terms["unit"]])
         if changed_qty:
             return initial
         if terms["currency"] == "CNY":
             initial["unit_price"] = terms["unit_price"]
             tax = "含税" if terms["tax_basis"] == "included" else "未含税，税率 " + terms["tax_rate"]
             initial["tax"] = f"{tax}，本档运费 {terms['freight']} 元"
-        factors = {"m": Decimal(1), "yd": Decimal("0.9144"), "pc": Decimal(1)}
         with localcontext() as context:
-            context.prec = 60
-            demand = qty * factors[q["quote_unit"]]
-            divisor = Decimal(row.details["qty"]) * factors[terms["unit"]]
+            context.prec = 90
+            demand = qty * requested
+            divisor = Decimal(row.details["qty"]) * supplied
             usage = (demand / divisor).normalize()
-            if usage.as_tuple().exponent >= -6 and usage * divisor == demand:
+            if usage.as_tuple().exponent >= -6 and usage * divisor == demand and 0 < usage <= 999999999:
                 initial["usage"] = format(usage, "f")
         return initial
     return {}

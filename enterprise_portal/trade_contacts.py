@@ -1,5 +1,6 @@
 """Owner-only working contacts. Public references are suggestions, not supplier endorsements."""
 import uuid
+from datetime import timedelta
 from decimal import Decimal
 from urllib.parse import urlencode
 from django import forms
@@ -20,7 +21,7 @@ from .trade_payment_check import valid_payment
 from .policy import can_view_business_workflows
 from .save_confirmation import confirmed_redirect, consume_confirmation
 from .trade_forms import DUTIES
-from .trade_supply import SupplyForm, find_material, material_name, supplier_search
+from .trade_supply import SupplyForm, credential_dates, find_material, material_name, supplier_search
 from .trade_staff import PeriodForm, StaffingTrial, availability, covering
 
 BOOKS = {
@@ -119,6 +120,16 @@ def directory(request, book):
             if str(i)==request.GET["ref"]:
                 seed=dict(label=name,area=area,specialty=specialty,source=source)
     data = request.POST if request.method == "POST" else None
+    if book == "suppliers":
+        if any(len(request.GET.getlist(k)) > 1 for k in ("edit", "order", "directory", "ref")):
+            raise PermissionDenied
+        if data is not None:
+            if any(len(values) != 1 for _, values in data.lists()):
+                raise PermissionDenied
+            if selected:
+                data = data.copy()
+                for key in ("notes", "area", "next_day"):
+                    data.setdefault(key, getattr(selected, key) or "")
     form=Card(book,data,instance=selected,initial=seed)
     supply = SupplyForm(selected, data) if book == "suppliers" else None
     period = PeriodForm(data, instance=getattr(selected, "period", None)) if book == "staff" else None
@@ -144,8 +155,13 @@ def directory(request, book):
         except IntegrityError:
             form.add_error("label","已经有同名资料，请搜索原记录再更新。")
     supply_note = material = ""
+    attention = supply is not None and request.GET.get("attention") == "1"
     if supply:
-        cards = cards.prefetch_related("supplies")
+        cards = cards.select_related("supplier").prefetch_related("supplies")
+        if attention:
+            limit = timezone.localdate() + timedelta(days=30)
+            cards = cards.filter(Q(supplier__license_until__lte=limit) | Q(supplier__qualification_until__lte=limit))
+            links = []
         material = material_name(request.GET.get("material", ""))
     staffing = estimate = None
     if period:
@@ -169,6 +185,9 @@ def directory(request, book):
         links = []
         ordering = (Case(When(status__in=INACTIVE, then=1), default=0), "-updated", "pk")
     page=Paginator(cards.order_by(*ordering),24).get_page(request.GET.get("page"))
+    if supply:
+        for card in page:
+            card.date_notice = credential_dates(card)
     jobs=[]
     jobs_page = staff_query = None
     if book=="staff":
@@ -187,7 +206,8 @@ def directory(request, book):
             if key in request.GET:
                 staff_query[key] = request.GET[key]
     return render(request,"enterprise_portal/directory.html",dict(target=target,suffix=suffix,edit_suffix=edit_suffix,book=book,title=title,label=label,form=form,
-        supply=supply, material=material, supply_note=supply_note, period=period,
+        supplier_edit_version=(data.get("version", "") if data is not None else getattr(selected, "version", "")),
+        supply=supply, attention=attention, material=material, supply_note=supply_note, period=period,
         staffing=staffing, estimate=estimate, jobs_page=jobs_page, staff_query=staff_query,
         links=links,selected=selected,expanded=bool(selected or seed or form.errors or (extra and extra.errors) or book=="staff" and not page.paginator.count),
         page=page,q=q,inactive=INACTIVE,today=timezone.localdate(),jobs=jobs,
@@ -309,6 +329,33 @@ def selectable(card):
         return card.status not in INACTIVE
     today = timezone.localdate()
     return not availability(card, today, today)
+
+
+def supplier_group(request, card):
+    material = material_name(request.GET.get("supply_for", ""))
+    if not material:
+        return None
+    return card.supplies.filter(material__iexact=material).first()
+
+
+def bind_supplier(request, data):
+    """Called with the order locked. A directory pick pins the version the owner saw."""
+    from django.core.exceptions import ValidationError
+    card = card_for(request.user, "suppliers", request.GET.get("vendor"))
+    card = TradeContact.objects.select_for_update().get(pk=card.pk, owner=request.user, kind="suppliers")
+    if not selectable(card):
+        raise ValidationError(selection_warning(card))
+    if (any(len(request.GET.getlist(k)) > 1 for k in ("vendor", "supply_for", "order", "tab"))
+            or "copy" in request.GET
+            or request.POST.getlist("vendor_version") != [str(card.version)]
+            or len(request.POST.getlist("vendor")) != 1 or data["vendor"] != card.label):
+        raise ValidationError("供应商名录选择或资料已变，请回名录重选并核对报价。")
+    group = supplier_group(request, card)
+    if request.GET.get("supply_for") and not group:
+        raise ValidationError("材料规格不匹配，请回名录重选。")
+    data.update(supplier_card=str(card.pk), supplier_version=card.version)
+    if group:
+        data.update(supplier_material=group.material, supplier_primary=group.primary)
 
 
 def selection_warning(card):

@@ -178,6 +178,10 @@ def public_preview(form, records, ctx):
         return
     offers, notes = public_prices(data)
     ctx["public_notes"] = notes
+    return _offer_preview(offers, notes, records)
+
+
+def _offer_preview(offers, notes, records):
     pending = {}
     for index, fields in offers:
         stream = StringIO()
@@ -208,19 +212,32 @@ def market(request,ctx):
     owner=request.user
     records=RetailObservation.objects.filter(owner=owner)
     post = request.POST
-    online = "read_urls" in post.getlist("action") or any(k.startswith("web-") for k in post)
+    multi = "read_stores" in post.getlist("action")
+    online = multi or "read_urls" in post.getlist("action") or any(k.startswith("web-") for k in post)
     if online:
         allowed = {"action", "csrfmiddlewaretoken", "web-urls", "web-allow",
                    "web-market", "web-store", "web-count", "web-unit"}
-        if (post.getlist("action") != ["read_urls"] or request.FILES or set(post) - allowed
+        if multi:
+            allowed = {"action", "csrfmiddlewaretoken", "web-stores", "web-confirm"}
+        if (post.getlist("action") != ["read_stores" if multi else "read_urls"] or request.FILES or set(post) - allowed
                 or list(request.GET.lists()) != [("report", ["retail"])]
                 or any(len(post.getlist(k)) != 1 for k in post)):
             return HttpResponseBadRequest("请单独提交一次公开商品页读取。")
-    web = ctx["public_form"] = PublicPageForm(post if online else None, prefix="web")
+    web = ctx["public_form"] = PublicPageForm(post if online and not multi else None, prefix="web")
     reading=request.method=="POST" and request.POST.get("action")=="read"
     page_form=PageForm(request.POST if reading else None)
     form=ImportForm(request.POST if request.method=="POST" and not reading and not online else None)
-    if web.is_valid():
+    if multi:
+        from .retail_comparison import compare_stores
+        ctx["store_batch"] = True
+        try:
+            offers, notes = compare_stores(post.get("web-stores", ""), post.get("web-confirm"), missing_basis)
+        except ValidationError as error:
+            ctx["store_notes"] = error.messages
+        else:
+            ctx["store_notes"] = notes
+            form = _offer_preview(offers, notes, records) or form
+    elif web.is_valid():
         form = public_preview(web, records, ctx) or form
     if page_form.is_valid():
         try:

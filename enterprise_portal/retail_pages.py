@@ -263,11 +263,17 @@ def _single_offer(body, meta, url):
 
 def public_prices(meta):
     """One authorized host, one pinned address, no automatic retries or navigation."""
-    deadline = time.monotonic() + 15
+    entries = ((i, raw, meta) for i, raw in enumerate(meta["urls"], 1))
+    offers, notes, _ = _read_price_group(entries, time.monotonic() + 15)
+    return offers, notes
+
+
+def _read_price_group(entries, deadline):
+    """An early stop applies to the whole operation, including later hosts."""
     pinned_host = None
     visited = set()
     offers, notes = [], []
-    for index, raw in enumerate(meta["urls"], 1):
+    for index, raw, meta in entries:
         label = f"第 {index} 行"
         try:
             url, origin, host = _product_url(raw)
@@ -317,4 +323,6 @@ def public_prices(meta):
             notes.append(label + exc.messages[0])
         except (ValueError, RecursionError, AssertionError, LookupError):
             notes.append(label + "无法解析 UTF-8 网页或标准商品信息。")
-    return offers, notes
+    else:
+        return offers, notes, False
+    return offers, notes, True

@@ -14,10 +14,13 @@ _RIBBON = re.compile(
 # Match whole words so ordinary shades such as ORANGE keep working.
 _SHADE_QUALIFIERS = frozenset((
     "NO NOT WITHOUT REMOVE EXCLUDE SKIP OR WIRE WIRED UNWIRED WIRELESS "
+    "EXCEPT INSTEAD OMIT CHANGE REPLACE CANCEL CANCELLED CANCELED ONLY POSSIBLE IF UNLESS "
+    "ALTERNATE ALTERNATIVE MIXED REVISED PLUS MINUS EITHER NOR NEITHER PROPOSED UNDECIDED "
     "APPROX APPROXIMATELY ABOUT AROUND MAYBE OPTIONAL PENDING TBD TBC CONFIRM CONFIRMED UNCONFIRMED "
     "WIDTH LENGTH MM CM M YD YDS INCH INCHES METRE METRES METER METERS YARD YARDS"
 ).split())
-_COLOURS = {"WHT": "白色", "WHITE": "白色", "BLK": "黑色", "BLACK": "黑色", "RED": "红色"}
+_COLOURS = {"WHT": "白色", "WHITE": "白色", "BLK": "黑色", "BLACK": "黑色", "RED": "红色",
+            "BLUE": "蓝色", "GREEN": "绿色", "PINK": "粉色", "YELLOW": "黄色", "ORANGE": "橙色"}
 _KEYBOARD = str.maketrans({**{c: c - 0xFEE0 for c in range(0xFF01, 0xFF5F)}, "㎜": "mm"})
 
 
@@ -86,6 +89,17 @@ def check_rows(rows):
         record["context"] += " · 英文试译（待核对）" + reading["spec"]
 
 
+def carton(packing):
+    match = re.fullmatch(r"(ONE|[1-9][0-9]{0,5}) (PIECES?|PCS?|ROLLS?) PER CARTON\.?", _quantity_text(packing))
+    if match:
+        return (1 if match[1] == "ONE" else int(match[1])), ("卷" if match[2].startswith("ROLL") else "件")
+
+
+def part_shade(part):
+    match = re.fullmatch(r"[A-Z0-9][A-Z0-9._-]*[\\/]([A-Z]+)", _quantity_text(part))
+    return _COLOURS.get(match[1]) if match else None
+
+
 def draft(description, part, packing):
     initial = {"request": "\n".join(filter(None,(description,packing))), "customer_part": part}
     notes = []
@@ -104,10 +118,9 @@ def draft(description, part, packing):
     else:
         notes.append(warning or "未读到单一的雪纱或色丁铁线边规格，已保留原话，请手填做法。")
     if packing:
-        match = re.fullmatch(r"(ONE|[1-9][0-9]{0,5}) (PIECES?|PCS?|ROLLS?) PER CARTON\.?", _quantity_text(packing))
+        match = carton(packing)
         if match:
-            qty = 1 if match[1]=="ONE" else int(match[1])
-            unit = "卷" if match[2].startswith("ROLL") else "件"
+            qty, unit = match
             notes.append(f"包装试译为每箱 {qty} {unit}，请核实一件是否就是一卷，再填写每箱件数。")
         else:
             notes.append("包装要求已保留，请人工核对箱规。")

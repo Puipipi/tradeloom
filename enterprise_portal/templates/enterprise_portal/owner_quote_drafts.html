@@ -138,6 +138,8 @@
       {% for tier in quote.supplier_basis.tiers %}
         <h4>第 {{ forloop.counter }} 档 · {{ tier.quantity }} {{ quote.supplier_basis.unit }} · {{ tier.terms.supplier }} / {{ tier.terms.reference }}</h4>
         <p>回复规格与颜色：{{ tier.terms.specification|default:"未记录" }}</p>
+        {% if tier.terms.yards_per_kg %}<p>实测依据 · {{ tier.terms.yield_width_mm }} mm · 每公斤 {{ tier.terms.yards_per_kg }} 码 · {{ tier.terms.yield_source }} · {{ tier.terms.yield_date }}。米码按实际长度换算，1 码 = 0.9144 米。</p>{% endif %}
+        {% if tier.worksheet_yards_per_metre %}<p>按表内近似 {{ tier.worksheet_yards_per_metre }} 码/米估价，实际长度口径每米成本 {{ tier.physical_unit_cost }} {{ tier.terms.currency }}。起订量和备料仍按实际长度核对。</p>{% endif %}
         <p>供应商原始依据 {{ tier.terms.source }} · 报价 {{ tier.terms.source_date }}，有效至 {{ tier.terms.valid_until }} · 交期 {{ tier.terms.lead_time }}</p>
         <p>进价 {{ tier.terms.unit_price }} {{ tier.terms.currency }}/{{ tier.terms.unit }} · 数量门槛 {{ tier.terms.min_quantity }} · 单色起订量 {{ tier.terms.moq_per_color }} · 税费 {{ tier.terms.tax_basis }}{% if tier.terms.tax_rate %} {{ tier.terms.tax_rate }}{% endif %}</p>
         <p>本档运费 {{ tier.terms.freight }} · 另收样费 {{ tier.terms.sample_fee }}（{% if tier.terms.sample_fee_included_in_quote %}已明确分摊至本报价成本{% else %}未分摊，正数会阻止核价{% endif %}，{{ tier.terms.sample_terms }}）</p>
@@ -155,8 +157,17 @@
     <p>客户称呼由企业老板填写，尚未关联客户。价格依据按原文记录，请自行核实。</p>
   </details>
   {% endwith %}
-  {% if can_handoff and not working and not error %}
-  <p><a href="?negotiation={{ selected_revision.pk }}">首报与让步试算 · 仅供内部复核</a></p>
+  {% if selected_revision.snapshot.negotiation and not quote_snapshot_mismatch %}
+  {% with n=selected_revision.snapshot.negotiation %}
+  <details><summary>本轮议价 · {{ n.date }} · {{ n.quantity }} {{ selected_revision.snapshot.quote_unit }} · {{ n.previous_price }} → {{ n.price }}</summary>
+  <p>内部核对 · <a href="?draft={{ draft.pk }}&amp;revision={{ n.parent }}">上版 {{ n.parent }}</a> · {{ selected_revision.snapshot.quote_currency }}/{{ selected_revision.snapshot.quote_unit }}。客户还价 {{ n.buyer_price|default:"未登记" }}，我方变动 {{ n.difference }}。{{ n.comparison }}。记录不表示已发送或成交。</p>
+  <p>{{ n.reason }}</p>
+  <p>历史成交 {{ n.evidence.history }} · {{ n.evidence.history_source }}。{% if n.evidence.peer_kind == "factory" %}工厂成品对客价{% else %}同行对客价{% endif %} {{ n.evidence.peer }} · {{ n.evidence.peer_source }}。</p>
+  <p>反推 {{ n.evidence.retail_low }} 至 {{ n.evidence.retail_high }} · {{ n.evidence.retail_source }}。完整保本 {{ n.evidence.break_even }} · {{ n.evidence.break_even_source }}，硬底线 {{ n.reference.floor }}。</p>
+  {% if n.reference.first %}<p>首报参考 {{ n.reference.first }}，让步至 {{ n.reference.lower }}，空间 {{ n.reference.room }}。</p>{% else %}<p>暂无共同可报价格。</p>{% endif %}
+  </details>{% endwith %}{% endif %}
+  {% if can_handoff and can_negotiate and not working and not error %}
+  <p><a href="?negotiation={{ selected_revision.pk }}">首报与让步试算 · 仅供内部复核 · 记录议价</a></p>
   {% endif %}
   {% if selected_revision.revision == draft.latest_revision %}<details{% if error or working %} open{% endif %}><summary>基于当前版本填写并保存新版本</summary>
   {% if selected_revision.snapshot.supplier_basis %}<p>手工单位成本最多填 8 位小数。若原值超出，请核对后自行填写，系统不会自动舍入成本。</p>{% endif %}
@@ -186,7 +197,7 @@
     </li>{% endfor %}</ul>{% endif %}
   </section>
 </section>
-<section><h2>追加式版本记录</h2><ol>{% for version in history %}<li><a href="?draft={{ draft.pk }}&amp;revision={{ version.revision }}&amp;quotes_page={{ draft_page.number }}">版本 {{ version.revision }}</a> · {{ version.created_at|date:"Y-m-d H:i:s" }} · {{ version.snapshot.item_label }} · {{ version.snapshot.valid_until }}</li>{% endfor %}</ol></section>{% endif %}
+<section><h2>追加式版本记录</h2><ol>{% for version in history %}<li><a href="?draft={{ draft.pk }}&amp;revision={{ version.revision }}&amp;quotes_page={{ draft_page.number }}">版本 {{ version.revision }}</a> · {{ version.created_at|date:"Y-m-d H:i:s" }} · {{ version.snapshot.item_label }} · {{ version.snapshot.valid_until }}{% if version.snapshot.negotiation %} · 议价 {{ version.snapshot.negotiation.date }} · {{ version.snapshot.negotiation.quantity }} {{ version.snapshot.quote_unit }} · {{ version.snapshot.negotiation.previous_price }} → {{ version.snapshot.negotiation.price }} {{ version.snapshot.quote_currency }}{% endif %}</li>{% endfor %}</ol></section>{% endif %}
 {% endif %}
 </main>{% include "enterprise_portal/live_permissions.html" %}
 <script defer src="{% static 'enterprise_portal/quote-working.js' %}"></script></body></html>

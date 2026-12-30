@@ -63,13 +63,17 @@ def _filters(params, *, timeline=False):
     names = {"q", "page", *options}
     if timeline:
         names.update(("events", "inquiry_page"))
+    elif "care_page" in params:
+        if set(params) != {"care_page"}:
+            raise ValueError
+        names.add("care_page")
     if set(params) - names or any(len(params.getlist(name)) > 1 for name in params):
         raise ValueError
     query = params.get("q", "").strip()
     if len(query) > 200 or any(ord(char) < 32 for char in query):
         raise ValueError
     pages = {}
-    for name in ("page", "events", "inquiry_page") if timeline else ("page",):
+    for name in ("page", "events", "inquiry_page") if timeline else ("page", "care_page"):
         value = params.get(name, "1")
         if not re.fullmatch(r"[0-9]{1,9}", value) or int(value) < 1:
             raise ValueError
@@ -242,12 +246,16 @@ def directory(request):
     summaries = _directory_summary([customer["id"] for customer in customers]) if caps["customer_insights"] else {}
     owner_open_actions = {}
     break_notices = []
+    care_due = []
     detail_query = _query_string(query, page.number, filters)
     if caps["owner_tools"]:
         from .customer_followups import owner_directory_followups
         owner_open_actions, blocked = owner_directory_followups(request.user, [row["id"] for row in customers])
         if private and page.number == 1 and not (query or filters["grade"] or filters["status"]):
             break_notices = _contact_break_notices(profiles, blocked, detail_query)
+            if caps["batch_detail"] and caps["customer_alias_data"]:
+                from .customer_loyalty import agenda
+                care_due = agenda(profiles, blocked, pages["care_page"])
     if private:
         profile_map = {p.customer_id: p for p in profiles.filter(customer_id__in=[row["id"] for row in customers])
                        .annotate(last_follow=Max("communications__happened_on"))}
@@ -271,7 +279,7 @@ def directory(request):
         "query": query,
         "page_query": _query_string(query, params=filters),
         "private_crm": private, "can_create": can_create(caps), "filters": filters,
-        "contact_break_notices": break_notices,
+        "contact_break_notices": break_notices, "care_due": care_due,
         "grade_choices": GRADES, "status_choices": STATUSES,
         "sort_links": {key: "?" + _query_string(query, params={**filters, "sort": value}) for key, value in
                        (("name", "name"), ("last_follow", "-last_follow"), ("last_order", "-last_order"), ("created", "-created"))},

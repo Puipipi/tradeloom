@@ -97,17 +97,19 @@
     <input type="hidden" name="revision" value="{{ order.revision }}">
     {% for line in draft_lines %}
     <details open><summary>{{ line.d.material }} · {{ line.d.name }} · 款号 {{ line.d.item }}</summary>
-      <p>订购 {{ line.base }}，应到 {{ line.required }}，计费 {{ line.billed }} {{ line.d.unit }}。
+      <p>{% if line.yards %}订购码数{% else %}原单位订购量（未折码）{% endif %} {{ line.base }}，应到 {{ line.required }}，计费 {{ line.billed }} {{ line.d.unit }}。
       {% if line.amount == None %}请补单价{% else %}每{{ line.d.unit }} {{ line.d.unit_price }} 元，合计 {{ line.amount }} 元{% endif %}</p>
-      <p>{% if line.width %}成品带宽　{{ line.width }}　{% endif %}到货　{{ line.d.arrival }}　{{ line.d.tax }}</p>
+      <p>成品带宽　{{ line.width|default:"未登记，请核对" }}　到货　{{ line.d.arrival }}　{{ line.d.tax }}</p>
+      <p>{% if line.delivered %}不含税含运费到厂单价{% else %}按原单价列示，请核对税费与到厂口径。{% endif %}</p>
       <p>验收　{{ line.d.checks|linebreaksbr }}</p>
       {% if line.pending %}<aside>产前样待确认</aside>{% endif %}
-      {% for point in line.proof %}<p>产前样核对 · {{ point }}</p>{% endfor %}
+      {% for point in line.proof %}<p>产前样核对 · {{ point }}</p>{% empty %}<p>未登记可供采购使用的整改或核对点，请核对。</p>{% endfor %}
       <label>对外参考图（选填）<input type="file" name="swatch_{{ line.row.pk }}" accept="image/jpeg,image/png"></label>
     </details>
     {% endfor %}
     <input type="hidden" name="last_copy" value="{{ last_copy }}">
-    <p>参考图最多 48 张，合计 6 MB。仅下载时不存档。选择留档会保存包含参考图的整份核对稿，请填写修改说明。免费比例留空时按每行实际约定计算。</p>
+    <p>逐款核对对外款号和参考图。整改意见请在产前样的采购核对点中填写，内部反馈和复验记录不会自动印入。下载预览与留档均请使用未占用的修订编号，原版请从上方留档下载。</p>
+    <p>参考图最多 48 张，合计 6 MB。仅下载时不存档。选择留档会保存包含参考图的整份核对稿，请填写修改说明。勾选标准条款后，可留空免费比例和付款条件。已有更高的免费比例将保留。未勾选时，免费比例留空按各行约定计算，付款条件需自行填写。</p>
     {% include "enterprise_portal/trade_fields.html" with form=draft_form %}
     {% if draft_lines %}<div class="bar"><button name="action" value="download">只下载 Excel 核对稿</button>
     <button name="action" value="archive">留档为新版本</button></div>{% endif %}
@@ -141,11 +143,23 @@
 {% if entry.receipt_copy %}<p>签章仅对应核对稿 · <a href="?copy={{ entry.receipt_copy.pk }}" download>{{ entry.receipt_copy.edition.strip|default:"修订编号待核对" }}</a> · 订单版本 {{ entry.receipt_copy.revision|default_if_none:"待核对" }}</p>
 <small>核对稿按原文下载。“当前样版”指制稿时的记录。未标注来源样版的核对点，版次待核对。</small>{% endif %}
 <a href="?file={{ entry.pk }}" download>下载 {{ entry.receipt.filename }}</a>
-{% else %}<p>从供应商确认的次日起算，默认跳过周六和周日。按供应商通知填写本单额外休息日和补班日，格式如 2026-05-01，多个日期用空格隔开。若指定截止日，优先采用指定日期。</p>{% endif %}
+{% else %}<p>按约定选择合同发出或供应商确认，从次日起算，默认跳过周六和周日。按供应商通知填写本单额外休息日和补班日，格式如 2026-05-01，多个日期用空格隔开。若指定截止日，优先采用指定日期。</p>{% endif %}
 {% if entry.receipt and entry.days_off or entry.receipt and entry.days_on %}<p>本单额外休息日 {{ entry.days_off|default:"无" }}　补班日 {{ entry.days_on|default:"无" }}</p>{% endif %}
 {% if existing %}<div class="metrics"><div>跟进人<b>{{ entry.contact }}</b></div><div>发出日<b>{{ entry.sent|date:"Y-m-d" }}</b></div><div>确认日<b>{{ entry.confirmed|date:"Y-m-d"|default:"尚未确认" }}</b></div><div>回签截止<b>{{ entry.due|date:"Y-m-d"|default:"待确认后计算" }}</b></div>
-<div>保密约定<b>{% if not entry.secret_from %}生效日未登记{% elif entry.secret_from > now %}{{ entry.secret_from|date:"Y-m-d" }} 生效{% else %}已生效{% endif %}</b></div></div>{% endif %}
-<small>保密条款只做留档。请按合同核对是否允许展示样品和对外提供资料。</small>
+<div>保密约定<b>{% if not entry.secret_from %}生效日未登记{% elif not entry.terms %}条款待核对{% elif entry.secret_from > now %}{{ entry.secret_from|date:"Y-m-d" }} 生效{% else %}{{ entry.signing.effect }}{% endif %}</b></div></div>{% endif %}
+{% if existing %}
+<p>约定口径 · {{ entry.signing.start }} · {{ entry.workdays }} 个工作日{% if entry.override %}，指定截止日优先 {{ entry.override|date:"Y-m-d" }}{% endif %} · {{ entry.signing.agreed_status }}</p>
+<p>发出后 1 个工作日参考 · {{ entry.signing.reference|date:"Y-m-d"|default:"待核对" }} · {{ entry.signing.dispatch_status }}。仅作对照，提醒按约定截止日计算。</p>
+<p>保密范围 · {{ entry.signing.scope }} · {{ entry.signing.effect }}{% if entry.secret_from %}（{{ entry.secret_from|date:"Y-m-d" }}）{% endif %}</p>
+{% if agreements %}<details><summary>内部约定与签章记录 · {{ agreements|length }} 版</summary>
+{% for log in agreements %}{% with d=log.snapshot %}
+<p>第 {{ log.revision }} 版 · {% if log.event == "legacy" %}原记录留底（非原始登记时间）{% elif log.event == "file" %}经办人已勾选核对签字和盖章{% else %}保存约定{% endif %} · 记录于 {{ log.recorded_at|date:"Y-m-d H:i" }}<br>
+发出 {{ d.sent }} · 确认 {{ d.confirmed|default:"未登记" }} · {{ d.start }} · {{ d.workdays }} 个工作日 · 指定 {{ d.override|default:"无" }} · 截止 {{ d.due|default:"待定" }}<br>
+休息日 {{ d.days_off|default:"无" }} · 补班日 {{ d.days_on|default:"无" }}<br>
+保密生效日 {{ d.secret_from|default:"未登记" }} · {{ d.scope }} · {{ d.terms|default:"未登记" }}</p>
+{% endwith %}{% endfor %}</details>{% endif %}
+{% endif %}
+<small>保密条款只做内部留档。签回不授予向第三方泄露或展示合同与款式的权限。请按原件核对实际限制。</small>
 {% else %}<h2>{% if existing %}修改事项{% else %}新建企业事项{% endif %}</h2><p>按通知或合同填写日期。提前天数按自然日计算，只在本账号工作总览中提醒。负责人是备注，不会收到消息。</p>{% if existing %}<p>未提供对应的工作流记录或助手会话链接。</p>{% endif %}
 {% endif %}
 <form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ entry.revision }}">
@@ -196,6 +210,7 @@
 {% if contracts %}<p>打开采购单可单独跟进打样、生产和发货，核对日期与完成情况。</p>{% endif %}
 {% for c in contracts %}<a class="line" href="?contract={{ c.pk }}{% if pending_query %}&amp;{{ pending_query }}{% endif %}"><span class="flag {{ c.level }}">{{ c.status }}</span><div><strong>{{ c.vendor }} · {{ c.purchase }}</strong>
 {% if c.receipt %}<small>当前订单版本 {{ c.order.revision }}。{% if c.receipt_copy %}签章仅对应核对稿 {{ c.receipt_copy.edition.strip|default:"修订编号待核对" }} · 订单版本 {{ c.receipt_copy.revision|default_if_none:"待核对" }}{% else %}{{ c.copy_issue }}{% endif %}</small>{% endif %}
+<small>发出后 1 个工作日参考 · {{ c.signing.reference|date:"Y-m-d"|default:"待核对" }} · {{ c.signing.dispatch_status }}　约定 · {{ c.signing.start }}{% if c.override %}（指定截止日优先）{% endif %}</small>
 <small>订单 {{ c.order.number }} · {{ c.contact }}　{% if c.due %}截止 {{ c.due|date:"Y-m-d" }}{% else %}发出于 {{ c.sent|date:"Y-m-d" }}{% endif %}　{% if c.secret_from %}保密生效日 {{ c.secret_from|date:"Y-m-d" }}{% else %}保密生效日未登记{% endif %}</small></div><span>查看 →</span></a>
 {% empty %}<p>{% if pending_only %}当前没有需要跟进的采购。{% else %}还没有回签记录。先在「生产与采购」里打开订单，登记物料、供应商和采购单号，再点「采购回签」。{% endif %}</p>{% endfor %}
 {% if contracts.has_previous %}<a href="?{% if pending_only %}pending=1&amp;{% endif %}{% if order %}order={{ order.pk }}&amp;{% endif %}p={{ contracts.previous_page_number }}&amp;m={{ matters.number }}">上一页</a>{% endif %}

@@ -76,6 +76,13 @@ def _estimates(snapshot, currency):
         if issue := _supplier_issue(row, offer, design, values):
             missing[item] = issue
             continue
+        if "roll_basis" in row.details or "roll_trace" in row.details:
+            from .trade_price_trial import checked_cost_basis
+            try:
+                checked_cost_basis(row.details, offer.details, design, currency=currency)
+            except ValidationError as exc:
+                missing[item] = exc.messages[0]
+                continue
         lines.append(dict(item=item, pk=row.pk, quantity=values["qty"], margin=values["margin"],
                           exchange=values["exchange"], total=values["unit_cost"] * values["qty"]))
     return lines, missing

@@ -79,12 +79,13 @@ class AssistedPurchaseTests(EmailVerifiedTestCase):
     def test_rendered_units_and_compatible_supplier_choices(self):
         page = self.client.get(self.new)
         units = Choices(page).quote_units
-        self.assertEqual([item["value"] for item in units], ["m", "yd", "pc"])
+        self.assertEqual([item["value"] for item in units], ["m", "yd", "kg", "pc"])
         self.assertTrue(all("required" in item and "checked" not in item for item in units))
         self.assertContains(page, "<legend>报价单位</legend>")
-        for name in ("米 (m)", "码 (yd)", "件 (pc)"):
+        for name in ("米 (m)", "码 (yd)", "公斤 (kg)", "件 (pc)"):
             self.assertContains(page, name)
-        for unit, expected in (("m", ["m", "yd"]), ("yd", ["yd", "m"]), ("pc", ["pc"])):
+        for unit, expected in (("m", ["m", "yd", "kg"]), ("yd", ["yd", "m", "kg"]),
+                               ("kg", ["kg", "yd", "m"]), ("pc", ["pc"])):
             self.assertEqual(self.inquire(unit)["unit"], expected)
         invalid = self.reply_fields(self.csrf, self.sourcing, quantity="100", unit="m")
         self.assertEqual(self.post(self.client, self.url, invalid).status_code, 400)

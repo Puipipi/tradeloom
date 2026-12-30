@@ -1,4 +1,4 @@
-<details class="crm-details" id="customer-procurement"{% if procurement_history or procurement_form.is_bound %} open{% endif %}>
+<details class="crm-details" id="customer-procurement"{% if procurement_history or procurement_form.is_bound or shipment_form.is_bound %} open{% endif %}>
   <summary>采购与货源核对 · 已核实 {{ procurement_count }} 条</summary>
   <p>仅本人可见。逐行核对有权使用的企业单据。先保存，再对照原件确认。国别统计、匿名记录、货代代收和推测不计入客户采购。</p>
   {% if crm_profile.details.website %}
@@ -8,11 +8,34 @@
     {% for lead in procurement_leads %}
       <p>{{ lead.quote }} · {{ lead.url }} · <a href="{% url 'enterprise-prospect-discovery' %}?search={{ lead.search|urlencode }}">查看搜客出处</a></p>
     {% empty %}<p>暂无符合条件的联系方式。请核对档案中的完整网址和企业全名。</p>{% endfor %}
+    <p>仅限此前直接读取并保存过业务邮箱的原页。下级联系页不能从主页代查。可在<a href="{% url 'enterprise-prospect-discovery' %}">寻找新客户</a>中单独填写并核实公开联系页。不得粘贴单据或客户私密信息。</p>
+    {% if procurement_public_site and not procurement_rechecks %}
+    <details>
+      <summary>核实这家公司 · 按公开官网查找业务联系方式</summary>
+      <p>仅填写公开的市场与产品关键词。确认后按现有搜客规则读取官网及相关公开页面，可能复用历史结果。不会提交档案、单据、税号或发送消息。结果另存于本人搜客记录，须手工核对。</p>
+      <form method="post" action="{% url 'enterprise-prospect-discovery' %}" data-testid="procurement-discovery" autocomplete="off">
+        {% csrf_token %}<input type="hidden" name="usage" value="direct">
+        <label>公开官网<input name="url" value="{{ procurement_public_site }}" readonly></label>
+        <label>目标<select name="mode" required><option value="">请选择</option><option value="retailer">下游零售商</option><option value="intermediary">销售或采购中间人</option></select></label>
+        <label>产品<input name="product" maxlength="100" required></label>
+        <label>目标市场<input name="market" maxlength="80" required></label>
+        <label><input type="checkbox" required> 我已核对公开网址，确认可按搜客规则读取</label>
+        <button type="submit" class="button secondary small">核实这家公司</button>
+      </form>
+    </details>
+    {% endif %}
+    {% for source in procurement_rechecks %}
+      <form method="post" action="{% url 'enterprise-prospect-discovery' %}?search={{ source.search }}">
+        {% csrf_token %}<input type="hidden" name="email_version" value="{{ source.version }}">
+        <p>仅读取一次 {{ source.url }}，不会提交单据或联系客户。核对结果在搜客记录中查看。</p>
+        <button type="submit" name="action" value="recheck_email" class="button secondary small">重新核对原页业务邮箱</button>
+      </form>
+    {% endfor %}
   </details>
   {% endif %}
   {% if procurement_groups %}
   <h3>已核实的单据</h3>
-  <p>按单据类型、年度、品类规格和单位分别列示。提单和报关单可能对应同一票货。原产国与供应商按明细行数排列。月份只列有记录的日期数，不推算淡旺季或全年采购量。</p>
+  <p>按单据类型、年度、品类规格和单位分别列示。提单和报关单可能对应同一票货。原产国与供应商按明细行数排列。日期间隔按不同采购日期计算。仅比较有记录月份的已核实采购单数量，未记录月份不计零，不推算全年或未来淡旺季。</p>
   <div class="table-wrap"><table data-testid="procurement-summary">
     <thead><tr><th>年度与来源</th><th>品类与数量</th><th>原产国与供应商</th><th>有记录的月份</th><th>单价范围</th><th>核对原件</th></tr></thead>
     <tbody>
@@ -28,16 +51,46 @@
         <td>{% for name, count in group.origins %}{{ name }} × {{ count }}<br>{% empty %}原产国未知<br>{% endfor %}
             {% for name, count in group.suppliers %}{{ name }} × {{ count }}<br>{% empty %}供应商未知{% endfor %}</td>
         <td>{% for month, count in group.months %}{{ month }} 月 · {{ count }} 天<br>{% empty %}—{% endfor %}
-            {% if group.interval %}采购单日期间隔 {{ group.interval.0 }}{% if group.interval.0 != group.interval.1 %}–{{ group.interval.1 }}{% endif %} 天{% endif %}</td>
+            {% if group.interval %}采购单日期间隔 {{ group.interval.0 }}{% if group.interval.0 != group.interval.1 %}–{{ group.interval.1 }}{% endif %} 天{% endif %}
+            {% for month, qty in group.monthly %}<br>{{ month }} 月已知采购量 {{ qty|default:"未知" }} {{ group.unit }}{% endfor %}
+            {% if group.incomplete %}<br>数量或单位有缺项，不判高低月
+            {% elif group.high %}<br>相对高月 · {{ group.high|join:"、" }} 月<br>相对低月 · {{ group.low|join:"、" }} 月
+            {% elif group.level %}<br>有记录月份数量相同
+            {% elif group.monthly %}<br>仅一个月，暂不比较{% endif %}</td>
         <td>{% for code, low, high in group.prices %}{{ low }}{% if low != high %}–{{ high }}{% endif %} {{ code }}/{{ group.unit }}<br>{% empty %}未知{% endfor %}</td>
         <td>{% for item in group.items %}<a href="#procurement-{{ item.id }}">{{ item.reference }} · 第 {{ item.line }} 行</a><br>{% endfor %}</td>
       </tr>
     {% endfor %}
     </tbody>
   </table></div>
+  {% if procurement_comparisons %}
+  <h4>年度计划与同年已知采购单</h4>
+  <p>计划按原件编号和日期分版，同一品类规格和单位分别对照。仅列已知数量，不累加不同版本，也不把提单或报关单计为采购单。</p>
+  {% for row in procurement_comparisons %}
+    <p>{{ row.year }} · {{ row.product }} · {{ row.reference }}（{{ row.issued }}）
+      计划 {{ row.planned|default:"未知" }} {{ row.unit }}{% if row.plan_partial %}（计划数量有缺项）{% endif %}
+      · 已知采购单 {{ row.ordered|default:"未知" }} {{ row.unit }}{% if row.partial %}（采购数量或单位有缺项）{% endif %}</p>
+  {% endfor %}
+  {% endif %}
   {% else %}<p>暂无已核实的企业单据。采购量、供应商、价位和周期均待核实。</p>{% endif %}
   {% if not crm_profile.archived %}
-    {% if crm_profile.details.tax_id or procurement_form.is_bound %}
+    {% if crm_profile.details.tax_id or procurement_form.is_bound or shipment_form.is_bound %}
+    <details class="crm-details"{% if shipment_form.is_bound %} open{% endif %}>
+      <summary>＋ 批量粘贴企业原件明细</summary>
+      <p>按下方顺序整理授权导出表，每行一条。请复制完整表头，选填列留空但保留分隔符。CSV 中含逗号的单元格用双引号包裹。可从表格复制制表符分隔的内容。</p>
+      <label>CSV 表头<textarea rows="2" readonly>{{ shipment_header }}</textarea></label>
+      <label>TSV 表头<textarea rows="2" readonly>{{ shipment_tsv }}</textarea></label>
+      <p>kind 为 bill（提单）、declaration（报关单）、purchase（采购单）或 plan（年度计划）。reference 为编号，line 为原件行号，source 为出处与页码，issued 用 YYYY-MM-DD，仅年度计划填写 plan_year。</p>
+      <p>buyer 买方全名、buyer_tax 税号和 proof 法人与买方核对依据必填。提单及报关单须填实际 shipper 出货人和 consignee 最终收货人。收货人须是本档案买方，recipient_role 填 buyer；无收货人的采购单或计划两列均留空。货代代收、代理、通知方及匿名汇总不能导入。</p>
+      <p>supplier 供应商与 supplier_proof 依据同时填写或同时留空，origin 原产国可空。product 为品类与规格。quantity 数量、price 单价可空，有数值须写 unit 单位，有单价须写 currency 三位币种。用小数点，不用千分位或公式。</p>
+      <p>整批校验通过后全部列为待核对，逐条确认后才汇总。档案含撤回历史最多 200 行。粘贴的内容会提交至当前企业服务端，不能用于公开搜索。</p>
+      <form method="post" data-testid="shipment-import" autocomplete="off">
+        {% csrf_token %}<input type="hidden" name="revision" value="{{ crm_revision }}">
+        <input type="hidden" name="operation" value="import_procurement">
+        {% include "workbench/enterprise_customer_fields.html" with form=shipment_form %}
+        <button type="submit" class="button secondary small">整批校验并存入待核对</button>
+      </form>
+    </details>
     <details class="crm-details"{% if procurement_form.is_bound %} open{% endif %}>
       <summary>＋ 录入一行企业单据</summary>
       <p>请对照共享名称或英文名称及税号。税号不在单据上时，补充同一法人的佐证。出货人可能是代理，不能据此认定供应商。原件有多个品类时分行填写，数量或单价不明可留空。</p>
@@ -54,6 +107,8 @@
   <details class="crm-details" id="procurement-{{ item.id }}"{% if item.state == "pending" %} open{% endif %}>
     <summary>{% if item.state == "withdrawn" %}已撤回{% elif not item.current %}法人资料不符，已排除{% elif item.state == "pending" %}待核对{% else %}已核实{% endif %} · {{ item.kind_label }} {{ item.reference }} · 第 {{ item.line }} 行 · {{ item.product }}</summary>
     <p>原件 · {{ item.source }} · {{ item.issued }}{% if item.plan_year %} · {{ item.plan_year }} 年计划{% endif %}</p>
+    {% if item.batch_sha256 %}<p>批次 {{ item.batch_format|upper }} · 第 {{ item.batch_line }} 行</p><details><summary>核对批次指纹</summary><code>{{ item.batch_sha256 }}</code></details>{% endif %}
+    {% if item.consignee %}<p>实际最终收货企业 · {{ item.consignee }}</p>{% endif %}
     <p>买方 · {{ item.buyer }} · 税号 {{ item.buyer_tax }} · {{ item.proof }}</p>
     <p>出货人 · {{ item.shipper|default:"未知" }}　供应商 · {{ item.supplier|default:"未知" }}{% if item.supplier_proof %} · {{ item.supplier_proof }}{% endif %}　原产国 · {{ item.origin|default:"未知" }}</p>
     <p>数量 · {{ item.quantity|default:"未知" }} {{ item.unit }}　单价 · {% if item.price %}{{ item.price }} {{ item.currency }}/{{ item.unit }}{% else %}未知{% endif %}</p>

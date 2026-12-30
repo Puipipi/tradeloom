@@ -9,7 +9,9 @@ from django.utils import timezone
 from django.core.exceptions import ValidationError
 
 from .trade_bom import ribbon_width_label
+from .trade_samples import proof_source
 from .trade_dispatch import write_cell
+from .trade_instruction_marks import append_schematics, verified_ranges
 from .trade_packing import carton_measurements, carton_range_issue
 
 
@@ -237,13 +239,13 @@ def instruction_book(order, snapshot, swatches=None):
     current = review.get("start_box")
     for row, line in enumerate((
         f'{review_source}客户 PO　{review.get("buyer_po") or "待核对"}　　 下单日　{review.get("placed") or "待核对"}',
-        f'交期　{order.due}　　 每箱毛重上限　{str(order.carton_limit)+" kg" if order.carton_limit else "待核对"}',
+        f'交期（不可延误出货日）　{order.due}　　 每箱毛重上限　{str(order.carton_limit)+" kg" if order.carton_limit else "待核对"}',
         f'{review_source}确认样依据　{checked(None, "确认样依据", review.get("sample")) or "待核对"}',
         f'{review_source}计划首箱　{current or "待核对"}　　 已确认的实际箱号见第二页签。计划号不能直接印刷。',
         "卷标与箱标按原编号保留。色号以确认样为准，未附图的请核对原样。",
         "装箱前尺寸、重量可能未登记，空缺不能按零计算。尺寸单位 cm，体积 m³，重量 kg。",
         "净毛重按整箱列单箱值，尾箱重量单独计入总数。未满一整箱时单箱栏显示尾箱值。",
-        "工艺见第二页签，包装印刷要求和长说明见第三页签。" + (
+        "工艺见第二页签，包装要求、长说明与正侧唛示意见第三页签。" + (
             f"本次导出选附的色样图（{timezone.localdate()}），未随单保存，不代表图稿已获批准。"
             if swatches else "仅按已保存的本单资料生成。"),
         "箱号为计划范围，按款式录入顺序连续编号。缺少首箱编号时请在核对指令时填写。",
@@ -266,6 +268,8 @@ def instruction_book(order, snapshot, swatches=None):
             return value
         long_text.append((code, label, value, ""))
         return value[:limit//2] + "…（见长说明）"
+    blocks = []
+    disputed = 0
     total_net = total_gross = volume = Decimal(0)
     for i, (code, item) in enumerate(snapshot["items"].items(), 1):
         d = item.details
@@ -277,7 +281,9 @@ def instruction_book(order, snapshot, swatches=None):
         pack = snapshot["packs"].get(code)
         actual = "未登记实际箱号"
         sizes = [None]*9
-        if pack:
+        marks = verified_ranges(code, item, pack, count) if pack and not range_issue else None
+        warning = ""
+        if marks:
             p = pack.details
             dims, vol = carton_measurements(p, count)
             full, tail = divmod(qty, per)
@@ -289,32 +295,49 @@ def instruction_book(order, snapshot, swatches=None):
             volume = volume + vol*count if volume is not None and vol is not None else None
             total_net = total_net + net_sum if total_net is not None and isinstance(net_sum, Decimal) else None
             total_gross = total_gross + gross_sum if total_gross is not None and isinstance(gross_sum, Decimal) else None
-            status = "已登记确认" if p.get("confirmed_marks") else "待确认"
-            if range_issue or vol is None or not isinstance(net_sum, Decimal) or not isinstance(gross_sum, Decimal):
-                status = "待核对"
-            actual = f'{p["first"]}–{int(p["first"])+count-1} · {status}'
-            if current and int(p["first"]) != current:
+            actual = f'{p["first"]}–{p["end"]} · 已登记确认'
+            if current and p["first"] != current:
+                warning = "登记箱号与计划不符 · 请核对"
                 actual += "（与计划不符）"
+        elif pack:
+            disputed += 1
+            sizes = ["待核对"] * 9
+            warning = actual = "实际箱号与箱唛待核对"
         else:
             unknown += 1
+        blocks.append((_FIRST_STYLE_ROW + i - 1, d, current, marks, warning))
         output(sheet, _FIRST_STYLE_ROW + i - 1, [i, code, fit(code, "产品描述", d.get("request"), 48), d.get("customer_part"),
                              checked(code, "中文品名描述", d["name"], product_name=True), current, end,
                              d["color"], None if code in swatches else "核对原样",
                              d.get("code"), d.get("carton_code"), qty, per, count, *sizes], height=51)
         if code in swatches:
             from openpyxl.drawing.image import Image as SheetImage
+            from openpyxl.drawing.spreadsheet_drawing import AnchorMarker, OneCellAnchor
+            from openpyxl.drawing.xdr import XDRPositiveSize2D
+            from openpyxl.utils.units import pixels_to_EMU
+
             photo = SheetImage(BytesIO(swatches[code]))
             scale = min(88 / photo.width, 60 / photo.height, 1)
             photo.width, photo.height = photo.width * scale, photo.height * scale
-            sheet.add_image(photo, f"I{i+12}")
+            # Inset the swatch from the repeated header and keep it inside its 51pt style row.
+            pad = pixels_to_EMU(4)
+            anchor = AnchorMarker(col=8, row=_FIRST_STYLE_ROW+i-2, colOff=pad, rowOff=pad)
+            size = XDRPositiveSize2D(cx=pixels_to_EMU(photo.width), cy=pixels_to_EMU(photo.height))
+            photo.anchor = OneCellAnchor(_from=anchor, ext=size)
+            sheet.add_image(photo)
         width = ribbon_width_label(d, include_fabric=True)
-        packaging = "\n".join(filter(None, (width, d.get("length"), d.get("paper"), d.get("options"))))
+        terms = d.get("term_review") or {}
+        pack_line = ""
+        if (terms.get("reviewed") and "piece_is_roll" in terms.get("checked", []) and
+                "per_box" in terms.get("suggested", {})):
+            pack_line = f"整箱按{per}卷一箱，尾箱按实际余量核对"
+        packaging = "\n".join(filter(None, (pack_line, width, d.get("length"), d.get("paper"), d.get("options"))))
         output(notes, i+3, [code, fit(code,"工厂做法",d.get("spec"),100), fit(code,"包材与选配",packaging,80),
                             fit(code, "印刷与箱号", d.get("print_note"), 65, prefix=actual),
                             fit(code,"确认样",d.get("sample"),80)], height=75)
         current = end+1 if end else None
     total_row = _FIRST_STYLE_ROW + len(snapshot["items"])
-    incomplete = unknown or range_issue
+    incomplete = unknown or range_issue or disputed
     output(sheet, total_row, ["合计"]+[""]*10+[quantity, "", boxes, "", "", "", "",
             "待核对" if incomplete or volume is None else volume, "", "待核对" if incomplete or total_net is None else total_net, "",
             "待核对" if incomplete or total_gross is None else total_gross], header=True)
@@ -325,20 +348,24 @@ def instruction_book(order, snapshot, swatches=None):
         notice = "装箱重量待核对，请逐款核对整箱和尾箱记录。"
     if volume is None:
         notice += "箱规或体积待核对。"
+    if disputed:
+        notice += f"另有 {disputed} 款装箱数据或确认凭据待核对，暂不列实际箱唛。"
     banner(sheet, total_row+1, notice or "装箱尺寸与重量按本版登记值汇总。")
     banner(instructions, 2, review_source + "包装与印刷要求 · Remarks", header=True)
     for line in (review.get("remarks") or "待核对").splitlines():
         if line.strip():
             line = checked(None, "包装与印刷要求", line.strip(), total_boxes=boxes)
-            banner(instructions, instructions.max_row+1, line, height=max(32, (len(line)//65+1)*20))
+            for start in range(0, len(line), 240):
+                chunk = line[start:start+240]
+                banner(instructions, instructions.max_row+1, chunk, height=max(32, (len(chunk)//60+1)*20))
     # Checkpoints survive revisions. Resolve the saved source, never the latest seal by style alone.
     proofs = {str(row.pk): row for row in snapshot["groups"].get("proof", ())}
     for code, design in snapshot["items"].items():
         ids = getattr(design, "proof_ids", ())
         for index, point in enumerate(getattr(design, "proof_checks", ())):
-            row = proofs.get(ids[index]) if index < len(ids) else None
+            row = proof_source(proofs, ids[index], code, point) if index < len(ids) else None
             label = "产前样核对点 · 来源待核对"
-            if row and row.details["item"] == code and row.details["checkpoint"] == point:
+            if row:
                 source = row.details["design_id"]
                 current = source == design.pk
                 style = "本款式" if current else "旧款式"
@@ -347,7 +374,8 @@ def instruction_book(order, snapshot, swatches=None):
                          f" · {timezone.localdate(row.created)} 登记为{row.details['decision']}")
             check = checked(code, label, point)
             banner(instructions, instructions.max_row+1, f"{code} · {label}　{check}", height=96)
-    if any(reason for _, _, _, reason in long_text):
+    packaging_hold = any(reason for _, _, _, reason in long_text)
+    if packaging_hold:
         # The repeated print title warns on every sheet without changing the saved order review.
         hold = "包装待核对 · 请勿投产或印刷 · 见第三页签"
         if not snapshot["approved"]:
@@ -364,6 +392,7 @@ def instruction_book(order, snapshot, swatches=None):
         for paragraph in value.splitlines():
             for pos in range(0, len(paragraph), 240):
                 banner(instructions, instructions.max_row+1, paragraph[pos:pos+240], height=96)
+    append_schematics(instructions, blocks, packaging_hold)
     for ws in book:
         ws.print_area = ws.dimensions
     out = BytesIO()

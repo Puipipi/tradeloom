@@ -1,12 +1,124 @@
 """Separate a small trial's measured waste from order quantities and cost assumptions."""
 from decimal import Decimal
+from fractions import Fraction
 
+from django import forms
 from django.core.exceptions import ValidationError
 from django.db.models import Exists, OuterRef, Q
 
-from .models import RetailObservation
+from .models import OwnerSupplierReply, RetailObservation
+from .trade_market_annual import AnnualSample, annual_groups
+from .trade_market_sample import _percent
 from .retail_observations import KEY, MISSING, compare, key_for, missing_basis, series_break
 from .trade_forms import CURRENCIES
+
+
+class WorkshopForm(AnnualSample):
+    """Owner-reviewed design references, never an order change or a workshop result."""
+    work_base = forms.ChoiceField(label="本单对照款")
+    work_reply = forms.ChoiceField(label="本人登记的供应商新品回复")
+    work_feature = forms.CharField(label="新品特征（摘自回复规格或原始凭据，勿填价格、客户或联系方式）",
+                                   min_length=2, max_length=40)
+    work_currency = forms.ChoiceField(label="观察币种", choices=[("", "请选择")] + [(c,c) for c in CURRENCIES])
+    work_axis = forms.ChoiceField(label="本次只试一个方向", choices=[(k,k) for k in ("颜色","图案","风格")])
+    work_value = forms.CharField(label="所选币种最近一年样本中的领先取值（并列时选一项）", max_length=40)
+    work_machine = forms.DecimalField(label="设备可用宽度（毫米）", required=False, min_value=Decimal("0.001"),
+                                      max_digits=8, decimal_places=3)
+    work_trim = forms.DecimalField(label="两侧合计裁边预留（毫米，无预留填 0）", required=False,
+                                   min_value=0, max_digits=8, decimal_places=3)
+    work_route = forms.CharField(label="拟试工序（按顺序每行一道）", required=False, max_length=320,
+                                 widget=forms.Textarea(attrs={"rows":3}))
+    work_finish = forms.CharField(label="后道拟验证的做法及判定点", required=False, max_length=160)
+    work_review = forms.BooleanField(label="已核对新品特征、使用范围、目标市场和原款，仅生成独立试样设想，不采纳报价或代替试制。")
+
+    def __init__(self, order, items, replies, data):
+        super().__init__(data)
+        self.order = order
+        self.bases = {str(row.pk): row for row in items.values()}
+        self.replies = {str(row.pk): row for row in replies}
+        self.fields["work_base"].choices = [("", "请选择")] + [
+            (key, f"{row.details['item']} · {row.details.get('name','')}") for key,row in self.bases.items()]
+        self.fields["work_reply"].choices = [("", "请选择")] + [
+            (key, " · ".join(str(row.terms.get(k,"")) for k in ("supplier","reference","specification")))
+            for key,row in self.replies.items()]
+
+    def clean(self):
+        data = super().clean()
+        if self.errors:
+            return data
+        if self.data.get("work_review") != "on":
+            raise ValidationError("请先复核新品特征与使用范围。")
+        if self.order.market and self.order.market.strip().casefold() != data["annual_market"].casefold():
+            raise ValidationError("请核对本单市场和年度样本市场。")
+        reply = self.replies[data["work_reply"]]
+        feature = data["work_feature"]
+        if feature.casefold() in MISSING or not any(feature in reply.terms.get(k,"") for k in ("specification","source")):
+            raise ValidationError("请从所选供应商回复中核对新品特征，不能自行补写。")
+        group = next((g for g in annual_groups(data["annual_rows"]) if g["currency"] == data["work_currency"]), None)
+        if not group or group.get("reason"):
+            raise ValidationError("所选币种最近一年缺少完整正销量，不能形成试样依据。")
+        dimension = next(d for d in group["dimensions"] if d["title"] == data["work_axis"])
+        selected = next((r for r in dimension.get("rows", []) if r.get("leader") and r["label"] == data["work_value"]), None)
+        if not selected:
+            raise ValidationError("请核对年度样本，须有两种以上完整取值并选择其中一个销量领先项。")
+        data.update(base=self.bases[data["work_base"]], reply=reply, group=group, selected=selected)
+        return data
+
+
+def _workshop(request, order, items, ctx, submit):
+    from .email_login import is_verified_enterprise_session
+    from .policy import capability_policy, is_enterprise_owner
+    from .supplier_checks import offer_block
+
+    if not (is_verified_enterprise_session(request) and is_enterprise_owner(request.user)
+            and capability_policy(request.user)["quotation_data"]):
+        if submit:
+            ctx["idea_error"] = "当前无法复核供应商依据。"
+        return
+    replies = OwnerSupplierReply.objects.filter(owner=request.user, sourcing__owner=request.user).order_by("-created_at","-pk")[:30]
+    usable = [row for row in replies if row.terms.get("valid_until") and not offer_block(row.terms,order.due)]
+    form = ctx["workshop_form"] = WorkshopForm(order, items, usable, request.POST if submit else None)
+    if not submit:
+        return
+    allowed = set(form.fields) | {"action", "idea_mode", "revision", "csrfmiddlewaretoken"}
+    if (request.POST.getlist("revision") != [str(order.revision)] or request.POST.getlist("idea_mode") != ["workshop"]
+            or request.FILES or set(request.POST) - allowed or any(len(v) != 1 for _,v in request.POST.lists())):
+        ctx["idea_error"] = "本单已更新或选择不唯一，请重新核对。"
+        return
+    if not form.is_valid():
+        return
+    data = form.cleaned_data
+    base, group, selected = data["base"], data["group"], data["selected"]
+    axis, value = data["work_axis"], selected["label"]
+    idea = {
+        "颜色": f"仅在单侧加一条{value}细边，另一侧保留底色，检查色差和对位。",
+        "图案": f"将{value}拆为疏密交替的小单元，比较接版处是否断纹。",
+        "风格": f"以{value}为方向，只调整边饰的留白比例，比较折叠后的辨识度。",
+    }[axis]
+    route = [s.strip() for s in data["work_route"].splitlines() if s.strip()]
+    # Labels are compared verbatim. A different label calls for review, not a capability verdict.
+    prior = base.details.get("finishes") or []
+    unconfirmed = list(dict.fromkeys(step for step in route if step not in prior))
+    result = ctx["workshop"] = dict(data=data, idea=idea, route=route, transfers=max(0, len(route)-1),
+                                    unconfirmed=unconfirmed)
+    width, trim, machine = base.details.get("width_mm"), data["work_trim"], data["work_machine"]
+    if width and trim is not None and Decimal(str(width)) > 0:
+        width = Decimal(str(width))
+        required = width + trim
+        result.update(required=required, trim_rate=_percent(Fraction(trim)/Fraction(width)))
+        if machine is not None:
+            result["fits"] = required <= machine
+            if not result["fits"]:
+                return
+    note = (f"待试做，原款#{base.pk}，供应商回复#{data['reply'].pk}，"
+            f"{group['year']}年{group['currency']}样本{axis}：{value}。{idea}")
+    cited = f"{note} 年度依据：{data['annual_source']}"
+    if len(cited) <= 180:
+        note = cited
+    if len(note) <= 180:
+        ctx["proposal"] = dict(workshop=True, note=note)
+    else:
+        result["long_note"] = True
 
 
 def sample_proposal(request, order, items, ctx):
@@ -18,6 +130,11 @@ def sample_proposal(request, order, items, ctx):
         ctx["idea_query"] = ""
         ctx["idea_error"] = "请重新输入查找条件。"
         return
+    workshop = post and ("idea_mode" in params or any(k.startswith(("work_", "annual_")) for k in params))
+    if not post or workshop:
+        _workshop(request, order, items, ctx, workshop)
+        if workshop:
+            return
     records = RetailObservation.objects.filter(owner=request.user, day__lte=ctx["today"])
     newer = records.filter(day__gt=OuterRef("day"), **{k: OuterRef(k) for k in KEY})
     latest = records.filter(~Exists(newer))

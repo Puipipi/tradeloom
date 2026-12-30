@@ -1200,6 +1200,29 @@ class PrivateCustomerEvidenceReviewTests(EmailVerifiedTestCase):
         evaluate_owner_silence_followup(self.owner,customer.pk,today)
         self.assertEqual(reorder_review(self.owner,today)["total"],0)
 
+    def test_new_inquiry_refreshes_reorder_suggestion_without_doubling_directory_count(self):
+        from enterprise_portal.customer_followups import (
+            evaluate_owner_silence_followup, owner_open_followup_counts, reorder_review,
+        )
+        from enterprise_portal.models import OwnerCustomerFollowupAction, OwnerCustomerProfile
+
+        today = timezone.localdate()
+        buyer, _, _ = self._owned_inquiry(order_ref="REPEAT", buyer="Repeat synthetic")
+        for age in (37, 27, 17):
+            self._owned_order(buyer, today-timedelta(days=age), f"ORD-{age}")
+        old, first = evaluate_owner_silence_followup(self.owner, buyer.pk, today-timedelta(days=1))
+        new, current = evaluate_owner_silence_followup(self.owner, buyer.pk, today)
+        self.assertEqual(old.input_snapshot["orders"], new.input_snapshot["orders"])
+        self.assertNotEqual(first.pk, current.pk)
+        self.assertEqual(owner_open_followup_counts(self.owner, [buyer.pk])[buyer.pk], 1)
+        self.assertEqual(reorder_review(self.owner, today)["total"], 1)
+        profile, _ = OwnerCustomerProfile.objects.get_or_create(owner=self.owner, customer=buyer)
+        profile.details = {"outreach": "stop"}
+        profile.save()
+        self.assertEqual(owner_open_followup_counts(self.owner, [buyer.pk])[buyer.pk], 0)
+        self.assertEqual(reorder_review(self.owner, today)["total"], 0)
+        self.assertEqual(OwnerCustomerFollowupAction.objects.filter(owner=self.owner, customer=buyer).count(), 2)
+
     def test_owner_followup_uses_distinct_private_orders_is_idempotent_and_is_not_shared(self):
         detail_permission = Permission.objects.get(content_type__app_label="workbench", codename="change_customeraction")
         self.owner.user_permissions.remove(detail_permission)

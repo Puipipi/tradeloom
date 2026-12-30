@@ -1,3 +1,13 @@
+    {% if private_crm and care_due %}
+    <aside aria-label="维护计划到期">
+      <strong>维护计划到期</strong> · 共 {{ care_due.paginator.count }} 位，按最早复核日期排序，仅供本人复核。联系前请核对偏好及商品状态。
+      <ul>{% for key,name,shared,day in care_due %}
+        <li><a class="task-link" href="{% url 'enterprise-workbench-customer-detail' key %}#care-plans">{{ name|default:shared|truncatechars:32 }}</a> · {{ day }}</li>
+      {% endfor %}</ul>
+      {% if care_due.has_previous %}<a href="?care_page={{ care_due.previous_page_number }}">上一页维护计划</a>{% endif %}
+      {% if care_due.has_next %}<a href="?care_page={{ care_due.next_page_number }}">下一页维护计划</a>{% endif %}
+    </aside>
+    {% endif %}
     {% if private_crm and contact_break_notices %}
     <aside aria-label="客户休假">
       <strong>客户休假</strong> <span class="muted-text">按客户当地日期，最多显示 3 位正在休假或 7 天内开始休假的客户</span>

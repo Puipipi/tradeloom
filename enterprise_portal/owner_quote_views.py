@@ -418,7 +418,10 @@ def _context(request, *, draft=None, selected_revision=None, initial=None, new_i
     sheet_notice = {} if can_start_order and not snapshot_mismatch else None
     copy_issue = _trade_copy_issue(request.user, selected_revision, history,
                                    sheet_notice=sheet_notice) if selected_revision else ""
+    from .owner_quote_negotiation import available
     return render(request, "enterprise_portal/owner_quote_drafts.html", {
+        "can_negotiate": bool(selected_revision and not copy_issue and not snapshot_mismatch and
+                              available(selected_revision, _initial)),
         "drafts": drafts, "draft": draft, "history": history,
         "draft_page": draft_page,
         "list_reloaded": request.method == "GET" and request.GET.getlist("retry_list") == ["1"],
@@ -675,8 +678,10 @@ def owner_supplier_sourcing(request, sourcing_id=None):
             return _owner_supplier_sourcing_context(
                 request, selected=selected, reply_saved=consume_confirmation(request, key="supplier-reply"))
         if selected and set(request.GET) == {"history"} and request.GET.getlist("history") == ["1"]:
-            from .supplier_history import history
-            return render(request, "enterprise_portal/supplier_history.html", history(request.user, selected))
+            from .supplier_history import history, reverse_history
+            return render(request, "enterprise_portal/supplier_history.html", {
+                **history(request.user, selected), **reverse_history(request.user, selected),
+            })
         if not sourcing_id and set(request.GET)=={"design"} and len(request.GET.getlist("design"))==1:
             from .trade_contacts import seed_from_order
             prefill=seed_from_order(request.user,request.GET["design"])
@@ -709,6 +714,13 @@ def owner_supplier_sourcing(request, sourcing_id=None):
     if any(len(request.POST.getlist(key)) != 1 for key in request.POST if key != "applies_to"):
         return _owner_supplier_sourcing_context(request, selected=selected,
             error="表单字段重复，请刷新页面后重试。", status=400)
+    from .supplier_conversion import ConversionForm, YIELD_FIELDS
+    if action == "convert_units" and selected:
+        form = ConversionForm(selected.requirements, request.POST)
+        if set(request.POST) - {"csrfmiddlewaretoken", "action", *form.fields}:
+            return _owner_supplier_sourcing_context(request, selected=selected, error="换算字段无效。", status=400)
+        return _owner_supplier_sourcing_context(request, selected=selected, conversion=form,
+                                                status=200 if form.is_valid() else 400)
     retry = None
     try:
         if action == "create_sourcing":
@@ -729,12 +741,23 @@ def owner_supplier_sourcing(request, sourcing_id=None):
             sourcing, _created = create_sourcing(request.user, prefill, source=source_origin)
             return redirect("enterprise-owner-quote-sourcing-detail", sourcing_id=sourcing.pk)
 
+        if action == "archive_reverse" and selected:
+            from .supplier_estimates import ReverseForm
+            form = ReverseForm(selected, request.POST)
+            if set(request.POST) != {"csrfmiddlewaretoken", "action", *form.fields}:
+                raise OwnerQuoteError("反推表单字段无效，请刷新后重试。")
+            if not form.is_valid():
+                return _owner_supplier_sourcing_context(request, selected=selected, reverse_form=form,
+                                                         error="请核对反推记录。", status=400)
+            form.archive(request.user)
+            return redirect(request.path + "?history=1#reverse-archive")
+
         if action == "add_reply" and selected:
             allowed = {"csrfmiddlewaretoken", "action", "request_key", "supplier", "reference", "source",
                        "source_date", "valid_until", "unit", "currency", "unit_price", "min_quantity",
                        "moq_per_color", "tax_basis", "tax_rate", "freight", "sample_fee",
                        "sample_fee_included_in_quote", "sample_terms", "lead_time", "mode", "specification", "applies_to"}
-            if set(request.POST) - {"csrfmiddlewaretoken", "applies_to", "sample_status", "delivery_status"} != allowed - {"csrfmiddlewaretoken", "applies_to"}:
+            if set(request.POST) - {"csrfmiddlewaretoken", "applies_to", "sample_status", "delivery_status", "freight_basis", *YIELD_FIELDS} != allowed - {"csrfmiddlewaretoken", "applies_to"}:
                 raise OwnerQuoteError("供应商回复表单字段无效，请刷新后重试。")
             retry = request.POST
             reply, _created = add_supplier_reply(request.user, selected.pk,
@@ -746,7 +769,7 @@ def owner_supplier_sourcing(request, sourcing_id=None):
             allowed = {"csrfmiddlewaretoken", "action", "request_key", "quote_currency", "valid_until",
                        "price_precision", *(f"quantity_{i}" for i in range(1, 6)),
                        *(f"margin_{i}" for i in range(1, 6)), *(f"reply_{i}" for i in range(1, 6))}
-            if set(request.POST) - {"budget_yards_per_metre"} != allowed:
+            if set(request.POST) - {"budget_yards_per_metre", "worksheet_yards_per_metre"} != allowed:
                 raise OwnerQuoteError("报价表单字段无效，请刷新后重试。")
             retry = request.POST
             selections = {}
@@ -781,7 +804,8 @@ def _can_retry_sourcing(owner, selected, data):
 
 
 def _owner_supplier_sourcing_context(request, *, selected=None, page_number=None, source_token="", source_origin=None,
-                                    prefill=None, retry=None, error="", status=200, reply_saved=False):
+                                    prefill=None, retry=None, error="", status=200, reply_saved=False, conversion=None, reverse_form=None):
+    from .supplier_estimates import ReverseForm
     from .trade_contacts import picks
     if error and "source_token" in request.POST:
         # A retry must keep the original, still-current inquiry or require a fresh review.
@@ -805,8 +829,14 @@ def _owner_supplier_sourcing_context(request, *, selected=None, page_number=None
     replies = list(selected.replies.filter(owner=request.user)) if selected else []
     from .supplier_checks import offer_block
     from .owner_supplier_quotes import supplier_tier_cost
+    from .supplier_conversion import ConversionForm, direct_preview
     for reply in replies:
         reply.exclusion = offer_block(reply.terms)
+        if not reply.exclusion and "kg" in (selected.requirements["quote_unit"], reply.terms.get("unit")):
+            try:
+                reply.conversion = direct_preview(selected.requirements, reply.terms)
+            except OwnerQuoteError as exc:
+                reply.exclusion = str(exc)
         reply.eligible_quantities = []
         if not reply.exclusion:
             for qty in reply.terms["applies_to"]:
@@ -832,7 +862,8 @@ def _owner_supplier_sourcing_context(request, *, selected=None, page_number=None
             reply_input["applies_to"] = retry.getlist("applies_to")
         else:
             quote_input = {k: retry.get(k, "") for k in (
-                "request_key", "quote_currency", "valid_until", "price_precision", "budget_yards_per_metre")}
+                "request_key", "quote_currency", "valid_until", "price_precision", "budget_yards_per_metre",
+                "worksheet_yards_per_metre")}
             # Keep positions from the saved inquiry. Never reassign a margin to a different quantity.
             for i, tier in enumerate(quote_tiers, 1):
                 if retry[f"quantity_{i}"] != tier["quantity"]:
@@ -848,13 +879,14 @@ def _owner_supplier_sourcing_context(request, *, selected=None, page_number=None
     initial = {key: prefill.get(key, "") for key in ("customer_label", "item_label", "quote_unit")}
     tier_inputs = [prefill.get(f"quantity_{i}", "") for i in range(1, 6)]
     if not error:
-        tier_inputs[0] = (prefill.get("qty") or tier_inputs[0]) if initial["quote_unit"] in ("m", "yd", "pc") else ""
+        tier_inputs[0] = (prefill.get("qty") or tier_inputs[0]) if initial["quote_unit"] in ("m", "yd", "pc", "kg") else ""
     key = prefill.get("request_key", "")
     return render(request, "enterprise_portal/owner_supplier_sourcing.html", {
         "can_find": can_view_business_workflows(request.user),
         "suppliers": picks(request.user,"suppliers") if can_view_business_workflows(request.user) else [],
         "prefill": prefill, "tier_inputs": tier_inputs,
         "records": records, "selected": selected, "replies": replies, "requirements": requirements,
+        "conversion": conversion or ConversionForm(requirements),
         "missing_reply_quantities": [qty for qty in quantities if qty not in available],
         "can_budget_yards": requirements.get("quote_unit") == "m" and any(
             r.eligible_quantities and r.terms.get("unit") == "yd" for r in replies
@@ -862,6 +894,7 @@ def _owner_supplier_sourcing_context(request, *, selected=None, page_number=None
         "quantities": quantities, "initial": initial, "source_token": source_token,
         "source_origin": source_origin,
         "request_key": key if status == 400 and re.fullmatch(r"[a-f0-9]{32}", key) else secrets.token_hex(16),
+        "reverse_form": (reverse_form or ReverseForm(selected)) if selected else None,
         "reply_saved": reply_saved,
         "reply_input": reply_input, "quote_input": quote_input, "quote_tiers": quote_tiers,
         "reply_request_key": reply_input.get("request_key") or secrets.token_hex(16),

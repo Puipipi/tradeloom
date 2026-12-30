@@ -1,6 +1,98 @@
+<details class="panel" id="batch-search"{% if batch_open %} open{% endif %}>
+  <summary>批量生成多语言检索词与以图搜客清单</summary>
+  <p>每个市场生成当地语言和英语检索词，最多 36 条。可手动打开 Google、Bing、法国的 Qwant 或德国的 Ecosia，地区和语言由检索词提示，结果由网站决定。可复制到其他本地名录。</p>
+  <p>仅填写允许公开、无需登录的 JPG、PNG 或 WebP 商品图直链。不要填本机、内网、客户专图或临时授权链接。企业服务端只做格式检查，不验证可访问性。搜索提供方可能保存你提交的网址。</p>
+  {% if request.GET.reuse %}<p>已按常用渠道带入可识别的引擎、地区与目标。请核对后重新选产品与工艺，原检索词不会自动发送。</p>{% endif %}
+  <form method="post" action="{% url 'enterprise-prospect-discovery' %}#batch-search" autocomplete="off">
+    {% csrf_token %}{{ batch_form.as_p }}
+    <button type="submit">生成清单，暂不访问外站</button>
+    <a href="{% url 'enterprise-prospect-discovery' %}#batch-search">重填</a>
+  </form>
+  {% if provider_review.token %}
+    <section>
+      <h3>可选 · 通过 SerpApi 自动检索一次</h3>
+      <p>目标为{% if plan.mode == "retailer" %}下游零售商{% else %}销售或采购中间人{% endif %}。仅提交下列 Google 检索词或 Google Lens 图片网址及国家、语言。不会上传文件。图片匹配本身不区分买方类型。Bing、Qwant 和 Ecosia 仅供手动使用。</p>
+      <ol>
+      {% for call in provider_review.calls %}
+        <li>{% if call.q %}Google · {{ call.gl }} / {{ call.hl }} · {{ call.q }}{% else %}Google Lens · {{ call.country }} / {{ call.hl }} · {{ call.url }}{% endif %}</li>
+      {% endfor %}
+      </ol>
+      <p>需要服务端专用配置。最多 {{ provider_review.calls|length }} 次请求，可能按次计费，即使无结果或超时也可能扣费。服务商可能保存网址并读取图片。只执行本清单，修改上方条件后须重新生成。本会话仅最新一批有效，五分钟内可用一次。</p>
+      <form method="post" action="{% url 'enterprise-prospect-discovery' %}#batch-search" autocomplete="off">
+        {% csrf_token %}
+        <input type="hidden" name="provider-token" value="{{ provider_review.token }}">
+        <label><input type="checkbox" name="provider-consent" value="public_paid_once" required>已逐项核对，允许本次提交上述公开信息并承担检索费</label>
+        <button type="submit" name="provider-decision" value="run">确认并执行 {{ provider_review.calls|length }} 次检索</button>
+        <button type="submit" name="provider-decision" value="cancel" formnovalidate>撤销本批授权入口</button>
+      </form>
+    </section>
+  {% elif provider_review.limit %}
+    <p>本批自动检索需 {{ provider_review.count }} 次，超过 {{ provider_review.limit }} 次上限。请拆分后重新生成，或使用下方手动入口。</p>
+  {% elif provider_review.blocked %}
+    <p>本批有图片域名未列入服务端公开商品图许可名单，不能自动检索。请移除后重新生成或自行核实公开范围。</p>
+  {% endif %}
+  {% if provider_run.cancelled %}
+    <p role="status">已撤销本批，未请求检索服务。</p>
+  {% elif provider_run %}
+    <h3>本批待核实线索 · {% if provider_run.mode == "retailer" %}下游零售商{% else %}销售或采购中间人{% endif %}</h3>
+    <p>按目标市场及域名归组，保留不同来源。同域可能有多家商户，搜图命中不能证明买方身份、地区或采购关系。仅检查每次回复的前 20 项，省略无合适标题或安全直链、同次重复及超限项目。未访问结果页、建档或联系客户。</p>
+    <ol>
+    {% for item in provider_run.log %}
+      <li>{{ item.market }} · {{ item.call.hl }} · {% if item.call.q %}Google · {{ item.call.q }}{% else %}Google Lens · {{ item.call.url }}{% endif %} · {{ item.status }} · 保留 {{ item.kept }} 项，省略 {{ item.omitted }} 项</li>
+    {% endfor %}
+    </ol>
+    {% for group in provider_run.groups %}
+      <article><strong>{{ group.market }} · {{ group.host }}</strong>
+      {% for source in group.sources %}
+        <p><label>检索 {{ source.n }} · {{ source.title }}<input readonly value="{{ source.link }}"></label></p>
+      {% endfor %}
+      </article>
+    {% empty %}<p>本批没有可展示的来源。</p>{% endfor %}
+    <p>请先核对网址与业务归属，再复制至“核实这家公司”单独取证。此处不保存结果。</p>
+  {% endif %}
+  {% if plan %}
+    <h3>本次清单 · {{ batch_markets|join:"、" }} · {% if plan.mode == "retailer" %}下游零售商{% else %}销售或采购中间人{% endif %}</h3>
+    <p>以下为上次生成的清单，修改条件后请重新生成。尚未取得搜索结果，命中或图片相似不能证明采购关系。请用上面的“核实这家公司”另行核对公开官网及买方身份。</p>
+    {% for term in plan.terms %}
+      <article>
+        <label>{{ term.region }} · {{ term.language }}<input readonly value="{{ term.phrase }}"></label>
+        <a target="_blank" rel="noopener noreferrer" href="{{ term.url }}">在 {{ term.engine }} 搜索此词</a>
+        <form method="post" action="{% url 'enterprise-prospect-discovery' %}#channels">
+          {% csrf_token %}
+          <input type="hidden" name="manual-mode" value="{{ plan.mode }}">
+          <input type="hidden" name="manual-channel" value="{{ term.engine }}">
+          <input type="hidden" name="manual-market" value="{{ term.region }}">
+          <input type="hidden" name="manual-language" value="{{ term.language }}">
+          <input type="hidden" name="manual-phrase" value="{{ term.phrase }}">
+          <button type="submit">存入常用渠道与检索词</button>
+        </form>
+      </article>
+    {% endfor %}
+    {% if plan.photos %}
+      <h3>公开图片 · 去重后 {{ plan.photos|length }} 张</h3>
+      <p>逐条复制网址，打开 Google 图片或 Bing 视觉搜索，选择按网址搜索并粘贴。打开入口不会自动带出图片。入口变化时可将网址粘贴到获准使用的以图搜图服务。</p>
+      {% for photo in plan.photos %}
+        <p><label>图 {{ forloop.counter }}<input readonly value="{{ photo }}"></label>
+        <a href="https://images.google.com/" target="_blank" rel="noopener noreferrer">打开 Google 图片</a>
+        <a href="https://www.bing.com/visualsearch" target="_blank" rel="noopener noreferrer">打开 Bing 视觉搜索</a></p>
+      {% endfor %}
+    {% endif %}
+    {% if same_sites or more_sites %}
+      <h3>历史候选去重 · 同一买方类型，跨语言与地区</h3>
+      <p>同一官网域名集中展示，保留各条搜索的原始来源和判断。同域可能有多个商户，不能据此合并客户。不同域名请分别核对。</p>
+      {% for host, records in same_sites.items %}
+        <article><strong>{{ host }}</strong>
+        {% for c in records %}
+          <p><a href="?search={{ c.search.criteria }}">{{ c.name }} · {{ c.search.market }} · {{ c.search.product }}</a> · {{ c.assessment.status }} <input aria-label="原官网" readonly value="{{ c.website }}"></p>
+        {% endfor %}</article>
+      {% endfor %}
+      {% if more_sites %}<p>仅汇总前 100 条重复域名记录，更多来源请在最近搜索中查看。</p>{% endif %}
+    {% endif %}
+  {% endif %}
+</details>
 <details class="panel" id="channels"{% if channels_open %} open{% endif %}>
   <summary>常用搜索渠道与检索词 · {{ channels.paginator.count }} 条</summary>
-  <p>只保存自己试过的渠道名称与公开检索词。请勿填写网址、联系人或内部资料。套用后可改词另存或复制到所选渠道，不会打开网站或发出查询。</p>
+  <p>只保存自己试过的渠道名称与公开检索词。请勿填写网址、联系人或内部资料。套用 Google、Bing、Qwant 或 Ecosia 可带入上方批量清单。套用后可改词另存或复制到所选渠道，不会打开网站或发出查询。</p>
   {% if request.GET.reuse %}<p role="status">已带入保存的检索词。修改后保存为新条目，内容相同只保留一条。</p>{% endif %}
   <form method="post" action="{% url 'enterprise-prospect-discovery' %}#channels" autocomplete="off">
     {% if channel_options %}

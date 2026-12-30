@@ -139,7 +139,24 @@ def readiness(order, snapshot, today, *, stoppages=None, conflicts=None):
                 late=late, urgent=urgent or late, approved=snapshot["approved"], contracted=bool(snapshot["contract"]))
 
 
-def production_queue(owner, today, *, stoppages=None):
+def _arrivals(snapshot):
+    from .trade_inspection import credited_quantity
+    history = defaultdict(list)
+    credited = set()
+    for step in snapshot["groups"]["stock"]:
+        d = step.details
+        if d["movement"] not in ("到货验收", "整批退回", "余料转入"):
+            continue
+        qty = credited_quantity(d, credited) if d["movement"] == "到货验收" else None
+        history[d["material"]].append(dict(
+            day=d.get("day"), movement=d["movement"], lot=d.get("lot"), amount=d.get("amount"),
+            status=d.get("inspection") or ("待复检" if d.get("lot") and qty == 0 else ""),
+            credited=format(qty.normalize(), "f") if qty is not None else None))
+    return [dict(material=m, events=sorted(history[code], key=lambda e: e["day"] or ""))
+            for code, m in snapshot["materials"].items()]
+
+
+def production_queue(owner, today, *, stoppages=None, arrivals=False):
     from .models import TradeOrder, TradeStep
     active = TradeStep.objects.filter(order__owner=owner, kind__in=("contract", "material")).values("order_id")
     # Use the latest shipment, as state() and the owner dashboard do.
@@ -154,6 +171,8 @@ def production_queue(owner, today, *, stoppages=None):
         windows.collect(order, snapshot)
         line = readiness(order, snapshot, today, stoppages=stoppages)
         if line:
+            if arrivals:
+                line["arrivals"] = _arrivals(snapshot)
             rows.append(line)
     affected = windows.conflicts()
     for row in rows:
@@ -165,3 +184,29 @@ def production_queue(owner, today, *, stoppages=None):
     rows.sort(key=lambda r: (not r["urgent"], r["due"], bool(r["missing"]) or not r["approved"]
                              or not r["contracted"], r["number"]))
     return dict(rows=rows, urgent=sum(r["urgent"] for r in rows))
+
+
+def watch_context(request, ctx, *, summary):
+    from django.core.exceptions import PermissionDenied
+    from django.core.paginator import Paginator
+    from django.utils.crypto import salted_hmac
+    from .trade_equipment import stopped_stations
+
+    # The marker only binds refreshes to the original owner. Normal authentication
+    # and workflow permissions are required on every request.
+    scope = salted_hmac("trade.readiness", str(request.user.pk), algorithm="sha256").hexdigest()
+    supplied = request.headers.get("X-Readiness-Scope")
+    if ((supplied is not None and supplied != scope) or
+            (summary and supplied is None and request.GET)):
+        raise PermissionDenied
+    result = production_queue(request.user, ctx["today"], stoppages=stopped_stations(request.user),
+                              arrivals=not summary)
+    risks = [(i, row) for i, row in enumerate(result["rows"])
+             if row["ready"] and row["missing"] and row["urgent"]]
+    ctx.update(readiness_scope=scope, ready_summary=summary, joint_count=len(risks))
+    if risks:
+        i, ctx["joint_first"] = risks[0]
+        ctx["joint_page"] = 1 + i // 20
+    if not summary:
+        ctx.update(title="齐套与排产", readiness_page=Paginator(result["rows"], 20).get_page(request.GET.get("page")),
+                   urgent_count=result["urgent"])

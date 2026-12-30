@@ -101,7 +101,7 @@
     controller = null;
     reviewed = null;
     get("export").disabled = true;
-    get("preview").disabled = !items.length;
+    get("enhance-batch").disabled = get("preview").disabled = !items.length;
     get("proof").hidden = true;
     get("proof").removeAttribute?.("src");
     const book = !!form.elements.book.value;
@@ -272,6 +272,12 @@
     }
     if (event.target.type !== "file") reflect();
   });
+  get("enhance-batch").onclick = () => {
+    get("sharpness").value = 150;
+    get("brightness").value = get("color").value = 110;
+    reflect();
+    get("preview").click();
+  };
   get("preview").onclick = async () => {
     invalidate();
     const recipient = form.elements.recipient.value.trim();
@@ -287,7 +293,7 @@
     data.delete("images");
     for (const {file} of items) data.append("images", file, file.name);
     data.set("action", "preview");
-    get("preview").disabled = true;
+    get("enhance-batch").disabled = get("preview").disabled = true;
     notify("正在生成预览…");
     try {
       const response = await fetch(location.pathname, {method: "POST", body: data, signal: pending.signal, redirect: "error"});
@@ -322,13 +328,29 @@
         jump.textContent = "定位 " + first.file.name;
         jump.onclick = () => first.replace.focus();
         get("notice").append(jump);
+        if (errors.length < items.length) {
+          const skip = document.createElement("button");
+          skip.type = "button";
+          skip.textContent = "移除未通过的 " + errors.length + " 张及其图注和报价";
+          skip.onclick = () => {
+            if (!skip.isConnected || !stillCurrent(settings)) return;
+            // Keep each surviving File with its own controls, even for duplicate basenames.
+            for (let i = result.rows.length - 1; i >= 0; i--) {
+              if (result.rows[i].error) items.splice(i, 1);
+            }
+            render();
+            notify("已移除 " + errors.length + " 张，保留 " + items.length + " 张。请重新预览并核对顺序。");
+            get("preview").focus();
+          };
+          get("notice").append(skip);
+        }
       }
     } catch {
       if (controller === pending) notify("预览未完成，请检查登录状态和连接后重试。", true);
     } finally {
       if (controller === pending) {
         controller = null;
-        get("preview").disabled = false;
+        get("enhance-batch").disabled = get("preview").disabled = false;
       }
     }
   };

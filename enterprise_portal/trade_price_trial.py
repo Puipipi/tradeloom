@@ -191,6 +191,9 @@ def checked_cost_basis(details, offer, design, *, currency, historic=False):
             Decimal("0.000001"), rounding=ROUND_CEILING)
     if amounts["qty"] != pieces or use != need:
         raise forms.ValidationError("款式数量或计入损耗后的用量与原询价不符，请重新测算")
+    if "roll_basis" in details or "roll_trace" in details:
+        from .trade_roll_cost import check_saved
+        check_saved(details, offer, design.details, tax + inbound if mode == "include" else Decimal(0))
     return amounts, price_cny, inbound if mode == "include" else Decimal(0)
 
 
@@ -232,6 +235,9 @@ def trial(snapshot, values, *, currency):
                 line["issue"] = "待核对原售价"
                 continue
             material = offer_billable(offer.details) * price_cny
+            if d.get("roll_basis") == "declared" and values["delivery_change"]:
+                line["issue"] = "申报总额未拆分运输和报关费，请核实明细后再试算。"
+                continue
             transport = amounts["freight"] + amounts["customs"] + inbound
             change = (material * values["material_change"] + transport * values["delivery_change"]) / 100
             base = amounts["cost_cny"] if "cost_cny" in amounts else original * old_rate

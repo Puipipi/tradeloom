@@ -10,6 +10,12 @@
   let serial = 0, version = 0, job = null, queued = null;
   let worker, fallback = false, result, comparing = false, cursor;
   let cachedBase, cachedSwatch, lastFrame;
+  // Only decoded pixels, never the selection guides or an unfinished texture job.
+  canvas.posterFrame = kind => {
+    if (kind === "photo") return reading.base ? null : photos.base;
+    return kind === "mockup" && !el("save").disabled ? result?.output : null;
+  };
+
   function releaseWorker() {
     if (worker) worker.terminate();
     worker = job = null;

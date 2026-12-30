@@ -12,7 +12,7 @@
 {% if truncated %}<aside>除本次询价外，仅取同规格最近 200 份回复，再按数量筛选。</aside>{% endif %}
 {% for group in groups %}<section>
 <h2>{{ group.quantity }} {{ req.quote_unit }} · {{ group.currency }} / {{ req.quote_unit }}</h2>
-<h3>本次可比报价 · 到厂成本从低到高</h3>
+<h3>实际报价 · {% if group.destination == "pingshan" %}到坪山成本从低到高{% else %}其他或目的地待核，仅按填报费用排序{% endif %}</h3>
 {% for row in group.offered %}{% include "enterprise_portal/supplier_cost_row.html" %}
 {% empty %}<p>本次没有符合条件的回复。</p>{% endfor %}
 {% for t in group.trends %}
@@ -27,4 +27,21 @@
 {% if group.others %}<details><summary>其他询价及本次不能采用的回复 · {{ group.others|length }} 条</summary>
 {% for row in group.others %}{% include "enterprise_portal/supplier_cost_row.html" %}{% endfor %}</details>{% endif %}
 </section>{% empty %}<section>此数量暂未找到同规格回复，请回到询价页登记。</section>{% endfor %}
+<section id="reverse-archive"><h2>反推报价 · 内部估算</h2>
+<p>仅按货价、补税与到坪山运费计算，未另加样费。反推不代表实际成交或可采购。按名称画线，同名可能是不同厂家。横轴按反推日期等距，各组纵轴范围不同。</p>
+{% if reverse_truncated %}<aside>除本次询价外，仅取同规格最近 200 条反推，再按数量筛选。</aside>{% endif %}
+{% for group in reverse_groups %}
+<h3>{{ group.quantity }} {{ req.quote_unit }} · {{ group.currency }} / {{ req.quote_unit }} · 反推到坪山</h3>
+{% for row in group.rows %}{% with d=row.terms %}<div class="order" id="estimate-{{ row.estimate_id }}">
+<strong>{{ d.supplier }} · {{ row.price }}</strong><span>{% if row.own %}本次{% else %}历史{% endif %} · {{ d.source_date }}</span>
+<span>反推原价 {{ d.unit_price }} {{ d.currency }}/{{ d.unit }} · {% if d.tax_basis == "included" %}含税{% else %}另加税率 {{ d.tax_rate }}{% endif %}
+· {% if d.freight_basis == "pingshan" %}含运费到坪山{% else %}出厂另计到坪山 {{ d.freight }}{% endif %}</span>
+<a href="{% url 'enterprise-owner-quote-sourcing-detail' row.source %}">{{ d.reference }} · 原询价</a>
+<details><summary>反推依据</summary>{{ d.source }}</details></div>{% endwith %}{% endfor %}
+{% for t in group.trends %}<div class="order"><strong>{{ t.name }} · 反推 {{ t.count }} 条</strong>
+<svg width="240" height="48" viewBox="0 0 240 48" role="img" aria-label="{{ t.name }} · 反推成本趋势">
+<polyline fill="none" stroke="currentColor" stroke-width="2" points="{{ t.points }}"/></svg>
+<span>{{ t.first.terms.source_date }}　{{ t.first.price }} → {{ t.last.terms.source_date }}　{{ t.last.price }}</span>
+<small>低 {{ t.low }}　高 {{ t.high }}</small></div>{% endfor %}
+{% empty %}<p>暂无同规格反推记录。</p>{% endfor %}</section>
 </main></body></html>

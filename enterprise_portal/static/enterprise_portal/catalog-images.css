@@ -46,3 +46,8 @@
 @media(max-width:520px) { #fabric summary span { display:block; margin:6px 0 0 } }
 @media(max-width:820px) { #catalog-images .workspace { grid-template-columns:1fr } }
 @media(min-width:821px) and (min-height:780px) { #catalog-images .adjust { position:sticky; top:12px } }
+#poster { border-top:1px solid var(--border); padding-top:16px; margin-top:16px }
+#poster .fabric-view, #poster details { display:grid; gap:12px }
+#poster-image { width:100%; height:auto; border:1px solid var(--border); border-radius:8px }
+#poster-download:enabled { color:white; background:#235ecf }
+#poster .workspace { align-items:start }

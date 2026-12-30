@@ -15,6 +15,7 @@ from django.utils.html import escape
 from PIL import Image
 
 from enterprise_portal import trade_practice
+from .delivery_fixtures import copy_order_steps
 from enterprise_portal.email_login import VERIFIED, fingerprint
 from enterprise_portal.models import TradeOrder, WebsiteNotice
 from enterprise_portal.testing import EmailVerifiedClient
@@ -293,8 +294,8 @@ class DeliveryVersionPortalTests(TestCase):
             trade_practice.calculation({"qty": "120", "vendor": "2", "margin": "20"}, stage="copy")
         order = TradeOrder.objects.create(owner=self.owner, number="DOC-1", customer="模拟",
                                           currency="CNY", due=demo.due)
-        for row in demo.steps.all():
-            order.steps.create(actor=self.owner, kind=row.kind, details=row.details)
+        copy_order_steps(order, demo.steps.all(), self.owner)
+        self.assertEqual(order.steps.get(kind="report").details["plan"], str(order.steps.get(kind="plan").pk))
         self.assertTrue(state(order)["copy_record"])
         self.assertGreater(state(order)["balance"], 0)
         self.assertFalse(state(order)["can_release"])

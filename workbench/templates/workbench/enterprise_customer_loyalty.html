@@ -1,0 +1,54 @@
+{% if care %}
+<div id="care-plans">
+  <h3>维护计划 · 周期回访与新品预推</h3>
+  <p>仅按本地日期提醒本人复核，不代表已联系。请结合历史订单、翻单间隔、最近沟通及客户当地休假核对。与手工跟进日期和已采纳的订单建议分别管理，不会代为发信。</p>
+  {% if care.blocked %}<p>计划已暂停。请检查归档、停联与最短联系间隔。</p>{% endif %}
+  {% url 'enterprise-workbench-customer-detail' customer.id as care_url %}
+  {% for item in care.plans %}
+    <article>
+      <strong>{{ item.label }} {{ item.sku }}</strong> · {{ item.via }} · {{ item.due }}
+      {% if item.interval %} · 每 {{ item.interval }} 天{% endif %}
+      {% if item.stale %} · 商品已变化或停用，请取消原计划后重新核对。
+      {% elif not care.blocked %} · {% if item.due_now %}到期复核{% else %}待复核{% endif %}{% endif %}
+      <p>{{ item.note }}</p>
+      {% if not care.blocked and not item.stale %}
+        <details><summary>调整计划</summary>
+          <form action="{{ care_url }}" method="post">
+            {% csrf_token %}<input type="hidden" name="revision" value="{{ crm_revision }}">
+            <input type="hidden" name="care_ticket" value="{{ item.ticket }}">
+            {% include "workbench/enterprise_customer_fields.html" with form=item.form %}
+            <button class="button secondary small" name="operation" value="save_care">保存调整</button>
+          </form>
+        </details>
+        {% if item.sku %}<a href="#update-draft">核实意愿后按此编码准备新品草稿</a>{% endif %}
+      {% endif %}
+      {% if not crm_profile.archived %}
+      <form method="post" action="{{ care_url }}">
+        {% csrf_token %}<input type="hidden" name="revision" value="{{ crm_revision }}">
+        <input type="hidden" name="care_ticket" value="{{ item.ticket }}">
+        {% if not care.blocked and not item.stale and item.due_now %}
+          <button class="button primary small" name="operation" value="finish_care">完成复核{% if item.interval %}并从今天顺延一期{% endif %}</button>
+        {% endif %}
+        <button class="button secondary small" name="operation" value="cancel_care">取消计划</button>
+      </form>
+      {% endif %}
+    </article>
+  {% endfor %}
+  {% if not care.blocked %}
+    <details><summary>＋ 新增维护计划</summary>
+      <p>一份档案设一个回访周期，每款新品单独预推一次，最多同时 12 项。完成回访复核后按周期或档案最短间隔中较长者顺延。实际沟通请另行登记。</p>
+      <form method="post" action="{{ care_url }}">
+        {% csrf_token %}<input type="hidden" name="revision" value="{{ crm_revision }}">
+        <input type="hidden" name="care_ticket" value="{{ care.ticket }}">
+        {% include "workbench/enterprise_customer_fields.html" with form=care.form %}
+        <button class="button primary small" name="operation" value="save_care">保存计划</button>
+      </form>
+    </details>
+  {% endif %}
+  {% if care.history %}
+    <details><summary>维护记录（保留最近 100 次调整、复核和取消）</summary>
+      <ul>{% for h in care.history %}<li>{{ h.day }} · {{ h.event }} · {{ h.label }} {{ h.sku }} · {{ h.via }} · 原计划 {{ h.due }}{% if h.interval %}，每 {{ h.interval }} 天{% endif %} · {{ h.note }}</li>{% endfor %}</ul>
+    </details>
+  {% endif %}
+</div>
+{% endif %}

@@ -1,4 +1,4 @@
-// The page review is server-side. Posting plans stay in this document and user-selected files.
+// Saved-page review uses local files. Only a reviewed owner SKU plan offers server persistence.
 const format = 'tradeloom-product-posts-v1'
 const limit = 24
 const invalid = '请选择织贸保存的排期文件，并核对商品、日期和文案。'
@@ -61,12 +61,14 @@ function planner(root) {
   const add = get('[data-add]'), review = get('[data-review]'), checked = get('[data-checked]')
   const save = get('[data-save]'), exportButton = get('[data-export]')
   const error = get('[role=alert]'), status = get('[role=status]')
+  const ownerSave = get('[data-owner-save]')
   let preview
 
   function invalidate() {
     preview = undefined
     review.hidden = true
     save.disabled = exportButton.disabled = true
+    if (ownerSave) ownerSave.disabled = true
     checked.checked = false
     status.textContent = error.textContent = ''
   }
@@ -119,12 +121,17 @@ function planner(root) {
     review.hidden = false
     heading.focus()
   }
-  function download(ics) {
+  function reviewedPlan() {
     if (!preview || !checked.checked) return
     const json = JSON.stringify(preview)
     let matches = false
     try { matches = JSON.stringify(snapshot()) === json } catch { /* Require a fresh preview. */ }
     if (!matches) { invalidate(); error.textContent = '内容已变动，请重新预览并核对。'; return }
+    return json
+  }
+  function download(ics) {
+    const json = reviewedPlan()
+    if (!json) return
     const blob = new Blob([ics ? calendar(preview) : json], { type: ics ? 'text/calendar;charset=utf-8' : 'application/json' })
     const link = document.createElement('a')
     link.href = URL.createObjectURL(blob)
@@ -136,14 +143,22 @@ function planner(root) {
   product.oninput = rows.oninput = invalidate
   add.onclick = () => {
     invalidate()
-    append().querySelector('input').focus()
+    append().querySelector('[data-target]').focus()
     numberRows()
   }
   get('[data-preview]').onclick = showPreview
-  checked.onchange = () => { save.disabled = exportButton.disabled = !checked.checked || !preview }
+  checked.onchange = () => {
+    save.disabled = exportButton.disabled = !checked.checked || !preview
+    if (ownerSave) ownerSave.disabled = save.disabled
+  }
+  if (ownerSave) get('[data-owner-form]').onsubmit = event => {
+    const json = reviewedPlan()
+    if (!json) { event.preventDefault(); return }
+    event.currentTarget.elements.namedItem('plan').value = json
+  }
   save.onclick = () => download(false)
   exportButton.onclick = () => download(true)
-  open.onchange = async () => {
+  if (open) open.onchange = async () => {
     const file = open.files[0]
     if (!file) return
     open.disabled = true
@@ -161,7 +176,12 @@ function planner(root) {
     } catch { error.textContent = invalid }
     finally { open.disabled = false; open.value = '' }
   }
-  append()
+  const initial = get('#initial-social-plan')
+  if (initial) {
+    const plan = readPlan(JSON.parse(initial.textContent))
+    product.value = plan.product
+    plan.entries.forEach(append)
+  } else append()
   numberRows()
   root.hidden = false
 }

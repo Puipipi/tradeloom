@@ -96,6 +96,54 @@ class CustomerProfileTests(EmailVerifiedTestCase):
         self.assertNotContains(self.client.get(self.detail), "Private Fixture")
         self.assertEqual(self.client.get(self.directory, {"q": "Private Fixture"}).context["page"].paginator.count, 0)
 
+    def test_owner_contact_interval_survives_merge_and_late_entry(self):
+        from enterprise_portal.customer_outreach import customer_paused
+        from workbench.customers.service import merge_customers
+        from workbench.models import OwnerSku
+
+        today = timezone.localdate()
+        OwnerSku.objects.create(owner=self.owner, sku="OWN")
+        source = Customer.objects.create(display_name="Source Seven")
+        previous = reverse("enterprise-workbench-customer-detail", args=[source.pk])
+        for detail in (previous, self.detail):
+            response = self.client.post(detail, dict(operation="save_profile", status="active",
+                                                     revision=0, contact_gap=7))
+            self.assertEqual(response.status_code, 302)
+        response = self.client.post(previous, dict(operation="log_communication", revision=1,
+                                                  happened_on=today, channel="phone", summary="today"))
+        self.assertEqual(response.status_code, 302)
+        merge_customers(source.pk, self.customer.pk, "same customer")
+        self.assertTrue(customer_paused(self.owner, self.customer.pk))
+        self.assertFalse(customer_paused(self.other, self.customer.pk))
+        preview = self.client.post(self.detail, dict(operation="preview_update", revision=1,
+                                                    sku="OWN", product="Ribbon", locale="fr", topic="new"))
+        self.assertEqual(preview.status_code, 409)
+        late = dict(operation="log_communication", revision=1, happened_on=today-timedelta(days=30),
+                    channel="whatsapp", summary="late")
+        for days, expected in ((1, 400), (6, 400), (7, 302)):
+            response = self.client.post(self.detail, dict(late, next_follow_up_on=today+timedelta(days=days)))
+            self.assertEqual(response.status_code, expected)
+        logs = OwnerCustomerCommunication.objects.filter(profile__customer=self.customer)
+        self.assertEqual(logs.get().next_follow_up_on, today+timedelta(days=7))
+
+    def test_merged_wait_without_a_current_profile_expires_for_this_owner(self):
+        from unittest.mock import patch
+        from enterprise_portal.customer_outreach import customer_paused, paused_customers
+
+        today = timezone.localdate()
+        source = Customer.objects.create(display_name="source", merged_into=self.customer)
+        deadline = today+timedelta(days=4)
+        OwnerCustomerProfile.objects.create(owner=self.owner, customer=source,
+                                            details={"outreach_after": deadline.isoformat()})
+        self.assertTrue(self.client.get(self.detail).context["followup_paused"])
+        self.assertFalse(customer_paused(self.other, self.customer.pk))
+        target = OwnerCustomerProfile.objects.create(owner=self.owner, customer=self.customer)
+        for day, blocked in ((today, True), (deadline, False)):
+            with patch("django.utils.timezone.localdate", return_value=day):
+                self.assertEqual(customer_paused(self.owner, self.customer.pk), blocked)
+                profiles = OwnerCustomerProfile.objects.filter(paused_customers(self.owner), pk=target.pk)
+                self.assertEqual(profiles.exists(), blocked)
+
     def test_all_open_actions_survive_recent_history_limit(self):
         for index in range(31):
             prediction = OwnerCustomerFollowupPrediction.objects.create(

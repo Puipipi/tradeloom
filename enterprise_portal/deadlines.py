@@ -23,7 +23,7 @@ from django.views.decorators.http import require_http_methods
 from PIL import Image
 
 from .email_login import is_verified_enterprise_session
-from .models import CompanyMilestone, PurchaseReceipt, PurchaseReturn, TradeOrder
+from .models import CompanyMilestone, PurchaseAgreementRecord, PurchaseReceipt, PurchaseReturn, TradeOrder
 from .policy import can_view_business_workflows
 from .save_confirmation import confirmed_redirect, consume_confirmation
 from .trade_calendar import exceptions, working
@@ -36,7 +36,7 @@ def today():
 
 
 def workday(start, days, rest=(), extra=()):
-    """Start on the day after confirmation; apply the supplier's exceptions."""
+    """Start on the day after the agreed event; apply the supplier's exceptions."""
     if not 1 <= days <= 365:
         raise ValueError("invalid working day count")
     result = start
@@ -218,21 +218,33 @@ def review_seasons(request, ctx, matters, entries, overlaps, action):
     ctx.update(preview=entries, overlaps=overlaps, review=signing.dumps(plan, salt=salt, compress=True))
 
 
+SCOPES = {
+    "": "范围待核对", "restricted": "严禁向第三方泄露或展示合同与款式", "other": "其他约定（按原文核对）",
+}
+STARTS = {"sent": "合同发出次日起算", "confirmed": "供应商确认次日起算"}
+
+
 class TermsForm(forms.ModelForm):
+    confidentiality_scope = forms.ChoiceField(label="保密范围（按协议登记）", choices=list(SCOPES.items()),
+                                              required=False)
     secret_from = calendar_field("保密约定生效日", False)
 
     class Meta:
         model = PurchaseReturn
-        fields = ["secret_from", "terms"]
+        fields = ["confidentiality_scope", "secret_from", "terms"]
         labels = {"terms": "保密条款和凭据位置"}
         widgets = {"terms": forms.Textarea(attrs={"rows": 3,
             "placeholder": "例如，未经书面同意不得外传合同或展示款式。请按原约定填写。"})}
 
     def clean(self):
         data = super().clean()
+        if "confidentiality_scope" not in self.data:
+            data["confidentiality_scope"] = self.instance.confidentiality_scope
+        if self.instance.confidentiality_scope and not data.get("confidentiality_scope"):
+            self.add_error("confidentiality_scope", "已有保密范围，不能直接清空。")
         if self.instance.terms and self.add_prefix("terms") not in self.data:
             self.add_error("terms", "本次提交缺少已登记的保密记录，请刷新后核对再保存。")
-        elif data.get("secret_from") and not data.get("terms"):
+        elif (data.get("secret_from") or data.get("confidentiality_scope")) and not data.get("terms"):
             self.add_error("terms", "请记录实际生效的约定或协议编号。")
         if self.instance.pk and self.instance.secret_from and not data.get("secret_from"):
             self.add_error("secret_from", "已记录生效日期，不能直接清空。")
@@ -240,6 +252,7 @@ class TermsForm(forms.ModelForm):
 
 
 class PurchaseForm(TermsForm):
+    start_basis = forms.ChoiceField(label="约定回签起点", choices=list(STARTS.items()))
     sent = calendar_field("合同发出日")
     confirmed = calendar_field("供应商确认无误日（尚未确认留空）", False)
     workdays = forms.IntegerField(label="约定几个工作日内签回", min_value=1, max_value=365, initial=1)
@@ -248,7 +261,8 @@ class PurchaseForm(TermsForm):
     days_on = forms.CharField(label="供应商周末补班日", required=False, max_length=2000)
 
     class Meta(TermsForm.Meta):
-        fields = ["contact", "sent", "confirmed", "workdays", "override", "days_off", "days_on", "secret_from", "terms"]
+        fields = ["contact", "sent", "confirmed", "start_basis", "workdays", "override", "days_off", "days_on",
+                  "confidentiality_scope", "secret_from", "terms"]
         labels = {**TermsForm.Meta.labels, "contact": "跟进人"}
 
     def clean(self):
@@ -258,17 +272,18 @@ class PurchaseForm(TermsForm):
             self.add_error("sent", "请填写实际发出日。")
         if confirmed and (confirmed > today() or (sent and confirmed < sent)):
             self.add_error("confirmed", "确认日不能早于发出日或晚于今天。")
-        if override and not confirmed:
+        start = sent if data.get("start_basis") == "sent" else confirmed
+        if override and not start:
             self.add_error("override", "供应商确认后才能指定回签截止日。")
-        if override and confirmed and override < confirmed:
-            self.add_error("override", "截止日不能早于确认日。")
+        if override and start and override < start:
+            self.add_error("override", "截止日不能早于约定起算依据日。")
         rest, extra = exceptions(data.get("days_off", ""), data.get("days_on", ""))
         for field, days in (("days_off", rest), ("days_on", extra)):
             if field in data:
                 data[field] = " ".join(map(str, sorted(days)))
         if "workdays" in data:
             try:
-                self.instance.due = override or (workday(confirmed, data["workdays"], rest, extra) if confirmed else None)
+                self.instance.due = override or (workday(start, data["workdays"], rest, extra) if start else None)
             except OverflowError:
                 self.add_error("confirmed", "回签日期超出可计算范围。")
         return data
@@ -329,6 +344,37 @@ def purchases(order):
     return {key: lines[-1][0] for key, lines in purchase_groups(order).items()}
 
 
+def signing_summary(row, now):
+    """Reference and contractual clocks are independent. A signature grants no disclosure rights."""
+    received = timezone.localdate(row.receipt.received, CN) if hasattr(row, "receipt") else None
+
+    def verdict(due):
+        if not due:
+            return "待核对"
+        if received:
+            return "逾期签回" if received > due else "按期签回"
+        return "逾期未签回" if now > due else ("今日到期" if now == due else "尚未签回")
+
+    try:
+        reference = workday(row.sent, 1, *exceptions(row.days_off, row.days_on))
+    except (OverflowError, forms.ValidationError):
+        reference = None
+    scope = SCOPES.get(row.confidentiality_scope, SCOPES[""])
+    effect = ("生效日未登记" if not row.secret_from else "条款待核对" if not row.terms.strip() else
+              "尚未生效" if row.secret_from > now else "按登记日期已生效")
+    return dict(reference=reference, dispatch_status=verdict(reference), agreed_status=verdict(row.due),
+                start=STARTS.get(row.start_basis, "起点待核对"), scope=scope, effect=effect)
+
+
+def _agreement_snapshot(row):
+    return dict(start_basis=row.start_basis, start=STARTS.get(row.start_basis, "待核对"),
+                sent=str(row.sent), confirmed=str(row.confirmed or ""), workdays=row.workdays,
+                days_on=row.days_on, days_off=row.days_off, override=str(row.override or ""),
+                due=str(row.due or ""), scope=SCOPES.get(row.confidentiality_scope, "待核对"),
+                confidentiality_scope=row.confidentiality_scope, secret_from=str(row.secret_from or ""),
+                terms=row.terms)
+
+
 def annotate(row, now):
     if isinstance(row, CompanyMilestone):
         if row.done_on:
@@ -336,6 +382,7 @@ def annotate(row, now):
             return
         notify = row.remind_on <= now
     else:
+        row.signing = signing_summary(row, now)
         if hasattr(row, "receipt"):
             # Use the same draft identity as the evidence packet. An order can have several editions.
             draft = row.receipt.draft
@@ -345,6 +392,9 @@ def annotate(row, now):
                 row.copy_issue = "签章关联信息不符，不能按最新稿推定。请复查。"
             else:
                 row.receipt_copy = draft
+            if not row.due:
+                row.status, row.level = "已签回，约定截止待核对", "done"
+                return
             late = timezone.localdate(row.receipt.received, CN) > row.due
             row.status, row.level = ("逾期签回" if late else "已签回"), "done"
             return
@@ -405,7 +455,9 @@ def save_entry(request, context, entry):
                     or ("contract" in request.GET and ("order" in request.GET or "line" in request.GET))
                     or any(len(request.POST.getlist(k)) > 1 for k in ("action", "revision", *form_class.base_fields))):
                 return HttpResponseBadRequest("回签合同或约定信息重复，请核对后再保存。")
-        if not creating and entry.confirmed and not filed:
+        if not creating:
+            context["agreements"] = entry.agreements.all()
+        if not creating and (entry.confirmed or entry.start_basis == "sent") and not filed:
             from .purchase_draft import history
             versions = history(entry.order,entry.vendor,entry.purchase)
             receipt_form = context["receipt_form"] = ReceiptForm(request.POST, request.FILES) if action == "file" else ReceiptForm()
@@ -417,7 +469,14 @@ def save_entry(request, context, entry):
     # ModelForm validation mutates its instance even on error. Keep the saved summary separate.
     context["entry"] = copy(entry) if purchase and not creating and action == "save" else entry
     context["existing"] = not creating
-    context["form"] = form = form_class(request.POST if action == "save" else None, instance=entry)
+    submitted = request.POST if action == "save" else None
+    if form_class is PurchaseForm and submitted is not None and "start_basis" not in submitted:
+        # Preserve the existing contract and pre-upgrade submissions.
+        submitted = submitted.copy()
+        submitted["start_basis"] = entry.start_basis
+    context["form"] = form = form_class(submitted, instance=entry)
+    if creating and purchase and not posting:
+        form.initial["start_basis"] = "sent"
     if purchase and (not posting or action == "supplier_progress"):
         from .purchase_progress import editor
         return editor(request, context, entry)
@@ -435,8 +494,8 @@ def save_entry(request, context, entry):
         if not receipt.is_valid():
             return None
         received = receipt.cleaned_data["received"]
-        if timezone.localdate(received, CN) < entry.confirmed or received > timezone.now():
-            receipt.add_error("received", "签回时间应在确认日之后（含当天），且不能晚于现在。")
+        if timezone.localdate(received, CN) < (entry.confirmed or entry.sent) or received > timezone.now():
+            receipt.add_error("received", "签回时间不能早于发出日或已登记的确认日，也不能晚于现在。")
             return None
         name, raw = receipt.cleaned_data["attachment"]
         PurchaseReceipt.objects.create(record=entry, received=received, filename=name, content=raw,
@@ -448,6 +507,14 @@ def save_entry(request, context, entry):
     if not creating:
         entry.revision += 1
     entry.save()
+    if purchase:
+        if not creating:
+            original = context["entry"]
+            PurchaseAgreementRecord.objects.get_or_create(
+                record=entry, revision=entry.revision - 1,
+                defaults=dict(event="legacy", snapshot=_agreement_snapshot(original)))
+        PurchaseAgreementRecord.objects.create(record=entry, revision=entry.revision,
+                                               event=action, snapshot=_agreement_snapshot(entry))
     url = reverse("enterprise-deadlines")
     pending = context.get("pending_query")
     suffix = f"&{pending}" if pending else ""
@@ -459,6 +526,11 @@ def save_entry(request, context, entry):
 
 def board_view(request):
     data = request.GET
+    if "draft" in data or "copy" in data:
+        if (any(len(v) != 1 for _, v in data.lists())
+                or set(data) not in ({"copy"}, {"contract", "draft"}, {"order", "line", "draft"})
+                or data.get("draft", "1") != "1"):
+            return HttpResponseBadRequest("请只选一份采购单或留档版本。")
     if "watch" in data:
         if data.getlist("watch") != ["1"] or set(data) - {"watch", "saved"}:
             return HttpResponseBadRequest()
@@ -466,7 +538,8 @@ def board_view(request):
         return configure(request, today())
     if "file" in request.POST.getlist("action"):
         # A signed original is immutable. Never resolve conflicting selectors or uploads by taking the last.
-        if (len(data.getlist("contract")) > 1 or len(request.FILES.getlist("attachment")) > 1
+        if (len(data.getlist("contract")) != 1 or "order" in data or "line" in data
+                or len(request.FILES.getlist("attachment")) > 1
                 or any(len(request.POST.getlist(key)) > 1 for key in ("action", "revision", "received", "draft"))):
             return HttpResponseBadRequest("回签信息重复，请核对合同和版本后只提交一份签章文件。")
     if "supplier_progress" in request.POST.getlist("action") or "progress_line" in request.POST:
@@ -509,7 +582,7 @@ def board_view(request):
         contracts = contracts.select_for_update(of=("self",))
         matters = matters.select_for_update()
     if "file" in data:
-        if posting:
+        if posting or set(data) != {"file"} or len(data.getlist("file")) != 1:
             return HttpResponseBadRequest()
         entry = by_id(contracts.select_related("receipt"), data["file"])
         if not hasattr(entry, "receipt"):

@@ -79,9 +79,11 @@ def _review_emails(evidence, previous_count, website, page):
     if pages.challenge_document(page):
         return False
     # At a parser limit, an omitted address might simply lie past the cut.
-    partial = _email_page_clipped(page)
+    partial = _email_page_clipped(page) or bool(page.get("contact_scope"))
     # inspect emits only the first inline address. An older address can still be second.
     addresses = {value.casefold() for value in page["emails"] + pages.EMAIL.findall(" ".join([page["title"], *lines]))}
+    if page.get("contact_scope"):
+        addresses.clear()
     addresses.update(v.casefold() for k, v in page.get("org_fields", []) if k == "email")
     if not addresses and not any(line.strip() and line != page["title"] for line in lines):
         return False
@@ -179,6 +181,29 @@ def enqueue(search, new, receipt, depth):
     search.frontier = list(pending.values())
 
 
+class _DeniedDocument(pages.SourceError):
+    """A refusal page can arrive with HTTP 200. Do not invent an HTTP error code."""
+
+
+def _check_access(page):
+    # Limit detection to explicit notices at the start of a title or opening line.
+    for raw in [page.get("title", ""), *page.get("lines", [])[:3]]:
+        if re.match(r"^(?:(?:error\s*)?403\s*[-:|–—]?\s*)?"
+                    r"(?:access (?:is )?denied|forbidden(?=$|\s*[:.!|–—-])|you (?:do not|don't) have permission to access"
+                    r"|you have been blocked|访问被拒绝|拒绝访问|禁止访问)(?:$|[\s.:!|–—。！：-])",
+                    raw.strip(), re.I):
+            raise _DeniedDocument("页面明确拒绝访问，已停止读取")
+
+
+def _attributable_page(page):
+    # The parser preserves declarations from individually valid JSON-LD blocks.
+    # If another block is broken, those fields are insufficient for company import.
+    if page.get("contact_scope") != "incomplete":
+        return page
+    products = [field for field in page.get("org_fields", []) if field[0] == "product_line"]
+    return {**page, "org_fields": products}
+
+
 def cached_page(url, allowed_hosts=(), recheck=False, *, refresh_from=None):
     identity = pages.digest(pages.canonical(url))
     # Across independent search criteria, only one caller fetches this same URL at once.
@@ -205,7 +230,8 @@ def cached_page(url, allowed_hosts=(), recheck=False, *, refresh_from=None):
             raise pages.ChallengeError()
         if allowed_hosts and pages.host(hit.content["url"]) not in allowed_hosts:
             raise pages.SourceError("公司资料页重定向到其他域名")
-        return hit.content, True
+        _check_access(hit.content)
+        return _attributable_page(hit.content), True
     try:
         if refresh_from is not None:
             page = pages.fetch(url, allowed_hosts=allowed_hosts, follow_redirects=False)
@@ -222,9 +248,13 @@ def cached_page(url, allowed_hosts=(), recheck=False, *, refresh_from=None):
             ),
         )
         raise
+    _check_access(page)
+    page = _attributable_page(page)
     if refresh_from is not None:
         readable = any(line.strip() and line != page["title"] for line in page["lines"])
         has_email = page["emails"] or any(k == "email" for k, _ in page.get("org_fields", []))
+        if page.get("contact_scope"):
+            raise pages.SourceError("公司归属不唯一或页面声明不完整，无法核对邮箱")
         if (page["url"] != url or page.get("access") or pages.challenge_document(page)
                 or _email_page_clipped(page) or not (readable or has_email)):
             raise pages.SourceError("未能完整读取原页面")
@@ -487,10 +517,10 @@ def advance(search_id, *, owner=None, recheck_pass=None):
                 stats.setdefault("retry_at",{})[domain] = waiting[domain]
             if search.site and key == pages.canonical(search.site["url"]):
                 search.site["status"] = str(exc)
-                if (recheck and not delay) or exc.status in {401, 403} or isinstance(exc, pages.ChallengeError):
+                if (recheck and not delay) or exc.status in {401, 403} or isinstance(exc, (pages.ChallengeError, _DeniedDocument)):
                     receipt["errors"].append(f"{job['url']} · {exc}")
                     continue
-            if isinstance(exc, pages.ChallengeError) or exc.status in (401,403,404,410):
+            if isinstance(exc, (pages.ChallengeError, _DeniedDocument)) or exc.status in (401,403,404,410):
                 receipt["errors"].append(f"{job['url']} · {exc}")
                 search.visited.append(key)
                 new_seen.add(key)
@@ -611,7 +641,8 @@ def advance(search_id, *, owner=None, recheck_pass=None):
             next_tasks = [
                 t for t in next_tasks if not t.get("url", "").split("?", 1)[-1].startswith(("q=", "s="))
             ]
-            next_tasks.extend(sites.verification_links(page, job))
+            if not page.get("contact_scope"):
+                next_tasks.extend(sites.verification_links(page, job))
             if german_terms:
                 next_tasks.extend(german.site_links(page, german_terms, name, website))
         for t in next_tasks:

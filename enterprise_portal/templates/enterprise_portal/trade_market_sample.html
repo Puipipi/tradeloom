@@ -13,7 +13,30 @@
 {% if market_regions %}
 <h3>本批样本 · {{ market_basis.source }}</h3>
 <p>{{ market_basis.coverage }} · {{ market_basis.start|date:"Y-m-d" }} 至 {{ market_basis.end|date:"Y-m-d" }} · 单位：{{ market_unit }}</p>
-<p>只反映所填样本，不代表行业销量或消费者偏好。来源和可比性由填报人核实。各地区单独比较，不并入本账号发票或卖场标价。各维度重复描述同一批样本，不可跨维度相加。</p>
+<p>只反映所填样本，不代表行业销量或消费者偏好。来源和可比性由填报人核实。各地区分别计算占比，不并入本账号发票或卖场标价。各维度重复描述同一批样本，不可跨维度相加。</p>
+{% with analysis=market_form.comparison %}
+<h4>各地区样本内领先品类与特征</h4>
+<p>按每个取值合计实销量，分母为当地全部样本实销量。并列按原始数量判断，占比显示至小数点后两位。仅一种取值时只列构成，不作排名。</p>
+<div class="scroll"><table><thead><tr><th>地区与样本总量</th><th>按实销量汇总</th></tr></thead><tbody>
+{% for row in analysis.local %}<tr><th scope="row">{{ row.name }} · {% if row.total != None %}实销 {{ row.total }} {{ market_unit }}{% else %}总量未知{% endif %}</th>
+<td>{% if row.reason %}{{ row.name }} · {{ row.reason }}，不计算占比或排名。
+{% else %}{% for trait in row.traits %}
+<div>{{ row.name }} · {{ trait.title }}：{% if trait.missing %}未披露 {{ trait.missing }} 款，涉及 {{ trait.unknown }}/{{ row.total }} {{ market_unit }}，该项不排名
+{% else %}{% if trait.single %}仅一种取值{% elif trait.leaders|length > 1 %}并列领先{% else %}领先{% endif %} · {{ trait.leaders|join:"、" }}（每项 {{ trait.peak }}/{{ row.total }} {{ market_unit }}，{{ trait.share }}%）{% endif %}</div>
+{% endfor %}{% endif %}</td></tr>{% endfor %}
+</tbody></table></div>
+<h4>跨地区对照</h4>
+<p>按上方同一来源、时期、渠道及规格，逐项对照有正总销量、实销与该特征均完整且至少有两种取值的地区。取值不一致时分组，不把缺项当成零销量。名称须统一，大小写不同的特征分别统计。不同组的样本组合可能不同。</p>
+{% for group in analysis.comparisons %}
+<div class="scroll"><table><caption>{{ group.title }} · 同口径对照</caption>
+<thead><tr><th>取值</th><th>当地实销量与占比（从高到低）</th><th>最高与最低占比之差</th></tr></thead>
+<tbody>{% for item in group.rows %}<tr><th scope="row">{{ item.label }}</th>
+<td>{% for v in item.values %}<div>{{ v.name }} · {{ item.label }} · {{ v.sold }}/{{ v.total }} {{ market_unit }}（{{ v.share }}%）{% if v.top_tie %} · 并列最高{% endif %}</div>{% endfor %}</td>
+<td>{% if not item.spread %}各地占比相同{% elif item.tiny %}相差不足 0.01 个百分点{% else %}相差 {{ item.points }} 个百分点{% endif %}</td></tr>{% endfor %}</tbody></table></div>
+{% empty %}<p>暂无可对照的地区组。请补充另一地区相同取值范围的实销样本，并核实缺失项。</p>{% endfor %}
+{% if analysis.comparisons %}<p>可优先核对占比差异较大的取值，复查当地上架款数、缺货和促销影响，再决定是否补样。各项独立汇总，不能拼成某一款商品的销量。</p>{% endif %}
+{% endwith %}
+<h4>样品与销量明细</h4>
 <div class="scroll"><table><thead><tr><th>地区及实销覆盖</th><th>样本内销量最高款</th><th>特征</th><th>样品款数与实销量</th></tr></thead><tbody>
 {% for region in market_regions %}{% for title,cells in region.dimensions %}<tr>
 {% if forloop.first %}<td rowspan="5">{{ region.name }} · {{ region.known }}/{{ region.count }} 款有销量数据</td>

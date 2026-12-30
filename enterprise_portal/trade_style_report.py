@@ -163,16 +163,24 @@ def annual(lines, dimension, buyers=None):
 
 def style_context(request):
     from .trade_market_sample import MarketSample, regions
+    from .trade_market_annual import AnnualSample, annual_groups
 
     if request.method == "GET":
-        return dict(market_form=MarketSample(), **comparison(request.user, request.GET))
+        return dict(market_form=MarketSample(), annual_form=AnnualSample(), **comparison(request.user, request.GET))
     data = request.POST
-    if (request.GET.getlist("report") != ["styles"] or data.getlist("action") != ["market_sample"]
-            or request.FILES or set(data) - set(MarketSample.base_fields) - {"action", "csrfmiddlewaretoken"}
+    form_type = {"market_sample": MarketSample, "market_annual": AnnualSample}.get(data.get("action"))
+    if (request.GET.getlist("report") != ["styles"] or form_type is None
+            or request.FILES or set(data) - set(form_type.base_fields) - {"action", "csrfmiddlewaretoken"}
             or any(len(data.getlist(k)) > 1 for k in data)):
         raise PermissionDenied
+    if form_type is AnnualSample:
+        form = AnnualSample(data)
+        context = dict(style_form=Filters(None), market_form=MarketSample(), annual_form=form)
+        if form.is_valid():
+            context.update(annual_basis=form.cleaned_data, annual_groups=annual_groups(form.cleaned_data["annual_rows"]))
+        return context
     form = MarketSample(data)
-    context = dict(style_form=Filters(None), market_form=form)
+    context = dict(style_form=Filters(None), market_form=form, annual_form=AnnualSample())
     if form.is_valid():
         rows = form.cleaned_data["samples"]
         context.update(market_basis=form.cleaned_data, market_unit=rows[0][3], market_regions=list(regions(rows)))

@@ -1,0 +1,38 @@
+{% load static %}<!doctype html><html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>在制品监测与调人试算 · 织贸工作台</title>
+<link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}">
+<link rel="stylesheet" href="{% static 'enterprise_portal/trade.css' %}">
+{% include "enterprise_portal/live_permissions.html" %}</head><body><main class="trade" id="balance-watch" data-scope="{{ scope }}">
+<header><div><small>{{ order.number }} · 仅老板可见</small><h1>在制品监测与调人试算</h1></div>
+<a href="?order={{ order.pk }}&amp;tab=report">返回日报与支援人选</a>
+<a href="?order={{ order.pk }}&amp;tab=report&amp;floor=1">核对实物交接</a></header>
+<button type="button" data-refresh>立即核对</button> <span role="status" data-status>页面可见时每 30 秒核对</span>
+<section data-wip><h2>{{ today|date:"Y-m-d" }} · 交期 {{ order.due|date:"Y-m-d" }}</h2>
+<p>在制估算按前道累计合格减本道累计合格，含可能返工或尚未交接的实物。首道另核已领用量。</p>
+<div class="scroll"><table><thead><tr><th>工序</th><th>累计合格 / 今日合格</th><th>在制估算</th><th>按原产能消化</th></tr></thead><tbody>
+{% for r in monitor %}<tr><td>{{ r.label }}</td><td>{{ r.plan.done }} / {{ r.plan.done_today }}</td>
+<td>{% if r.previous %}{{ r.plan.waiting }} 件{% else %}首道{% endif %}</td>
+<td>{% if r.reason %}{{ r.reason }}{% elif r.plan.queue_days > 1 %}<em>积压约 {{ r.plan.queue_days }} 个生产日</em>{% elif r.plan.waiting %}一个白班内{% else %}—{% endif %}</td></tr>
+{% empty %}<tr><td colspan="4">暂无在排工序。</td></tr>{% endfor %}
+</tbody></table></div></section>
+<section><h2>今天余班调人 · 只试算，不派工</h2>
+<p>按现场核定的两处全天总能力分别填写，含今日已报合格数。只看现有待做或已领数量，不把预计新产出当作已经交接。请先看原工序是否会延误，再看支援工位及下一道是否拥堵。</p>
+<form method="post" action="#comparison">{% csrf_token %}
+<input type="hidden" name="revision" value="{{ order.revision }}"><input type="hidden" name="snapshot" value="{{ snapshot }}">
+{% include "enterprise_portal/trade_fields.html" %}
+<button name="action" value="balance_preview">对比调人前后</button></form></section>
+<section id="comparison">{% if trial %}
+<h2>原工序留 {{ trial.origin_workers }} 人，支援后共 {{ trial.target_workers }} 人</h2>
+<p>原工序余班少做 {{ trial.lost }} 件，支援工序多做 {{ trial.gain }} 件。两处件数不可直接相抵。</p>
+{% if trial.new_delay %}<aside role="alert">调出后原工序将新增交期风险，建议减少调出或另找人选。</aside>{% endif %}
+{% if not trial.gain %}<aside>支援未增加可做数量，请先核对交接，避免人员聚集。</aside>{% endif %}
+<div class="scroll"><table><thead><tr><th>受影响工序</th><th>余班可做（前 → 后）</th><th>班末在制（前 → 后）</th><th>单工序能力推算完工（前 → 后）</th></tr></thead><tbody>
+{% for c in trial.changes %}<tr><td>{{ c.row.label }} · 交期 {{ c.row.order.due|date:"Y-m-d" }}</td>
+<td>{{ c.before.output }} → {{ c.after.output }}</td>
+<td>{{ c.before.waiting|default_if_none:"首道" }} → {{ c.after.waiting|default_if_none:"首道" }} {% if c.more %}<em>积压增加</em>{% endif %}</td>
+<td>{{ c.before.finish|date:"Y-m-d"|default:"待核" }} → {{ c.after.finish|date:"Y-m-d"|default:"待核" }}{% if c.after.late %}<em>超过交期</em>{% endif %}</td></tr>{% endfor %}
+</tbody></table></div>
+<small>明日起恢复原产能，按各自工作日、持续有料且无其他冲突估算，不代表整单完工承诺。现场请另核交接和实际瓶颈。</small>
+{% endif %}</section></main>
+<script src="{% static 'enterprise_portal/trade-balance.js' %}" defer></script></body></html>

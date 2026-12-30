@@ -250,11 +250,18 @@ def catalog_images(request):
 
     if not is_verified_enterprise_session(request) or not capability_policy(request.user)["batch_detail"]:
         raise PermissionDenied
+    if "inbound" in request.GET:
+        from .inbound import workspace
+        return workspace(request)
     template = "enterprise_portal/catalog_images.html"
     if request.method == "GET":
         return render(request, template)
     if request.headers.get("Sec-Fetch-Site") in ("cross-site", "same-site"):
         raise PermissionDenied
+
+    if "promotion_idea" in request.POST.getlist("action"):
+        from .catalog_promotion import promotion
+        return promotion(request)
 
     def reject(message):
         if request.POST.get("action") == "preview":

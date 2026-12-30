@@ -1,7 +1,7 @@
 """Order arithmetic and checkpoints. No provider calls or external actions."""
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
-from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
+from decimal import Decimal, ROUND_CEILING
 from math import ceil
 import re
 
@@ -391,7 +391,11 @@ def state(order):
                     row.days = ceil(dec(row.left + row.done_today) / capacity)
             row.finish = row.calendar.nth(row.begin, row.days)
             if row.finish > order.due:
-                alerts.append(f'{item} · {d["process"]} 预计 {row.finish}，影响整单交期')
+                warning = f'{item} · {d["process"]} 预计 {row.finish}，影响整单交期'
+                if row.begin == today and row.done_today and row.latest == today:
+                    warning += (f"。最晚开工按完整生产日倒推。计划日产 {show(capacity)} 件，"
+                                f"今日已报合格 {row.done_today} 件，尚有 {row.left} 件待做。")
+                alerts.append(warning)
             for key in ("station", "operator"):
                 station = (key, d[key].casefold())
                 if any(share_shift(prior, row) for prior in booking[station]):
@@ -757,8 +761,8 @@ def retail_range(data, currency):
             price = rest / (1 + data["import_duty"] / 100) - included
             require(price > 0, "扣除费用后采购预算不足，请核对零售价、毛利和费用单位。")
             bounds.append(price)
-        data["net_retail"] = show(net)
-    data["result"] = "采购价假设区间 " + " 至 ".join(show(v) for v in bounds) + " " + currency
+        data["net_retail"] = _small_order_amount(net)
+    data["result"] = "采购价假设区间 " + " 至 ".join(_small_order_amount(v) for v in bounds) + " " + currency
 
 
 def validate(order, data, kind, s):
@@ -831,7 +835,9 @@ def validate(order, data, kind, s):
         if data["actual"] is not None:
             data["result"] += f'，实际每件差 {show(data["actual"]-unit)} 元'
     elif kind == "cost":
+        roll = bool(data.get("roll_basis"))
         reverse = data["source"] == "反推估价"
+        require(bool(data.get("roll_reverse")) == (roll and reverse), "请明确整卷反推的价格依据。")
         picked = next((row for row in g["offer"] if str(row.pk)==data["offer"]), None)
         offer = picked.details if picked else None
         require(offer or (reverse and not data["offer"]), "正向测算请选择有效的供应商报价。")
@@ -869,10 +875,17 @@ def validate(order, data, kind, s):
         carried = arrival if data.get("arrival_costs") == "include" else dec(0)
         pieces = sum(dec(row.details["unit_cost"]) for row in labor.values())
         packing = sum(data[k] for k in ("tube","disc","bag","other"))
-        overhead = sum(data[k] for k in ("rent","freight","customs")) + extra + carried
+        overhead = 0 if roll else sum(data[k] for k in ("rent","freight","customs")) + extra + carried
         process_fees = cost_processes(data, items[item].details, qty, use, unit)
         fee_summary = "。工艺明细：" + data["fee_note"] if data.get("fee_note") else ""
         cartons = ceil(qty/int(items[item].details["per_box"])) * data["carton"]
+        if roll and reverse:
+            from .trade_roll_reverse import reverse_cost
+            from .trade_roll_cost import labor_rows
+            data.update(reverse_cost(data, order.currency, offer, items[item].details["per_box"],
+                                     labor_rows(labor, data["roll_labor"]), qty, carried, process_fees, use))
+            data["result"] += fee_summary
+            return {k:str(v) if isinstance(v,Decimal) else v for k,v in data.items()}
         if reverse:
             target = data.get("target") or data.get("old")
             require(target and target > 0, "请填写反推目标售价或正数历史成交单价。")
@@ -883,17 +896,33 @@ def validate(order, data, kind, s):
             if left <= 0:
                 data["result"] = f"目标售价不足以覆盖材料，请复核费用或售价。材料可用金额 {show(left)} 元"
             else:
-                ceiling = (left / billed).quantize(Decimal("0.000001"), rounding=ROUND_FLOOR)
-                data["max_price"] = ceiling
-                data["result"] = f"按 {show(target)} {order.currency}/件反推，采购上限 {show(ceiling)} 元/{unit}"
-                if offer and dec(offer["price"]) > ceiling:
-                    data["result"] += "，现有报价超出上限"
+                from .trade_roll_reverse import checked_limit
+                ceiling, checked, above = checked_limit(data, target, lambda bid:
+                    (billed*bid + overhead + cartons + process_fees)/qty + pieces + packing)
+                if above is not None:
+                    data["next_quote"] = above
+                if not ceiling:
+                    data["result"] = "目标不足以支持最小正数原料单价，请复核费用或售价"
+                else:
+                    data.update(max_price=ceiling, checked_quote=checked)
+                    data["result"] = (f"按 {show(target)} {order.currency}/件反推，采购上限 {ceiling:f} 元/{unit}"
+                                      f"，正向复核 {checked:f} {order.currency}/件")
+                    if above is None:
+                        data["result"] += "，已达供应商单价录入上限"
+                    if offer and dec(offer["price"]) > ceiling:
+                        data["result"] += "，现有报价超出上限"
             data["result"] += f"。总成本上限 {show(budget)} 元，扣除非材料费用及补价 {show(non_material)} 元，含损耗需 {show(use)} {unit}。仅供询价。"
             if arrival:
                 data["result"] += f"。本次另计税运费 {show(carried)} 元"
             data["result"] += fee_summary
             return {k:str(v) if isinstance(v,Decimal) else v for k,v in data.items()}
-        cost = ((billed*dec(offer["price"])+overhead+cartons+process_fees)/qty + pieces + packing)
+        if roll:
+            from .trade_roll_cost import compute, labor_rows
+            data.update(compute(data, offer, items[item].details["per_box"],
+                                labor_rows(labor, data["roll_labor"]), qty, carried, process_fees))
+            cost = dec(data["cost_cny"])
+        else:
+            cost = ((billed*dec(offer["price"])+overhead+cartons+process_fees)/qty + pieces + packing)
         fx = cost / data["exchange"]
         rounded_cost = fx.quantize(Decimal("0.00000001"),rounding=ROUND_CEILING)
         quote = quote_unit(rounded_cost, data["margin"])
@@ -901,18 +930,24 @@ def validate(order, data, kind, s):
                     result=f"每件成本 {show(cost)} 元，建议单价 {quote} {order.currency}")
         data["break_even"] = rounded_cost.quantize(Decimal("0.0001"), rounding=ROUND_CEILING)
         data["result"] += f'，保本单价 {data["break_even"]} {order.currency}'
+        if roll:
+            data["result"] = (f'{data["roll_trace"]["口径"]} · 每卷成本 {_small_order_amount(cost)} 元，'
+                              f'建议单价 {quote} {order.currency}/卷，保本单价 {data["break_even"]} {order.currency}/卷。'
+                              f'整柜杂费采用 {data["fob_selected"]} 元，申报与明细相差 {data["fob_gap"]} 元。')
         if arrival:
             data["result"] += f"。本次另计税运费 {show(carried)} 元"
         if use < dec(offer["moq"]):
             data["result"] += f"。低于起订量，补价及其他费用分摊每件 {_small_order_amount(extra / qty)} 元"
-        data["breakdown"] = {
-            "材料": _small_order_amount(billed * dec(offer["price"]) / qty),
-            "人工": show(pieces + data["other"]),
-            "包装": show(packing - data["other"] + ceil(qty / int(items[item].details["per_box"])) * data["carton"] / qty),
-            "补价、分摊与运输": show(overhead / qty),
-        }
+        if not roll:
+            data["breakdown"] = {
+                "材料": _small_order_amount(billed * dec(offer["price"]) / qty),
+                "人工": show(pieces + data["other"]),
+                "包装": show(packing - data["other"] + ceil(qty / int(items[item].details["per_box"])) * data["carton"] / qty),
+                "补价、分摊与运输": show(overhead / qty),
+            }
         if fee_summary:
-            data["breakdown"]["工艺加价"] = show(process_fees / qty)
+            if not roll:
+                data["breakdown"]["工艺加价"] = show(process_fees / qty)
             data["result"] += fee_summary
         if data["old"] is not None:
             data["result"] += f'，比上次每件差 {show(quote-data["old"])}'
@@ -981,6 +1016,13 @@ def validate(order, data, kind, s):
                 require(issue_covered(g, data), "请核对领料日期和数量。从领料当天起，每天都要有足够的可用库存。")
     elif kind == "plan":
         ShiftCalendar(data)
+        pieces, cycles = data.get("batch_pieces"), data.get("daily_cycles")
+        if pieces or cycles:
+            require(pieces and cycles and pieces * cycles == data["rate"],
+                    "请同时填写每次合格件数和白班次数，乘积须等于单工位日产量。")
+        else:
+            data.pop("batch_pieces", None)
+            data.pop("daily_cycles", None)
         require(s["approved"], "请先完成指令核对。")
         require(len(plans)<160, "本单工序过多，请分单。")
         require(not g['report'], "已有日报，工序顺序已锁定。")

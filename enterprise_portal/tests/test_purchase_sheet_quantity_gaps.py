@@ -1,5 +1,6 @@
 """Synthetic purchase preview and recovery, including unnumbered details."""
 from io import BytesIO
+from xml.etree import ElementTree
 from zipfile import ZipFile
 
 from django.core.exceptions import ValidationError
@@ -60,8 +61,16 @@ class PurchaseQuantityTests(SimpleTestCase):
             for name in source.namelist():
                 data = source.read(name)
                 if name == "xl/worksheets/sheet1.xml":
-                    self.assertIn(b"<f>3+4</f><v></v>", data)
-                    data = data.replace(b"<f>3+4</f><v></v>", b"<f>3+4</f><v>7</v>")
+                    # Empty caches may serialize as either <v /> or <v></v>.
+                    root = ElementTree.fromstring(data)
+                    cell = root.find(".//{*}c[@r='D14']")
+                    self.assertIsNotNone(cell)
+                    self.assertEqual(cell.findtext("{*}f"), "3+4")
+                    value = cell.find("{*}v")
+                    self.assertIsNotNone(value)
+                    self.assertIsNone(value.text)
+                    value.text = "7"
+                    data = ElementTree.tostring(root, encoding="utf-8")
                 target.writestr(name, data)
         first, second = preview(SimpleUploadedFile("saved.xlsx", cached.getvalue()), "material")
         self.assertIn("合同采购量 7 米", second["context"])

@@ -7,6 +7,8 @@ from django.utils import timezone
 from .trade_inspection import CHECKS, CHECK_FIELDS
 from .trade_process_fees import BASES, PROCESSES, SLOTS
 from .trade_attributes import attribute_fields
+from .trade_samples import PROOF_FINDINGS
+from .supplier_defects import defect_field
 
 CURRENCIES = "CNY USD EUR GBP HKD JPY AUD CAD CHF NZD SGD AED RUB MXN INR".split()
 
@@ -179,10 +181,22 @@ SECTIONS = {
     "proof": ("产前样确认", dict(
         item=pick("款号"), version=text("产前样编号或版次", size=80),
         decision=choices("客户结论", "待客户确认 退回整改 确认封样"),
-        evidence=text("寄样单号或客户回复依据"), defect=option("发现的问题", required_when="退回时必填"),
+        evidence=text("寄样单号或客户回复依据"),
+        proof_sent=date("实际寄样日期", required=False),
+        proof_reply=date("客户回复日期", required=False),
+        proof_feedback=text("客户原话或反馈摘要（内部，不带入采购与车间）", required=False, long=True),
+        proof_supplier=forms.ChoiceField(label="供样厂（仅凭原件关联，不确认责任）", required=False,
+                                         error_messages={"invalid_choice": "供样厂资料已变化，请重新核对。"}),
+        proof_supplier_basis=option("供样厂与本款样版对应凭据（内部）", required_when="选择供样厂时必填"),
+        defect_codes=defect_field(),
+        defect=option("发现的问题", required_when="退回时必填"),
         correction=option("整改与复验结果", required_when="曾退回的款式封样时必填"),
         location=option("封样位置或确认图编号", required_when="封样时必填"),
-        checkpoint=option("采购、车间与质检核对点", required_when="退回或封样时必填"))),
+        checkpoint=option("采购、车间与质检核对点", required_when="退回或封样时必填"),
+        proof_findings=forms.MultipleChoiceField(label="常见整改项（可多选，可替代手填核对点）",
+            choices=list(PROOF_FINDINGS.items()), required=False, widget=forms.CheckboxSelectMultiple),
+        proof_share=forms.BooleanField(label="已逐项核对所选整改文字，允许用于本款采购、车间和质检",
+                                       required=False, widget=ExplicitCheck))),
     "sample": ("样品与版费", dict(
         item=pick("款号"), sample_id=text("样品编号或版次", size=80),
         edition=choices("版型", "新制 改版 沿用旧版"), previous=option("旧版编号或原单号"),
@@ -346,7 +360,8 @@ SECTIONS = {
         lot=option("到货批号"), lot_units=count("抽检单位总数（如卷数）", required=False),
         draw_pct=number("约定抽检比例 %", minimum="0.000001", max_value=100, required=False),
         drawn=count("实抽个数", required=False), failed=count("有问题个数", 0, required=False),
-        allowed_bad=count("约定允许个数", 0, required=False), inspection_rule=option("检验依据及核对结果"))),
+        allowed_bad=count("约定允许个数", 0, required=False), inspection_rule=option("检验依据及核对结果"),
+        defect_codes=defect_field())),
     "plan": ("工序排期", dict(
         item=pick("款号"), process=text("工序"), station=text("工位或设备组"), operator=text("负责人或班组"),
         start=date("计划开始", today=True), machines=count("并行工位数"), workers=count("安排人数"),
@@ -357,6 +372,8 @@ SECTIONS = {
             ("", "每天都排产"), ("周日休", "周日休息"), ("双休", "周六、周日休息")]),
         rest_days=text("停工日期（多个用空格隔开）", required=False, long=True),
         extra_days=text("额外开工日期（多个用空格隔开）", required=False, long=True),
+        batch_pieces=count("每工位每次合格件数", required=False),
+        daily_cycles=count("每工位白班次数", required=False),
         day_target=count("本工序每日目标件数", required=False))),
     "report": ("生产日报", dict(
         plan=pick("工序"), day=date("生产日期", today=True), operator=text("记录人或班组"),
@@ -449,7 +466,7 @@ EXTRAS = {
                 CHECK_FIELDS),
     "stock": ("到货批次与抽检 · 按约定比例向上取整",
               "按约定抽卷、件或箱，实点和不合格数量仍用库存单位。超限待复检，暂不入库。复检用原批号，同一物料后续到货继续逐批登记。整批退回时在此只填原批号，上面写原实点量、交接位置和退回凭据。",
-              ("lot", "lot_units", "draw_pct", "drawn", "failed", "allowed_bad", "inspection_rule")),
+              ("lot", "lot_units", "draw_pct", "drawn", "failed", "allowed_bad", "inspection_rule", "defect_codes")),
     "lead": ("按零售价和费用反推采购价",
              "填零售价和依据后，选一种算法。已知采购占比时只填上下限。逐项扣费时留空占比，填完下面各项，没有的费用填 0。售价与运费按同一件、同一币种。毛利与渠道费都按未税售价算，勿重复扣除。仅为询价假设。",
              ("retail", "source_price", "low", "high", "price_tax", "retail_min", "retail_max",
@@ -458,8 +475,8 @@ EXTRAS = {
                 "只在方向为「实际支出」时填写。每行先写金额，再空一格写用途或人员代号。分项合计必须等于流水金额，不会再次计入支出。未估过价请留空。",
                 ("expense_type", "container_no", "expense_budget", "expense_lines", "evidence")),
     "plan": ("车间任务单 · 确认样、每日目标与休息日",
-             "确认样位置对本单日报人员可见。每日目标留空时采用工位总日产量。停工和额外开工按年-月-日填写，可用于检修或调休。",
-             ("task_sample", "day_target", "week", "rest_days", "extra_days")),
+             "确认样位置对本单日报人员可见。每日目标留空时采用工位总日产量。停工和额外开工按年-月-日填写，可用于检修或调休。白班按单工位日产量计算。可按实测带宽校验，如 63mm 每次 6 卷、25mm 每次 7 卷，次数与件数相乘应等于单工位日产量，按卷排产时一卷计一件。",
+             ("batch_pieces", "daily_cycles", "task_sample", "day_target", "week", "rest_days", "extra_days")),
     "cost": ("到厂费用与反推采购上限",
              "供应商另列税费与到厂运费时，请核对是否已填在其他费用里。需要反推采购上限时选择「反推估价」，按历史价试算时目标价留空。",
              ("arrival_costs", "target", "reverse_unit", "reverse_extra")),
@@ -491,7 +508,7 @@ class _MaterialStockForm(forms.Form):
     def clean(self):
         data = super().clean()
         if hasattr(self.data, "getlist"):
-            repeated = [name for name in self.fields if len(self.data.getlist(name)) > 1]
+            repeated = [name for name in self.fields if name != "defect_codes" and len(self.data.getlist(name)) > 1]
             if repeated:
                 # Do not carry the last price choice, quantity or lot into a retry.
                 self.data = self.data.copy()
@@ -518,7 +535,13 @@ def step_form(kind, selections, data=None, initial=None, *, allow_allocation=Fal
         base = _ReleaseForm
     elif kind in ("material", "stock"):
         base = _MaterialStockForm
+    if kind == "cost":
+        from .trade_roll_cost import ROLL_KEYS, RollForm, configure
+        if ROLL_KEYS.intersection(data if data is not None else (initial or {})):
+            base = RollForm
     form = type("TradeForm", (base,), SECTIONS[kind][1].copy())(data=data, initial=initial)
+    if kind == "cost" and base is RollForm:
+        configure(form)
     if kind == "payment" and allow_allocation:
         form.fields["receipt_total"] = number("一笔到账分给多单时，填整笔到账金额", .000001, required=False)
     if kind == "lead":
@@ -550,7 +573,12 @@ def step_form(kind, selections, data=None, initial=None, *, allow_allocation=Fal
             field.value() not in ("", None) for field in form.extra_inputs)
     if kind in EXTRAS:
         form.extra_title, form.extra_note, form.extra_names = EXTRAS[kind]
-        form.extra_inputs = [form[name] for name in form.extra_names]
+        if getattr(form, "is_roll", False) and not form.is_roll_reverse:
+            form.extra_title = "供应商另列到厂费用"
+            form.extra_note = "另列税运费仅计一次。若选已含，请在核算依据里说明计入何处。"
+            form.extra_inputs = [form["arrival_costs"]]
+        else:
+            form.extra_inputs = [form[name] for name in form.extra_names]
         form.extra_open = (kind == "cost" and (form.is_bound or form["source"].value() == "反推估价")) or any(
             f.value() not in (None, "", []) for f in form.extra_inputs) or (kind == "design" and form.is_bound)
     if kind == "cost":

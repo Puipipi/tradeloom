@@ -1,17 +1,24 @@
 {% load static %}
 <link rel="stylesheet" href="{% static 'enterprise_portal/product-post-calendar.css' %}">
-<script type="module" src="{% static 'enterprise_portal/product-post-calendar.js' %}"></script>
-<details class="post-calendar" data-post-calendar hidden {% if checks %}open{% endif %}>
-  <summary>安排商品推广 · 本地日历</summary>
+<script type="module" src="{% static 'enterprise_portal/product-post-calendar.js' %}?v=208"></script>
+<details class="post-calendar" data-post-calendar hidden {% if checks or plan %}open{% endif %}>
+  <summary>安排商品推广 · {% if plan %}本人社媒排期{% else %}本地日历{% endif %}</summary>
+  {% if plan %}
+  {{ plan|json_script:"initial-social-plan" }}
+  <p>排期只用于人工发布。核对后可保存到本人档案，下次从同款 SKU 打开。导出日历后如有变动，请单独同步日历。最多 24 条，不得填写成本、联系方式或未经核实的承诺。</p>
+  {% else %}
   <p>一份排期对应一款商品，可安排多个平台。只在本机编辑，离开前请保存文件。到时由你手动发布。</p>
   <label>重新打开排期文件（JSON）<input type="file" accept=".json,application/json" data-open></label>
-  <label>商品名称或款号<input data-product required maxlength="120" autocomplete="off"></label>
+  {% endif %}
+  <label>商品名称或款号<input {% if plan %}readonly{% endif %} data-product required maxlength="120" autocomplete="off"></label>
   <div data-entries></div>
   <template>
     <fieldset>
       <legend></legend>
       <div class="post-fields">
-        <label>平台或目标页面<input data-target required maxlength="300" autocomplete="off"></label>
+        <label>平台或目标页面{% if plan %}<select data-target required>
+          <option>LinkedIn</option><option>Facebook</option><option>TikTok</option><option>抖音</option>
+          </select>{% else %}<input data-target required maxlength="300" autocomplete="off">{% endif %}</label>
         <label>计划时间（北京时间）<input type="datetime-local" data-when required></label>
       </div>
       <label>页面标题（选填）<input data-title maxlength="200" autocomplete="off"></label>
@@ -29,10 +36,17 @@
     <ol></ol>
     <label class="post-check"><input type="checkbox" data-checked>我已核对商品、目标页面、时间和文案</label>
     <div class="post-actions">
+      {% if plan %}
+      <form method="post" action="?inbound=1" data-owner-form>{% csrf_token %}
+        <input type="hidden" name="ticket" value="{{ ticket }}">
+        <input type="hidden" name="plan"><input type="hidden" name="checked" value="yes">
+        <button type="submit" data-owner-save name="action" value="save" disabled>保存到本人排期</button>
+      </form>
+      {% endif %}
       <button type="button" data-save disabled>保存可编辑排期（JSON）</button>
       <button type="button" data-export disabled>导出日历（ICS）</button>
     </div>
-    <p>文件含完整文案，请妥善保管。要修改排期，请重新打开 JSON 文件。导入日历前请确认所选日历的共享范围。</p>
+    <p>文件含完整文案，请妥善保管。{% if not plan %}要修改排期，请重新打开 JSON 文件。{% endif %}导入日历前请确认所选日历的共享范围。</p>
   </div>
   <p role="status"></p>
 </details>

@@ -26,6 +26,18 @@ def _intervals(days):
     return spans
 
 
+def stopped_resources(owner_id):
+    faults = list(MachineOutage.objects.filter(
+        machine__owner_id=owner_id, resumed=None).values_list("station", "machine_id"))
+    return {_key(s) for s, _ in faults}, {pk for _, pk in faults}
+
+
+def blocked(plan, resources):
+    from .trade_logic import assigned_machine
+    stations, machines = resources
+    return _key(plan.details["station"]) in stations or assigned_machine(plan) in machines
+
+
 class SupportReview:
     def __init__(self, order, snapshot, today):
         self.owner_id = order.owner_id
@@ -75,8 +87,7 @@ class SupportReview:
             return []
         if self.today in self.days:
             self._reported_today()
-        stopped = {_key(s) for s in MachineOutage.objects.filter(
-            machine__owner_id=self.owner_id, resumed=None).values_list("station", flat=True)}
+        stopped = stopped_resources(self.owner_id)
         cards = TradeContact.objects.filter(owner_id=self.owner_id, kind="staff").order_by("label").values_list(
             "label", "status", "specialty", "period__employment", "period__first_day", "period__last_day")
         counts = Counter(_key(row[0]) for row in cards)
@@ -94,7 +105,7 @@ class SupportReview:
             station = _key(plan.details["station"])
             days = [d for d in self.dates[plan.pk] if self.stations[station, d] == {plan.pk}]
             candidates = []
-            if station not in stopped and days:
+            if not blocked(plan, stopped) and days:
                 for name, first, last in skilled[_key(plan.details["process"])]:
                     free = _intervals(d for d in days if first <= d <= last and d not in self.people[_key(name)])
                     if free:

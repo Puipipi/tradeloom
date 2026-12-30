@@ -68,11 +68,29 @@
     if (block.childElementCount) parent.append(block)
   }
 
+  const accessDenied = Symbol('stock-entry-access-denied')
   async function getJson(url) {
     const response = await fetch(url.href, {
       method: 'GET', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
       headers: { Accept: 'application/json' },
     })
+    if (response.status === 401 || response.status === 403) {
+      const refocus = list.contains(document.activeElement) || detail.contains(document.activeElement)
+      list.replaceChildren()
+      detail.replaceChildren()
+      detail.hidden = true
+      offset = 0
+      nextOffset = null
+      previousButton.hidden = nextButton.hidden = true
+      status.textContent = response.status === 401
+        ? '无法读取库存单据。请重新登录。'
+        : '无法读取库存单据。请确认账号权限。'
+      if (refocus) {
+        loadButton.disabled = false
+        loadButton.focus({ preventScroll: true })
+      }
+      return accessDenied
+    }
     if (!response.ok || !response.headers.get('content-type')?.toLowerCase().includes('application/json')) {
       throw new Error('read failed')
     }
@@ -143,6 +161,7 @@
     status.textContent = '正在读取库存单据…'
     try {
       const page = await getJson(url)
+      if (page === accessDenied) return
       if (page?.doctype !== 'Stock Entry' || !Array.isArray(page.records)
           || !(page.next_offset === null || (Number.isSafeInteger(page.next_offset) && page.next_offset > pageOffset))) {
         throw new Error('invalid page')
@@ -175,6 +194,7 @@
     detail.hidden = true
     try {
       const record = await getJson(url)
+      if (record === accessDenied) return
       renderDetail(record, name)
       status.textContent = '库存单据详情为只读内容。'
     } catch {

@@ -1,183 +1,81 @@
 <p align="center">
-  <img src="docs/assets/readme/hero-banner.png" alt="TradeLoom · 织贸工作台" width="100%" />
+  <img src="docs/assets/readme/hero-banner.png" alt="TradeLoom · 织贸工作台" width="100%">
 </p>
-
 <p align="center">
-  <strong>English</strong> &nbsp;·&nbsp; <a href="README_cn.md">简体中文</a>
+  <a href="README.md">English</a> &nbsp;·&nbsp; <a href="README_cn.md">简体中文</a> &nbsp;·&nbsp;
+  <a href="docs/rc61-desktop.md">Business guide</a> &nbsp;·&nbsp;
+  <a href="https://github.com/Puipipi/tradeloom/releases/download/v6.18.0-rc.60/Windows-Quickstart-zh-CN.md">Windows quick start (中文)</a>
 </p>
-
 <p align="center">
-  <a href="https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.60"><img src="https://img.shields.io/badge/Release-v6.18.0--rc.60-08CAAE?style=flat-square" alt="Release v6.18.0-rc.60" /></a>
-  <img src="https://img.shields.io/badge/Platform-Windows%20x64-0C2542?style=flat-square" alt="Platform Windows x64" />
-  <img src="https://img.shields.io/badge/Stack-Electron%20%7C%20Django%20%7C%20PostgreSQL%2017-0369A1?style=flat-square" alt="Tech Stack" />
-  <img src="https://img.shields.io/badge/Privacy-Local--First%20%26%20DPAPI-0F766E?style=flat-square" alt="Local-First Privacy" />
+  <a href="https://github.com/Puipipi/tradeloom/archive/refs/heads/progress/rc61-desktop-x1235-20261231.zip"><img alt="RC61 Business Source ZIP" src="https://img.shields.io/badge/RC61-Business_Source_ZIP-116B65?style=flat-square"></a>
+  <a href="https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.60"><img alt="Windows x64 RC60 Download" src="https://img.shields.io/badge/Windows_x64-RC60_Download-194C82?style=flat-square"></a>
 </p>
 
----
+# TradeLoom
 
-## What is TradeLoom?
+TradeLoom is a local-first Windows workbench for manufacturers and export teams. Follow a product from a supplier’s spreadsheet through a customer quote, purchase order, factory handoff and shipment. Keep the source, calculations and decisions together so the next person can see what changed.
 
-**TradeLoom（织贸工作台）** is a local-first desktop and enterprise workbench designed for **integrated manufacturing and export businesses**.
+> **Versions and scope**  
+> This branch updates **167 business files** under `enterprise_portal/` and `workbench/` relative to the public progress baseline. It includes RC61 business logic, pages and tests. The launcher, runtime and packaging files are unchanged.  
+> The Windows download and [installation guide](Windows-Quickstart-zh-CN.md) (Chinese) cover **v6.18.0-rc.60**. The examples below use the branch source.
 
-Small and midsize factories and trading teams run their daily operations across scattered spreadsheets, chat messages, and folders—from supplier price sheets and labor-time calculations to purchase orders, production instructions, packing lists, and payment records. TradeLoom unifies this entire operational chain into one structured, auditable workspace while keeping sensitive pricing, labor rates, and customer data under your own control.
+## Start with the question on your desk
 
-- **Local-First Ownership** — Your business database (PostgreSQL 17), uploaded Excel originals, and model credentials stay on your own machine or private server.
-- **Deterministic Rules + AI Assistance** — AI helpers organize unstructured materials, summarize follow-ups, and draft workflows, while critical pricing math, MOQ thresholds, inventory limits, and bill-of-lading release gates run on deterministic code.
-- **Scales from Solo Owner to Multi-Factory Teams** — Start immediately on a single Windows PC with **LocalOwner**, or deploy **Server + Personal** for role-based multi-factory collaboration.
+| Question | Where to look |
+| --- | --- |
+| What sold in this market? | Compare annual sales samples by category, colour, material and price band. Keep asking prices separate from sales. |
+| Did this buyer reply? | Check company identity, channel, contact direction and opt-out history. Review a draft before using it. |
+| Can we meet a target price? | Check unit conversions, waste, packing, labour and freight. Test the maximum purchase price against the forward quote. |
+| Which version did the factory approve? | Review the production sheet, bill of materials, sample corrections, supplier evidence and signed returns. |
+| What could delay a shipment? | Check accepted stock by style, downtime, daily capacity and the next operation’s backlog before moving staff. |
 
----
+### One order, two checks
 
-## Choose Your Edition
+**Quote by length.** A synthetic supplier quotes by kilogram. At a measured 29.5 yards/kg, a 38 mm ribbon yields 295 yards from 10 kg. At 14.75 yards/kg, the same weight of 76 mm ribbon yields 147.5 yards. The width, dated measurement and confirmation belong with the quote. [See the conversion tests](enterprise_portal/tests/test_supplier_conversion.py).
 
-All three Windows x64 editions ship as standalone Setup EXE installers with bundled runtimes (Python, Django/Waitress, PostgreSQL 17, Electron).
+**Ship together.** Four styles are ready. The fifth has only 75 accepted units against a requirement of 100. The owner sees the 25-unit gap even if the other styles are ready to start. A held lot counts only after it passes inspection. [See the readiness tests](enterprise_portal/tests/test_ready_alert.py).
 
-👉 **[Download v6.18.0-rc.60](https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.60)** &nbsp;·&nbsp; **[Three-Edition Windows Quick Start (中文)](https://github.com/Puipipi/tradeloom/releases/download/v6.18.0-rc.60/Windows-Quickstart-zh-CN.md)**
+## Product gallery
 
-| Edition | Best For | Highlights |
-| :--- | :--- | :--- |
-| **LocalOwner（老板合并版）** | Solo owners & small factories running on one PC | Bundles the owner workbench, web service, and PostgreSQL 17 together on isolated local ports (`27418` / `56428`). Zero-login daily workflow; no SMTP or cloud setup required. |
-| **Server（企业服务端）** | Teams sharing one central workspace | Runs the enterprise web service, PostgreSQL 17, and Server Workbench for account management, user groups, 34 granular permissions, backup/restore, and loopback or HTTPS deployment. |
-| **Personal（员工个人端）** | Sales, sourcing, QA, warehouse & finance staff | Connects directly to an existing TradeLoom Server with factory-scoped visibility, role-bound assistants, and instant revocation enforcement. |
-
----
-
-## Product Showcase
+These earlier screenshots illustrate the workflows. RC61 layouts and available actions can vary by edition and role.
 
 <table>
   <tr>
-    <td width="50%">
-      <img src="docs/assets/readme/showcase-overview.png" alt="Business Overview & Follow-up Hub" />
-      <br />
-      <sub><strong>Business Overview &amp; Follow-up Hub</strong> — Unified entry for suppliers, sourcing inquiries, customer pipelines, costing, production, shipping, and date-driven follow-up alerts.</sub>
+    <td width="50%" valign="top">
+      <a href="docs/assets/readme/showcase-overview.png"><img src="docs/assets/readme/showcase-overview.png" alt="Overview · Review tasks and follow-ups" width="100%"></a><br>
+      <sub><strong>Overview · Review tasks and follow-ups</strong></sub>
     </td>
-    <td width="50%">
-      <img src="docs/assets/readme/showcase-cost-quote.png" alt="14-Stage Order Workbench & Supplier Comparison" />
-      <br />
-      <sub><strong>14-Stage Order Workbench &amp; Costing</strong> — Side-by-side supplier comparison, MOQ checks, labor/material costing, and seamless progression from inquiry to delivery.</sub>
+    <td width="50%" valign="top">
+      <a href="docs/assets/readme/showcase-cost-quote.png"><img src="docs/assets/readme/showcase-cost-quote.png" alt="Costing · Compare suppliers and quantities" width="100%"></a><br>
+      <sub><strong>Costing · Compare suppliers and quantities</strong></sub>
     </td>
   </tr>
   <tr>
-    <td width="50%">
-      <img src="docs/assets/readme/showcase-shipping-release.png" alt="Shipping, Packing & B/L Release Control" />
-      <br />
-      <sub><strong>Shipping, Reconciliation &amp; B/L Release</strong> — Consolidates carton counts, CBM, net/gross weights, payment receipts, and auditable bill-of-lading release confirmation.</sub>
+    <td width="50%" valign="top">
+      <a href="docs/assets/readme/showcase-shipping-release.png"><img src="docs/assets/readme/showcase-shipping-release.png" alt="Shipping · Check packing and payments" width="100%"></a><br>
+      <sub><strong>Shipping · Check packing and payments</strong></sub>
     </td>
-    <td width="50%">
-      <img src="docs/assets/readme/showcase-permissions.png" alt="34-Permission Multi-Factory RBAC Matrix" />
-      <br />
-      <sub><strong>34-Permission Multi-Factory RBAC</strong> — Fine-grained read/write access by factory and role, keeping cross-factory production records and sensitive pricing strictly isolated.</sub>
+    <td width="50%" valign="top">
+      <a href="docs/assets/readme/showcase-permissions.png"><img src="docs/assets/readme/showcase-permissions.png" alt="Permissions · Review role access" width="100%"></a><br>
+      <sub><strong>Permissions · Review role access</strong></sub>
     </td>
   </tr>
 </table>
 
----
+## Explore the source
 
-## Key Capabilities
-
-### 1. Customer Insights & Active Prospect Discovery
-- **Directory-Driven Lead Discovery**: Discover regional agents, wholesalers, and specialty retailers across target markets (US, UK, Canada) via public HTML links, with built-in request budgets, deduplication, and local webpage caching.
-- **Company Verification & Similar-Product Search**: Enter any public domain to inspect its product focus, sales channel (wholesale / retail / agent / manufacturer), and contact pages, or use a reference company to locate comparable buyers.
-- **Follow-up Cadence & Local Ranking**: Track contact history and next-follow-up dates directly on the overview dashboard. Works completely offline/keyless with deterministic rules, or pairs optionally with a local **Ollama** GGUF model (`127.0.0.1:11434`).
-
-### 2. Non-Standard Excel Intake & Source Traceability
-- **Original File Archiving**: Upload real-world spreadsheets—quotation sheets, labor-time analyses, purchase contracts, and production orders—archived by SHA-256 hash alongside structured business records.
-- **Side-by-Side Grid Preview & Semantic Mapping**: Inspect raw worksheet cells directly next to business forms, verify headers/fields, and link source evidence to products and orders without losing original formulas or remarks.
-
-### 3. Product SKU Ledger, Market Trials & Multi-Market Costing
-- **Multi-Market Margin Simulation**: Maintain SKU catalogs with CSV import/export, live foreign-exchange refresh (USD, EUR, GBP, JPY, AUD, HKD, CNY via Frankfurter), and per-market tariff rates.
-- **Deterministic MOQ & Quotation Engine**: Compare competing supplier quotes, MOQ thresholds, and small-order surcharges using high-precision `Decimal` arithmetic. Automatically holds quotations when below-MOQ surcharges remain unconfirmed, preventing accidental under-quoting.
-
-### 4. End-to-End Order, Workshop & Warehouse Execution
-- **14 Connected Order Stages**: Move seamlessly through customer follow-up, style/packaging specs, supplier selection, labor estimation, cost calculation, quotation drafts, contract & deposit, procurement, instruction verification, receiving & material issue, scheduling, daily logs, task assignment, and document reconciliation.
-- **Inventory & Multi-Factory Guardrails**: Prevents material over-issuance (e.g., blocking an issue of 11 when stock is 10) and enforces strict visibility boundaries across registrar, same-factory QA, cross-factory staff, and owner roles—with immediate HTTP `403` enforcement when permissions are revoked.
-
-### 5. Shipping, Payment Reconciliation & B/L Release
-- **Packing & Volume Rollups**: Track carton ranges, total cartons, CBM, net weight, and gross weight per order.
-- **Payment-Gated Release**: Reconcile receivables against actual payment vouchers so pending balances drop to zero before logging original B/L dispatch or Telex Release—preserving a full audit trail by order number.
-
-### 6. Multi-Panel Desktop Workspace & Optional Integrations
-- **Dockable Electron Shell**: Arrange business panes, local authorized folders, native file previews, and role-scoped AI assistants side by side in dark or light themes.
-- **Optional External Bridges**: Connect your own **DeepSeek API Key** (encrypted locally via Windows DPAPI), **Ollama** local models, **ERPNext** inventory/procurement endpoints, or **SMTP** mail servers only when you need them.
-
----
-
-## System Architecture
-
-<p align="center">
-  <img src="docs/assets/readme/architecture-overview.png" alt="TradeLoom Software Architecture Overview" width="100%" />
-</p>
-
-| Layer | Technology & Design |
-| :--- | :--- |
-| **Desktop Shell** | Electron multi-panel dockable workbench with system-tray lifecycle, isolated webview partitions, and native file/folder authorization |
-| **Business Application** | Django + Waitress enterprise web portal (`enterprise_portal` & `workbench` apps; internal web display name **TradeWeave**) |
-| **Database & Storage** | Embedded or dedicated **PostgreSQL 17** with cold-update/backup recovery + SHA-256 original source archive |
-| **AI & Local Models** | Role-scoped assistant host with workspace memory handoff, DeepSeek API (DPAPI encrypted), and optional local Ollama (`127.0.0.1:11434`) |
-| **Security & Isolation** | 34-permission multi-factory RBAC, loopback-only default binding, origin-scoped grants, and isolated QA data directories |
-
----
-
-## Quick Start
-
-### Option A: Windows Installer (Recommended)
-
-1. Download the edition you need from **[Releases · v6.18.0-rc.60](https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.60)**:
-   - Single PC / Owner: `TradeLoom-LocalOwner-Windows-x64-v6.18.0-rc.60-Setup.exe`
-   - Multi-user Team: `TradeLoom-Server-...-Setup.exe` + `TradeLoom-Personal-...-Setup.exe`
-2. Run the Setup EXE and launch **TradeLoom Local Owner** (or `Start-LocalOwner.vbs`).
-3. On first run, TradeLoom automatically initializes its local PostgreSQL 17 instance and opens the workbench directly—no external account or API key is required for core business operations.
-4. *(Optional)* Open **Workbench Tools → DeepSeek API Key** to save your own encrypted model key locally, or configure SMTP / ERPNext inside **Server Management**.
+[Follow a synthetic order](docs/rc61-desktop.md) through a quote, capacity planning and a staffing trial. The guide includes six Node.js and jsdom checks for stale responses, access changes and draft preservation. They run without a database.
 
 <details>
-<summary><strong>Isolated Sandbox Launch (for testing without touching production data)</strong></summary>
+<summary><strong>Developer and operations references</strong></summary>
 
-In PowerShell from your `LocalOwner` installation directory:
+[Architecture](docs/architecture.md) · [Business application](enterprise_portal/) · [Workbench](workbench/) · [Regression tests](enterprise_portal/tests/)
 
-```powershell
-$env:LOCALAPPDATA = Join-Path $env:TEMP ('TradeLoom-Sandbox-' + [guid]::NewGuid().ToString('N'))
-.\Start-LocalOwner.vbs
-
-# When finished, stop the sandboxed server from the same PowerShell session:
-.\Stop-LocalOwnerServer.ps1
-```
+- [Source quick start](docs/quick-start.md)
+- [Enterprise service](docs/enterprise-service.md)
 
 </details>
 
-### Option B: Run Enterprise Server from Source
+## Reporting an issue
 
-Repository root entry points manage the local enterprise server lifecycle:
-
-```powershell
-.\Install-EnterpriseServer.ps1
-.\Start-EnterpriseServer.ps1
-# Access locally at http://127.0.0.1:27417/enterprise/
-.\Stop-EnterpriseServer.ps1
-```
-
-To enable optional local LLM ranking for Prospect Discovery with Ollama:
-
-```powershell
-$env:TRADELOOM_PROSPECT_LOCAL_MODEL = "qwen2.5:7b"
-```
-
----
-
-## Documentation
-
-| Guide | Description |
-| :--- | :--- |
-| [Windows LocalOwner Guide](README-Windows-LocalOwner.txt) | Installation, local ports, system tray behavior, upgrades, and isolated testing |
-| [Windows Enterprise Server Guide](docs/enterprise-service.md) | Server installation, accounts/groups, loopback and HTTPS deployment |
-| [Windows Desktop Deployment](docs/windows-desktop-deployment.md) | Package checksums, directory layout, data locations, and upgrade boundaries |
-| [Source Quick Start](docs/quick-start.md) | Local development environment setup and workflow entry points |
-| [Runtime & Upgrade Harness](docs/upgrade-harness.md) | Runtime preparation, cold updates, and backup/restore verification |
-| [System Architecture](docs/architecture.md) | Detailed technical design and component boundaries |
-| [Agent & Workbench Contracts](docs/agent-development.md) | Role-scoped assistant integration and developer contracts |
-
----
-
-## Contributing & License
-
-Issues and focused pull requests are welcome. When opening an issue or PR, please include your edition/version, reproduction steps, and verification results—and always use anonymized demonstration data rather than real customer information or credentials.
-
-No repository-level open-source license file is currently provided; please do not assume MIT licensing. Third-party dependencies remain governed by their respective licenses.
+Include the edition, version, role and smallest reproducible example. Replace customer details, private files and credentials with synthetic values. This snapshot has no repository-level license file. Check third-party terms separately.

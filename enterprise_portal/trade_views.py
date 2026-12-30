@@ -40,7 +40,7 @@ from .trade_cash import CashPlan, ReceiptTrial, forecast
 from .trade_make_buy import MakeBuyForm, compare
 from .trade_bom import BillTrial, bill_trial, purchase_draft
 from .trade_remnants import available_lots, transfer_lot
-from .trade_samples import parcel_form, parcel_key, parcel_report, sample_summary
+from .trade_samples import parcel_form, parcel_key, parcel_report, proof_source, sample_summary
 from .trade_channels import ChannelTrial, channel_report
 from .trade_dispatch import confirmed_lines, customs_by_style, invoice_data, mark_proofs, packing_workbook
 from .trade_labels import barcode_zip
@@ -105,6 +105,10 @@ def make_draft(order, data, snapshot):
     note, _, _ = _offer_review(offer.details)
     raw["basis_evidence"] += (f' · 供应商报价 #{offer.pk} · {offer.details.get("reference") or "凭据待核对"}'
                               f' · {offer.details["price"]} 元/{offer.details["unit"]} · {note}')
+    if cost.get("roll_basis"):
+        raw["quote_unit"] = "卷"
+        raw["basis_evidence"] += (f' · {cost["roll_trace"]["口径"]} · 20GP 按 24 CBM 报价'
+                                  f' · 单柜出口杂费计入 {cost["fob_selected"]} 元')
     draft, _, _ = create_quote(order.owner, raw, uuid.uuid4().hex)
     return dict(cost=data["cost"], valid=valid, draft=str(draft.pk), result="已保存到询价与报价 · "+cost["item"])
 
@@ -199,6 +203,9 @@ def choices_for(s, tab, buyer_user=None):
         _quote_review(s)
     fields = SECTIONS[tab][1]
     values = {}
+    if tab in ("sample", "proof") and buyer_user:
+        from .supplier_defects import supplier_options
+        values["proof_supplier"] = supplier_options(buyer_user)
     if tab == "plan" and buyer_user:
         from .trade_equipment import machine_choices
         values["machine"] = machine_choices(buyer_user)
@@ -320,8 +327,15 @@ def save_step(request, order, tab, limited, *, sheet_source=None):
                 limited or "machine" in request.GET or
                 any(k in request.POST or k in request.GET for k in ("machine_id", "machine_revision", "machine_snapshot")) or
                 any(len(request.GET.getlist(k)) > 1 for k in ("order", "tab")) or
-                any(len(request.POST.getlist(k)) > 1 for k in ("machine", "station", "process", "machines"))):
+                any(len(request.POST.getlist(k)) > 1 for k in ("machine", "station", "process", "machines", "batch_pieces", "daily_cycles", "rate"))):
             raise PermissionDenied
+        if tab == "proof":
+            fields = (*SECTIONS["proof"][1], "revision", "action")
+            selected = request.POST.getlist("proof_findings")
+            if (any(len(request.GET.getlist(k)) > 1 for k in ("order", "tab"))
+                    or any(len(request.POST.getlist(k)) > 1 for k in fields if k not in ("proof_findings", "defect_codes"))
+                    or len(selected) != len(set(selected))):
+                raise ValidationError("产前样信息重复，请重新核对款号、版次及整改项。")
         if tab == "claim" and (
                 any(len(request.GET.getlist(key)) > 1 for key in ("order", "tab")) or
                 any(len(request.POST.getlist(key)) > 1 for key in SECTIONS["claim"][1])):
@@ -348,10 +362,22 @@ def save_step(request, order, tab, limited, *, sheet_source=None):
                              allow_allocation=not limited)
         if not form.is_valid():
             return form
+        if tab == "cost" and request.GET.get("roll") == "1" and not getattr(form, "is_roll", False):
+            raise ValidationError("缺少整柜报价依据，请重新进入报价测算。")
+        if tab == "cost" and request.GET.get("roll") == "reverse" and not getattr(form, "is_roll_reverse", False):
+            raise ValidationError("缺少整卷反推依据，请重新进入按卷反推。")
         if tab == "offer" and len(request.POST.getlist("billing_pack")) > 1:
             form.add_error("billing_pack", "整包计费依据重复，请核对后只填一次。")
             return form
         data = form.cleaned_data
+        if tab in ("proof", "stock"):
+            from .supplier_defects import record_findings
+            record_findings(request.user, tab, data, s)
+        if tab == "proof":
+            from .trade_samples import seal_upload
+            seal_photo = seal_upload(request, data)
+        from .trade_erp import before_save
+        production_sheet = before_save(request, s, tab, data)
         if tab == "payment":
             if limited and request.POST.get("receipt_total"):
                 raise PermissionDenied
@@ -368,6 +394,10 @@ def save_step(request, order, tab, limited, *, sheet_source=None):
                     "带入的供应商、凭据、起订量、交期或价格有变，请先登记新回复。")
             data.update(reply_id=str(reply.pk), reply_digest=reply.payload_digest,
                         valid_until=reply.terms["valid_until"])
+        elif tab in ("offer", "material") and ("vendor" in request.GET or "vendor_version" in request.POST):
+            if limited:
+                raise PermissionDenied
+            contacts.bind_supplier(request, data)
         if tab=="draft":
             details = make_draft(current,data,s)
         elif tab=="assign":
@@ -395,10 +425,19 @@ def save_step(request, order, tab, limited, *, sheet_source=None):
         if tab == "pack":
             require(request.POST.get("confirmed_marks") == "on", "请预览正唛和侧唛，取得客户二次确认后再登记箱号。")
             details["confirmed_marks"] = True
+        if tab == "design" and "term_token" in request.POST:
+            from .trade_term_review import review as review_terms
+            details["term_review"] = review_terms(request, current, details)
         if sheet_source and not limited and tab in _SHEET_TABS:
             # The saved item is authoritative even when it differs from the suggestion.
             details["sheet_source"] = sheet_source
         row = TradeStep.objects.create(order=current, actor=request.user, kind=tab, details=details)
+        if production_sheet is not None:
+            from .models import OrderAttachment
+            OrderAttachment.objects.create(step=row, content=production_sheet)
+        if tab == "proof" and seal_photo is not None:
+            from .models import OrderAttachment
+            OrderAttachment.objects.create(step=row, content=seal_photo)
         if tab == "plan":
             from .trade_staff import check_plan
             check_plan(current, row, s)
@@ -858,10 +897,16 @@ def order_context(request, order, tab, limited, ctx, s, action):
             initial.update(trade_quote.defaults(source, tab, s))
         if tab=="offer":
             if ranking or request.GET.get("performance") == "1":
-                from .trade_scorecard import performance, MatchForm, compare as compare_suppliers
+                from .trade_scorecard import performance, MatchForm, automatic, compare as compare_suppliers
                 offers = s["groups"]["offer"]
                 stats = ctx["vendor_stats"] = performance(order, (r.details["vendor"] for r in offers))
                 ctx["match_form"] = MatchForm(offers, request.POST if ranking else None)
+                if request.method == "GET" and offers:
+                    ctx["ranked"], ctx["match_note"] = automatic(s, stats, request.user)
+                    if ctx["ranked"]:
+                        ctx["automatic_match"] = True
+                        ctx["match_form"].initial.update(basis=ctx["ranked"]["basis"],
+                                                         preference=ctx["ranked"]["preference"])
             ctx["recent_replies"]=OwnerSupplierReply.objects.filter(owner=request.user,sourcing__owner=request.user).order_by("-created_at")[:12]
             for reply in ctx["recent_replies"]:
                 reply.exclusion = contacts.offer_import_block(reply.terms, order.due)
@@ -885,10 +930,21 @@ def order_context(request, order, tab, limited, ctx, s, action):
                         warning += contacts.selection_warning(selected)
                     ctx["warning"] = ctx.get("warning", "") + warning
                 elif contacts.selectable(selected):
+                    if kind == "suppliers":
+                        if tab == "material":
+                            # A different factory must never inherit linked quote terms.
+                            initial = {}
+                        group = contacts.supplier_group(request, selected)
+                        if group and tab == "offer":
+                            initial["position"] = "固定" if group.primary else "备选"
+                        ctx.update(vendor_card=selected, vendor_group=group,
+                                   vendor_version=(selected.version if request.method == "GET" else
+                                                   request.POST.get("vendor_version", "")),
+                                   vendor_dates=contacts.credential_dates(selected))
                     initial[field]=selected.label
                 else:
                     ctx["warning"] = contacts.selection_warning(selected)
-        if tab=="material" and len(s["items"])==1 and len(s["firm_costs"])==1 and not s["materials"]:
+        if tab=="material" and not request.GET.get("vendor") and len(s["items"])==1 and len(s["firm_costs"])==1 and not s["materials"]:
             last=s["firm_costs"][0].details
             chosen=next((r.details for r in s["groups"]["offer"] if str(r.pk)==last.get("offer") and not r.exclusion),None)
             if chosen and chosen.get("billing_pack"):
@@ -1202,7 +1258,7 @@ def order_context(request, order, tab, limited, ctx, s, action):
             if request.POST.get("revision") != str(order.revision):
                 match_form.add_error(None, "本单报价有更新，请刷新后核对。")
             else:
-                ctx["ranked"] = compare_suppliers(s, ctx["vendor_stats"], match_form)
+                ctx["ranked"] = compare_suppliers(s, ctx["vendor_stats"], match_form, request.user)
     elif action == "review_actuals":
         if limited or tab != "payment" or ctx["part"] != "shipping" or request.FILES:
             raise PermissionDenied
@@ -1289,15 +1345,8 @@ def order_context(request, order, tab, limited, ctx, s, action):
         elif action == "read_terms":
             if tab != "design" or limited:
                 raise PermissionDenied
-            from .trade_terms import draft
-            values = [request.POST.get(k,"").strip() for k in ("description","part_code","packing")]
-            if request.POST.get("revision") != str(order.revision):
-                ctx["term_notes"] = ["本单已更新，请核对后重新试译。"]
-            elif not values[0] or any(len(v)>limit for v,limit in zip(values,(800,180,360))):
-                ctx["term_notes"] = ["请输入一款英文品名并检查各栏长度。"]
-            else:
-                initial, ctx["term_notes"] = draft(*values)
-            ctx["term_source"] = values
+            from .trade_term_review import preview as term_preview
+            initial = term_preview(request, order, ctx)
         elif action=="preview" and tab in _SHEET_TABS:
             _sheet_store(request, sheet_key)
             # Preview posts only a file, not the separate order form below it.
@@ -1337,6 +1386,10 @@ def order_context(request, order, tab, limited, ctx, s, action):
     if tab == "design":
         # Both workbook suggestions and copied rows require a fresh original check.
         initial.pop("other_barcodes", None)
+    if tab == "cost" and not limited and request.GET.get("roll") == "1" and "copy" not in request.GET:
+        initial.setdefault("roll_basis", "")
+    if tab == "cost" and not limited and request.GET.get("roll") == "reverse" and "copy" not in request.GET:
+        initial.update(roll_reverse="", source="反推估价", offer="")
     ctx["form"] = ctx.get("form") or step_form(tab, picks, initial=ctx.get("resume_payment", initial),
                                                  allow_allocation=not limited)
     if tab == "cost" and any(getattr(r, "review_fees", None) for r in s["groups"]["offer"] if not r.exclusion):
@@ -1470,6 +1523,19 @@ def trade_page(request, *, part):
         from .trade_display import masked_order
         return masked_order(request, orders, part)
     ctx = dict(title=title,part=part,limited=limited,new=NewOrder(),today=timezone.localdate())
+    if "balance" in request.GET or ("balance_preview" in actions and request.GET.get("tab") == "report"):
+        if (part != "operations" or request.method not in ("GET", "POST")
+                or set(request.GET) != {"order", "tab", "balance"}
+                or request.GET.getlist("tab") != ["report"] or request.GET.getlist("balance") != ["1"]
+                or len(request.GET.getlist("order")) != 1
+                or (request.method == "POST" and actions != ["balance_preview"])):
+            raise PermissionDenied
+        from .trade_balance import balance
+        try:
+            order_id = uuid.UUID(request.GET["order"])
+        except ValueError:
+            raise Http404
+        return balance(request, get_object_or_404(orders, pk=order_id), ctx["today"])
     if "equipment" in request.GET.getlist("report"):
         if part != "operations" or limited:
             raise PermissionDenied
@@ -1521,13 +1587,13 @@ def trade_page(request, *, part):
     if request.GET.get("report") == "readiness":
         if part != "operations" or request.method != "GET":
             raise PermissionDenied
-        from .trade_readiness import production_queue
-        from .trade_equipment import stopped_stations
-        from django.core.paginator import Paginator
-        result = production_queue(user, ctx["today"], stoppages=stopped_stations(user))
-        ctx.update(title="齐套与排产", readiness_page=Paginator(result["rows"], 20).get_page(request.GET.get("page")),
-                   urgent_count=result["urgent"])
-        return render(request, "enterprise_portal/trade.html", ctx)
+        from .trade_readiness import watch_context
+        from django.utils.cache import add_never_cache_headers
+        watch_context(request, ctx, summary=request.GET.get("summary") == "1")
+        template = "trade_ready_watch" if "X-Readiness-Scope" in request.headers else "trade"
+        response = render(request, f"enterprise_portal/{template}.html", ctx)
+        add_never_cache_headers(response)
+        return response
     if request.GET.get("report") == "channels":
         if part != "operations":
             raise PermissionDenied
@@ -1572,6 +1638,14 @@ def trade_page(request, *, part):
                     ctx["selection"]=card
                     ctx["params"]=f"&tab={step}&{field}={card.pk}"
                     ctx["clear_search"] = f"?{field}={card.pk}"
+                    if field == "vendor" and request.GET.get("supply_for"):
+                        group = contacts.supplier_group(request, card)
+                        if not group:
+                            raise PermissionDenied
+                        ctx["supply_for"] = group.material
+                        suffix = "&" + urlencode({"supply_for": group.material})
+                        ctx["params"] += suffix
+                        ctx["clear_search"] += suffix
                 else:
                     ctx["warning"] = contacts.selection_warning(card)
             else:
@@ -1586,6 +1660,9 @@ def trade_page(request, *, part):
     ref = request.GET.get("order","")
     if not ref:
         if part == "operations":
+            if request.method == "GET" and not request.GET:
+                from .trade_readiness import watch_context
+                watch_context(request, ctx, summary=True)
             from .models import WorkshopMachine
             ctx["machines_due"] = WorkshopMachine.objects.filter(owner=user, next_service__lte=ctx["today"]).count()
         if (part == "shipping" and request.method == "POST"
@@ -1707,6 +1784,14 @@ def trade_page(request, *, part):
                 "title": title, "order": order, "tab": tab, "heading": SECTIONS[tab][0],
                 "sheet_origin": source, "source_step": step,
             })
+        if "erp_sheet" in request.GET:
+            from .trade_erp import sheet
+            return sheet(request, order, tab, limited)
+        if "seal_photo" in request.GET:
+            if limited or tab != "sample" or part != "operations":
+                raise PermissionDenied
+            from .trade_samples import read_seal
+            return read_seal(request, order)
         if "workshop_image" in request.GET:
             if tab not in ("report", "plan") or part not in ("operations", "tasks"):
                 raise PermissionDenied
@@ -1720,6 +1805,11 @@ def trade_page(request, *, part):
             raise PermissionDenied
         # On the lead form "action" is the user's follow-up note, never a command.
         action = None if tab == "lead" else request.POST.get("action")
+        if "term_token" in request.POST or "term_reviewed" in request.POST:
+            if (limited or tab != "design" or action is not None or "sheet_ticket" in request.POST or
+                    "sheet_row" in request.POST or not request.POST.get("term_token")):
+                raise PermissionDenied
+            ctx["term_token"] = request.POST["term_token"]
         if "sheet_ticket" in request.POST or "sheet_row" in request.POST:
             if tab not in _SHEET_TABS:
                 raise PermissionDenied
@@ -1772,6 +1862,9 @@ def trade_page(request, *, part):
             # Keep the review unchecked on field and business validation failures.
             ctx["report_review"] = True
         try:
+            if action and action.startswith("erp_"):
+                from .trade_erp import record
+                return record(request, order, tab, limited, action)
             result=order_context(request,order,tab,limited,ctx,s,action)
             if result is not None:
                 return result
@@ -1820,9 +1913,8 @@ def trade_page(request, *, part):
                     item.review_points = []
                     ids = getattr(item, "proof_ids", ())
                     for index, point in enumerate(getattr(item, "proof_checks", ())):
-                        source = sources.get(ids[index]) if index < len(ids) else None
-                        if source and (source.details.get("item") != code or source.details.get("checkpoint") != point
-                                       or source.details.get("design_id") is None):
+                        source = proof_source(sources, ids[index], code, point) if index < len(ids) else None
+                        if source and source.details.get("design_id") is None:
                             source = None
                         item.review_points.append((point, source))
         elif tab in ("review","stock","material"):
@@ -1867,14 +1959,22 @@ def trade_page(request, *, part):
                     if code in revised:
                         plan.design_revised = True
                         ids = getattr(s["items"][code], "proof_ids", ())
-                        plan.previous_checks = {text for text, key in zip(plan.proof_checks, ids) if key in prior}
+                        plan.previous_checks = {text for text, key in zip(plan.proof_checks, ids) if key.split(":", 1)[0] in prior}
             from .trade_workshop_images import image_context
             ctx["sample_images"] = image_context(order, s, not limited and tab == "plan")
         if not limited and tab in ("plan","report") and s["plans"]:
             from .trade_logic import schedule_collisions
             from .trade_support import SupportReview
             support = SupportReview(order, s, ctx["today"])
-            ctx["alerts"].extend(schedule_collisions(order, s, observe=support.reserve))
+            from .trade_backplan import Backplan
+            capacity = Backplan(order, s, ctx["today"], request.GET.getlist("resume_on"))
+
+            def reserve(other):
+                support.reserve(other)
+                capacity.reserve(other)
+
+            ctx["alerts"].extend(schedule_collisions(order, s, observe=reserve))
+            ctx["backplan"] = capacity.summary()
             ctx["support_windows"] = support.windows()
             ctx["usage_comparison"] = list(usage_comparison(s))
         if not limited and tab in ("sample", "contract", "cost", "payment"):
@@ -1946,7 +2046,13 @@ def trade_page(request, *, part):
                     value = "、".join(str(labels.get(v,v)) for v in value)
                 elif hasattr(field,"choices"):
                     value = dict(field.choices).get(value,value)
-                row.pairs.append((field.label, value))
+                label = field.label
+                if tab == "cost" and row.details.get("roll_basis"):
+                    from .trade_roll_cost import LABELS
+                    if k in ("rent", "freight", "customs"):
+                        continue  # Derived fields for trials, not manual charges.
+                    label = LABELS.get(k, label)
+                row.pairs.append((label, value))
             if row.details.get("other_barcodes"):
                 row.pairs.append(("其他条码格式", "已核对客户原件"))
             for check, passed in row.details.get("proof_results", []):
@@ -1964,4 +2070,7 @@ def trade_page(request, *, part):
                                         getattr(ctx.get("form"), "is_bound", False))
         ctx.update(history=history,copyable=tab in _REPEATABLE and not ctx.get("production_closed"),
                    sheets=tab in _SHEET_TABS)
+        if tab == "assign" or s["groups"].get("erp_bom"):
+            from .trade_erp import panel
+            panel(request, ctx, s)
     return render(request,"enterprise_portal/trade.html",ctx)

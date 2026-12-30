@@ -1,0 +1,22 @@
+<details id="conversion" {% if conversion.is_bound %}open{% endif %}>
+<summary>换算数量和单价 · 公斤、米码或装箱装柜</summary>
+<p>按当前商品和规格试算，单价币种不变。不会写入回复、报价或装柜指令。只填本次需要的依据。</p>
+<form method="post" action="{% url 'enterprise-owner-quote-sourcing-detail' selected.pk %}#conversion">
+{% csrf_token %}<input type="hidden" name="action" value="convert_units">
+{{ conversion.non_field_errors }}
+<fieldset><legend>数量与价格</legend>
+{% for field in conversion %}
+{% if field.name == "yards_per_kg" %}
+<p>米码换算留空采用实际长度（1 码 = 0.9144 米）。输入 1.0936 采用表内近似，1.1 或 1.09361330 至 1.99999999 用作预算；两者均不能证明实际数量。</p>
+</fieldset><fieldset><legend>公斤与长度互转 · 仅用本规格实测值</legend>
+{% elif field.name == "rolls_per_box" %}</fieldset><fieldset><legend>卷、箱、柜互转 · 只填已核实数据</legend>
+<p>请确认每箱卷数。涉及哪种柜型就填哪种的装箱数。混装、尾箱或未核实承重、尺寸和摆放时请勿套用。20GP 报价的 24 CBM 不能作为实装证据。</p>
+{% endif %}
+<label>{{ field.label }}{{ field }}{{ field.errors }}</label>
+{% endfor %}
+</fieldset><button type="submit">核对换算</button></form>
+{% if conversion.result %}
+{% with r=conversion.result %}<p role="status">{{ r.basis }}。数量乘以（{{ r.ratio }}），单价除以同一比例。折合 {{ r.amount }} {{ r.target }}，单价 {{ r.price }} 原币/{{ r.target }}，原币总额 {{ r.total }}。显示至多 12 位小数，极小值保留原数。</p>
+{% if r.packaging %}<p>折合数量允许小数，仅供核对。不能据此认定可以装入，也不自动向上采购整柜。</p>{% endif %}{% endwith %}
+{% endif %}
+</details>

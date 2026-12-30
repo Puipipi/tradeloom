@@ -163,18 +163,23 @@ def product_line(item, url):
     return name + (" · "+category if category else "") + (" · 规格示例 "+"、".join(variants) if variants else "")
 
 
+_ORGANIZATIONS = ("Organization", "Corporation", "LocalBusiness", "Store", "OnlineStore")
+
+
 def _declarations(payload):
     try:
         items = json.loads(payload)
     except (ValueError, RecursionError):
+        yield None  # A broken block cannot prove absence.
         return
     for item in items if isinstance(items, list) else [items]:
         if isinstance(item, dict):
             yield item
-            graph = item.get("@graph")
+            graph = item.get("@graph", [])
             for node in graph if isinstance(graph, list) else [graph]:
-                if isinstance(node, dict):
-                    yield node
+                yield node if isinstance(node, dict) else None
+        else:
+            yield None
 
 
 def _profile_organization(nodes, url):
@@ -193,7 +198,7 @@ def _profile_organization(nodes, url):
         if any(t in ("WebPage", "ProfilePage", "AboutPage", "ContactPage") for t in types):
             if "mainEntity" in node and canonical(location) == canonical(url):
                 targets.add(identity(node["mainEntity"]))
-        if any(t in ("Organization", "Corporation", "LocalBusiness", "Store", "OnlineStore") for t in types):
+        if any(t in _ORGANIZATIONS for t in types):
             if safe_url(location) and host(location) == host(url):
                 candidates.append(node)
     if targets:
@@ -203,12 +208,23 @@ def _profile_organization(nodes, url):
     return candidates[0] if len(candidates) == 1 else None
 
 
-def business_metadata(payload, url, *, complete=True):
+def business_metadata(payload, url, *, complete=True, scope=None):
     """Read the page's declarations together, without fetching contexts or executing scripts."""
     blocks = [payload] if isinstance(payload, str) else payload
-    nodes = list(islice((node for block in blocks for node in _declarations(block)), 51))
+    parsed = list(islice((node for block in blocks for node in _declarations(block)), 51))
+    nodes = [node for node in parsed if node is not None]
     # Do not resolve identity from a truncated graph.
-    primary = _profile_organization(nodes, url) if complete and len(nodes) <= 50 else None
+    complete = complete and len(parsed) <= 50
+    primary = _profile_organization(nodes, url) if complete else None
+    if scope is not None:
+        organizations = sum(any(t in _ORGANIZATIONS for t in many(node.get("@type"))) for node in nodes)
+        # A resolved mainEntity can authorize its own declarations, never neighboring links.
+        if not complete or None in parsed:
+            scope["contact_scope"] = "incomplete"
+        elif organizations and primary is None:
+            scope["contact_scope"] = "ambiguous"
+        elif organizations > 1:
+            scope["contact_scope"] = "primary_only"
     for org in nodes[:50]:
         if any(t in ("ProductGroup","Product") for t in many(org.get("@type"))):
             if summary := product_line(org,url):
@@ -353,7 +369,9 @@ class PageParser(HTMLParser):
     def document(self):
         self.flush()
         org_fields = []
-        for field in business_metadata(self.ld_blocks, self.url, complete=self.ld_remaining >= 0):
+        scope = {}
+        complete = self.ld_remaining >= 0 and self.ld is None
+        for field in business_metadata(self.ld_blocks, self.url, complete=complete, scope=scope):
             if field[0] == "product_line" and sum(old[0] == "product_line" for old in org_fields) >= 5:
                 continue
             if field not in org_fields:
@@ -370,6 +388,7 @@ class PageParser(HTMLParser):
             form=self.search_form,
             emails=self.emails[:30],
             org_fields=org_fields,
+            **scope,
             footer_links=self.footer_links[:250],
         )
 

@@ -2,6 +2,21 @@
   <div class="bar"><a href="?report=styles">← 返回同类款式与价格</a><a href="{{ request.path }}">返回全部单据</a></div>
   <p>仅录入卖场零售价，进口批发价请分开核对。同市场、店铺、商品编号、规格、币种和单位下，仅连接相邻日期且包装数量相同的记录。包装数量变化时不比较。日期有间隔且包装数量相同时，只比较两次记录的单位价，不表示连续走势。未折算汇率、税费或运费。</p>
   {% if saved_prices %}<p role="status">已保存 {{ saved_prices }} 条记录。</p>{% endif %}
+  <details id="retail-stores" {% if store_batch %}open{% endif %}>
+    <summary>跨店批量核价 · 同批最多 5 个公开商品网址</summary>
+    <p>从表格复制五列，以制表符分隔，不含表头。每行独立填写市场、店铺、单位、每包数量和公开 HTTPS 商品网址。请核对当地币种、规格及包装，不要填写私人链接、账号或参数。</p>
+    <div class="scroll"><table><thead><tr><th>市场</th><th>店铺</th><th>单位</th><th>每包数量</th><th>公开商品网址</th></tr></thead>
+    <tbody><tr><td>英国</td><td>示例店甲</td><td>卷</td><td>2</td><td>https://shop.example.org/item/A</td></tr>
+    <tr><td>美国</td><td>示例店乙</td><td>卷</td><td>4</td><td>https://store.example.org/item/B</td></tr></tbody></table></div>
+    <p>仅本次由企业服务端按域名分组读取，按当天记录。仅识别单一商品和单一报价，每页最多 1 MB。不执行脚本，不跟随跳转，遇访问限制停止本批。仅带入读取成功且无冲突的报价。</p>
+    <form method="post" action="?report=retail#retail-stores">{% csrf_token %}
+      <label>跨店商品清单<textarea name="web-stores" rows="5" maxlength="3500" autocomplete="off" required></textarea></label>
+      <label class="bar"><input type="checkbox" name="web-confirm" required>已逐行核对市场和店铺，确认有权自动读取每个公开商品页并同意本次访问</label>
+      <button name="action" value="read_stores">跨店读取并核对，不保存</button>
+    </form>
+    {% for note in store_notes %}<p role="status">{{ note }}</p>{% endfor %}
+    {% if store_batch and price_preview %}<p role="status">请在下方逐条核对店铺、来源、价格及包装。确认保存不会再次访问。不同店铺的历史分别绘图，零售价不作为批发成交价。</p>{% endif %}
+  </details>
   <details {% if public_form.errors or public_notes %}open{% endif %}>
     <summary>从公开商品网址读取价格 · 仅本次</summary>
     <p>同一店铺、域名、单位和包装数量，每行一个 HTTPS 商品网址，最多 5 个。只读无参数的直接网址，请勿粘贴登录链接、密钥或私人页面。</p>

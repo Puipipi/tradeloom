@@ -1,6 +1,5 @@
 """One owner-only comparison against an immutable, current quote tier."""
-import re
-from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
+from decimal import Decimal, DecimalException, ROUND_CEILING, ROUND_FLOOR, localcontext
 
 from django import forms
 from django.core.exceptions import ValidationError
@@ -18,6 +17,8 @@ def amount(label):
 
 class NegotiationForm(forms.Form):
     quantity = forms.ChoiceField(label="已保存数量档与单位成本")
+    peer_kind = forms.ChoiceField(label="可比对客报价来源", required=False, choices=[
+        ("", "同行对客报价"), ("peer", "同行对客报价"), ("factory", "工厂同口径成品对客报价")])
     confirmed = forms.ChoiceField(label="可比性与底线确认", choices=[
         ("", "请逐项核对"),
         ("yes", "已核对同款、规格、交付及税运口径，确认完整保本价为本次硬底线"),
@@ -31,7 +32,7 @@ class NegotiationForm(forms.Form):
         self.fields["quantity"].choices = [("", "请选择数量档")] + [
             (qty, f'{qty} {unit} · {row["unit_cost"]} {currency}/{unit}') for qty, row in self.tiers.items()]
         self.groups = []
-        for key, label in (("history", "历史成交价"), ("peer", "同行对客报价"),
+        for key, label in (("history", "历史成交价"), ("peer", "同行或工厂同口径对客价"),
                            ("retail", "客户零售价反推的采购区间"), ("break_even", "完整保本价")):
             prices = ({"retail_low": amount("采购单价下限"), "retail_high": amount("采购单价上限")}
                       if key == "retail" else {key: amount("单价")})
@@ -68,7 +69,12 @@ def compare(data, precision):
     first = min(high, data["retail_high"]).quantize(tick, rounding=ROUND_FLOOR)
     result = dict(low=low, high=high, floor=floor)
     if first >= lower:
-        result.update(first=first, lower=lower, room=first - lower)
+        with localcontext() as ctx:
+            ctx.prec = 50
+            def margin(price):
+                return ((price - data["break_even"]) * 100 / price).quantize(Decimal(".0001"), rounding=ROUND_FLOOR)
+            result.update(first=first, lower=lower, room=first - lower,
+                          first_margin=margin(first), lower_margin=margin(lower))
     return result
 
 
@@ -77,31 +83,63 @@ def available(revision, initial):
     if (revision.revision != revision.draft.latest_revision or not isinstance(snapshot, dict) or
             snapshot.get("schema") != "owner-quote.v1" or quote_snapshot_digest(snapshot) != revision.payload_digest):
         return False
-    # Validate the saved basis with the quote engine. Do not use its margin-derived selling price as evidence.
     try:
-        checked = normalize_quote(initial(snapshot), server_computed_costs=bool(snapshot.get("supplier_basis")))
-        calc = snapshot["calculation"]
-        tiers = [(row["quantity"], row["unit_cost"]) for row in calc["tiers"]]
-        if checked["calculation"]["precision"] != calc["precision"]:
+        raw = initial(snapshot)
+        tiers = snapshot["calculation"]["tiers"]
+        if not 1 <= len(tiers) <= 5:
             return False
-        rebuilt = [(row["quantity"], row["unit_cost"]) for row in checked["calculation"]["tiers"]]
-        if tiers == rebuilt:
-            return True
-        # The supplier edit form strips fractional zero padding. Compare only the same saved basis.
-        basis = snapshot.get("supplier_basis")
-        if (not isinstance(basis, dict) or basis.get("type") != "supplier_quote_basis.v1" or
-                basis["unit"] != checked["quote_unit"] or basis["currency"] != checked["quote_currency"] or
-                any(checked[key] != snapshot[key] for key in (
-                    "quote_unit", "quote_currency", "basis_currency", "basis_evidence", "basis_date", "basis_valid_until")) or
-                tiers != [(row["quantity"], row["unit_cost"]) for row in basis["tiers"]]):
+        for i, row in enumerate(tiers, 1):
+            raw[f"cost_{i}"] = row["unit_cost"]
+        checked = normalize_quote(raw, server_computed_costs=bool(snapshot.get("supplier_basis")))
+        if any(snapshot[key] != value for key, value in checked.items()):
             return False
-        return len(tiers) == len(rebuilt) and all(
-            qty == new_qty and re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.[0-9]{1,28})?", cost)
-            and Decimal(cost) == Decimal(new_cost)
-            for (qty, cost), (new_qty, new_cost) in zip(tiers, rebuilt)
-        )
-    except (OwnerQuoteError, AttributeError, KeyError, TypeError):
+        if "supplier_basis" in snapshot and not supplier_matches(revision):
+            return False
+        return True
+    except (OwnerQuoteError, AttributeError, KeyError, TypeError, ValueError, DecimalException, ValidationError):
         return False
+
+
+def supplier_matches(revision):
+    from .models import OwnerQuoteSourcing, OwnerSupplierReply
+    from .owner_supplier_quotes import _tier_costs, _yard_budget
+    from .supplier_checks import offer_block
+
+    snapshot = revision.snapshot
+    basis = snapshot["supplier_basis"]
+    source = OwnerQuoteSourcing.objects.filter(owner=revision.owner, pk=basis["sourcing_id"]).first()
+    tiers = snapshot["calculation"]["tiers"]
+    if (not source or basis["type"] != "supplier_quote_basis.v1" or
+            snapshot.get("origin") != {"type": "owner_supplier_sourcing.v1", "sourcing_id": str(source.pk),
+                                       "source": basis.get("origin")} or
+            basis["sourcing_digest"] != source.payload_digest or
+            quote_snapshot_digest({"requirements": source.requirements, "origin": source.origin}) != source.payload_digest or
+            basis["unit"] != snapshot["quote_unit"] or basis["currency"] != snapshot["quote_currency"] or
+            len(basis["tiers"]) != len(tiers) or any(
+                source.requirements[k] != snapshot[k] for k in ("quote_unit", "item_label", "customer_label"))):
+        return False
+    for saved, row in zip(basis["tiers"], tiers):
+        reply = OwnerSupplierReply.objects.filter(owner=revision.owner, sourcing=source, pk=saved["reply_id"]).first()
+        terms = saved["terms"]
+        if (not reply or saved["reply_digest"] != reply.payload_digest or reply.terms != terms or
+                quote_snapshot_digest({"sourcing_id": str(source.pk), "terms": terms}) != reply.payload_digest or
+                terms["valid_until"] < snapshot["valid_until"] or offer_block(terms) or
+                saved["quantity"] != row["quantity"] or row["quantity"] not in terms["applies_to"] or
+                terms["specification"] != source.requirements["specification"] or
+                terms["mode"] != source.requirements["mode"] or
+                terms["currency"] != basis["currency"] or saved["unit_cost"] != row["unit_cost"]):
+            return False
+        factor = _yard_budget(saved.get("budget_yards_per_metre", ""))
+        if "worksheet_yards_per_metre" in saved:
+            if factor or saved["worksheet_yards_per_metre"] != "1.0936":
+                return False
+            factor = Decimal("1.0936")
+        cost, budget = _tier_costs(source.requirements, terms, row["quantity"], factor)
+        if factor and (budget is None or Decimal(saved["physical_unit_cost"]) != cost):
+            return False
+        if (budget if factor else cost) != Decimal(row["unit_cost"]):
+            return False
+    return True
 
 
 def review(request, initial):
@@ -114,8 +152,13 @@ def review(request, initial):
         raise Http404 from None
     snapshot = revision.snapshot
     template = "enterprise_portal/owner_quote_negotiation.html"
-    if not available(revision, initial):
+    from .owner_quote_views import _trade_copy_issue
+    original = revision.draft.revisions.filter(owner=request.user, revision=1).first()
+    if not original or not available(revision, initial) or _trade_copy_issue(request.user, revision, [original]):
         return render(request, template, {"unavailable": True, "revision": revision}, status=409)
+    from .owner_quote_rounds import record
+    if request.method == "POST" and request.POST.get("action") == "negotiation_round":
+        return record(request, revision, initial)
     form = NegotiationForm(snapshot, request.POST if request.method == "POST" else None)
     result = None
     if form.is_bound:
@@ -125,4 +168,18 @@ def review(request, initial):
             return HttpResponseBadRequest("试算表单或版本有误，请重新打开。")
         if form.is_valid():
             result = compare(form.cleaned_data, snapshot["calculation"]["precision"])
-    return render(request, template, {"revision": revision, "form": form, "result": result})
+    return page(request, revision, form, result)
+
+
+def page(request, revision, form, result, decision=None, token=None, status=200):
+    from .owner_quote_rounds import RoundForm, token_for
+    selected = None
+    if result:
+        selected = form.tiers[form.cleaned_data["quantity"]]
+        if decision is None:
+            decision = RoundForm()
+            token = token_for(revision, form)
+    return render(request, "enterprise_portal/owner_quote_negotiation.html", {
+        "revision": revision, "form": form, "result": result, "selected": selected,
+        "decision": decision, "round_token": token,
+    }, status=status)

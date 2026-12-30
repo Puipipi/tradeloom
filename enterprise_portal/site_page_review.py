@@ -11,6 +11,7 @@ class PageFacts(HTMLParser):
         super().__init__()
         self.head = self.title = self.page = False
         self.ignored = 0
+        self.headings = 0
         self.titles = self.nonempty_titles = self.descriptions = self.canonicals = 0
         self.blocked = False
         self.images = self.missing_alt = self.empty_alt = 0
@@ -38,6 +39,8 @@ class PageFacts(HTMLParser):
                 self.descriptions += 1
         if self.head and tag == "link" and "canonical" in attr.get("rel","").split() and attr.get("href"):
             self.canonicals += 1
+        if tag == "h1":
+            self.headings += 1
         if tag == "img":
             self.images += 1
             self.missing_alt += "alt" not in attr
@@ -76,6 +79,8 @@ def inspect_page(upload):
          else "未发现禁止收录标记。仍需到搜索平台核实。"),
         ("页面标题", "已填写" if facts.titles == facts.nonempty_titles == 1
          else "请只保留一个标题，写清品名、材质和用途。"),
+        ("主标题", "有一个一级标题，请核对是否对应当前实物。" if facts.headings == 1 else
+         f"发现 {facts.headings} 个一级标题，请用明确的商品主标题区分相近款式。"),
         ("搜索摘要", "已填写" if facts.descriptions == 1
          else "请用一段简短介绍说明这款产品的特点。"),
         ("首选页面地址", "有多个地址，请核对。" if facts.canonicals > 1 else

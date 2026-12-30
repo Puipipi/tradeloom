@@ -289,6 +289,51 @@ class DeadlineTests(EmailVerifiedTestCase):
         self.assertFalse(any(c.data_type=="f" for page in sheet.parent for row in page for c in row))
         self.assertFalse(PurchaseReturn.objects.exists())
 
+    def test_standard_purchase_is_opt_in_and_preserves_manual_terms(self):
+        from openpyxl import load_workbook
+        self.prepare_draft()
+        item = self.order.steps.filter(kind="material", details__material="R2").latest("pk")
+        draft_url = self.lines + f"&line={item.pk}&draft=1"
+        manual = dict(self.fields, free_min="")
+        self.assertContains(self.client.get(draft_url), "套用标准条款")
+        self.assertContains(self.client.post(draft_url, dict(manual, payment="")), "请填写付款条件")
+        standard = dict(manual, use_standard="on", payment="")
+        for fields, selected in ((manual, False), (standard, True)):
+            response = self.client.post(draft_url, fields)
+            book = load_workbook(BytesIO(response.content))
+            text = str([list(page.values) for page in book])
+            self.assertEqual("每款至少另备 3% 免费备品" in text, selected)
+            self.assertEqual("支付 30% 定金，收到合格货后 60 天支付 70% 尾款。" in text, selected)
+            self.assertEqual("对账后按约付款" in text, not selected)
+            self.assertIn("240.00", text)
+        self.assertFalse(PurchaseReturn.objects.exists())
+
+    def test_standard_purchase_rejects_weaker_or_conflicting_terms_and_checks_every_line(self):
+        self.prepare_draft()
+        item = self.order.steps.filter(kind="material", details__material="R2").latest("pk")
+        draft_url = self.lines + f"&line={item.pk}&draft=1"
+        fields = dict(self.fields, use_standard="on", payment="", free_min="")
+        for change, error in (
+            (dict(free_min="0"), "至少 3%"),
+            (dict(free_min="2.99"), "标准条款要求"),
+            (dict(free_min="4"), "未达到约定"),
+            (dict(payment="货到付清"), "付款条件与标准条款不同"),
+            (dict(use_standard=["on", "on"]), "合同条款重复"),
+            (dict(use_standard="true"), "请重新选择"),
+            (dict(free_min=["2", "3"]), "合同条款重复"),
+            (dict(payment=["货到付清", ""]), "合同条款重复"),
+        ):
+            with self.subTest(change=change):
+                self.assertContains(self.client.post(draft_url, {**fields, **change}), error)
+        response = self.client.post(draft_url, dict(fields, confirmed=""))
+        self.assertIn("confirmed", response.context["draft_form"].errors)
+        for spare, pricing in ((2, "free"), (3, "paid")):
+            latest = self.order.steps.create(kind="material", actor=self.owner,
+                details=dict(item.details, spare=spare, spare_pricing=pricing))
+            url = self.lines + f"&line={latest.pk}&draft=1"
+            self.assertContains(self.client.post(url, fields), "R2 未达到约定")
+        self.assertFalse(PurchaseReturn.objects.exists())
+
     def test_draft_preserves_distinct_purchase_units(self):
         from openpyxl import load_workbook
         self.prepare_draft()

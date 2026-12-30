@@ -1,5 +1,6 @@
 """One user-attributed sample, independent of order, invoice and retail price records."""
 from collections import defaultdict
+from fractions import Fraction
 import re
 from unicodedata import normalize
 
@@ -66,6 +67,10 @@ class MarketSample(forms.Form):
             self.add_error("comparable", "请核对实销依据后勾选，无法确认的销量请填 -。")
         return data
 
+    def comparison(self):
+        if self.is_valid():
+            return _compare(regions(self.cleaned_data["samples"]))
+
 
 def regions(rows):
     groups = {}
@@ -87,3 +92,64 @@ def regions(rows):
             dimensions.append((title, sorted(cells, key=lambda cell: (-(cell[2] if complete else cell[1]), cell[0]))))
         yield dict(name=region, count=len(products), known=len(known), leaders=leaders,
                    peak=max(known) if leaders else None, dimensions=dimensions)
+
+
+def _percent(ratio):
+    # Round half up once, only when formatting. Keep tiny nonzero shares visible.
+    points, remainder = divmod(ratio.numerator * 10000, ratio.denominator)
+    points += 2 * remainder >= ratio.denominator
+    if not points and ratio:
+        return "不足 0.01"
+    if points == 10000 and ratio < 1:
+        return "超过 99.99"
+    return f"{points // 100}.{points % 100:02d}"
+
+
+def _compare(markets):
+    local, groups = [], defaultdict(list)
+    for region in markets:
+        name = region["name"]
+        row = dict(name=name, traits=[], total=None)
+        local.append(row)
+        if region["known"] != region["count"]:
+            row["reason"] = "销量不全"
+            continue
+        total = sum(sold for _, _, sold in region["dimensions"][0][1])
+        row["total"] = total
+        if not total:
+            row["reason"] = "没有正销量"
+            continue
+        for title, cells in region["dimensions"]:
+            missing = [(count, sold) for value, count, sold in cells if _undisclosed(value)]
+            trait = dict(title=title)
+            row["traits"].append(trait)
+            if missing:
+                trait.update(missing=sum(n for n, _ in missing), unknown=sum(q for _, q in missing))
+                continue
+            sales = {label: sold for label, _, sold in cells}
+            peak = max(sales.values())
+            trait.update(leaders=[label for label, sold in sales.items() if sold == peak],
+                         peak=peak, share=_percent(Fraction(peak, total)), single=len(sales) == 1)
+            if len(sales) > 1:
+                groups[title, tuple(sorted(sales))].append((name, total, sales))
+
+    # Absence of a label does not mean zero sales. Compare identical sets only.
+    comparisons = []
+    for (title, labels), members in groups.items():
+        if len(members) < 2:
+            continue
+        rows = []
+        for label in labels:
+            values = []
+            for name, total, sales in members:
+                ratio = Fraction(sales[label], total)
+                values.append(dict(name=name, total=total, sold=sales[label], share=_percent(ratio), ratio=ratio))
+            values.sort(key=lambda value: value["ratio"], reverse=True)
+            spread = values[0]["ratio"] - values[-1]["ratio"]
+            for value in values:
+                value["top_tie"] = (spread and value["ratio"] == values[0]["ratio"] == values[1]["ratio"])
+            rows.append(dict(label=label, values=values, spread=spread,
+                             points=_percent(spread), tiny=0 < spread < Fraction(1, 10000)))
+        rows.sort(key=lambda row: row["spread"], reverse=True)
+        comparisons.append(dict(title=title, rows=rows))
+    return dict(local=local, comparisons=comparisons)

@@ -1,5 +1,6 @@
 """Sample revisions are per order, style and sample number. Never post money here."""
 from collections import defaultdict
+from hashlib import sha256
 from datetime import date, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from itertools import groupby
@@ -10,14 +11,85 @@ from django.utils import timezone
 from .trade_buyer import buyer_boundary, buyer_changes
 
 
+# Only this reviewed wording and the operator's designated checkpoint are shared.
+# Snapshot the text on each proof, so later template edits cannot rewrite history.
+PROOF_FINDINGS = {
+    "weave": "布料稀：对照封样核查织物密度和透底",
+    "edge": "拷边稀：逐段核对拷边针距和漏针",
+    "print": "图案被切：核对缩菲林复样，裁切后图案须完整",
+    "coil": "布料太软：对照封样试盘带，检查卷带是否松塌",
+    "sequin": "亮片脱落：按确认样复核亮片附着情况",
+}
+
+
+def seal_upload(request, data):
+    """A private, immutable visual copy, never a workshop share or an original."""
+    from .trade_workshop_images import _preview
+
+    files = request.FILES
+    if not files and "proof_keep" not in request.POST:
+        return None
+    if (set(files) != {"proof_photo"} or len(files.getlist("proof_photo")) != 1
+            or request.POST.getlist("proof_keep") != ["on"] or data["decision"] != "确认封样"):
+        raise ValidationError("仅确认封样时可留图。请核对款号和版次，选择一张图并确认留存。")
+    try:
+        photo = _preview(files["proof_photo"])
+    except ValidationError:
+        raise ValidationError("请使用不超过 2 MB、400 万像素、长边不超过 4096 的有效 JPG 或 PNG 静态封样图。") from None
+    data["proof_photo_sha256"] = sha256(photo).hexdigest()
+    return photo
+
+
+def read_seal(request, order):
+    from django.http import Http404, HttpResponse
+    from django.shortcuts import get_object_or_404
+    from .models import OrderAttachment
+
+    query = request.GET
+    key = query["seal_photo"]
+    if (request.method != "GET" or set(query) != {"order", "tab", "seal_photo"}
+            or any(len(v) != 1 for _, v in query.lists())
+            or not key.isascii() or not key.isdecimal() or len(key) > 18):
+        raise Http404
+    record = get_object_or_404(OrderAttachment.objects.select_related("step"),
+                               step_id=key, step__kind="proof", step__actor=request.user,
+                               step__order=order, step__order__owner=request.user)
+    details = record.step.details
+    content = bytes(record.content)
+    if (details.get("decision") != "确认封样" or not content
+            or sha256(content).hexdigest() != details.get("proof_photo_sha256")):
+        raise Http404
+    return HttpResponse(content, content_type="image/jpeg", headers={
+        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "sandbox; default-src 'none'", "Cross-Origin-Resource-Policy": "same-origin",
+    })
+
+
+def proof_points(row):
+    """Keep the original primary key. Additional checks are scoped to this same proof."""
+    d = row.details
+    if d.get("checkpoint"):
+        yield str(row.pk), d["checkpoint"]
+    if d.get("proof_share") is True:
+        for index, text in enumerate(d.get("extra_checkpoints", ()), 1):
+            yield f"{row.pk}:{index}", text
+
+
+def proof_source(sources, key, item, point):
+    row = sources.get(key.split(":", 1)[0])
+    if row and row.details["item"] == item and dict(proof_points(row)).get(key) == point:
+        return row
+    return None
+
+
 def proof_status(groups, items):
     latest, checks = {}, defaultdict(dict)
     for row in groups["proof"]:
         d = row.details
         code = d["item"]
         latest[code] = row
-        if d["checkpoint"]:
-            checks[code][d["checkpoint"]] = str(row.pk)
+        for key, point in proof_points(row):
+            checks[code][point] = key
     pending = []
     for code, row in latest.items():
         d = row.details
@@ -35,6 +107,32 @@ def validate_proof(data, snapshot):
     item = data["item"]
     history = [r.details for r in groups["proof"] if r.details["item"] == item]
     data["design_id"] = snapshot["items"][item].pk
+    version = data["version"].casefold()
+    matching = [d for d in history if d["version"].casefold() == version
+                and d["design_id"] == data["design_id"]]
+    for name in ("proof_sent", "proof_reply", "proof_feedback"):
+        if data.get(name):
+            if name != "proof_feedback":
+                if data[name] > timezone.localdate():
+                    raise ValidationError("实际寄样或回复日期不能在未来。")
+                data[name] = data[name].isoformat()
+        else:
+            data.pop(name, None)
+    sent = data.get("proof_sent") or next((d["proof_sent"] for d in reversed(matching) if d.get("proof_sent")), None)
+    if data.get("proof_reply") and sent and data["proof_reply"] < sent:
+        raise ValidationError("客户回复不能早于本款本版寄样日。")
+    selected = data.pop("proof_findings", [])
+    if selected:
+        if not data.get("proof_share"):
+            raise ValidationError("请先核对勾选内容并确认可以提供给采购、车间和质检。")
+        if data["decision"] == "待客户确认":
+            raise ValidationError("待确认时请只记寄样与反馈，待客户明确意见后再选整改项。")
+        points = [text for key, text in PROOF_FINDINGS.items() if key in selected]
+        if not data["checkpoint"]:
+            data["checkpoint"] = points[0]
+        data["extra_checkpoints"] = [text for text in points if text != data["checkpoint"]]
+    else:
+        data.pop("proof_share", None)
     # A repeated seal must not supersede a newer pending sample or invalidate review.
     if history and (data == history[-1] or (data["decision"] == "确认封样" and data in history)):
         raise ValidationError("这条产前样记录已保存，请核对当前版次。如有新回复，请更新依据。")
@@ -50,6 +148,11 @@ def validate_proof(data, snapshot):
             raise ValidationError("这一版已退回，请填写复样的新编号。")
         if rejected and not data["correction"]:
             raise ValidationError("本款曾退回，请填写整改与复验结果后再封样。")
+    # A late pending row must not revive a superseded seal, even with altered evidence.
+    first = next((i for i, d in enumerate(history) if d["version"].casefold() == version), len(history))
+    if any(d["version"].casefold() != version or d["design_id"] != data["design_id"]
+           for d in history[first:]):
+        raise ValidationError("旧版回复不能替代后续样版，请核对最新版本或另录复样。")
 
 
 def parcel_key(details):

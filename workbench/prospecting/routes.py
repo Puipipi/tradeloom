@@ -431,7 +431,11 @@ def inspect(page, job, mode, words, country):
     if mode == "retailer" and re.search(r"archery|compound bow|violin bow", page["title"], re.I):
         facts.append(fact("exclude", page["title"], url))
     if official and host(url) == host(official):
+        restricted = page.get("contact_scope")
+        declared = {v.casefold() for k, v in page.get("org_fields", []) if k == "email"}
         for address in page["emails"] + EMAIL.findall(" ".join(lines)):
+            if restricted and address.casefold() not in declared:
+                continue
             if (
                 EMAIL.fullmatch(address)
                 or (address in page["emails"] and re.fullmatch(r"[a-z0-9._+-]+@[a-z0-9.-]+", address, re.I))
@@ -441,10 +445,11 @@ def inspect(page, job, mode, words, country):
         phone = next(
             ((u, t) for u, t, _ in page["links"] if re.fullmatch(r"tel:\+?[0-9(). -]{6,24}", u, re.I)), None
         )
-        if phone:
+        if phone and not restricted:
             facts.append(fact("phone", phone[0][4:], url))
         profiles = [v for k,v in page.get("org_fields",[]) if k=="social"]
-        profiles.extend(page.get("footer_links",[]))
+        if not restricted:
+            profiles.extend(page.get("footer_links",[]))
         unique = {}
         for value in profiles:
             if profile := social_profile(value):
@@ -466,7 +471,7 @@ def inspect(page, job, mode, words, country):
                 facts.append(fact(kind,value,url))
                 known.add(identity)
         for u, t, _ in page["links"]:
-            if contact_label(t) and business_link(url,u):
+            if not restricted and contact_label(t) and business_link(url,u):
                 facts.append(fact("contact_page", t, u))
                 break
     return company, official, facts
@@ -532,6 +537,8 @@ def followups(page, job, company, website, mode, words, terms, evidence, depth, 
         if not business_link(url,u):
             continue
         if contact_label(label):
+            if page.get("contact_scope"):
+                continue
             out.append(task(u, "contact", 84, "从该公司自己公布的联系页补充业务联系方式", **context))
         elif pattern.search(label) and len(label) > 3:
             out.append(

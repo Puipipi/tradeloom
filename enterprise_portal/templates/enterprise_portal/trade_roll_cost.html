@@ -1,0 +1,20 @@
+{% if not form.is_roll_reverse %}<p><a class="button secondary" href="?order={{ order.pk }}&amp;tab=cost&amp;roll=reverse{{ list_suffix }}#step-form">按卷反推 · 成品价或历史成交价 → 每码原料上限</a>　切换前请保存当前内容。</p>{% endif %}
+{% if form.is_roll %}
+<section aria-label="按卷全成本">
+  <h3>按卷全成本 · 20GP 报价</h3>
+  {% if form.is_roll_reverse %}
+  <h4>按卷反推 · 找厂核价</h4>
+  <p>选择供应商整卷成品价或历史成交价（如 ROSIE），仅填对应的一项。先核实币种和交货口径，按本单收款币种填写每卷目标价。在依据栏记录来源和日期。只有本次选择的费用和毛利会扣除。</p>
+  <p>没有原料报价时，请留空原料实报，在下方填采购单位“码”和预计整批补价，按含损耗用量计费。已有按码报价时沿用其整包进位、补价与到厂选择。反推上限仅供询价，不能生成正式报价。</p>
+  <a href="?order={{ order.pk }}&amp;tab=cost&amp;roll=1{{ list_suffix }}#step-form">改按实报正向测算（未保存内容不保留）</a>
+  {% else %}
+  <p>先核对款式每件确为一卷、每箱卷数和供应商人民币每码实报。原料按每码价 × 每卷码长 × (1 + 损耗率)，整包计费差额另列。工序取最近一次测算，计件方式要求各工序都有实际计件价。</p>
+  {% endif %}
+  <p>每卷包装 = 圆片数量 × 每片单价 + 一支纸管 + 纸箱单价 ÷ 每箱卷数 + 胶袋、贴纸和封箱胶。整柜卷数 = 24 ÷ 单箱 CBM × 每箱卷数，报价不取整。实装需另核整箱、限重与摆放。</p>
+  <p>房租水电按月额 ÷ 2 ÷ 整柜卷数。出厂价不计出口杂费。FOB 只取所选单柜金额 ÷ 整柜卷数。默认申报 4700 元，六项合计 4677 元，差 23 元，不能叠加。请核实后明确选择，调整值按保存时重算。</p>
+  <p>含利价 = 成本 ÷ (1 − 毛利率)，再除以汇率。按原报价规则，收款币种成本向上取八位，再按目标毛利向上取四位。请自行核实汇率、税运及所有预填值。</p>
+  <a href="?order={{ order.pk }}&amp;tab=cost{{ list_suffix }}#step-form">返回常规测算与反推（未保存内容不保留）</a>
+</section>
+{% else %}
+<p><a class="button secondary" href="?order={{ order.pk }}&amp;tab=cost&amp;roll=1{{ list_suffix }}#step-form">按卷全成本 · 出厂价或 FOB</a>　按码实报、20GP 分摊。切换前请保存当前内容。</p>
+{% endif %}

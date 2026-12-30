@@ -20,6 +20,7 @@ from workbench.delivery.service import (
 from workbench.models import ArtifactVersion, EventLog, WorkflowStep
 
 from . import test_home_overview as overview
+from .delivery_fixtures import copy_order_steps
 from .test_workflow_delivery_review import prepare_delivery_review
 
 
@@ -131,9 +132,13 @@ class DeliveryReceiptProjectionTests(EmailVerifiedTestCase):
                                           due=self.today)
         steps = demo.steps.all()
         ship = next(i for i, row in enumerate(steps) if row.kind == "ship")
-        for row in steps[:ship]:
-            order.steps.create(actor=self.owner, kind=row.kind, details=row.details)
+        # Practice uses per-example IDs. Allocate a peer step first so even an
+        # isolated test cannot accidentally rely on the database sequence.
         self.order("PEER-PRIVATE", 0, owner=self.peer)
+        copy_order_steps(order, steps[:ship], self.owner)
+        self.assertNotEqual(order.steps.get(kind="report").details["plan"],
+                            next(s.details["plan"] for s in steps[:ship] if s.kind == "report"))
+        self.assertEqual(order.steps.get(kind="report").details["plan"], str(order.steps.get(kind="plan").pk))
         self.order("UPCOMING", 4)
         old = self.order("SUPERSEDED", 0)
         old.steps.create(actor=self.owner, kind="contract", details=[])

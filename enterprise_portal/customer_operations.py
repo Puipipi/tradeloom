@@ -564,6 +564,60 @@ def _contact_conflict(request, customer_id):
     return response
 
 
+def _preview_update(request, customer_id):
+    from workbench.models import OwnerSku
+    from .customer_drafts import UpdateDraftForm
+    from .customer_draft_choice import choose
+    from .customer_outreach import paused, pending_stops, waiting_until
+    from .models import OwnerCustomerProfile
+
+    try:
+        post = _values(request, ("operation", "revision"), (*UpdateDraftForm.base_fields, "assist"))
+    except CustomerError:
+        return HttpResponse("请从客户跟进页重新填写。", status=400)
+    assisted = "assist" in post
+    if assisted and (post["assist"] != "deepseek_once" or request.GET
+                     or request.content_type != "application/x-www-form-urlencoded"
+                     or not post.get("purpose") or not post.get("tone")):
+        return HttpResponse("请从客户跟进页选择提问方向及语气并单次授权。", status=400)
+
+    selection = None
+    original = None
+    # Check again after the provider returns, including when using a local fallback.
+    for phase in range(2):
+        with transaction.atomic():
+            caps = _fresh_post_caps(request, "owner_tools")
+            if not caps["customer_insights"] or not caps["batch_detail"] or not CUSTOMER_ID.fullmatch(customer_id):
+                raise PermissionDenied
+            _lock_customer_identity()
+            profile = get_object_or_404(OwnerCustomerProfile.objects.select_for_update(),
+                owner=request.user, customer_id=customer_id, customer__merged_into__isnull=True)
+            if (str(profile.revision) != post["revision"] or paused(profile)
+                    or waiting_until(profile) or pending_stops(request.user, customer_id, profile)):
+                return _contact_conflict(request, customer_id)
+            form = UpdateDraftForm(request.user, post)
+            valid = form.is_valid()
+            if assisted and (valid or phase):
+                sku = OwnerSku.objects.select_for_update().filter(
+                    owner=request.user, active=True, sku=form.cleaned_data.get("sku")
+                ).values_list("pk", "updated_at").first()
+                identity = (profile.pk, sku)
+                if not valid or not sku or (phase and identity != original):
+                    return _contact_conflict(request, customer_id)
+            if not assisted or not valid or phase:
+                preview = form.preview(selection) if valid else None
+                response = render_detail(request, customer_id, profile_ui={
+                    "tab": "overview", "update_form": form, "update_preview": preview,
+                    "draft_assisted": bool(selection), "draft_fallback": assisted and not selection,
+                })
+                if not preview and response.status_code == 200:
+                    response.status_code = 400
+                return response
+            original = identity
+            options = {k: form.cleaned_data[k] for k in ("locale", "topic", "purpose", "tone")}
+        selection = choose(**options)
+
+
 @never_cache
 @require_http_methods(["GET", "POST"])
 @csrf_protect
@@ -573,30 +627,11 @@ def customer_detail(request, customer_id):
 
     operation = request.POST.get("operation")
     from .customer_profiles import OPERATIONS, change_profile, remember_followup_receipt
+    if operation == "transcribe_inquiry":
+        from .customer_inquiry_speech import preview_voice
+        return preview_voice(request, customer_id)
     if operation == "preview_update":
-        from .customer_drafts import UpdateDraftForm
-        from .customer_outreach import paused, pending_stops, waiting_until
-        from .models import OwnerCustomerProfile
-        caps = _fresh_post_caps(request, "owner_tools")
-        if not caps["customer_insights"] or not caps["batch_detail"] or not CUSTOMER_ID.fullmatch(customer_id):
-            raise PermissionDenied
-        try:
-            _values(request, ("operation", "revision"), UpdateDraftForm.base_fields)
-        except CustomerError:
-            return HttpResponse("请从客户跟进页重新填写。", status=400)
-        with transaction.atomic():
-            profile = get_object_or_404(OwnerCustomerProfile.objects.select_for_update(),
-                owner=request.user, customer_id=customer_id, customer__merged_into__isnull=True)
-            if (str(profile.revision) != request.POST["revision"] or paused(profile)
-                    or waiting_until(profile) or pending_stops(request.user, customer_id, profile)):
-                return _contact_conflict(request, customer_id)
-            form = UpdateDraftForm(request.user, request.POST)
-            preview = form.preview() if form.is_valid() else None
-            response = render_detail(request, customer_id, profile_ui={
-                "tab":"overview", "update_form":form, "update_preview":preview})
-            if not preview and response.status_code == 200:
-                response.status_code = 400
-            return response
+        return _preview_update(request, customer_id)
     if operation=="calendar_followup":
         from .customer_outreach import calendar_file, pending_stops
         from .models import OwnerCustomerProfile,OwnerCustomerCommunication
