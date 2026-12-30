@@ -32,6 +32,10 @@
         <div class="product-visual">
           {% if product.photo_url %}
           <img src="{{ product.photo_url }}" alt="{{ product.name }} 的产品图片" loading="lazy" data-testid="batch-product-photo">
+          {% elif product.review_photo_unavailable %}
+          <div class="image-placeholder"><strong>原图缺失或与审核内容不符，请核对原图。</strong>
+            {% if can_review_photo and product.can_reselect %}<a href="{% url 'enterprise-create-from-batch' batch.id %}">创建新工作流，重新审核</a>{% endif %}
+          </div>
           {% else %}
           <div class="image-placeholder"><strong>暂无可预览图片</strong></div>
           {% endif %}

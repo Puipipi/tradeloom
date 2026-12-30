@@ -1,0 +1,72 @@
+<details class="crm-details" id="customer-procurement"{% if procurement_history or procurement_form.is_bound %} open{% endif %}>
+  <summary>采购与货源核对 · 已核实 {{ procurement_count }} 条</summary>
+  <p>仅本人可见。逐行核对有权使用的企业单据。先保存，再对照原件确认。国别统计、匿名记录、货代代收和推测不计入客户采购。</p>
+  {% if crm_profile.details.website %}
+  <p>档案网站 · {{ crm_profile.details.website }}　主邮箱 · {{ crm_profile.details.main_email|default:"未登记" }}　主电话 · {{ crm_profile.details.main_phone|default:"未登记" }}</p>
+  <details class="crm-details"><summary>从已有搜客记录核对联系方式</summary>
+    <p>仅列本人最近 20 条同网址候选中，名称一致且来自本站的邮箱与电话，最多六条。仅供查证，未确认法人关系，不改联系人。</p>
+    {% for lead in procurement_leads %}
+      <p>{{ lead.quote }} · {{ lead.url }} · <a href="{% url 'enterprise-prospect-discovery' %}?search={{ lead.search|urlencode }}">查看搜客出处</a></p>
+    {% empty %}<p>暂无符合条件的联系方式。请核对档案中的完整网址和企业全名。</p>{% endfor %}
+  </details>
+  {% endif %}
+  {% if procurement_groups %}
+  <h3>已核实的单据</h3>
+  <p>按单据类型、年度、品类规格和单位分别列示。提单和报关单可能对应同一票货。原产国与供应商按明细行数排列。月份只列有记录的日期数，不推算淡旺季或全年采购量。</p>
+  <div class="table-wrap"><table data-testid="procurement-summary">
+    <thead><tr><th>年度与来源</th><th>品类与数量</th><th>原产国与供应商</th><th>有记录的月份</th><th>单价范围</th><th>核对原件</th></tr></thead>
+    <tbody>
+    {% for group in procurement_groups %}
+      <tr>
+        <td>{{ group.year }} · {{ group.kind }}<br>{{ group.count }} 行</td>
+        <td>{{ group.product }}<br>
+          {% if group.is_plan %}
+            {% for item in group.items %}{{ item.reference }} · {{ item.quantity|default:"数量未知" }} {{ group.unit }}<br>{% endfor %}各版计划单列
+          {% elif group.total %}已录 {{ group.total }} {{ group.unit }}{% if group.known != group.count %}（部分有数量）{% endif %}
+          {% else %}数量未知{% endif %}
+        </td>
+        <td>{% for name, count in group.origins %}{{ name }} × {{ count }}<br>{% empty %}原产国未知<br>{% endfor %}
+            {% for name, count in group.suppliers %}{{ name }} × {{ count }}<br>{% empty %}供应商未知{% endfor %}</td>
+        <td>{% for month, count in group.months %}{{ month }} 月 · {{ count }} 天<br>{% empty %}—{% endfor %}
+            {% if group.interval %}采购单日期间隔 {{ group.interval.0 }}{% if group.interval.0 != group.interval.1 %}–{{ group.interval.1 }}{% endif %} 天{% endif %}</td>
+        <td>{% for code, low, high in group.prices %}{{ low }}{% if low != high %}–{{ high }}{% endif %} {{ code }}/{{ group.unit }}<br>{% empty %}未知{% endfor %}</td>
+        <td>{% for item in group.items %}<a href="#procurement-{{ item.id }}">{{ item.reference }} · 第 {{ item.line }} 行</a><br>{% endfor %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}<p>暂无已核实的企业单据。采购量、供应商、价位和周期均待核实。</p>{% endif %}
+  {% if not crm_profile.archived %}
+    {% if crm_profile.details.tax_id or procurement_form.is_bound %}
+    <details class="crm-details"{% if procurement_form.is_bound %} open{% endif %}>
+      <summary>＋ 录入一行企业单据</summary>
+      <p>请对照共享名称或英文名称及税号。税号不在单据上时，补充同一法人的佐证。出货人可能是代理，不能据此认定供应商。原件有多个品类时分行填写，数量或单价不明可留空。</p>
+      <form method="post" data-testid="procurement-add">
+        {% csrf_token %}<input type="hidden" name="revision" value="{{ crm_revision }}">
+        <input type="hidden" name="operation" value="add_procurement">
+        {% include "workbench/enterprise_customer_fields.html" with form=procurement_form %}
+        <button type="submit" class="button secondary small">保存并等待核对</button>
+      </form>
+    </details>
+    {% else %}<p>录入单据前，请先<a href="{{ tab_urls.profile }}&amp;edit=1">补全档案中的税号</a>，有官网时请填写含 https:// 的完整网址。</p>{% endif %}
+  {% endif %}
+  {% for item in procurement_history %}
+  <details class="crm-details" id="procurement-{{ item.id }}"{% if item.state == "pending" %} open{% endif %}>
+    <summary>{% if item.state == "withdrawn" %}已撤回{% elif not item.current %}法人资料不符，已排除{% elif item.state == "pending" %}待核对{% else %}已核实{% endif %} · {{ item.kind_label }} {{ item.reference }} · 第 {{ item.line }} 行 · {{ item.product }}</summary>
+    <p>原件 · {{ item.source }} · {{ item.issued }}{% if item.plan_year %} · {{ item.plan_year }} 年计划{% endif %}</p>
+    <p>买方 · {{ item.buyer }} · 税号 {{ item.buyer_tax }} · {{ item.proof }}</p>
+    <p>出货人 · {{ item.shipper|default:"未知" }}　供应商 · {{ item.supplier|default:"未知" }}{% if item.supplier_proof %} · {{ item.supplier_proof }}{% endif %}　原产国 · {{ item.origin|default:"未知" }}</p>
+    <p>数量 · {{ item.quantity|default:"未知" }} {{ item.unit }}　单价 · {% if item.price %}{{ item.price }} {{ item.currency }}/{{ item.unit }}{% else %}未知{% endif %}</p>
+    <p class="muted-text">录入 {{ item.entered }}{% if item.confirmed %} · 核实 {{ item.confirmed }}{% endif %}{% if item.withdrawn %} · 撤回 {{ item.withdrawn }}{% endif %}</p>
+    {% if not crm_profile.archived and item.state != "withdrawn" %}
+    <form method="post">
+      {% csrf_token %}<input type="hidden" name="revision" value="{{ crm_revision }}">
+      <input type="hidden" name="record_id" value="{{ item.id }}">
+      <label><input type="checkbox" name="checked" value="yes" required> 已对照原件，确认本次操作</label>
+      {% if item.current and item.state == "pending" %}<button class="button primary small" name="operation" value="confirm_procurement">确认同一法人且为买方，纳入汇总</button>{% endif %}
+      <button class="button secondary small" name="operation" value="withdraw_procurement" data-confirm="撤回后仅保留历史。如需纠正，请重新录入。">撤回并保留历史</button>
+    </form>
+    {% endif %}
+  </details>
+  {% endfor %}
+</details>

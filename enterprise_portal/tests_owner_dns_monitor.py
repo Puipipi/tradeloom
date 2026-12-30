@@ -162,6 +162,39 @@ class OwnerDnsMonitorTests(EmailVerifiedTestCase):
         self.assertEqual(result.exception.code, "stale_observation")
         self.assertEqual(EnterpriseOwnerDnsChangeEvent.objects.count(), 0)
 
+    def test_latest_dns_summary_requires_saved_state_and_does_not_claim_site_health(self):
+        pane = "/enterprise/console/panes/operations/?dns_monitor_result=checked"
+        before = self.client.get(pane)
+        self.assertContains(before, "尚未检查")
+        self.assertNotContains(before, "检查已完成")
+        self.assertContains(before, "不检查公网能否打开网站")
+        a = {"name": "a.invalid", "type": "A", "content": "192.0.2.1"}
+        b = {"name": "a.invalid", "type": "A", "content": "192.0.2.2"}
+        for record, label in [(a, "首次读取完成"), (b, "新增 1 条，移除 1 条"), (b, "域名记录没有变化")]:
+            dns.check(self.owner, self.monitor.pk, transport=FakeCloudflare(self.snapshot(record)))
+            self.assertContains(self.client.get(pane), label)
+        for code, text in [("provider_http_error", "请核对读取权限"),
+                           ("provider_invalid_response", "返回的内容无法识别"),
+                           ("stored_snapshot_invalid", "对照记录不完整")]:
+            self.assertContains(self.client.get(pane.replace("checked", code)), text)
+
+    def test_invalid_old_comparison_is_not_replaced_or_counted_as_empty(self):
+        dns.check(self.owner, self.monitor.pk, transport=FakeCloudflare(self.snapshot()))
+        self.monitor.refresh_from_db()
+        prior = self.monitor.baseline_fingerprint
+        for damaged in ({"unsupported": 1}, ["wrong-format"]):
+            EnterpriseOwnerDnsMonitor.objects.filter(pk=self.monitor.pk).update(record_fingerprints=damaged)
+            with patch.object(dns, "_fetch_complete_snapshot") as read:
+                with self.assertRaises(dns.CheckFailure) as raised:
+                    dns.check(self.owner, self.monitor.pk)
+            self.assertEqual(raised.exception.code, "stored_snapshot_invalid")
+            read.assert_not_called()
+            self.monitor.refresh_from_db()
+            self.assertEqual(self.monitor.status, "unavailable")
+            self.assertEqual(self.monitor.record_fingerprints, damaged)
+            self.assertEqual(self.monitor.baseline_fingerprint, prior)
+            self.assertFalse(EnterpriseOwnerDnsChangeEvent.objects.exists())
+
     def test_only_verified_owner_sees_controls_and_posts_require_csrf(self):
         owner_pane = self.client.get("/enterprise/console/panes/operations/")
         self.assertContains(owner_pane, "立即检查已配置 Zone")
@@ -194,6 +227,7 @@ class OwnerDnsMonitorTests(EmailVerifiedTestCase):
         self.assertEqual(self.monitor.zone_fingerprint, "")
         self.assertEqual(self.monitor.baseline_fingerprint, "")
         self.assertEqual(self.monitor.record_fingerprints, [])
+        self.assertIsNone(self.monitor.last_checked_at)
         self.assertEqual(EnterpriseOwnerDnsChangeEvent.objects.count(), event_count)
         baseline = dns.check(self.owner, self.monitor.pk, transport=FakeCloudflare(self.snapshot(b)))
         self.assertEqual(baseline["status"], "baseline_created")

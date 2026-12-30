@@ -1,0 +1,31 @@
+<section id="workshop">
+<h2>车间近 14 天 · 全部单据</h2>
+{% if workshop %}
+<form class="bar" method="get" action="#workshop">
+  <input type="hidden" name="report" value="risks"><input type="hidden" name="level" value="{{ risks.selected }}">
+  <label>工序<select name="process">{% for name in workshop.names %}<option {% if name == workshop.process %}selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
+  <button>看这道工序</button>
+</form>
+<figure class="retail-trend">
+  <figcaption>{{ workshop.process }} · {% if workshop.mean %}平均 {{ workshop.mean }} 合格件 / 人时{% else %}尚无产量日报{% endif %} · 已记停工 {{ workshop.lost }} 人分钟</figcaption>
+  <svg width="100%" viewBox="0 0 670 200" role="img" aria-label="上方为每人时合格件数，下方为已登记停工人分钟。日期明细可在下方展开">
+    <path d="M10 12H660 M10 70H660 M10 128H660 M10 194H660" stroke="currentColor" opacity=".25"/>
+    {% if workshop.path %}<path d="{{ workshop.path }}" fill="none" stroke="currentColor" stroke-width="2"/>{% endif %}
+    {% for row in workshop.days %}
+      {% if row.y %}<circle cx="{{ row.x }}" cy="{{ row.y }}" r="4" fill="currentColor"><title>{{ row.day|date:"m-d" }}　{{ row.display }} 件 / 人时</title></circle>{% endif %}
+      {% if row.bar %}<rect x="{{ row.x|add:'-8' }}" y="0" width="16" height="{{ row.bar }}" fill="currentColor" transform="translate(0 194) scale(1 -1)"><title>{{ row.day|date:"m-d" }}　停工 {{ row.lost }} 人分钟</title></rect>{% endif %}
+    {% endfor %}
+  </svg>
+  <div class="bar"><time>{{ workshop.start|date:"m-d" }}</time><small>{% if workshop.mean != None %}折线最高 {{ workshop.peak }} 件 / 人时{% else %}缺少有效人时，无法计算每人时合格件数峰值{% endif %}，柱形最高 {{ workshop.max_lost }} 人分钟</small><time>{{ today|date:"m-d" }}</time></div>
+</figure>
+<small>同名工序按合格件总数除以总人时。缺日报就断开，停工按开始日单列，不重复扣工时。款式难度可能不同，请结合原单判断。</small>
+<details><summary>逐日看产量、停工原因和原单</summary>
+<div class="scroll"><table><thead><tr><th>日期</th><th>合格 / 不良</th><th>人时</th><th>合格件 / 人时</th><th>停工原因 · 人分钟</th><th>查看日报</th></tr></thead>
+<tbody>{% for row in workshop.days reversed %}<tr>
+  <td>{{ row.day|date:"m-d" }}</td>
+  {% if row.hours %}<td>{{ row.good }} / {{ row.bad }}</td><td>{{ row.hours }}</td><td>{{ row.display }}</td>{% else %}<td colspan="3">未填日报</td>{% endif %}
+  <td>{% for cause,mins in row.reasons %}{{ cause }} · {{ mins }}<br>{% empty %}无登记{% endfor %}</td>
+  <td>{% for oid,number in row.orders %}<a href="?order={{ oid }}&amp;tab=report">{{ number }}</a> {% endfor %}</td>
+</tr>{% endfor %}</tbody></table></div></details>
+{% else %}<p>尚无本期日报和停工登记。请在「生产日报」按工序记录。</p>{% endif %}
+</section>

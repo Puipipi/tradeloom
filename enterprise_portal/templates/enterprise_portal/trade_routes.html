@@ -1,0 +1,25 @@
+<section id="routes"><details {% if my_routes != None or route_form.errors %}open{% endif %}>
+<summary>按成品形态复用工序和实测工时</summary>
+{% if trade_saved == "route_saved" %}<p role="status">已另存为新模板。</p>{% endif %}
+<p>选择模板后可逐道带入。示例只给名称与顺序。切换模板前请保存正在填的内容。</p>
+{% if my_routes == None %}
+<p><a href="?order={{ order.pk }}&amp;tab={{ tab }}&amp;routes=1#routes">查看我保存的工艺模板 →</a></p>
+{% elif not my_routes %}<p>还没有自存模板。可在工序排期中把已排工序存为模板。</p>{% endif %}
+<form method="get" class="bar" action="#routes">
+<input type="hidden" name="order" value="{{ order.pk }}"><input type="hidden" name="tab" value="{{ tab }}">
+<select name="route" required aria-label="工艺路线"><option value="">选择成品示例{% if my_routes %}或已存模板{% endif %}</option>
+{% for id,label in example_routes %}<option value="{{ id }}" {% if route_key == id %}selected{% endif %}>示例 · {{ label }}</option>{% endfor %}
+{% for id,shape,title in my_routes %}<option value="{{ id }}" {% if route_key == id|stringformat:"s" %}selected{% endif %}>{{ shape }} · {{ title }} · #{{ id }}</option>{% endfor %}
+</select><button>查看工序</button></form>
+{% if route_key %}<h3>{{ route_label }}</h3>
+{% for op in route_ops %}<div class="order"><strong>{{ op.sequence }} · {{ op.process }}</strong>
+{% if op.station %}<span>{{ op.station }} · {{ op.machines }} 个工位 · 每工位每天 {{ op.rate }} 件</span>{% endif %}
+{% if op.seconds %}<span>{{ op.seconds }} 秒 / {{ op.pieces }} 件 · 有效时间 {{ op.factor }}%</span>{% endif %}
+<a href="?order={{ order.pk }}&amp;tab={{ tab }}&amp;route={{ route_key }}&amp;operation={{ forloop.counter }}#step-form">带入这道工序 →</a></div>{% endfor %}
+{% endif %}
+{% if route_form %}<details {% if route_form.errors %}open{% endif %}><summary>把本单已排工序存为模板</summary>
+<p>保留所选款号的工序顺序、工位、台数、人数、产能和同名工序最近的实测工时。不带入客户、交期、人员姓名、工价和备注。</p>
+<form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
+{% include "enterprise_portal/trade_fields.html" with form=route_form %}
+<button name="action" value="save_route">另存新模板</button></form></details>{% endif %}
+</details></section>

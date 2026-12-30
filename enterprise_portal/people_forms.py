@@ -21,7 +21,7 @@ from django.views.decorators.http import require_http_methods
 from .email_login import is_verified_enterprise_session
 from .policy import is_enterprise_owner
 from .registrar_sessions import change_registrar_status
-from .registrar_setup import REGISTRAR
+from .registrar_setup import REGISTRAR, _factory_ids
 
 User = get_user_model()
 audit = logging.getLogger("tradeloom.operations.audit")
@@ -140,6 +140,11 @@ def _back_url(account, pk, source_group):
 
 def _save(request, manager, form, adding, previous_status):
     obj = form.save(commit=False)
+    # The editor locks existing targets before binding. An omitted groups
+    # section is a partial edit and must not disclose factory memberships.
+    before = None
+    if "groups" in form.fields:
+        before = "[]" if adding else _factory_ids(obj)
     if "is_active" in form.changed_data and previous_status is not None:
         # Revoke old sessions on both disable and re-enable, even across a quick toggle.
         obj.is_active = previous_status
@@ -151,8 +156,14 @@ def _save(request, manager, form, adding, previous_status):
         manager.log_addition(request, obj, message)
     else:
         manager.log_change(request, obj, message)
-    audit.info("people_edit actor_id=%s target_type=%s target_id=%s action=%s",
-               request.user.pk, obj._meta.model_name, obj.pk, "add" if adding else "change")
+    action = "add" if adding else "change"
+    event = (f"people_edit actor_id={request.user.pk} target_type={obj._meta.model_name} "
+             f"target_id={obj.pk} action={action}")
+    if before is not None:
+        after = _factory_ids(obj)
+        if before != "[]" or after != "[]":
+            event += f" factory_ids_before={before} factory_ids_after={after}"
+    transaction.on_commit(lambda: audit.info(event), robust=True)
     return obj.pk
 
 

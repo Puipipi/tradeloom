@@ -165,15 +165,12 @@ FOOTER = re.compile(
 
 def verification_links(page, job):
     for url, name, _ in page["links"]:
-        if (
-            pages.safe_url(url)
-            and pages.host(url) == pages.host(page["url"])
-            and INFO.fullmatch(name.strip())
-        ):
+        contact = routes.contact_label(name)
+        if (contact or INFO.fullmatch(name.strip())) and routes.business_link(page["url"],url):
             yield routes.task(
                 url,
                 job["kind"],
-                143 if re.search(r"about|contact|visit|story", name, re.I) else 102,
+                143 if contact or re.search(r"about|contact|visit|story", name, re.I) else 102,
                 "核实公司、商品或联系资料 · " + name,
                 website=job.get("website") or page["url"],
                 name=job.get("name") or page["name"] or pages.host(url),

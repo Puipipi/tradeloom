@@ -9,36 +9,131 @@
   <li{% if selected and replies %} aria-current="step"{% endif %}><span>3</span>比较成本并报价</li>
 </ol>
 <p class="quote-note">询价草稿由你复制发给供应商，系统不会自动发送。回复与客户报价仅当前老板可见。</p>
-{% if error %}<p role="alert">{{ error }}</p>{% endif %}
+{% if error %}<p role="alert">{{ error }}
+{% if selected and request.POST.action == "add_reply" %}<a href="#supplier-reply">返回填写供应商回复</a>
+{% elif selected and replies and request.POST.action == "create_customer_quote" %}<a href="#customer-quote">返回填写客户报价</a>{% endif %}
+</p>{% endif %}
 {% if source_error %}<p>询盘来源已变化，未创建询价记录。请从客户资料页重新打开。</p>{% else %}
+{% if selected %}<details><summary>另建一份询价</summary>{% endif %}
 <section class="new-request"><h2>新建询价需求</h2>{% if source_origin %}<p>来源：当前已复核可准备报价的客户询盘。保存时会再次核对来源状态。</p>{% endif %}
 <form method="post" action="{% url 'enterprise-owner-quote-sourcing' %}">{% csrf_token %}<input type="hidden" name="action" value="create_sourcing"><input type="hidden" name="request_key" value="{{ request_key }}">{% if source_token %}<input type="hidden" name="source_token" value="{{ source_token }}">{% endif %}
 <div class="quote-fields"><label>客户称呼<input placeholder="客户或项目简称" name="customer_label" maxlength="160" required value="{{ initial.customer_label }}"></label>
 <label>商品<input placeholder="商品名称或款号" name="item_label" maxlength="200" required value="{{ initial.item_label }}"></label>
+{% if prefill.specification_issue %}<p role="alert">{{ prefill.specification_issue }}</p>{% endif %}
 <label>已确认规格与颜色<input placeholder="如 25 毫米，藏青色" name="specification" value="{{ prefill.specification }}" maxlength="500" required></label>
-<label>报价单位<select name="quote_unit" required><option value="">请选择</option><option value="m" {% if initial.quote_unit == 'm' %}selected{% endif %}>米 (m)</option><option value="yd" {% if initial.quote_unit == 'yd' %}selected{% endif %}>码 (yd)</option><option value="pc" {% if initial.quote_unit == 'pc' %}selected{% endif %}>件 (pc)</option></select></label>
-<label>供货方案<select name="mode" required><option value="stock">现货</option><option value="dye">按确认规格染色</option></select></label>
+<fieldset class="quote-unit">
+<legend>报价单位</legend>
+<div>
+<label><input type="radio" name="quote_unit" value="m" required{% if initial.quote_unit == 'm' %} checked{% endif %}>米 (m)</label>
+<label><input type="radio" name="quote_unit" value="yd" required{% if initial.quote_unit == 'yd' %} checked{% endif %}>码 (yd)</label>
+<label><input type="radio" name="quote_unit" value="pc" required{% if initial.quote_unit == 'pc' %} checked{% endif %}>件 (pc)</label>
+</div>
+</fieldset>
+<label>供货方案<select name="mode" required><option value="stock">现货</option><option value="dye"{% if prefill.mode == 'dye' %} selected{% endif %}>按确认规格染色</option></select></label>
 </div>
 <fieldset class="quote-tiers"><legend>询价数量</legend>
 <p>至少填一档，最多五档。按从小到大的顺序填写，便于比较不同采购量的单价。</p>
-<div class="quote-quantities">{% for i in "12345" %}<label>数量档 {{ i }}<input name="quantity_{{ i }}" inputmode="decimal" {% if forloop.first %}value="{{ prefill.qty }}" required{% endif %}></label>{% endfor %}</div></fieldset>
+<div class="quote-quantities">{% for qty in tier_inputs %}
+<label>数量档 {{ forloop.counter }}<input name="quantity_{{ forloop.counter }}" inputmode="decimal" value="{{ qty }}"{% if forloop.first %} required{% endif %}></label>
+{% endfor %}</div></fieldset>
 <div class="quote-action"><button class="primary" type="submit">保存需求并生成询价草稿</button></div></form></section>
+{% if selected %}</details>{% endif %}
 {% endif %}
-{% if selected %}<section><h2>询价 {{ selected.pk }}</h2><p>{{ requirements.customer_label }} · {{ requirements.item_label }} · {{ requirements.specification }} · {{ requirements.get_mode|default:requirements.mode }} · {{ requirements.quantities|join:"、" }} {{ requirements.quote_unit }}</p>
+{% if selected %}<section><h2>{{ requirements.item_label }} · 询价草稿</h2><p>{{ requirements.customer_label }} · {{ requirements.specification }} · {% if requirements.mode == 'stock' %}现货{% elif requirements.mode == 'dye' %}按确认规格染色{% else %}供货方案待核实{% endif %} · {{ requirements.quantities|join:"、" }} {{ requirements.quote_unit }}</p>
 <label>可复制询价草稿<textarea readonly rows="4">{{ selected.rfq_text }}</textarea></label>
-<h3>追加供应商回复</h3><p>请按原始供应商资料手工登记。回复以新记录保存，不覆盖旧回复。</p>
+<p><a href="?history=1">按数量比到厂成本 · 看同规格历史报价 →</a>{% if replies %}　<a href="#supplier-comparison">已登记 {{ replies|length }} 条回复，查看比较</a>　<a href="#customer-quote">填写客户报价</a>{% endif %}</p>
+<h3 id="supplier-reply" tabindex="-1">追加供应商回复</h3><p>请按原始供应商资料手工登记。回复以新记录保存，不覆盖旧回复。</p>
 <form method="post" action="{% url 'enterprise-owner-quote-sourcing-detail' selected.pk %}">{% csrf_token %}<input type="hidden" name="action" value="add_reply"><input type="hidden" name="request_key" value="{{ reply_request_key }}">
-<label>供应商名称<datalist id="contacts">{% for c in suppliers %}<option value="{{ c.label }}">{{ c.specialty }}</option>{% endfor %}</datalist><input name="supplier" list="contacts" maxlength="120" required></label><label>报价编号/参考<input name="reference" maxlength="200" required></label><label>原始回复或凭据<textarea name="source" maxlength="4000" required></textarea></label>
-<label>回复日期<input type="date" name="source_date" required value="{{ today }}"></label><label>有效至<input type="date" name="valid_until" required></label>
-<label>供应商计价单位<select name="unit" required><option value="{{ requirements.quote_unit }}">{{ requirements.quote_unit }}</option>{% if requirements.quote_unit == 'm' %}<option value="yd">yd</option>{% elif requirements.quote_unit == 'yd' %}<option value="m">m</option>{% endif %}</select></label><label>币种<input name="currency" pattern="[A-Z]{3}" maxlength="3" required></label><label>单位单价<input name="unit_price" inputmode="decimal" required></label>
-<label>最低适用数量<input name="min_quantity" inputmode="decimal" required></label><label>单色起订量<input name="moq_per_color" inputmode="decimal" required></label>
-<label>税费口径<select name="tax_basis" required><option value="included">供应商单价已含税</option><option value="excluded">供应商单价未含税</option></select></label><label>税率（未含税时必填，0–1）<input name="tax_rate" inputmode="decimal"></label>
-<label>供应商另收的本档样费（若样费已在商品价内请填 0）<input name="sample_fee" inputmode="decimal" required></label><label>是否将上述单列样费计入本报价成本<select name="sample_fee_included_in_quote" required><option value="yes">计入本次报价总成本</option><option value="no">不计入；正数费用将阻止核价</option></select></label><label>样费依据/条件（例如供应商报价明确“已含”或样费另计）<input name="sample_terms" maxlength="500" required></label>
-<label>交期<input name="lead_time" maxlength="200" required></label><label>方案<select name="mode" required><option value="stock">现货</option><option value="dye">染色</option></select></label><label>供应商规格<input name="specification" maxlength="500" value="{{ requirements.specification }}" required></label>
-<fieldset><legend>适用数量档</legend>{% for quantity in quantities %}<label><input type="checkbox" name="applies_to" value="{{ quantity }}" checked>{{ quantity }} {{ requirements.quote_unit }}</label>{% endfor %}</fieldset><button type="submit">追加回复</button></form>
-{% if replies %}<h3>已登记回复比较</h3><div class="table-wrap"><table><thead><tr><th>供应商/凭据</th><th>日期与有效期</th><th>适用数量、最低量与单色 MOQ</th><th>单价、税、运费与样费</th><th>规格、方案与交期</th></tr></thead><tbody>{% for reply in replies %}<tr><td>{{ reply.terms.supplier }} · {{ reply.terms.reference }}<details><summary>原始依据</summary>{{ reply.terms.source }}</details></td><td>{{ reply.terms.source_date }} 至 {{ reply.terms.valid_until }}</td><td>{{ reply.terms.applies_to|join:"、" }} {{ requirements.quote_unit }}; min {{ reply.terms.min_quantity }} {{ reply.terms.unit }}; MOQ {{ reply.terms.moq_per_color }} {{ reply.terms.unit }}</td><td>{{ reply.terms.unit_price }} {{ reply.terms.currency }}/{{ reply.terms.unit }}; {{ reply.terms.tax_basis }}{% if reply.terms.tax_rate %} {{ reply.terms.tax_rate }}{% endif %}; 运费总额 {{ reply.terms.freight }}; 另收样费 {{ reply.terms.sample_fee }}（{% if reply.terms.sample_fee_included_in_quote %}计入本报价成本{% else %}未计入{% endif %}：{{ reply.terms.sample_terms }}）</td><td>{{ reply.terms.specification }} · {{ reply.terms.mode }} · {{ reply.terms.lead_time }}</td></tr>{% endfor %}</tbody></table></div>
-<h3>按已选回复创建正式个人报价草稿</h3><p>币种必须与每份供应商回复一致；数量、单位换算、税费、运费与样费均由服务器重新核算并写入不可变报价版本。毛利由老板逐档确认。</p>
-<form method="post" action="{% url 'enterprise-owner-quote-sourcing-detail' selected.pk %}">{% csrf_token %}<input type="hidden" name="action" value="create_customer_quote"><input type="hidden" name="request_key" value="{{ quote_request_key }}"><label>报价币种<input name="quote_currency" pattern="[A-Z]{3}" maxlength="3" required></label><label>客户报价有效至<input type="date" name="valid_until" required></label><label>单价小数精度<input type="number" name="price_precision" min="0" max="6" value="2" required></label><div class="table-wrap"><table><thead><tr><th>数量</th><th>选择供应商回复</th><th>目标毛利 %</th></tr></thead><tbody>{% for quantity in quantities %}<tr><td>{{ quantity }} {{ requirements.quote_unit }}<input type="hidden" name="quantity_{{ forloop.counter }}" value="{{ quantity }}"></td><td><select name="reply_{{ forloop.counter }}" required><option value="">请选择</option>{% for reply in replies %}{% if quantity in reply.terms.applies_to %}<option value="{{ reply.pk }}">{{ reply.terms.supplier }} · {{ reply.terms.reference }} · {{ reply.terms.unit_price }} {{ reply.terms.currency }}/{{ reply.terms.unit }}</option>{% endif %}{% endfor %}</select></td><td><input name="margin_{{ forloop.counter }}" inputmode="decimal" required></td></tr>{% endfor %}{% for i in "12345" %}{% if forloop.counter > quantities|length %}<input type="hidden" name="quantity_{{ i }}" value=""><input type="hidden" name="reply_{{ i }}" value=""><input type="hidden" name="margin_{{ i }}" value="">{% endif %}{% endfor %}</tbody></table></div><button type="submit">复核并创建报价版本</button></form>
+{% if reply_input.request_key %}<p role="status">本次回复尚未保存。请核对原始凭据、适用数量档和样费选择，确认后再追加。</p>{% endif %}
+<label>供应商名称<datalist id="contacts">{% for c in suppliers %}<option value="{{ c.label }}">{{ c.specialty }}</option>{% endfor %}</datalist><input name="supplier" list="contacts" maxlength="120" required value="{{ reply_input.supplier }}"></label><label>报价编号/参考<input name="reference" maxlength="200" required value="{{ reply_input.reference }}"></label><label>原始回复或凭据<textarea name="source" maxlength="4000" required>{{ reply_input.source }}</textarea></label>
+<p id="reply-date-help">按日期框显示的顺序逐段输入，或用日历选择。回复日期不能晚于今天，有效期不能早于回复日期。</p>
+<details id="reply-duration" hidden>
+  <summary>按天数计算有效至（可选）</summary>
+  <label for="reply-days">有效天数（含回复当天）<input id="reply-days" type="text" inputmode="numeric" autocomplete="off" size="7" aria-describedby="reply-duration-status"></label>
+  <button type="button" disabled>填入有效至</button>
+</details>
+<div id="reply-duration-status" role="status"></div>
+<script src="{% static 'enterprise_portal/reply-duration.js' %}" defer></script>
+<label for="reply-date">供应商回复日期<input id="reply-date" type="date" data-today="{{ today }}" name="source_date" required value="{{ reply_input.source_date }}" aria-describedby="reply-date-help"></label>
+<label for="reply-until">供应商回复有效至<input id="reply-until" type="date" name="valid_until" required aria-describedby="reply-date-help" value="{{ reply_input.valid_until }}"></label>
+<label>供应商计价单位<select name="unit" required>{% if reply_input.request_key %}<option value="">请选择</option>{% endif %}<option value="{{ requirements.quote_unit }}"{% if reply_input.unit == requirements.quote_unit %} selected{% endif %}>{{ requirements.quote_unit }}</option>{% if requirements.quote_unit == 'm' %}<option value="yd"{% if reply_input.unit == 'yd' %} selected{% endif %}>yd</option>{% elif requirements.quote_unit == 'yd' %}<option value="m"{% if reply_input.unit == 'm' %} selected{% endif %}>m</option>{% endif %}</select></label><label>币种<input name="currency" pattern="[A-Z]{3}" maxlength="3" required value="{{ reply_input.currency }}"></label><label>单位单价<input name="unit_price" inputmode="decimal" required value="{{ reply_input.unit_price }}"></label>
+<label>最低适用数量<input name="min_quantity" inputmode="decimal" required value="{{ reply_input.min_quantity }}"></label><label>单色起订量<input name="moq_per_color" inputmode="decimal" required value="{{ reply_input.moq_per_color }}"></label>
+<label>税费口径<select name="tax_basis" required>{% if reply_input.request_key %}<option value="">请选择</option>{% endif %}<option value="included"{% if reply_input.tax_basis == 'included' %} selected{% endif %}>供应商单价已含税</option><option value="excluded"{% if reply_input.tax_basis == 'excluded' %} selected{% endif %}>供应商单价未含税</option></select></label><label>税率（未含税时必填，0–1）<input name="tax_rate" inputmode="decimal" value="{{ reply_input.tax_rate }}"></label>
+<label>本档总运费（按报价币种，已包运费填 0）<input name="freight" inputmode="decimal" required{% if reply_input.request_key %} value="{{ reply_input.freight }}"{% endif %}></label>
+<label>供应商另收的本档样费（若样费已在商品价内请填 0）<input name="sample_fee" inputmode="decimal" required value="{{ reply_input.sample_fee }}"></label><label>是否将上述单列样费计入本报价成本<select name="sample_fee_included_in_quote" required>{% if reply_input.request_key %}<option value="">请选择</option>{% endif %}<option value="yes"{% if reply_input.sample_fee_included_in_quote == 'yes' %} selected{% endif %}>计入本次报价总成本</option><option value="no"{% if reply_input.sample_fee_included_in_quote == 'no' %} selected{% endif %}>不计入；正数费用将阻止核价</option></select></label><label>样费依据/条件（例如供应商报价明确“已含”或样费另计）<input name="sample_terms" maxlength="500" required value="{{ reply_input.sample_terms }}"></label>
+<label>样品结论<select name="sample_status"><option value="">待核实</option><option value="passed"{% if reply_input.sample_status == 'passed' %} selected{% endif %}>合格</option><option value="failed"{% if reply_input.sample_status == 'failed' %} selected{% endif %}>不合格</option></select></label>
+<label>交货可行性<select name="delivery_status"><option value="">待核实</option><option value="possible"{% if reply_input.delivery_status == 'possible' %} selected{% endif %}>可以按期</option><option value="impossible"{% if reply_input.delivery_status == 'impossible' %} selected{% endif %}>不能按期</option></select></label>
+<label>交期<input name="lead_time" maxlength="200" required value="{{ reply_input.lead_time }}"></label><label>方案<select name="mode" required>{% if reply_input.request_key %}<option value="">请选择</option>{% endif %}<option value="stock"{% if reply_input.mode == 'stock' %} selected{% endif %}>现货</option><option value="dye"{% if reply_input.mode == 'dye' %} selected{% endif %}>按确认规格染色</option></select></label><label>供应商规格<input name="specification" maxlength="500" required value="{{ reply_input.specification }}"></label>
+<fieldset{% if quantities|length > 1 %} aria-describedby="reply-tier-help"{% endif %}>
+<legend>适用数量档</legend>
+{% if quantities|length > 1 %}<p id="reply-tier-help">只勾选本次单价适用的数量档。单价不同，请分次追加回复。</p>{% endif %}
+{% for quantity in quantities %}<label><input type="checkbox" name="applies_to" value="{{ quantity }}"{% if quantity in reply_input.applies_to %} checked{% endif %}>{{ quantity }} {{ requirements.quote_unit }}</label>{% endfor %}</fieldset><button type="submit">追加回复</button></form>
+{% if replies %}<h3 id="supplier-comparison" tabindex="-1">已登记回复比较</h3>
+{% if reply_saved %}<p role="status">供应商回复已保存。<a href="#supplier-reply">继续追加回复</a> · <a href="?history=1">比较到厂成本</a></p>{% endif %}
+<div class="table-wrap"><table><thead><tr><th>供应商/凭据</th><th>日期与有效期</th><th>适用数量、最低量与单色 MOQ</th><th>单价、税、运费与样费</th><th>规格、方案与交期</th></tr></thead><tbody>{% for reply in replies %}<tr><td>回复 {{ forloop.counter }} · {{ reply.terms.supplier }} · {{ reply.terms.reference }}<details><summary>原始依据</summary>{{ reply.terms.source }}</details></td><td>{{ reply.terms.source_date }} 至 {{ reply.terms.valid_until }}</td><td>{{ reply.terms.applies_to|join:"、" }} {{ requirements.quote_unit }}；起订量 {{ reply.terms.min_quantity }} {{ reply.terms.unit }}；单色起订量 {{ reply.terms.moq_per_color }} {{ reply.terms.unit }}</td><td>{{ reply.terms.unit_price }} {{ reply.terms.currency }}/{{ reply.terms.unit }}; {% if reply.terms.tax_basis == 'included' %}含税{% elif reply.terms.tax_basis == 'excluded' %}未含税{% else %}税费待核实{% endif %}{% if reply.terms.tax_rate %} {{ reply.terms.tax_rate }}{% endif %}; 运费总额 {{ reply.terms.freight }}; 另收样费 {{ reply.terms.sample_fee }}（{% if reply.terms.sample_fee_included_in_quote %}计入本报价成本{% else %}未计入{% endif %}：{{ reply.terms.sample_terms }}）</td><td>{{ reply.terms.specification }} · {% if reply.terms.mode == 'stock' %}现货{% elif reply.terms.mode == 'dye' %}按确认规格染色{% else %}供货方案待核实{% endif %} · {{ reply.terms.lead_time }}<br>
+{% if reply.exclusion %}<strong>不可选 · {{ reply.exclusion }}</strong>{% else %}样品{% if reply.terms.sample_status == 'passed' %}合格{% else %}待核实{% endif %} · 交期{% if reply.terms.delivery_status == 'possible' %}可满足{% else %}待核实{% endif %}
+{% if reply.terms.sample_status != 'passed' or reply.terms.delivery_status != 'possible' %}<br>
+{% if reply.terms.sample_status != 'passed' %}请索取本规格的试样编号和检验结论。{% endif %}
+{% if reply.terms.delivery_status != 'possible' %}请确认各数量档的可交日期。{% endif %}
+<a href="#supplier-reply">按凭据追加回复</a>{% endif %}
+{% endif %}</td></tr>{% endfor %}</tbody></table></div>
+{% with product=requirements.item_label|add:" · "|add:requirements.specification %}
+{% if "植绒" in product or "提花" in product or "定位印" in product or "加硬底布" in product or "不掉亮片" in product %}
+<aside class="quote-note"><strong>报价前核对特殊工艺</strong>
+<p>商品名称或规格提到了特殊工艺，请先确认是否适用。若适用，即使样品合格，也要逐档核对实际承接工厂、试做凭据和确认日期，再核实工艺加价、税运和交期。</p>
+<p>取得新依据后，<a href="#supplier-reply">追加供应商回复</a>并填写「原始回复或凭据」。转单后在「款式与包装」标明必核工艺，在「供应商比选」登记承接依据，再按供应商实报核价。</p></aside>
+{% endif %}{% endwith %}
+<h3 id="customer-quote" tabindex="-1">按已选回复创建正式个人报价草稿</h3><p>币种必须与每份供应商回复一致；数量、单位换算、税费、运费与样费均由服务器重新核算并写入不可变报价版本。毛利由老板逐档确认。</p>
+<form method="post" action="{% url 'enterprise-owner-quote-sourcing-detail' selected.pk %}">{% csrf_token %}<input type="hidden" name="action" value="create_customer_quote"><input type="hidden" name="request_key" value="{{ quote_request_key }}">
+{% if quote_input.request_key %}<p role="status">请核对每档的回复和毛利。已失效或不符合数量、币种、有效期的回复需重新选择，确认后再创建报价。</p>{% endif %}
+<p id="quote-date-help">按日期框显示的顺序逐段输入，或用日历选择。客户报价有效期从今天起，最晚到所选回复中最早的到期日。</p>
+<label>报价币种<input name="quote_currency" pattern="[A-Z]{3}" maxlength="3" required value="{{ quote_input.quote_currency }}"></label>
+<label for="quote-until">客户报价有效至<input id="quote-until" type="date" name="valid_until" required aria-describedby="quote-date-help" value="{{ quote_input.valid_until }}"></label>
+<label>单价小数精度<input type="number" name="price_precision" min="0" max="6" required value="{{ quote_input.price_precision }}"></label>
+{% if can_budget_yards %}
+<fieldset>
+  <legend>按米报价的用码预算（选填）</legend>
+  <label>预算系数（码/米）<input name="budget_yards_per_metre" inputmode="decimal" maxlength="10" placeholder="例如 1.1" aria-describedby="yard-budget-note" value="{{ quote_input.budget_yards_per_metre }}"></label>
+  <p id="yard-budget-note">留空按 1 码 = 0.9144 米精确换算。可填 1.09361330 至 1.99999999，最多 8 位小数。填 1.1 时，每米按 1.1 码的材料价及相应税额计入成本。</p>
+  <p>仅用于本次所选按码计价的回复。按米计价的回复、整批运费和样费不变。数量、起订门槛和备料仍按实际长度核对。</p>
+</fieldset>
+{% endif %}
+{% for tier in quote_tiers %}
+<fieldset class="quote-tiers">
+<legend id="tier-{{ forloop.counter }}">数量档 {{ tier.quantity }} {{ requirements.quote_unit }}</legend>
+<input type="hidden" name="quantity_{{ forloop.counter }}" value="{{ tier.quantity }}">
+<label><span id="tier-reply-{{ forloop.counter }}">选择供应商回复</span>
+<select name="reply_{{ forloop.counter }}" required aria-labelledby="tier-{{ forloop.counter }} tier-reply-{{ forloop.counter }}">
+<option value="">请选择</option>
+{% for reply in replies %}{% if tier.quantity in reply.eligible_quantities %}
+<option value="{{ reply.pk }}" data-valid-until="{{ reply.terms.valid_until }}"{% if tier.choice == reply.pk %} selected{% endif %}>回复 {{ forloop.counter }} · 有效至 {{ reply.terms.valid_until }} · {{ reply.terms.supplier }} · {{ reply.terms.reference }} · {{ reply.terms.unit_price }} {{ reply.terms.currency }}/{{ reply.terms.unit }}</option>
+{% endif %}{% endfor %}
+</select></label>
+<label><span id="tier-margin-{{ forloop.counter }}">目标毛利 %</span>
+<input name="margin_{{ forloop.counter }}" inputmode="decimal" value="{{ tier.margin }}" required aria-labelledby="tier-{{ forloop.counter }} tier-margin-{{ forloop.counter }}"></label>
+</fieldset>
+{% endfor %}
+{% for i in "12345" %}{% if forloop.counter > quantities|length %}<input type="hidden" name="quantity_{{ i }}" value=""><input type="hidden" name="reply_{{ i }}" value=""><input type="hidden" name="margin_{{ i }}" value="">{% endif %}{% endfor %}
+{% if not missing_reply_quantities %}
+<div id="quote-expiry" data-today="{{ today }}" hidden>
+  <span role="status"></span>
+  <button type="button" hidden>填入最早到期日</button>
+</div>
+{% endif %}
+{% if missing_reply_quantities %}
+<p role="status">{{ missing_reply_quantities|join:"、" }} {{ requirements.quote_unit }} 暂无可选回复。请核对数量、起订量和有效期，<a href="#supplier-reply">按凭据追加供应商回复</a>。</p>
+{% endif %}
+<button type="submit">复核并创建报价版本</button></form>
 {% endif %}</section>{% endif %}
-{% if records %}<section><h2>我创建的询价</h2><ul>{% for record in records %}<li><a href="{% url 'enterprise-owner-quote-sourcing-detail' record.pk %}">{{ record.requirements.customer_label }} · {{ record.requirements.item_label }} · {{ record.created_at|date:"Y-m-d H:i" }}</a></li>{% endfor %}</ul></section>{% endif %}
-</main>{% include "enterprise_portal/live_permissions.html" %}</body></html>
+{% if records %}<section id="my-inquiries"><h2>我创建的询价</h2>
+<ul>{% for record in records %}<li><a href="{% url 'enterprise-owner-quote-sourcing-detail' record.pk %}"{% if selected.pk == record.pk %} aria-current="page"{% endif %}>{{ record.requirements.customer_label }} · {{ record.requirements.item_label }} · {{ record.created_at|date:"Y-m-d H:i" }}</a></li>{% endfor %}</ul>
+{% if records.has_other_pages %}
+<nav aria-label="询价记录翻页">
+  {% url 'enterprise-owner-quote-sourcing' as list_url %}
+  {% if records.has_previous %}<a href="{{ list_url }}?sourcing_page={{ records.previous_page_number }}#my-inquiries">上一页</a>{% endif %}
+  <span>第 {{ records.number }} 页，共 {{ records.paginator.num_pages }} 页</span>
+  {% if records.has_next %}<a href="{{ list_url }}?sourcing_page={{ records.next_page_number }}#my-inquiries">下一页</a>{% endif %}
+</nav>
+{% endif %}
+</section>{% endif %}
+</main>{% include "enterprise_portal/live_permissions.html" %}{% if selected %}<script src="{% static 'enterprise_portal/trade-section-links.js' %}" defer></script>{% endif %}</body></html>

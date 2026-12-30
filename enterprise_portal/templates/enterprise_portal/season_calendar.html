@@ -1,0 +1,46 @@
+<section>
+  <h2>从到货日倒排</h2>
+  <p>每批可填 1 至 6 条产品线。请按客户或展会已确认的日期填写，四段用时按自然日连续倒推，包含周末和节假日。每段可填 0 至 365 天，填 0 表示同日衔接。整条留空可跳过。</p>
+  <form method="post" action="?seasons=1">{% csrf_token %}
+    {% include "enterprise_portal/trade_fields.html" with form=season_settings %}
+    {{ season_lines.management_form }}{{ season_lines.non_form_errors }}
+    {% for line in season_lines %}
+    <details {% if forloop.first or line.has_changed or line.errors %}open{% endif %}>
+      <summary>产品线 {{ forloop.counter }}{% if line.name.value %} · {{ line.name.value }}{% elif not forloop.first %}（选填）{% endif %}</summary>
+      {% include "enterprise_portal/trade_fields.html" with form=line %}
+    </details>
+    {% endfor %}
+    <button name="action" value="preview">按日期预览</button>
+    {% if preview %}
+      <h3>尚未保存 · {{ preview|length }} 个节点</h3>
+      {% if overlaps %}<aside>本批打样时段重叠，若共用人手或设备，请先协调。{{ overlaps|join:"、" }}。</aside>{% endif %}
+      <p>仅按输入的用时计算，未核对产能和运输班次。保存后提醒只进入本人工作总览，不发送消息。各节点可单独修改，不会联动改期。</p>
+      <div class="scroll season-preview"><table>
+        <thead><tr><th>节点日期</th><th>产品线与阶段</th><th>开始提醒</th></tr></thead>
+        <tbody>{% for m in preview %}
+          <tr><td><span aria-hidden="true">节点日期 </span>{{ m.due|date:"Y-m-d" }}{% if m.due < now %} <em>已过期</em>{% endif %}</td>
+            <td>{{ m.title }}</td><td><span aria-hidden="true">开始提醒 </span>{{ m.remind_on|date:"Y-m-d" }}</td></tr>
+        {% endfor %}</tbody>
+      </table></div>
+      <input type="hidden" name="review" value="{{ review }}">
+      <div class="bar"><button class="primary" name="action" value="save">确认保存 {{ preview|length }} 个节点</button>
+        <small>修改后请重新预览。预览保留 30 分钟。</small></div>
+    {% endif %}
+  </form>
+</section>
+<section>
+  <h2>已登记的开发事项 · {{ calendar.paginator.count }}</h2>
+  {% if saved and not season_settings.is_bound %}<p class="ok" role="status">已保存开发事项。</p>{% endif %}
+  {% for m in calendar %}
+    {% ifchanged m.due.year %}<h3>{{ m.due|date:"Y 年" }}</h3>{% endifchanged %}
+    <div class="line">
+      <span class="flag {{ m.level }}">{{ m.status }}</span>
+      <div><a href="?edit={{ m.pk }}"><strong>{{ m.title }}</strong></a>
+        <small>{{ m.contact }}　{{ m.due|date:"Y-m-d" }} 截止　{% if m.done_on %}已办结{% else %}{{ m.remind_on|date:"Y-m-d" }} 起提醒{% endif %}</small>
+        <small>{{ m.details|truncatechars:100 }}</small>
+      </div>
+    </div>
+  {% empty %}<p>尚未登记开发事项。</p>{% endfor %}
+  {% if calendar.has_previous %}<a href="?seasons=1&amp;m={{ calendar.previous_page_number }}">上一页</a>{% endif %}
+  {% if calendar.has_next %}<a href="?seasons=1&amp;m={{ calendar.next_page_number }}">下一页</a>{% endif %}
+</section>

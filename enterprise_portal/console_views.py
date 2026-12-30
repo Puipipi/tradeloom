@@ -245,19 +245,20 @@ def console(request, component=None):
     can_manage_dns_monitor = False
     if owner and component in (None, "operations"):
         from .email_login import is_verified_enterprise_session
-        from .owner_dns_monitor import owner_projection
+        from .owner_dns_monitor import display_status as dns_display_status, owner_projection
         dns_monitor, dns_monitor_events = owner_projection(request.user)
         can_manage_dns_monitor = is_verified_enterprise_session(request)
         result_code = request.GET.get("dns_monitor_result", "")[:64]
         dns_monitor_result = {
             "registered": "已启用手动监控；请点击“立即检查”建立基线。",
-            "checked": "检查已完成；请查看状态和变更摘要。",
             "cloudflare_not_configured": "服务器 Cloudflare 固定凭据槽尚未配置。",
             "cloudflare_configuration_invalid": "服务器 Cloudflare 固定配置不可用。",
             "vault_unavailable": "受保护的服务器凭据库暂不可用，可稍后重试。",
             "cloudflare_zone_unverified": "配置的 Cloudflare Zone 未能核实。",
             "cloudflare_zone_changed_rebind_required": "配置的 Zone 已变化；当前监控未重绑，需明确重新建立基线。",
-            "cloudflare_http_error": "Cloudflare 未接受读取请求，请检查只读 API 权限后重试。",
+            "provider_http_error": "Cloudflare 未接受读取请求，请核对读取权限或稍后重试。",
+            "provider_invalid_response": "Cloudflare 返回的内容无法识别，本次无法比较。",
+            "stored_snapshot_invalid": "上次保留的对照记录不完整，请联系管理员核对。",
             "provider_unavailable": "Cloudflare 读取暂不可用，可稍后重试。",
             "provider_redirect_refused": "Cloudflare 请求未按固定 HTTPS 地址返回，已拒绝。",
             "provider_response_too_large": "Cloudflare 响应超过安全上限，未保存快照。",
@@ -275,17 +276,18 @@ def console(request, component=None):
             "rebound": "当前 Zone 锚点已清除；请明确执行检查以核实新 Zone 并建立新基线。",
             "rebind_not_required": "只有检测到 Zone 已变化时才可重新绑定。",
         }.get(result_code, "")
-        dns_monitor_label = {
-            "registered": "尚未检查",
-            "ready": "正常",
-            "zone_changed": "Zone 配置已变化，需要明确重绑",
-            "unavailable": "暂不可用，可重试",
-        }.get(dns_monitor.status if dns_monitor else "", "")
+        dns_monitor_label = dns_display_status(dns_monitor, dns_monitor_events)
         from .owner_sitemap_monitor import projection as sitemap_projection, review_task_projection
         sitemap_monitor, sitemap_monitor_events = sitemap_projection(request.user)
         if can_manage_dns_monitor:
             sitemap_review_tasks = review_task_projection(request.user)
         sitemap_code = request.GET.get("sitemap_result", "")[:64]
+        # A previous check URL can be revisited after a failure or site rebind.
+        if sitemap_code == "checked" and not (
+            sitemap_monitor and sitemap_monitor.status == "ready"
+            and sitemap_monitor.baseline_fingerprint and sitemap_monitor.last_checked_at
+        ):
+            sitemap_code = ""
         sitemap_monitor_result = {
             "registered": "已登记站点；点击“立即检查”建立站点地图基线。",
             "checked": "检查已完成；请查看站点状态和变更摘要。",

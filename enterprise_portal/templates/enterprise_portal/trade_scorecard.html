@@ -1,0 +1,35 @@
+{% load l10n %}
+<div id="scorecard">
+<h3>前单表现</h3>
+<p>只对照本人其他已核对的订单，按供应商简称完全一致汇总。请先核实是否同一家厂，样本少时谨慎判断。</p>
+<div class="scroll"><table>
+<thead><tr><th>厂家</th><th>按期收齐 / 已到期或收齐的物料行</th><th>初验无不良 / 到货批次</th><th>交期未统计</th></tr></thead>
+<tbody>{% for name,s in vendor_stats.items %}<tr>
+<td>{{ name }}
+{% if s.followups %}<details><summary>收货处理待跟进 · {{ s.followups|length }} 条</summary>
+<small>仅供复核，不认定责任，不计入评分。箱号只说明用料关联，客诉原因需另行核实。</small>
+{% for row in s.followups %}
+<p>{{ row.number }} · {{ row.status }} · 期限 {{ row.deadline|default:"待核对" }}<br>
+<a href="{% url 'enterprise-trade-operations' %}?order={{ row.order }}&amp;tab=stock&amp;claim={{ row.receipt }}#claim">收货 #{{ row.receipt }} · {{ row.lot|default:"批号待核对" }}</a>
+{% for box in row.boxes %}<a href="{% url 'enterprise-trade-shipping' %}?order={{ row.order }}&amp;tab=pack&amp;box={{ box|unlocalize }}#trace">核对第 {{ box }} 箱客诉</a>
+{% empty %}<small>没有可单独对应的未结客诉，请先核对批次凭据。</small>{% endfor %}</p>
+{% endfor %}</details>{% endif %}</td>
+<td>{% if s.due %}{{ s.on_time }} / {{ s.due }} · {{ s.delivery|floatformat:1 }}%{% else %}暂无可比交期{% endif %}</td>
+<td>{% if s.inspected %}{{ s.clean }} / {{ s.inspected }} · {{ s.quality|floatformat:1 }}%{% else %}暂无验收记录{% endif %}</td>
+<td>尚未到期 {{ s.pending }} · 转料 {{ s.transferred }}</td>
+</tr>{% endfor %}</tbody></table></div>
+<small>按计划到货日检查合格入库数，含备品。逾期未到计入迟交，转入余料的物料行不评交期。同一物料同批号只评初验，未填批号按每条到货记录算一批。</small>
+<h3>按客户要求比选</h3>
+<p>选一条参考报价，比较同款、同一需求量和单位的各厂最新回复。客户越看重哪一项，就把它的权重调高。填 0 表示忽略该项。若已反推采购预算，可填上限排除超支方案。</p>
+<form method="post" action="#scorecard">{% csrf_token %}
+<input type="hidden" name="revision" value="{{ order.revision }}">
+{% include "enterprise_portal/trade_fields.html" with form=match_form %}
+<button name="action" value="compare_suppliers">按当前偏好试算</button></form>
+<small>按权重取平均。成本分为最低可比到厂金额除以本厂金额再乘 100，品质与交期取上表百分比，设计和配合度取录入分数乘 20。只作参考，不会选定或联系厂家。</small>
+{% if ranked %}
+<div aria-live="polite">{% for r in ranked.results %}<p><strong>{{ forloop.counter }}. {{ r.vendor }} #{{ r.key }} · {{ r.points|floatformat:1 }} 分</strong>
+　到厂 {{ r.cost|floatformat:"-6" }} 元{% for name,score in r.breakdown %} · {{ name }} {{ score|floatformat:1 }}{% endfor %}</p>
+{% empty %}<p>目前没有符合本次条件的报价，请先看下方原因。</p>{% endfor %}
+{% for name,key,reason in ranked.excluded %}<small>{{ name }} #{{ key }} · 未参评 · {{ reason }}</small>{% endfor %}</div>
+{% endif %}
+</div>

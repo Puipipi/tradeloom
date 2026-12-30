@@ -205,10 +205,11 @@ def rebind(owner, monitor_id):
         monitor.current_fingerprint = ""
         monitor.record_fingerprints = []
         monitor.baseline_at = None
+        monitor.last_checked_at = None
         monitor.status = "registered"
         monitor.revision += 1
         monitor.save(update_fields=["zone_fingerprint", "baseline_fingerprint", "current_fingerprint",
-                                    "record_fingerprints", "baseline_at", "status", "revision", "updated_at"])
+                                    "record_fingerprints", "baseline_at", "last_checked_at", "status", "revision", "updated_at"])
         return monitor.revision
 
 
@@ -219,6 +220,25 @@ def owner_projection(owner):
     events = list(EnterpriseOwnerDnsChangeEvent.objects.filter(owner=owner, monitor=monitor)
                   .order_by("-revision")[:20])
     return monitor, events
+
+
+def display_status(monitor, events):
+    if not monitor:
+        return ""
+    if monitor.status != "ready":
+        return {
+            "registered": "尚未检查",
+            "zone_changed": "监控的域名已变化，请核对后重新绑定",
+            "unavailable": "这次未读到完整记录，原有对照资料未改",
+        }.get(monitor.status, "状态待核对")
+    if getattr(monitor, "baseline_at", None) and monitor.last_checked_at == monitor.baseline_at:
+        return "首次读取完成，已留作下次对照"
+    event = next((row for row in events if row.revision == monitor.revision), None)
+    if event:
+        if not isinstance(event.summary, dict) or not {"added", "removed"} <= event.summary.keys():
+            return "本次变更摘要不完整，请联系管理员核对"
+        return f"与上次完整读取相比，新增 {event.summary['added']} 条，移除 {event.summary['removed']} 条"
+    return "与上次完整读取相比，域名记录没有变化"
 
 
 def public_status(monitor):
@@ -235,6 +255,11 @@ def check(owner, monitor_id, *, transport=None):
         raise CheckFailure("monitor_not_found")
     captured_revision = monitor.revision
     try:
+        previous_records = monitor.record_fingerprints
+        if not isinstance(previous_records, list) or any(
+                not isinstance(item, str) or not re.fullmatch(r"[0-9a-f]{64}", item)
+                for item in previous_records):
+            raise CheckFailure("stored_snapshot_invalid")
         zone, token = _configured_credentials()
         zone_fp, current_fp, record_fps = _fetch_complete_snapshot(
             zone, token, monitor.zone_fingerprint, transport,
@@ -267,9 +292,7 @@ def check(owner, monitor_id, *, transport=None):
         else:
             is_baseline = not latest.baseline_fingerprint
             previous_fp = latest.current_fingerprint
-            previous_records = latest.record_fingerprints if isinstance(latest.record_fingerprints, list) else []
-            if any(not isinstance(item, str) or not re.fullmatch(r"[0-9a-f]{64}", item)
-                   for item in previous_records):
+            if latest.record_fingerprints != previous_records:
                 raise CheckFailure("stored_snapshot_invalid")
             previous_rows = Counter(previous_records)
             current_rows = Counter(record_fps)

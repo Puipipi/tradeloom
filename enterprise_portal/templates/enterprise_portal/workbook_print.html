@@ -1,0 +1,45 @@
+{% load l10n static %}<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>区域核对 · {{ sheet.title }} · {{ region }}</title>
+  <link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}">
+  <link rel="stylesheet" href="{% static 'enterprise_portal/workbook-print.css' %}">
+  <script src="{% static 'enterprise_portal/workbook-print.js' %}" defer></script>
+</head>
+<body class="region-review">
+  <nav aria-label="区域核对">
+    <a href="?sheet={{ sheet.sheet_index }}&amp;row_start={{ row_start|unlocalize }}&amp;col_start={{ col_start|unlocalize }}">← 返回原区域</a>
+    <button type="button" id="print-region">打印或另存 PDF</button>
+    <span>只需电子版时，在打印窗口选择保存为 PDF。</span>
+  </nav>
+  <main>
+    <header>
+      <h1>{{ sheet.title }} · {{ region }}</h1>
+      <p>区域核对表 · 行列号与原表一致，公式未计算。{% if pictures %}本区域的图片见表后。{% endif %}{% if wps_truncated %}WPS 图片只检查了本区域前 100 处。{% endif %}</p>
+    </header>
+    <div class="review-grid" tabindex="0" aria-label="所选区域">
+      <table>
+        <colgroup><col>{% for col in columns %}<col{% if col in wide_columns %} class="review-wide"{% endif %}>{% endfor %}</colgroup>
+        <thead><tr><th scope="col">行</th>{% for col in columns %}<th scope="col">{{ col }}</th>{% endfor %}</tr></thead>
+        <tbody>{% localize off %}{% for number, row in rows %}
+          <tr><th scope="row">{{ number }}</th>{% for value in row %}<td>{{ value }}</td>{% endfor %}</tr>
+        {% endfor %}{% endlocalize %}</tbody>
+      </table>
+    </div>
+    {% if pictures %}
+      <section>
+        <h2>图片核对 · {{ sheet.title }} · {{ region }}</h2>
+        {% for picture in pictures %}
+          <figure>
+            {% if picture.jpeg %}<img src="data:image/jpeg;base64,{{ picture.jpeg }}" alt="{{ picture.coordinate }} 参考图">{% elif picture.omitted %}超过 16 张，请查看原件。{% else %}无法预览，请查看原件。{% endif %}
+            <figcaption>{{ picture.coordinate }} · {{ picture.kind }}</figcaption>
+          </figure>
+        {% endfor %}
+      </section>
+    {% endif %}
+  </main>
+  {% include "enterprise_portal/live_permissions.html" %}
+</body>
+</html>

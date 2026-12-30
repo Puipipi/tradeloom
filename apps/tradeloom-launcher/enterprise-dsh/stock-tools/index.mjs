@@ -59,7 +59,7 @@ export function apply(ctx) {
   if (process.env.TRADELOOM_ACCOUNT_STOCK_TOOLS !== '1' || home !== process.env.DSH_HOME) return
   ctx.tools.register({
     name: 'tradeloom_stock_entry_list',
-    description: 'Read up to 20 ERPNext Stock Entries for the signed-in company. Pass the previous result’s next_offset to continue.',
+    description: 'Read up to 20 Stock Entries available through the ERPNext connection. Check company on each entry. These are movements, not current stock balances. Pass the previous result’s next_offset to continue.',
     parameters: {
       type: 'object', additionalProperties: false,
       properties: { offset: { type: 'integer', minimum: 0, description: 'Zero-based page offset. Omit for the first page.' } },

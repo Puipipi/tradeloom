@@ -13,9 +13,12 @@
     for (const view of views) view.hidden = view.dataset.pdView !== name
     document.dispatchEvent(new CustomEvent('pd:show', { detail: { tab: name } }))
   }
+  // The retained Windows pane can stop painting on a fragment change,
+  // including replaceState. Keep tab and disclosure state in this document.
+  const desktop = () => document.documentElement.dataset.tradeloomDesktop === '1'
   function select(tab) {
     show(tab.dataset.pdTab)
-    history.replaceState(null, '', '#' + tab.dataset.pdTab)
+    if (!desktop()) history.replaceState(null, '', '#' + tab.dataset.pdTab)
   }
   for (const [index, tab] of tabs.entries()) {
     tab.addEventListener('click', () => select(tab))
@@ -28,21 +31,31 @@
       target.focus()
     })
   }
-  function restore() {
-    const key = location.hash.slice(1)
+  function restore(key = location.hash.slice(1), moveFocus = false) {
     const anchor = document.getElementById(key)
     const view = anchor?.closest('[data-pd-view]')
     show(view?.dataset.pdView || tabs.find(tab => tab.dataset.pdTab === key)?.dataset.pdTab ||
          document.querySelector('#sku-panel').dataset.start)
     if (anchor && view) {
       for (let el = anchor; el; el = el.parentElement) if (el.tagName === 'DETAILS') el.open = true
+      if (moveFocus) {
+        // Continue keyboard navigation at the revealed form, not the old link.
+        if (anchor.tabIndex < 0 && !anchor.hasAttribute('tabindex')) anchor.tabIndex = -1
+        anchor.focus({ preventScroll: true })
+      }
       anchor.scrollIntoView({ block: 'start' })
     }
   }
-  window.addEventListener('hashchange', restore)
+  window.addEventListener('hashchange', () => restore())
   document.addEventListener('click', event => {
     const link = event.target.closest('a[href^="#"]')
-    if (link && link.hash === location.hash) restore()
+    if (!link || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey ||
+        event.shiftKey || event.altKey || link.hasAttribute('download') || link.target) return
+    const key = link.hash.slice(1)
+    if (desktop() && document.getElementById(key)?.closest('[data-pd-view]')) {
+      event.preventDefault()
+      restore(key, true)
+    } else if (link.hash === location.hash) restore()
   })
   restore()
 })()

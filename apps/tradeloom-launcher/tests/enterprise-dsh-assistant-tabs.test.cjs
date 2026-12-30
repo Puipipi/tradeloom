@@ -9,7 +9,7 @@ const { stageRenderer } = require('../enterprise-dsh/stage-renderer.cjs')
 
 class Element {
   constructor(tag, className, textContent) {
-    Object.assign(this, { tag, className, textContent, children: [], dataset: {}, style: {}, attributes: {} })
+    Object.assign(this, { tag, className, textContent, children: [], dataset: {}, style: {}, attributes: {}, offsetWidth: 180, offsetHeight: 130 })
   }
   setAttribute(name, value) { this.attributes[name] = value }
   removeAttribute(name) { delete this.attributes[name] }
@@ -127,6 +127,10 @@ test('staged Original assistant menu mounts and switches granted role tabs, incl
     }, content)
     assert.equal(window.enterpriseAssistantTabs.has(panel), true)
     const tabs = panel.querySelector('.business-assistant-tabs')
+    const add = el('button', 'pi-tab-add')
+    add.getBoundingClientRect = () => ({ left: 1200, bottom: 140, width: 24 })
+    header.append(add)
+    tabs.getBoundingClientRect = () => ({ left: 0, bottom: 0, width: 0 })
     const components = el('div', 'pi-component-tabs', fixed.label)
     components.append(el('button', '', fixed.label))
     header.append(components)
@@ -138,6 +142,8 @@ test('staged Original assistant menu mounts and switches granted role tabs, incl
     for (const seat of [first, second]) {
       window.enterpriseAssistantTabs.open(panel)
       const menu = document.body.children[0]
+      assert.equal(menu.style.left, '1092px')
+      assert.equal(menu.style.top, '145px')
       assert.ok(menu.children.some(item => item.textContent === second.label))
       click(menu.children.find(item => item.textContent === seat.label))
       assert.equal(selected(), seat.label)
@@ -156,4 +162,160 @@ test('staged Original assistant menu mounts and switches granted role tabs, incl
     assert.equal(window.enterpriseAssistantTabs.has(panel), false)
     assert.deepEqual(calls.at(-1), ['remove', fixed.id, 'scene-change'])
   }
+})
+
+test('panel trigger icons, keyboard dismissal and the assistant picker share the same focus owner', t => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'tl-panel-keyboard-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  stageRenderer(dir)
+  const js = readFileSync(path.join(dir, 'replica-ui/panel-interactions.js'), 'utf8')
+  const listeners = new Map()
+  const doc = {
+    addEventListener: (name, handler) => listeners.set(name, handler),
+    removeEventListener: name => listeners.delete(name),
+    querySelectorAll: () => [],
+  }
+  const buttons = [0, 1, 2].map(index => ({ index, focus() { doc.activeElement = this } }))
+  const icon = {}
+  const opener = {
+    tabIndex: 0, setAttribute(name, value) { this[name] = value },
+    contains: node => node === icon || node === opener,
+    focus() { doc.activeElement = this },
+  }
+  const element = {
+    contains: node => buttons.includes(node),
+    querySelectorAll(selector) {
+      assert.equal(selector, 'button:not(:disabled)')
+      return buttons
+    },
+  }
+  const scope = { document: doc, window: {}, menu: null }
+  runInNewContext(js.slice(js.indexOf('function closeMenu('), js.indexOf('function restoreEntries(')), scope)
+  for (const exit of ['Escape', 'Tab']) {
+    opener.focus()
+    scope.adoptMenu(element, opener, {})
+    buttons[0].focus()
+    assert.equal(opener['aria-expanded'], 'true')
+    for (const kind of ['pointerdown', 'mousedown']) listeners.get(kind)({ target: icon })
+    assert.equal(scope.menu.button, opener)
+    for (const [key, index] of [['ArrowUp', 2], ['ArrowDown', 0], ['End', 2], ['Home', 0]]) {
+      let handled = false
+      listeners.get('keydown')({ key, preventDefault() { handled = true } })
+      assert.ok(handled)
+      assert.equal(doc.activeElement, buttons[index])
+    }
+    let handled = false
+    listeners.get('keydown')({ key: exit, preventDefault() { handled = true } })
+    assert.equal(handled, exit === 'Escape')
+    assert.equal(doc.activeElement, opener)
+    assert.equal(opener['aria-expanded'], 'false')
+    assert.equal(listeners.size, 0)
+  }
+  scope.adoptMenu(element, opener, {})
+  listeners.get('pointerdown')({ target: {} })
+  assert.equal(scope.menu, null)
+})
+
+test('staged panel menu offers scene presets without changing tabs, popups or scene labels', t => {
+  const destination = mkdtempSync(path.join(tmpdir(), 'tl-panel-presets-'))
+  t.after(() => rmSync(destination, { recursive: true, force: true }))
+  stageRenderer(destination)
+  const source = readFileSync(path.join(destination, 'replica-ui/panel-interactions.js'), 'utf8')
+  const grid = {}, panel = { closest: () => grid, classList: { contains: () => false }, querySelector: () => null }
+  const presets = {}, calls = []
+  const scope = {
+    ACTIONS: [], states: new Map(), closeMenu() {}, onOutsideMenu() {}, onMenuKey() {},
+    window: { sourcePanelTabs: { entries: () => [] } },
+    document: { createElement: tag => new Element(tag), getElementById: () => grid, body: new Element('body'), addEventListener() {} },
+    sceneGridInfo: () => ({ sceneId: 'center' }), sceneKeyFor: () => 'center', readLayoutPresets: () => presets,
+    restoreEntries: () => [], arrangementEntries: () => [], activateMenuEntry: entry => calls.push([entry.sceneId, entry.presetAction]),
+  }
+  const section = (name, next) => source.slice(source.indexOf('function ' + name), source.indexOf('function ' + next))
+  runInNewContext(section('layoutPresetEntries', 'arrangeSceneGroup') + section('openMenu', 'setFullscreenButton'), scope)
+  const menu = (target, options) => {
+    scope.openMenu(null, target, options)
+    return scope.document.body.children.at(-1).children
+  }
+  const labels = ['保存当前为预设', '使用已保存预设', '恢复默认预设']
+  const entries = menu(panel)
+  assert.deepEqual(entries.map(item => item.textContent), labels.map(label => '场景布局 · ' + label))
+  assert.equal(entries[1].disabled, true)
+  presets.center = {}
+  const enabled = menu(panel)
+  assert.equal(enabled[1].disabled, false)
+  enabled.forEach(item => item.click())
+  assert.deepEqual(calls, [['center', 'save'], ['center', 'apply'], ['center', 'default']])
+  const point = { x: 10, y: 20 }
+  assert.deepEqual(menu(null, { point }).map(item => item.textContent), labels)
+  assert.equal(menu(panel, { tabsOnly: true }).some(item => item.textContent.includes('预设')), false)
+  assert.equal(menu({ ...panel, closest: () => null }, { point }).length, 0)
+  // The business view retains its local companion and folder in the DOM.
+  const local = { hidden: false, closest: selector => selector === '[hidden]' && local.hidden ? local : null }
+  const files = { ...panel, querySelector: selector => selector.includes('[data-list-view="files"]') ? local : null }
+  const actions = () => menu(files).map(item => item.textContent).filter(label => label.endsWith('目录'))
+  assert.deepEqual(actions(), ['重新读取目录', '关闭目录'])
+  local.hidden = true
+  assert.deepEqual(actions(), [])
+  local.hidden = false
+  assert.deepEqual(actions(), ['重新读取目录', '关闭目录'])
+})
+
+test('grouped source layout rotates visible slots, persists and reapplies the saved projection', t => {
+  const destination = mkdtempSync(path.join(tmpdir(), 'tl-projected-layout-'))
+  t.after(() => rmSync(destination, { recursive: true, force: true }))
+  stageRenderer(destination)
+  const read = name => readFileSync(path.join(destination, 'replica-ui', name), 'utf8')
+  const source = read('panel-interactions.js'), tabs = read('panel-tabs.js')
+  const section = (name, next) => source.slice(source.indexOf('function ' + name), source.indexOf('function ' + next))
+  const sceneId = 'user-profile', grid = {}, data = new Map(), notices = []
+  const ids = ['sources', 'files', 'preview', 'source-chat']
+  const geometry = ids.map((id, index) => ({ id, col: index + 1, row: 1, w: 1, h: 1 }))
+  const panels = geometry.map(({ id }) => ({ dataset: { panelId: id }, classList: { contains: () => false }, style: {} }))
+  const info = { sceneId, geometry, panels, columns: 4, rows: 1 }
+  const leaf = id => ({ kind: 'leaf', id })
+  const split = (first, second, path = 'r') => ({ kind: 'split', axis: 'x', path, ratio: .5, boundary: 1, first, second })
+  const full = split(split(leaf('sources'), leaf('preview'), 'r0'), split(leaf('files'), leaf('source-chat'), 'r1'))
+  const store = groups => data.set('uiScenePanelTabs:v1', JSON.stringify({ [sceneId]: groups }))
+  store([{ slot: 'sources', tabs: ['sources'], active: 'sources' },
+    { slot: 'files', tabs: ids.slice(1), active: 'source-chat' }])
+  const localStorage = { getItem: key => data.get(key), setItem: (key, value) => data.set(key, value) }
+  const scope = {
+    window: { localStorage }, localStorage, document: { getElementById: () => grid }, states: new Map(),
+    closedPanelProjection: undefined, activeTreeResize: null, activeGridResize: null, resizeTrees: new Map([[sceneId, { tree: full, geometry }]]),
+    SPLIT_TREE_STORAGE_KEY: 'tree', CLOSED_PANELS_STORAGE_KEY: 'closed', TRACK_STORAGE_KEY: 'tracks',
+    LAYOUT_PRESETS_STORAGE_KEY: 'presets', sceneGridInfo: () => info, defaultClosedPanelIds: () => [],
+    closedPanelStore: () => ({}), readTrackPreferences: () => ({ scenes: {} }), applyClosedPanels() {},
+    getSceneTracks: () => ({ columns: [1, 1, 1, 1], rows: [1] }), announce: text => notices.push(text),
+    updateResizeHandles() { scope.rects = scope.treeRects(scope.closedPanelProjectionFor(info).tree,
+      { left: 0, top: 0, width: 800, height: 600 }, { x: 0, y: 0 }) },
+  }
+  // Use the staged public API, including the detached-window tab state.
+  // Slicing at replace() discarded groups() when its implementation moved.
+  scope.window.addEventListener = () => {}
+  scope.document.addEventListener = () => {}
+  runInNewContext(tabs, { window: scope.window, document: scope.document })
+  assert.equal(scope.window.sourcePanelTabs.visible(info).get('files'), 'source-chat')
+  runInNewContext(source.slice(0, source.indexOf('})());') + 6)
+    + section('projectVisiblePanels', 'applyClosedPanelReflow')
+    + section('arrangeProjectedGroup', 'arrangementEntries')
+    + section('readSplitTrees', 'updateConfiguredGeometry')
+    + section('validPresetGeometry', 'saveSplitTree')
+    + section('savedTree', 'treeFor') + section('treeTopology', 'buildMeasuredTree')
+    + section('treeRects', 'gridContentBounds'), scope)
+  const arrange = (id, axis) => scope.arrangeSceneGroup(sceneId, id, axis)
+  assert.equal(arrange('sources', 'y'), true)
+  assert.equal(scope.rects.get('files').top, 300)
+  assert.equal(scope.rects.get('sources').width, 800)
+  assert.deepEqual(JSON.parse(data.get('tree')).scenes[sceneId].tree, full)
+  scope.closedPanelProjection = undefined
+  assert.equal(scope.closedPanelProjectionFor(info).tree.axis, 'y')
+  scope.runLayoutPreset(grid, 'save', sceneId)
+  assert.equal(arrange('source-chat', 'x'), true, 'active tab resolves to the files slot')
+  assert.equal(scope.rects.get('files').left, 400)
+  assert.equal(arrange('preview', 'y'), false, 'inactive tab cannot rotate another group')
+  scope.runLayoutPreset(grid, 'apply', sceneId)
+  assert.equal(notices.at(-1), '已应用保存的布局预设。')
+  assert.equal(scope.rects.get('files').top, 300)
+  store([{ slot: 'sources', tabs: ids, active: 'preview' }])
+  assert.equal(arrange('preview', 'x'), false, 'one visible group cannot be split by orientation')
 })

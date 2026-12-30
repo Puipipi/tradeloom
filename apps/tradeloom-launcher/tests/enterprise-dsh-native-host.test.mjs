@@ -174,6 +174,45 @@ test('invalid owned readiness URL fails before any HTTP and shuts down its child
   assert.equal(fixture.released, true)
 })
 
+test('account readiness gets its own deadline after slow disk checks', async t => {
+  const timers = []
+  const timeout = AbortSignal.timeout
+  t.mock.method(AbortSignal, 'timeout', ms => {
+    if (ms !== 30000) return timeout(ms)
+    const clock = new AbortController()
+    timers.push(clock)
+    return clock.signal
+  })
+  const { pending } = setup(t, { account: true, ready: null })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.ok(fixture.child)
+  // The check budget expires after verification has finished and the child is starting.
+  timers[0].abort()
+  fixture.child.emit('message', { type: 'ready', url: handoff, injections: [] })
+  const host = await pending
+  assert.equal(timers.length, 2)
+  assert.equal(fixture.sent.length, 0)
+  await host.stop()
+  assert.equal(fixture.released, true)
+})
+
+test('a stalled account still stops when its own startup deadline expires', async t => {
+  const timers = []
+  const timeout = AbortSignal.timeout
+  t.mock.method(AbortSignal, 'timeout', ms => {
+    if (ms !== 30000) return timeout(ms)
+    const clock = new AbortController()
+    timers.push(clock)
+    return clock.signal
+  })
+  const { pending } = setup(t, { account: true, ready: null })
+  await new Promise(resolve => setImmediate(resolve))
+  timers.at(-1).abort()
+  await assert.rejects(pending, /Host startup failed/u)
+  assert.deepEqual(fixture.sent, [{ type: 'shutdown' }])
+  assert.equal(fixture.released, true)
+})
+
 test('cancellation during readiness shuts down its child and releases the profile', async t => {
   const { owner, pending } = setup(t, { ready: null })
   await new Promise(resolve => setImmediate(resolve))
@@ -900,4 +939,15 @@ test('only the opted-in owned role child can ask main for one bounded handoff by
   fixture.child.emit('message', request)
   assert.equal(requested.length, 1)
   assert.equal(requested[0].signal.aborted, true)
+})
+
+test('account scheduler catalog is read-only and rechecks authority', async t => {
+  const { state, post } = await personalPluginFixture(t)
+  state['schedule/catalog'] = { tasks: [] }
+  assert.equal((await post('schedule/catalog')).status, 200)
+  assert.equal((await post('schedule/catalog', { extra: 1 })).status, 403)
+  assert.equal((await post('schedule/deleteInactive')).status, 403)
+  fixture.scopeAllowed = false
+  try { assert.equal((await post('schedule/catalog')).status, 403) }
+  finally { fixture.scopeAllowed = true }
 })

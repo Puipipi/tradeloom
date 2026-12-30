@@ -184,6 +184,16 @@ class EnterprisePurchaseOrderOwnershipTests(TestCase):
         with patch("workbench.erpnext.api._client_from_settings", return_value=self.adapter):
             return getattr(client, method)(path, **kwargs)
 
+    def test_invalid_purchase_schedule_never_reaches_adapter(self):
+        url = "/enterprise/business/api/erpnext/po-drafts"
+        for header, line in [("2026-04-01", None), (None, "2026-04-01"), ("2026-04-05", "2026-04-03")]:
+            payload = {**self.payload(), "transaction_date": "2026-04-02", "schedule_date": header}
+            payload["items"][0]["schedule_date"] = line
+            response = self.request(self.clients[self.owner_a.pk], "post", url,
+                                    {"idempotency_key": "bad-date", "payload": payload})
+            self.assertEqual(response.status_code, 422)
+        self.assertFalse(self.erp_calls)
+
     def test_owner_scoped_replay_and_same_key_do_not_cross_owner(self):
         url = "/enterprise/business/api/erpnext/po-drafts"
         body = {"idempotency_key": "same-raw-key", "payload": self.payload()}

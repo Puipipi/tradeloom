@@ -2,24 +2,23 @@
 <section class="panel" aria-labelledby="intake-fields-title" data-testid="intake-fields-workbench">
   <div class="panel-heading">
     <div><h2 id="intake-fields-title">字段核对</h2><p>{{ candidate_type_label }} · {{ record.display_name }}</p></div>
-    <a class="button secondary small" href="{% url source_detail_route record.pk %}?sheet={{ sheet.sheet_index }}">返回来源预览</a>
     <a class="button secondary small" href="?tab=links">核对与关联</a>
   </div>
   <nav class="button-row" aria-label="候选类型">
     {% for code, label in candidate_types %}
-    <a class="button secondary small" data-testid="intake-type-{{ code }}" href="?tab=fields&amp;type={{ code }}&amp;sheet={{ sheet.sheet_index }}&amp;row={{ preview_row }}&amp;column={{ preview_column }}"{% if code == candidate_type %} aria-current="page"{% endif %}>{{ label }}</a>
+    <a class="button secondary small" data-intake-keep-region data-testid="intake-type-{{ code }}" href="?tab=fields&amp;type={{ code }}&amp;sheet={{ sheet.sheet_index }}&amp;row={{ preview_row }}&amp;column={{ preview_column }}"{% if code == candidate_type %} aria-current="page"{% endif %}>{{ label }}</a>
     {% endfor %}
   </nav>
   {% for message in messages %}<p role="status">{{ message }}</p>{% endfor %}
   {% if mapping_history %}
   <nav class="button-row" aria-label="字段映射版本">
     {% for saved in mapping_history %}
-    <a class="button secondary small" href="?tab=fields&amp;mapping={{ saved.revision }}&amp;type={{ candidate_type }}"{% if mapping.pk == saved.pk %} aria-current="page"{% endif %}>映射 v{{ saved.revision }}</a>
+    <a class="button secondary small" data-intake-keep-region href="?tab=fields&amp;mapping={{ saved.revision }}&amp;type={{ candidate_type }}{% if field_region %}&amp;{{ field_region }}{% endif %}"{% if mapping.pk == saved.pk %} aria-current="page"{% endif %}>映射 v{{ saved.revision }}</a>
     {% endfor %}
   </nav>
   {% endif %}
   {% if historical_mapping %}
-  <p>正在查看历史映射 v{{ mapping.revision }}。<a href="?tab=fields&amp;mapping={{ latest_mapping.revision }}&amp;type={{ candidate_type }}">打开最新映射</a></p>
+  <p>正在查看历史映射 v{{ mapping.revision }}。<a data-intake-keep-region href="?tab=fields&amp;mapping={{ latest_mapping.revision }}&amp;type={{ candidate_type }}{% if field_region %}&amp;{{ field_region }}{% endif %}">打开最新映射</a></p>
   {% endif %}
   <form method="post" data-testid="intake-field-mapping" id="intake-field-mapping">
     {% csrf_token %}
@@ -57,11 +56,14 @@
     <button class="button primary small" type="submit" name="action" value="save" data-testid="intake-save-field-mapping">保存字段映射</button>
     {% endif %}
   </form>
+  {% if price_unit_notice %}
+  <p id="intake-price-unit-notice">已保存的映射 v{{ mapping.revision }} 中，单价取自 {{ price_unit_notice.prices }} 个单元格，单位取自 {{ price_unit_notice.units }} 个单元格。单价与单位未逐项配对，报价前请逐项核对来源。</p>
+  {% endif %}
   {% if mapping and not candidate and not historical_mapping %}
   <form method="post">
     {% csrf_token %}
     <input type="hidden" name="revision" value="{{ mapping.revision }}">
-    <button class="button secondary small" type="submit" name="action" value="candidate" data-testid="intake-generate-production-candidate">生成待确认候选</button>
+    <button class="button secondary small" type="submit" name="action" value="candidate" data-testid="intake-generate-production-candidate"{% if price_unit_notice %} aria-describedby="intake-price-unit-notice"{% endif %}>生成待确认候选</button>
   </form>
   {% endif %}
 </section>
@@ -74,7 +76,9 @@
     {% endif %}
   </div>
   {% if customer_candidate_sent %}
-  <p data-testid="workbook-customer-sent">已送往客户候选。请在客户 → 处理商业候选中确认别名并登记。</p>
+  <p data-testid="workbook-customer-sent">已送往客户候选。
+    {% if customer_candidate_url %}<a class="button secondary small" href="{{ customer_candidate_url }}">处理这条商业候选</a>{% endif %}
+  </p>
   {% elif send_customer %}
   <form method="post">
     {% csrf_token %}

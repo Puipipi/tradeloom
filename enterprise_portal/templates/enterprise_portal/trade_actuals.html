@@ -1,0 +1,23 @@
+<details id="actuals" {% if actual_requested or request.GET.actuals %}open{% endif %}>
+<summary>按凭据复盘实际结算 · 人民币</summary>
+{% if actual_block %}<p>{{ actual_block }}</p>{% else %}
+<p>本单已分配的到账减退款共 {{ paid }} {{ order.currency }}。按本单份额核对，不能填整笔跨单回款。</p>
+{% for entry in actual_receipts %}<p><a href="#order-entry-{{ entry.pk }}">#{{ entry.pk }} {{ entry.details.day }} · {{ entry.details.ref }}</a> · {{ entry.details.direction }} {{ entry.details.amount }} {{ order.currency }}</p>{% endfor %}
+<p>以下金额均为本单人民币合计，凭据只填内部索引。按实际结汇凭证汇总各笔，不套用报价汇率。未发生请填 0，未核清请暂缓。上方实付流水和已核算工钱不会自动叠加。</p>
+<form method="post" action="?order={{ order.pk }}&amp;tab=payment#actuals" autocomplete="off">{% csrf_token %}
+<input type="hidden" name="revision" value="{{ order.revision }}">
+<input type="hidden" name="actual_order" value="{{ order.pk }}">
+<input type="hidden" name="actual_currency" value="{{ order.currency }}">
+{% include "enterprise_portal/trade_fields.html" with form=actual_form %}
+<button name="action" value="review_actuals">仅核算本次结算差额</button>
+<small>不保存填报内容，不登记收付款。结果基于手工核实的数据，不是会计净利润。</small>
+</form>
+{% if actual_result %}{% with a=actual_result d=actual_form.cleaned_data %}
+<h3>本单结算差额 {{ a.difference|floatformat:actual_difference_places }} 元</h3>
+<p>扣费前折合 {{ a.gross }} 元（净入账 {{ d.credited }} ＋ 内扣 {{ d.withheld }}），除以净收 {{ paid }} {{ order.currency }}，实际综合汇率 {{ a.fx|floatformat:"-6" }}。</p>
+<p>实际成本 {{ a.cost }} 元 ＝ 材料 {{ d.materials }}（其中损耗 {{ d.loss }}）＋ 实发人工 {{ d.labor }} ＋ 货代及 FOB {{ d.freight }} ＋ 银行 {{ a.bank }}（内扣与另付）＋ 其他 {{ d.other }}。</p>
+<p>结算差额 ＝ 扣费前折合金额 − 实际成本。损耗、内扣均只计一次。</p>
+{% if a.cost_delta != None %}<p>实际成本减同口径预算：{{ a.cost_delta }} 元。</p>{% endif %}
+{% if a.fx_delta != None %}<p>同一净收款按实际与预算汇率折算的差额：{{ a.fx_delta|floatformat:2 }} 元，仅作比较，不重复计入。</p>{% endif %}
+{% endwith %}{% endif %}
+{% endif %}</details>

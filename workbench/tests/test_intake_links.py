@@ -14,10 +14,10 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection
 from django.db.models import QuerySet
 from django.test import Client, LiveServerTestCase, TransactionTestCase, override_settings
-from django.db.migrations.executor import MigrationExecutor
 from django.utils import timezone
 from openpyxl import Workbook
 
+from workbench.tests.migration_schema import migration_schema
 from workbench.intake.mapping import fingerprint
 from workbench.intake.storage import INTAKE_MARKER, INTAKE_MARKER_CONTENT
 from workbench.models import (
@@ -185,21 +185,31 @@ class IntakeCandidateLinksTests(TransactionTestCase):
         self.assertEqual(IntakeCandidateLink.objects.count(), 0)
 
     def test_0010_preserves_existing_0009_link_then_allows_next_decision(self):
-        _source_a, candidate_a = self.create_candidate("migration-a")
-        _source_b, candidate_b = self.create_candidate("migration-b")
-        path = f"/api/intake/candidates/{candidate_a['id']}/links"
-        existing = self.client.post(
-            path, data=json.dumps({"other_candidate_id": candidate_b["id"], "decision": "suggested"}),
-            content_type="application/json", HTTP_IDEMPOTENCY_KEY="migration-existing-link-001",
-        )
-        self.assertEqual(existing.status_code, 201, existing.content)
-        link_id = existing.json()["link"]["id"]
-        executor = MigrationExecutor(connection)
-        restore_targets = executor.loader.graph.leaf_nodes("workbench")
-        try:
-            executor.migrate([("workbench", "0009_execution_plan_revision")])
-            executor = MigrationExecutor(connection)
-            executor.migrate([("workbench", "0010_intake_candidate_link_history")])
+        def pair_is_unique():
+            with connection.cursor() as cursor:
+                constraints = connection.introspection.get_constraints(cursor, IntakeCandidateLink._meta.db_table)
+            return any(
+                entry["unique"] and set(entry["columns"]) == {"left_candidate_id", "right_candidate_id"}
+                for entry in constraints.values()
+            )
+
+        with migration_schema() as advance:
+            old_apps = advance(("workbench", "0009_execution_plan_revision"))
+            self.assertTrue(pair_is_unique())
+            _source_a, candidate_a = self.create_candidate("migration-a")
+            _source_b, candidate_b = self.create_candidate("migration-b")
+            path = f"/api/intake/candidates/{candidate_a['id']}/links"
+            existing = self.client.post(
+                path, data=json.dumps({"other_candidate_id": candidate_b["id"], "decision": "suggested"}),
+                content_type="application/json", HTTP_IDEMPOTENCY_KEY="migration-existing-link-001",
+            )
+            self.assertEqual(existing.status_code, 201, existing.content)
+            link_id = existing.json()["link"]["id"]
+            OldLink = old_apps.get_model("workbench", "IntakeCandidateLink")
+            self.assertEqual(OldLink.objects.get(pk=link_id).decision, "suggested")
+
+            advance(("workbench", "0010_intake_candidate_link_history"))
+            self.assertFalse(pair_is_unique())
             self.assertEqual(IntakeCandidateLink.objects.filter(pk=link_id).count(), 1)
             follow_up = self.client.post(
                 path, data=json.dumps({"other_candidate_id": candidate_b["id"], "decision": "confirmed", "reason": "second judgment"}),
@@ -210,8 +220,6 @@ class IntakeCandidateLinksTests(TransactionTestCase):
                 left_candidate_id=min(candidate_a["id"], candidate_b["id"]),
                 right_candidate_id=max(candidate_a["id"], candidate_b["id"]),
             ).order_by("-created_at", "-id").values_list("decision", flat=True)), ["confirmed", "suggested"])
-        finally:
-            MigrationExecutor(connection).migrate(restore_targets)
 
     def test_recent_history_stays_first_when_history_exceeds_projection_window(self):
         _source_a, candidate_a = self.create_candidate("large-history-a")

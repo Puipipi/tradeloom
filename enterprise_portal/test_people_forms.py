@@ -35,6 +35,9 @@ class PeopleFormsTests(EmailVerifiedTestCase):
         self.assertContains(response, "织贸工作台")
         self.assertContains(response, "enterprise_portal/console.css")
         self.assertContains(response, "enterprise_portal/people_form.css")
+        self.assertContains(response, "请先保存账号")
+        self.assertContains(response, "身份与登录")
+        self.assertContains(response, 'href="' + reverse("enterprise-login-security") + '"')
         self.assertContains(response, 'name="password1"')
         self.assertContains(response, 'name="groups"')
         self.assertNotContains(response, 'name="email"')
@@ -70,6 +73,36 @@ class PeopleFormsTests(EmailVerifiedTestCase):
             self.assertContains(page, f'href="/enterprise/console/panes/members/?group={group.pk}"')
         self.assertEqual(self.client.post(add + "?from_group=1&from_group=2", {}).status_code, 400)
         self.assertEqual(self.client.post(add + "?from_group=99999999", {}).status_code, 404)
+
+    def test_account_group_guidance_distinguishes_factory_scope_and_order_duties(self):
+        from datetime import date
+        from .models import TradeAssignment, TradeOrder
+
+        scope = Group.objects.create(name="工厂:甲")
+        self.business.permissions.add(Permission.objects.get(
+            content_type__app_label="enterprise_portal", codename="add_enterpriseentry"))
+        add = reverse("enterprise-account-add")
+        for source in (scope, self.business, self.owner):
+            page = self.client.get(add, {"from_group": source.pk})
+            self.assertFalse(page.context["form"].initial.get("groups"))
+            self.assertContains(page, "只有无权限或仅可查看登记的普通自定义组才会预选")
+            self.assertNotContains(page, "未撤回的任务")
+        edit = reverse("enterprise-account-edit", args=[self.member.pk])
+        self.member.groups.add(self.business, scope)
+        order = TradeOrder.objects.create(owner=self.actor, number="HIDDEN-ORDER-232",
+                                          customer="HIDDEN-BUYER-232", currency="CNY", due=date(2031, 1, 1))
+        before = self.client.get(edit)
+        TradeAssignment.objects.create(order=order, member=self.member, duty="stock")
+        for page in (before, self.client.get(edit)):
+            self.assertContains(page, "有登记权限的组和“工厂:简称”组")
+            self.assertContains(page, "工厂登记员的归属")
+            self.assertContains(page, "换厂不会撤回订单分工")
+            self.assertContains(page, "企业老板、服务运维员和工厂登记员")
+            self.assertContains(page, "恢复为可接任务的普通账号后，未撤回的任务会重新出现在“工序待办”")
+            self.assertContains(page, "订单的“分配工作”")
+            self.assertNotContains(page, "才会预选")
+            for private in (order.number, order.customer, str(order.pk), "仓库收发"):
+                self.assertNotContains(page, private)
 
     def test_partial_edit_preserves_grants_and_rechecks_actor(self):
         self.member.groups.add(self.business)
@@ -138,7 +171,11 @@ class PeopleFormsTests(EmailVerifiedTestCase):
         self.client.force_login(staff)
         self.assertEqual(self.client.get(add).status_code, 403)
         staff.user_permissions.add(Permission.objects.get(codename="change_user"))
-        self.assertEqual(self.client.get(add).status_code, 200)
+        response = self.client.get(add)
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "请先保存账号")
+        self.assertContains(response, "请联系服务器超级管理员")
+        self.assertNotContains(response, 'href="' + reverse("enterprise-login-security") + '"')
         self.assertEqual(self.client.get(reverse("enterprise-account-edit", args=[self.actor.pk])).status_code, 403)
         self.assertEqual(self.client.get(reverse("enterprise-group-add")).status_code, 403)
         self.assertEqual(self.client.get(add + f"?from_group={self.business.pk}").status_code, 403)

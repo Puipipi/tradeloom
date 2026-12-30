@@ -1,16 +1,31 @@
 {% extends "workbench/base.html" %}
 {% load business_urls %}
-{% block stylesheets %}<link rel="stylesheet" href="{{ '/static/workbench/styles.css?v=business-ui-density9'|business_url }}">{% endblock %}
+{% block stylesheets %}
+{% if enterprise_business_pane and business_embed and caps.owner_tools and journey %}
+<link rel="stylesheet" href="{{ '/static/workbench/styles.css?v=rc61-owner-scroll1'|business_url }}">
+{% else %}
+<link rel="stylesheet" href="{{ '/static/workbench/styles.css?v=rc61-overview-focus'|business_url }}">
+{% endif %}
+{% endblock %}
 {% block page_eyebrow %}外贸业务协作 / 总览{% endblock %}
 {% block page_title %}业务协作总览{% endblock %}
 {% block content %}
+{% if enterprise_business_pane and business_embed and caps.owner_tools and journey %}
+<header class="owner-overview-heading">
+  <h1 id="owner-overview-title">业务协作总览</h1>
+  {% include "workbench/enterprise_product_navigation.html" %}
+</header>
+<div class="page-stack home-page" role="region" aria-labelledby="owner-overview-title" tabindex="0">
+{% else %}
 <div class="page-stack home-page">
   {% if enterprise_business_pane and caps.customer_data %}
     {% include "workbench/enterprise_product_navigation.html" %}
   {% endif %}
+{% endif %}
   {% if snapshot_version %}<div data-panel-version="{{ snapshot_version }}" style="display:contents">{{ desktop_snapshot }}</div>
   {% else %}{% include "workbench/overview_snapshot.html" %}{% endif %}
   {% if enterprise_business_pane and caps.owner_tools %}<div class="filter-actions">
+    <a class="button secondary" href="{% url 'enterprise-dot' %}">自动化与来信</a>
     {% if caps.records_create %}<a class="button secondary" href="#record-new">工厂登记</a>{% endif %}
     {% if caps.records_read %}<a class="button secondary" href="#record-log">登记历史</a>{% endif %}
     {% if caps.quotation_data %}<a class="button secondary" href="#owner-quote-entry-title">个人报价草稿</a>{% endif %}
@@ -30,4 +45,4 @@
   {% endif %}
 </div>
 {% endblock %}
-{% block scripts %}{% if enterprise_business_pane %}{% include "enterprise_portal/live_permissions.html" %}{% if snapshot_version %}{% load static %}<script src="{% static 'enterprise_portal/panel-snapshot.js' %}" defer></script>{% endif %}{% endif %}{% endblock %}
+{% block scripts %}{% if enterprise_business_pane %}{% include "enterprise_portal/live_permissions.html" %}{% if snapshot_version %}{% load static %}{% if journey %}<script src="{% static 'enterprise_portal/journey-return.js' %}?v=overview1.3" defer></script>{% endif %}<script src="{% static 'enterprise_portal/panel-snapshot.js' %}?v=overview1.3" defer></script>{% endif %}{% endif %}{% endblock %}

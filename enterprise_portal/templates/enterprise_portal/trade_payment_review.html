@@ -1,0 +1,33 @@
+<details id="bank_review" {% if bank_review_form.is_bound or name_form.is_bound or request.GET.bank_review_saved or bank_review.hold %}open{% endif %}>
+<summary>收款风险复核 · {% if review_before_buyer_change %}客户关联已变更，请重新核对当前客户和双方银行{% if bank_review.hold %}，仍暂停放单{% endif %}{% else %}{{ bank_review.latest.result|default:"未登记银行意见" }}{% endif %}</summary>
+<p>请核对买方和实际付款人、双方银行、实际控制人与经办银行要求。地区提示仅覆盖访谈提到的俄罗斯，不能据此判断允许交易。资料不全时可先选择暂缓放单。</p>
+{% if groups.bank_review %}
+<details><summary>查看复核记录 · {{ groups.bank_review|length }} 次</summary>
+{% for row in groups.bank_review reversed %}{% with r=row.details %}
+<section><b>{{ row.created|date:"Y-m-d H:i" }} · {{ r.decision }} · {{ r.buyer_name }}（{{ r.buyer_country }}）</b>
+<p>付款行　{{ r.paying_bank|default:"待核" }} · {{ r.paying_country|default:"待核" }}　收款行　{{ r.receiving_bank|default:"待核" }} · {{ r.receiving_country|default:"待核" }}</p>
+<p>{{ r.checked_on|default:"未填日期" }} · {{ r.source_version|default:"待查名单" }} · {{ r.bank_note }}</p></section>
+{% endwith %}{% endfor %}</details>
+{% endif %}
+{% if bank_review_form %}
+<details {% if name_form.is_bound %}open{% endif %}>
+<summary>按美国财政部 SDN 文件核对三个名称</summary>
+<p>选择从 OFAC 取得的同版 UTF-8 文件。由当前工作台服务读取，不发给外部网站，不写入订单。版本日期由你提供，系统无法鉴定真伪或时效。</p>
+<form method="post" enctype="multipart/form-data">{% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
+{% include "enterprise_portal/trade_fields.html" with form=name_form %}
+<button name="action" value="name_check">比对名称</button></form>
+{% if name_result %}
+<section role="status">
+<b>填写的版本 {{ name_result.published|date:"Y-m-d" }} · 主表 {{ name_result.primary }} 条 · 别名 {{ name_result.aliases }} 条</b>
+<p>本次比对使用　{% for label, value in name_result.inputs %}{{ label }}　{{ value }}　{% endfor %}。修改后请重新比对。</p>
+{% for hit in name_result.hits %}<p>请复核 {{ hit.field }} · {{ hit.source }}相同 · 编号 {{ hit.uid }} · {{ hit.name }}（主表 {{ hit.main }}）</p>
+{% empty %}<p>这两份文件中未发现同名，不能据此认定交易安全。</p>{% endfor %}
+<p>忽略大小写、空格和标点后比较完整名称。不含模糊名称、备注中的别名、地址、持股关系或其他名单。请结合身份资料、官方最新记录和银行意见复核。比对不改变放单状态。</p>
+</section>
+{% endif %}
+</details>
+<form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
+{% include "enterprise_portal/trade_fields.html" with form=bank_review_form %}
+<button name="action" value="bank_review">保存本单复核决定</button></form>
+{% endif %}
+</details>

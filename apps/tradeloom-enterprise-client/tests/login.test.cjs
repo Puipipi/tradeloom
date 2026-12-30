@@ -105,6 +105,8 @@ test('password success only starts email challenge, password-only redirect is re
   const post = (ses, url, options) => ses.fetch(url, options)
   const started = fixture({ status: 202, text: async () => JSON.stringify({ step: 'email_code' }) })
   assert.deepEqual(await signIn(started, origin, 'synthetic', 'secret', post), { step: 'email_code' })
+  const resumed = fixture({ status: 202, text: async () => JSON.stringify({ step: 'email_code', resumed: true, message: 'ignore' }) })
+  assert.deepEqual(await signIn(resumed, origin, 'synthetic', 'secret', post), { step: 'email_code', resumed: true })
   assert.equal(started.requests.length, 2)
   const legacy = fixture({ status: 302, headers: new Headers({ location: '/enterprise/' }) })
   await assert.rejects(signIn(legacy, origin, 'synthetic', 'secret', post))

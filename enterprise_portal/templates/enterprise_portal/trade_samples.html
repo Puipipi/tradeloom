@@ -1,0 +1,43 @@
+<section><details {% if tab == "sample" or samples.available %}open{% endif %}>
+<summary>样品开发费 · 自担 {{ samples.own }} 元，客户承担 {{ samples.customer }} 元</summary>
+<p>按本单最新数量试算可再抵 {{ samples.available }} 元，已登记抵扣 {{ samples.applied }} 元。请核对费用是否已含在报价和合同里，未自动改动成本、合同或流水。</p>
+{% for row in samples.lines %}<p><strong>{{ row.item }} · {{ row.code }}</strong>　{{ row.payer }} {{ row.total }} 元
+{% if row.minimum %}　当前 {{ row.qty }} 件 / 门槛 {{ row.minimum }} 件 · 已抵 {{ row.applied }} 元，待抵 {{ row.remaining }} 元{% endif %}
+{% if row.review %}<strong>改量后未达门槛，请复核原抵扣</strong>{% endif %}</p>{% endfor %}
+{% if tab != "sample" %}<a href="{% url 'enterprise-trade-operations' %}?order={{ order.pk }}&amp;tab=sample">核对样品与版费 →</a>{% endif %}
+</details></section>
+{% if parcel_form %}
+<section id="parcels"><details {% if editing or parcel_form.is_bound or request.GET.parcel_saved or parcels %}open{% endif %}>
+<summary>寄样与回访 · {{ parcels|length }} 次交付</summary>
+{% for row in parcels %}{% with d=row.details %}
+<p><strong>{{ d.carrier }} · {{ d.tracking }}</strong>　{{ d.sent }} 寄出 · {{ d.postage }} 元 · {{ d.contents }}
+{% if row.receipt_issue %}　签收日期待核对{% elif d.signed %}　{{ d.signed }} 签收{% elif d.outcome != "已退回" %}　未登记签收{% endif %}
+{% if row.unverified_samples %} · 样品归属待核对，不计入当前回访或转单
+{% elif row.historical_parcel %} · 原客户寄样，不计入当前回访或转单 · 原记录：{{ d.outcome }}
+{% elif row.conversion_issue %} · 转单依据待核对 · 原记录：{{ d.outcome }}
+{% elif row.follow_up %}{% if lead.stage == "暂停" or lead.stage == "拒绝联系" %} · 已暂停回访提醒{% else %} · {{ row.follow_up }} 回访{% endif %}{% else %} · {{ d.outcome|default:"结果未记录" }}{% endif %}
+{{ d.feedback }}　<a href="?order={{ order.pk }}&amp;tab=sample&amp;parcel={{ row.pk }}#parcel-form">{% if row.unverified_samples %}核对原运单{% elif row.historical_parcel %}核对原客户签收记录{% else %}更新签收与回访{% endif %}</a></p>
+{% endwith %}{% endfor %}
+{% if editing and not parcel_form.is_bound and not parcel_form.initial %}
+<p id="parcel-form" role="status">这条寄样记录已更新或不可用。{% if parcels %}请从上方运单重新选择对应记录。{% endif %}
+<a href="?order={{ order.pk }}&amp;tab=sample#parcels">返回寄样与回访</a></p>
+{% elif parcel_form.historical_parcel and not parcel_form.fields.swatches.choices %}
+{% with d=parcel_form.initial %}
+<p id="parcel-form" role="status"><strong>{{ d.carrier }} · {{ d.tracking }}</strong>　{{ d.sent }} 寄出 · {{ d.contents }}
+{% if parcel_form.receipt_issue %} · 签收日期待核对{% elif d.signed %} · {{ d.signed }} 签收{% endif %} · 原记录：{{ d.outcome }}　{{ d.feedback }}<br>
+样品归属待核对，本运单仅供查阅。请核对原运单和样品登记记录。<br>
+<a href="?order={{ order.pk }}&amp;tab=sample#parcels">返回寄样与回访</a>　<a href="?report=samples#parcel-{{ parcel_form.dispatch_id }}">返回寄样与转单</a></p>
+{% endwith %}
+{% else %}
+<form id="parcel-form" method="post" action="?order={{ order.pk }}&amp;tab=sample#parcels">
+{% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
+<input type="hidden" name="editing" value="{{ editing }}">
+<h3>{% if editing %}更新原运单　<a href="?order={{ order.pk }}&amp;tab=sample#parcels">改为新增</a>{% else %}新增交付{% endif %}</h3>
+{% if parcel_form.dispatch_id %}<a href="?report=samples#parcel-{{ parcel_form.dispatch_id }}">返回寄样与转单</a>{% endif %}
+{% if parcel_form.historical_parcel %}<p>原运单的更正不会触发当前客户的回访提醒，也不能按当前客户的合同登记转单。请保留原运单的全部样品。</p>
+{% else %}<p>手动登记签收后，到期会在订单列表提醒。本单跟进阶段设为“暂停”或“拒绝联系”后，本单不再提醒。到期不代表可以联系，请先核对客户档案中的停联设置。只留记录，不联系客户、不登记付款。</p>{% endif %}
+{% include "enterprise_portal/trade_fields.html" with form=parcel_form %}
+<button name="action" value="parcel">保存寄样记录</button></form>
+{% endif %}
+</details></section>
+{% endif %}

@@ -47,11 +47,36 @@ class FxReferenceServiceTests(SimpleTestCase):
         self.assertEqual(request.header_items(), [("Accept", "application/json")])
         return response
 
+    def test_future_quote_retries_once_for_local_day_with_same_pair_and_checks(self):
+        from datetime import date, timedelta
+        from unittest.mock import Mock
+        today = date.today()
+        tomorrow = today + timedelta(days=1)
+        base = "https://api.frankfurter.dev/v2/rate/jpy/cny"
+        dated = base + "?date=" + today.isoformat()
+
+        def response(day, url, currency="JPY"):
+            return _Response(
+                ('{"date":"%s","base":"%s","quote":"CNY","rate":0.041494}' % (day, currency)).encode(), url)
+
+        for second in (response(today, dated), response(tomorrow, dated), response(today, dated, "USD"),
+                       response(today, base)):
+            opener = Mock()
+            opener.open.side_effect = [response(tomorrow, base), second]
+            with patch("workbench.sku.fx_reference.build_opener", return_value=opener):
+                if second.body == response(today, dated).body and second.url == dated:
+                    result = fetch_reference_rate("JPY", "CNY")
+                    self.assertEqual(result["date"], today.isoformat())
+                else:
+                    with self.assertRaises(FxReferenceError):
+                        fetch_reference_rate("JPY", "CNY")
+            self.assertEqual([call.args[0].full_url for call in opener.open.call_args_list], [base, dated])
+
     def test_rejects_redirect_mismatch_invalid_dates_rates_and_extreme_exponents(self):
         cases = [
             (b'{"date":"2026-12-10","base":"EUR","quote":"CNY","rate":7}',
              "https://api.frankfurter.dev/v2/rate/usd/cny"),
-            (b'{"date":"2027-01-01","base":"USD","quote":"CNY","rate":7}',
+            (b'{"date":"9999-12-31","base":"USD","quote":"CNY","rate":7}',
              "https://api.frankfurter.dev/v2/rate/usd/cny"),
             (b'{"date":"2026-12-10","base":"USD","quote":"CNY","rate":1e100000}',
              "https://api.frankfurter.dev/v2/rate/usd/cny"),

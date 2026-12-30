@@ -1,0 +1,27 @@
+{% load static %}<!doctype html><html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>车间交接 · 织贸工作台</title>
+<link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}">
+<link rel="stylesheet" href="{% static 'enterprise_portal/trade.css' %}">
+{% include "enterprise_portal/live_permissions.html" %}</head><body><main class="trade">
+<header><div><small>订单 {{ order.number }}</small><h1>车间交接 · 待接收 {{ pending }} 批</h1></div>
+<a href="?order={{ order.pk }}&amp;tab=report">← 返回生产日报</a>
+<a class="tl-home" href="{% url 'enterprise-workbench-overview' %}">返回工作总览</a></header>
+<p>交接记录供老板和本单有报工权限的人员查看。请只写交接信息。交出数占用本工序已报合格数，接收不新增产量，退回后可重新交出。未交数仅按已登记交接推算，请先核实旧订单实物。</p>
+{% if saved and not move.is_bound and not receive.is_bound %}<p role="status">已登记交接。</p>{% endif %}
+{% if not released %}<section><details {% if move.is_bound or not pending %}open{% endif %}><summary>从工位交出</summary>
+{% if move.fields.plan.choices|length > 1 or move.is_bound %}
+<form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
+{% include "enterprise_portal/trade_fields.html" with form=move %}<button name="action" value="floor_move">确认交出</button></form>
+{% else %}<p>暂无可交件数，请先核对生产日报。</p>{% endif %}</details></section>
+{% if pending or receive.is_bound %}<section><h2>接收或退回</h2>
+<form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
+{% include "enterprise_portal/trade_fields.html" with form=receive %}<button name="action" value="floor_receipt">登记核对结果</button></form></section>{% endif %}
+{% endif %}
+<section><h2>各批去向</h2>{% for key,d,r in history %}
+<div class="order"><strong>#{{ key }} · {{ d.tag }} · {{ d.units }} 件 · {{ d.route }}</strong>
+<span>{{ d.sender }} 交出 · {{ d.zone }} · {{ d.slot }}</span>
+{% if r %}<span>{{ r.receiver }} 点到 {{ r.checked }} 件 · {{ r.decision }} · {{ r.placement }}</span>
+{% else %}<span>待接收</span>{% endif %}</div>
+{% empty %}<p>尚无交接记录。</p>{% endfor %}</section>
+</main></body></html>

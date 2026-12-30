@@ -3,7 +3,8 @@
 import re
 from urllib.parse import urlsplit, parse_qsl, urlencode, urlunsplit
 
-from .pages import digest, host, safe_url
+from . import keywords
+from .pages import EMAIL, digest, host, safe_url, public_field, social_profile
 
 REP = "https://therepexchange.com/directory/rep-groups"
 BRAND = "https://wholesale.upwithpaper.com/resources/sales-rep-groups/"
@@ -12,19 +13,8 @@ US_SHOPS = "https://www.inngathering.com/free-stuff/the-q-list/"
 UK_SHOPS = "https://www.020.co.uk/g/gift-wrap-and-ribbon/london.shtml"
 US_STORE = "https://www.carolinapottery.com/ribbon-crafts"
 UK_STORE = "https://www.penny-black.co.uk/collections/wrap-pack"
-COUNTRIES = {
-    "美国": "US",
-    "united states": "US",
-    "usa": "US",
-    "us": "US",
-    "英国": "GB",
-    "united kingdom": "GB",
-    "uk": "GB",
-    "gb": "GB",
-    "加拿大": "CA",
-    "canada": "CA",
-    "ca": "CA",
-}
+# Only these keyword markets have configured public sources and territory rules.
+COUNTRIES = {"United States": "US", "United Kingdom": "GB", "Canada": "CA"}
 TRANSLATE = {
     "带铁丝边的": "wired",
     "丝绒": "velvet",
@@ -45,10 +35,6 @@ SEEDS = {
     ("retailer", "CA"): [("https://shop.thepaperplace.ca/collections/holiday-gift-wrapping", "shop")],
     ("retailer", "GB"): [(UK_SHOPS, "directory"), (UK_STORE, "shop")],
 }
-EMAIL = re.compile(
-    r"(?<![\w.+-])(?:sales|hello|trade|contact|info|enquiries|inquiries|customerservice|wholesale)@[a-z0-9.-]+\.[a-z]{2,}",
-    re.I,
-)
 AGENT = re.compile(
     r"\b(?:(?:buying|sourcing|purchasing) (?:agent|agenc)|sales (?:agent|agenc|rep)|rep(?:resentative)? groups?|manufacturers?['’]? rep|represent(?:ing|s)? (?:our|manufacturers|brands)|brands we represent)",
     re.I,
@@ -102,12 +88,34 @@ BAD_PATH = re.compile(
 )
 
 
+CONTACT_LABEL = re.compile(
+    r"contact(?: us| sales|ez-nous|o|os)?|get in touch|nous contacter|contáctanos|contáctenos|"
+    r"kontakt(?:ieren sie uns)?|contatti|contattaci|contato|fale conosco|neem contact op|"
+    r"联系我们|联系销售|聯絡我們|聯繫我們|お問い合わせ|お問合せ|문의하기|контакты|اتصل بنا",
+    re.I,
+)
+
+
+def business_link(official, url):
+    return bool(safe_url(url) and host(official)==host(url) and not BAD_PATH.search(urlsplit(url).path))
+
+
+def contact_label(label):
+    label = label.strip(" \t→›»!！").casefold()
+    # The page reader may concatenate aria-label/title and the visible caption.
+    half = len(label)//2
+    if label[half:half+1]==" " and label[:half]==label[half+1:]:
+        label = label[:half]
+    return bool(CONTACT_LABEL.fullmatch(label))
+
+
 def criteria(mode, product, market):
     words = product.casefold()
     for cn, en in TRANSLATE.items():
         words = words.replace(cn, " " + en + " ")
     words = " ".join(re.findall(r"[\w]+", words))
-    country = COUNTRIES.get(market.casefold().strip(), market.strip().casefold())
+    _, name = keywords.market_name(market)
+    country = COUNTRIES.get(name, market.strip().casefold())
     return digest("|".join((mode, words, country))), words, country
 
 
@@ -129,7 +137,8 @@ def exact_pattern(words):
         if w not in {"gift", "for", "and", "or", "small", "packs", "pack", "retail", "finished"}
     ]
     focus = [w for w in tokens if w.removesuffix("s") in {"ribbon", "bow"}]
-    terms = focus or tokens
+    # Outside the ribbon/bow family a shared qualifier is not product evidence.
+    terms = focus or ([" ".join(tokens)] if tokens else [])
     return re.compile(
         "|".join(r"(?<![a-z])" + re.escape(t.removesuffix("s")) + r"s?(?![a-z])" for t in terms) or "(?!)",
         re.I,
@@ -144,6 +153,30 @@ def positive_clauses(lines):
                 clause,
                 re.I,
             ):
+                yield clause.strip()
+
+
+# A refusal is not a positive product, pack, sector or coverage claim.
+# Keep unrelated qualifiers such as "no minimum order" and "without wire".
+DENIED_OFFER = re.compile(
+    r"\b(?:(?:not|never|no longer|cannot|can['’]t|don['’]t|doesn['’]t)\s+(?:currently\s+)?"
+    r"(?:sell|stock|carry|offer|supply|represent|distribute|ship|deliver|serve|cover|"
+    r"available|sold|supplied|stocked|represented|shipped|delivered|covered)"
+    r"|no (?:shipping|delivery|deliveries|sales) to)\b",
+    re.I,
+)
+
+
+def scope_clauses(lines):
+    for line in lines:
+        if not DENIED_OFFER.search(line):
+            yield line
+            continue
+        # "and we ..." starts another claim. Plain "and" can join two refused products.
+        for clause in re.split(
+            r"(?<=\.)\s+|[;；。!?！？]|\b(?:but|however|and(?=\s+we\b))\b", line, flags=re.I
+        ):
+            if not DENIED_OFFER.search(clause):
                 yield clause.strip()
 
 
@@ -303,6 +336,10 @@ def inspect(page, job, mode, words, country):
         ("territory", GEO.get(country, re.compile("(?!)"))),
         ("pack", PACK),
     ]:
+        if k == "sector" and not (
+            keywords.product_names(words) or SECTOR.fullmatch(words) or words == "gift wrap"
+        ):
+            continue
         candidates = lines
         if k == "territory":
             candidates = [
@@ -331,6 +368,8 @@ def inspect(page, job, mode, words, country):
             ] + lines
         if k in {"channel", "role"}:
             candidates = positive_clauses(candidates)
+        elif k in {"product", "pack", "sector", "territory"}:
+            candidates = scope_clauses(candidates)
         quote = first(candidates, p)
         if quote:
             facts.append(fact(k, quote, url))
@@ -404,12 +443,30 @@ def inspect(page, job, mode, words, country):
         )
         if phone:
             facts.append(fact("phone", phone[0][4:], url))
+        profiles = [v for k,v in page.get("org_fields",[]) if k=="social"]
+        profiles.extend(page.get("footer_links",[]))
+        unique = {}
+        for value in profiles:
+            if profile := social_profile(value):
+                unique.setdefault(profile.casefold(),profile)
+            if len(unique)>=8:
+                break
+        for profile in unique.values():
+            facts.append(fact("social",profile,url))
+        known = {(f["kind"], f["quote"].casefold()) for f in facts}
+        for key, value in page.get("org_fields",[]):
+            if key in ("product_line","company_intro"):
+                facts.append(fact(key,value,url))
+                continue
+            kind = public_field(key,value,url)
+            if not kind:
+                continue
+            identity = (kind,value.casefold())
+            if identity not in known:
+                facts.append(fact(kind,value,url))
+                known.add(identity)
         for u, t, _ in page["links"]:
-            if (
-                safe_url(u)
-                and host(u) == host(url)
-                and re.fullmatch(r"contact(?: us)?|get in touch|联系我们", t, re.I)
-            ):
+            if contact_label(t) and business_link(url,u):
                 facts.append(fact("contact_page", t, u))
                 break
     return company, official, facts
@@ -472,9 +529,11 @@ def followups(page, job, company, website, mode, words, terms, evidence, depth, 
     context = dict(name=company, website=website or url)
     signal = any(f["kind"] in {"channel", "product", "sector"} for f in evidence)
     for u, label, _ in page["links"]:
-        if not safe_url(u) or host(u) != host(url) or BAD_PATH.search(urlsplit(u).path):
+        if not business_link(url,u):
             continue
-        if pattern.search(label) and len(label) > 3:
+        if contact_label(label):
+            out.append(task(u, "contact", 84, "从该公司自己公布的联系页补充业务联系方式", **context))
+        elif pattern.search(label) and len(label) > 3:
             out.append(
                 task(
                     u,
@@ -509,8 +568,6 @@ def followups(page, job, company, website, mode, words, terms, evidence, depth, 
                         out.append(
                             task(u, "refine", 93, "沿实际商品链接核实新细分品类 · " + phrase, **context)
                         )
-        elif re.fullmatch(r"contact(?: us)?|get in touch", label, re.I):
-            out.append(task(u, "contact", 84, "从该公司自己公布的联系页补充业务联系方式", **context))
         elif mode == "intermediary" and re.search(
             r"our (?:brands|retailers|territories)|who we are|about us|lines we represent", label, re.I
         ):

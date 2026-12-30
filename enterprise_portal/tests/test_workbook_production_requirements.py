@@ -273,6 +273,54 @@ class EnterpriseProductionRequirementTests(EmailVerifiedTestCase):
             "o_refs": ["description"],
         }
 
+    def test_confirmation_uses_material_version_seen_in_same_window(self):
+        self.seed_material_catalog()
+        self.client.force_login(self.owner)
+        req = self.build_candidate()
+        self.create_draft(req)
+        url = self.pane(req, tab="materials")
+        self.assertContains(self.client.get(req), 'name="material_version" value="0"')
+        confirm = {"action": "confirm", "version": "1", "material_version": "0"}
+        lines = {"action": "save", "expected": "0", "cells": "2:A1 2:B1 2:C1"}
+        self.assertEqual(self.client.post(url, lines).status_code, 302)
+        self.assertContains(self.client.post(req, confirm), "物料明细已更新", status_code=409)
+        self.assertContains(self.client.get(req), 'name="material_version" value="1"')
+        self.assertEqual(self.client.post(url, {**lines, "expected": "1", "cells": ""}).status_code, 302)
+        self.assertContains(self.client.post(req, {**confirm, "material_version": "1"}),
+                            "物料明细已更新", status_code=409)
+        self.assertEqual(self.client.post(req, {**confirm, "material_version": "-1"}).status_code, 400)
+        self.assertContains(self.client.get(req), 'name="material_version" value="2"')
+        fresh = {**confirm, "material_version": "2"}
+        self.assertEqual(self.client.post(req, fresh).status_code, 302)
+        self.assertContains(self.client.post(req, fresh, follow=True), "该操作已保存")
+        self.assertEqual(WorkbookRequirementRevision.objects.count(), 2)
+        self.assertEqual(WorkbookRequirementRevision.objects.get(revision=2).material_revision.revision, 2)
+
+    def test_confirm_rechecks_material_alias_disabled_status_and_units(self):
+        self.seed_material_catalog()
+        original = MaterialItem.objects.filter(item_code="QA-MAT-01")
+        alternate = MaterialItem.objects.filter(item_code="QA-OFF-01")
+        original.update(aliases=["样带"])
+        req = self.build_candidate(material_code="样带")
+        self.create_draft(req)
+        url = self.pane(req, tab="materials")
+        lines = {"action": "save", "expected": "0", "cells": "2:A1 2:B1 2:C1"}
+        self.assertEqual(self.client.post(url, lines).status_code, 302)
+        confirm = {"action": "confirm", "version": "1", "material_version": "1"}
+        original.update(disabled=True)
+        self.assertContains(self.client.post(req, confirm), "明细中的物料已停用", status_code=409)
+        original.update(disabled=False, stock_uom="米")
+        self.assertContains(self.client.post(req, {**confirm, "confirm_line_prompts": "1"}),
+                            "物料匹配结果或单位已变化", status_code=409)
+        original.update(stock_uom="件", aliases=[])
+        alternate.update(disabled=False, aliases=["样带"])
+        self.assertContains(self.client.post(req, confirm), "物料匹配结果或单位已变化", status_code=409)
+        self.assertEqual(self.client.post(url, {**lines, "expected": "1"}).status_code, 302)
+        self.assertEqual(self.client.post(req, {**confirm, "material_version": "2"}).status_code, 302)
+        saved = WorkbookRequirementRevision.objects.get(revision=2)
+        self.assertEqual(saved.material_revision.lines[0]["item_ref"]["name"], "QA-OFF-01")
+        self.assertEqual(WorkbookMaterialRevision.objects.get(revision=1).lines[0]["item_ref"]["name"], "QA-MAT-01")
+
     def test_material_stored_workbook_evidence_and_authoritative_confirmation_gate(self):
         self.seed_material_catalog()
         client = EmailVerifiedClient(enforce_csrf_checks=True)
@@ -406,6 +454,38 @@ class EnterpriseProductionRequirementTests(EmailVerifiedTestCase):
         registrar = EmailVerifiedClient()
         registrar.force_login(self.registrar)
         self.assertEqual(registrar.post(materials_url, variant_form).status_code, 403)
+
+    def test_confirm_rechecks_variant_status_and_preserves_old_component_amounts(self):
+        self.seed_material_catalog()
+        client = EmailVerifiedClient(enforce_csrf_checks=True)
+        client.force_login(self.owner)
+        req = self.build_candidate(client, missing_unit=True, material_code="QA-VAR-01")
+        self.create_draft(req, client)
+        materials = self.pane(req, tab="materials")
+        csrf = client.cookies["csrftoken"].value
+        variant = {
+            "action": "variant_save", "expected": "0", "variant_code": "QA-VAR-01",
+            "name": "测试机型", "components": "QA-MAT-01 1 main", "csrfmiddlewaretoken": csrf,
+        }
+        lines = {"action": "save", "expected": "0", "cells": "2:A1 2:B1 2:C1", "csrfmiddlewaretoken": csrf}
+        confirm = {"action": "confirm", "version": "1", "csrfmiddlewaretoken": csrf}
+        self.assertEqual(client.post(materials, variant).status_code, 302)
+        self.assertEqual(client.post(materials, lines).status_code, 302)
+        current = ProductVariant.objects.filter(owner=self.owner, variant_code="QA-VAR-01")
+        current.update(disabled=True)
+        self.assertContains(client.post(req, confirm), "机型已停用", status_code=409)
+        current.update(disabled=False)
+        self.assertEqual(client.post(materials, {
+            **variant, "expected": "1", "components": "QA-MAT-01 2 main",
+        }).status_code, 302)
+        self.assertContains(client.post(req, confirm), "组件清单已变化", status_code=409)
+        self.assertFalse(WorkbookRequirementRevision.objects.filter(revision=2).exists())
+        self.assertEqual(client.post(materials, {**lines, "expected": "1"}).status_code, 302)
+        self.assertEqual(client.post(req, confirm).status_code, 302)
+        confirmed = WorkbookRequirementRevision.objects.get(revision=2)
+        self.assertEqual(confirmed.material_revision.lines[0]["variant_snapshot"]["components"][0]["quantity"], "2")
+        old = WorkbookMaterialRevision.objects.get(revision=1)
+        self.assertEqual(old.lines[0]["variant_snapshot"]["components"][0]["quantity"], "1")
 
     def test_missing_variant_bom_requires_explicit_confirmation_and_bad_bom_blocks(self):
         self.seed_material_catalog()

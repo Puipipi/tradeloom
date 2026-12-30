@@ -8,7 +8,9 @@ class LivePolicySnapshotMiddleware:
 
     def __call__(self, request):
         if (request.method == "GET" and request.path.startswith("/enterprise/")
-                and request.path != "/enterprise/capabilities/" and request.user.is_authenticated
+                # Both JSON endpoints compute their own current policy and never render HTML.
+                and request.path not in ("/enterprise/capabilities/", "/enterprise/workbench/assistant-scope/")
+                and request.user.is_authenticated
                 and request.session.get("_tradeloom_local_console") is None):
             from .policy import ui_policy_snapshot
             request.enterprise_policy_revision = ui_policy_snapshot(request.user)["ui_revision"]

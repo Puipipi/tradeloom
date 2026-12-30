@@ -61,10 +61,17 @@ function createAccountThemeStore(filename) {
     write(record) {
       if (!filename) return
       const temporary = `${filename}.${randomUUID()}.tmp`
+      let written = false
       try {
         writeFileSync(temporary, JSON.stringify(record), { flag: 'wx', mode: 0o600 })
+        written = true
         renameSync(temporary, filename)
-      } finally { rmSync(temporary, { force: true }) }
+      } catch (error) {
+        // A successful rename already consumed the temporary path.
+        // An exclusive-create collision did not give us ownership of that file.
+        if (written || error.code !== 'EEXIST') rmSync(temporary, { force: true })
+        throw error
+      }
     },
   }
 }
@@ -156,6 +163,8 @@ html[data-tradeloom-desktop] body {
 html[data-tradeloom-desktop] body :is(h1,h2,h3,h4) {
   line-height:1.45; font-weight:650; letter-spacing:normal; overflow-wrap:anywhere;
 }
+html[data-tradeloom-desktop] body main.trade {font-size:var(--tl-body)}
+html[data-tradeloom-desktop] body main.trade b {font-size:var(--tl-heading)}
 html[data-tradeloom-desktop] body h1 {font-size:calc(var(--tl-body) + 4px)}
 html[data-tradeloom-desktop] body :is(h2,.panel-heading h2,.journey nav b) {font-size:var(--tl-heading)}
 html[data-tradeloom-desktop] body :is(h3,h4,.journey .jr-row b) {font-size:calc(var(--tl-body) + 1px)}
@@ -206,6 +215,7 @@ html[data-tradeloom-desktop][data-color-scheme=light] {
 }
 html[data-tradeloom-desktop][data-color-scheme=dark] {
   color-scheme:dark;--tl-link:#a6c5ff;--tl-secondary:#b5c1d3;--tl-alert:#ffc585;
+  --tl-surface:var(--wb-theme-panel,#131722);--tl-line:var(--wb-theme-border,#303746);
   --tl-ink:#e8edf6;--tl-field:#181f2c;--tl-outline:#47566e
 }
 html[data-tradeloom-desktop][data-color-scheme] {

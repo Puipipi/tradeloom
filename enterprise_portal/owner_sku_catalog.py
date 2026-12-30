@@ -1,12 +1,16 @@
 """Owner-private SKU and cost ledger service for the split products pane."""
 from __future__ import annotations
 
+from decimal import Decimal
 from hashlib import sha256
+from itertools import islice
+from unicodedata import normalize
 import json
 import re
 from uuid import uuid4
 
 from django.db import IntegrityError, transaction
+from django.http import QueryDict
 from django.core.paginator import Paginator
 from django.db.models import F, Q, Window
 from django.db.models.functions import RowNumber
@@ -81,15 +85,15 @@ def _normalize_cost_patch(raw, *, line_number=None):
         basis_text = str(raw_basis).strip() if raw_basis is not None else ""
         rate_text = str(raw_rate).strip() if raw_rate is not None else ""
         if bool(basis_text) != bool(rate_text):
-            raise OwnerSkuCatalogError("出口退税估算须同时填写免税计税基数和退税率。")
+            raise OwnerSkuCatalogError(f"{prefix}出口退税估算须同时填写免税计税基数和退税率。")
         if basis_text:
             try:
-                basis = parse_decimal(basis_text, "出口退税免税计税基数 CNY")
-                rate = parse_decimal(rate_text, "出口退税估算率", percent=True)
+                basis = parse_decimal(basis_text, f"{prefix}出口退税免税计税基数 CNY")
+                rate = parse_decimal(rate_text, f"{prefix}出口退税估算率", percent=True)
             except CatalogError as exc:
                 raise OwnerSkuCatalogError(str(exc)) from exc
             if rate > 1:
-                raise OwnerSkuCatalogError("出口退税估算率须在 0% 到 100% 之间。")
+                raise OwnerSkuCatalogError(f"{prefix}出口退税估算率须在 0% 到 100% 之间。")
             result.update({"export_rebate_basis_cny": basis, "export_rebate_rate": rate})
     return result
 
@@ -126,14 +130,15 @@ def _prepare_csv(content):
     except UnicodeDecodeError as exc:
         raise OwnerSkuCatalogError("SKU CSV 请保存为 UTF-8 编码。") from exc
     try:
-        records, skipped = parse_csv(text)
+        records, skipped = parse_csv(text, include_line=True)
     except CatalogError as exc:
         raise OwnerSkuCatalogError(str(exc)) from exc
     if len(records) + skipped > CSV_MAX_ROWS:
         raise OwnerSkuCatalogError(f"SKU CSV 最多允许 {CSV_MAX_ROWS} 行数据。")
 
     prepared, seen = [], set()
-    for index, raw in enumerate(records, start=2):
+    for raw in records:
+        index = raw["_csv_line"]
         sku = clean_sku(raw.get("sku"))
         if len(sku) > 120 or any(ord(char) < 32 for char in sku):
             raise OwnerSkuCatalogError(f"CSV 第 {index} 行 SKU 不能为空、不能超过 120 个字符，也不能包含控制符。")
@@ -153,7 +158,7 @@ def _prepare_csv(content):
         except CatalogError as exc:
             raise OwnerSkuCatalogError(f"CSV 第 {index} 行：{exc}") from exc
         costs = _normalize_cost_patch(raw, line_number=index)
-        prepared.append({"fields": fields, "costs": costs})
+        prepared.append({"fields": fields, "costs": costs, "line": index})
     return prepared, skipped
 
 
@@ -179,9 +184,9 @@ def import_owner_skus(owner, content, request_key, *, mode="combined"):
                 sku = OwnerSku.objects.select_for_update().filter(owner=owner, sku__iexact=fields["sku"]).first()
                 if mode == "ledger_costs":
                     if sku is None:
-                        raise OwnerSkuCatalogError(f"CSV 第 {index} 行 SKU 不在当前清单，请先导入商品清单。")
+                        raise OwnerSkuCatalogError(f"CSV 第 {row['line']} 行 SKU 不在当前清单，请先导入商品清单。")
                     if not _cost_supplied(costs):
-                        raise OwnerSkuCatalogError(f"CSV 第 {index} 行没有可登记的成本或售价字段。")
+                        raise OwnerSkuCatalogError(f"CSV 第 {row['line']} 行没有可登记的成本或售价字段。")
                 elif sku is None:
                     sku = OwnerSku.objects.create(owner=owner, sku=fields["sku"],
                         name=fields["name"] or "", series=fields["series"] or "",
@@ -216,10 +221,29 @@ def import_owner_skus(owner, content, request_key, *, mode="combined"):
             "cost_entries": cost_entries, "replayed": False}
 
 
+def _variant_code(main, data):
+    """Optional deterministic code for new variants. Existing IDs remain verbatim."""
+    width, color, process = (normalize("NFKC", str(data.get(k) or "")).strip().upper()
+                             for k in ("variant_mm", "variant_color", "variant_process"))
+    if not any((width, color, process)):
+        return main
+    if data.get("owner_sku_id"):
+        raise OwnerSkuCatalogError("自动子码只在登记新商品时使用。")
+    base = normalize("NFKC", main).strip().upper()
+    if not re.fullmatch(r"[0-9A-Z一-鿿][0-9A-Z一-鿿._-]*", base):
+        raise OwnerSkuCatalogError("自动子码的主款号请用字母、汉字、数字、点、短横线或下划线，并以字母、汉字或数字开头。")
+    if not re.fullmatch(r"[0-9]{1,5}(?:\.[0-9]{1,3})?", width) or Decimal(width) <= 0:
+        raise OwnerSkuCatalogError("使用子码时请按毫米填写带宽，须大于 0，最多 5 位整数、3 位小数。")
+    if not re.fullmatch(r"[0-9A-Z一-鿿_]{1,24}", color) or (process and not re.fullmatch(r"[0-9A-Z一-鿿_]{1,24}", process)):
+        raise OwnerSkuCatalogError("请填写色号，工艺代号可选。每项限 24 个字母、汉字、数字或下划线。")
+    mm = format(Decimal(width).normalize(), "f")
+    return f"{base}-W{mm}-C{color}" + (f"-P{process}" if process else "")
+
+
 def save_owner_sku(owner, data):
     """Create or edit one owner SKU and optionally append a cost fact snapshot."""
     key = _request_key(data.get("request_key"))
-    sku_code = clean_sku(data.get("sku"))
+    sku_code = _variant_code(clean_sku(data.get("sku")), data)
     if not sku_code or len(sku_code) > 120 or any(ord(char) < 32 for char in sku_code):
         raise OwnerSkuCatalogError("SKU 不能为空、不能超过 120 个字符，也不能包含控制符。")
     sku_id = str(data.get("owner_sku_id") or "").strip()
@@ -272,6 +296,18 @@ def save_owner_sku(owner, data):
     return {"sku": sku, "replayed": False}
 
 
+def check_owner_sku_return_filters(post):
+    """Reject invalid ledger return state before committing a form submission."""
+    params = QueryDict("", mutable=True)
+    for key in ("owner_sku_q", "owner_sku_active", "owner_sku_page"):
+        for value in post.getlist(key):
+            params.appendlist(key, value)
+    try:
+        owner_sku_filters(params)
+    except ValueError as exc:
+        raise OwnerSkuCatalogError(str(exc)) from exc
+
+
 def owner_sku_filters(params):
     """Validate the split catalog's independent search, active and page parameters."""
     allowed = {"owner_sku_q", "owner_sku_active", "owner_sku_page"}
@@ -287,8 +323,7 @@ def owner_sku_filters(params):
     return {"q": query, "active": active}, page
 
 
-def owner_sku_rows(owner, *, query="", active="all", page="1"):
-    """Read one owner's filtered SKU page and its latest five cost evidence rows."""
+def _filtered_skus(owner, query, active):
     skus = OwnerSku.objects.filter(owner=owner)
     if query:
         skus = skus.filter(Q(sku__icontains=query) | Q(name__icontains=query)
@@ -297,18 +332,37 @@ def owner_sku_rows(owner, *, query="", active="all", page="1"):
         skus = skus.filter(active=True)
     elif active == "inactive":
         skus = skus.filter(active=False)
-    page_obj = Paginator(skus.order_by("sku", "id"), OWNER_SKU_PAGE_SIZE).get_page(page)
-    skus = list(page_obj.object_list)
+    return skus.order_by("sku", "id")
+
+
+def _cost_history(skus, limit):
     ids = [sku.pk for sku in skus]
     entries = list(OwnerSkuCostEntry.objects.filter(sku_id__in=ids).annotate(
         position=Window(expression=RowNumber(), partition_by=[F("sku_id")],
                          order_by=[F("created_at").desc(), F("id").desc()]),
-    ).filter(position__lte=5).order_by("sku_id", "-created_at", "-id"))
+    ).filter(position__lte=limit).order_by("sku_id", "-created_at", "-id"))
     by_sku = {}
     for entry in entries:
         bucket = by_sku.setdefault(entry.sku_id, [])
-        if len(bucket) < 5:
+        if len(bucket) < limit:
             bucket.append(entry)
+    return by_sku
+
+
+def owner_sku_export_batches(owner, *, query, active):
+    """Scan the filtered catalog once, without repeated page counts or offsets."""
+    size = OWNER_SKU_PAGE_SIZE
+    items = _filtered_skus(owner, query, active).iterator(chunk_size=size)
+    while skus := list(islice(items, size)):
+        latest = _cost_history(skus, 1)
+        yield [(sku, next(iter(latest.get(sku.pk, ())), None)) for sku in skus]
+
+
+def owner_sku_rows(owner, *, query="", active="all", page="1"):
+    """Read one owner's filtered SKU page and its latest five cost evidence rows."""
+    page_obj = Paginator(_filtered_skus(owner, query, active), OWNER_SKU_PAGE_SIZE).get_page(page)
+    skus = list(page_obj.object_list)
+    by_sku = _cost_history(skus, 5)
     rows = [{"sku": sku, "request_key": new_request_key(), "cost_history": by_sku.get(sku.pk, [])}
             for sku in skus]
     return rows, page_obj

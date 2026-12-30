@@ -1,0 +1,12 @@
+{% for mark in marks %}
+<div class="fields">
+  <div><b>正唛 · {% if mark.tail %}尾箱{% else %}满箱{% endif %} {{ mark.first }}{% if mark.first != mark.last %}–{{ mark.last }}{% endif %}</b>
+    <p>{{ mark.item }} · {{ mark.name }}{% if mark.customer_part %} · 客户货号 {{ mark.customer_part }}{% endif %}<br>
+    QUANTITY: {{ mark.each }} EACH<br>外箱条码 {{ mark.carton_code|default:"未填" }}</p>
+  </div>
+  <div><b>侧唛 · {{ mark.item }}</b>
+    <p>QTY: {{ mark.each }} EACH<br>净重 {{ mark.net }} kg · 毛重 {{ mark.gross }} kg<br>
+    箱规 {{ mark.size }} cm · 单件条码 {{ mark.unit_code|default:"未填" }}</p>
+  </div>
+</div>
+{% endfor %}

@@ -21,7 +21,9 @@
     {% if code %}
       <section>
         <h2>在另一设备打开工作流</h2>
+        <p>计划编号 <bdi>{{ workflow_id }}</bdi></p>
         <p>在另一设备用同一企业账号登录，打开「接收工作流」，输入以下接力码。接力码五分钟内有效，使用一次后失效。</p>
+        <p>同一账号每次生成新码，上一个接力码随即失效，即使对应的是另一份工作流。</p>
         <label for="handoff-code">接力码</label>
         <input id="handoff-code" type="text" value="{{ code }}" readonly autocomplete="off" spellcheck="false">
       </section>
@@ -30,13 +32,14 @@
         <h2>接收工作流</h2>
         <form method="post" action="{% url 'enterprise-workflow-handoff-receive' %}">
           {% csrf_token %}
-          {% if invalid %}<p role="alert">接力码不可用。请在另一会话重新生成接力码。</p>{% endif %}
+          {% if invalid %}<p role="alert">接力码不可用。请核对账号和输入的接力码。该码可能已使用、已过期或被新码替换。请在发送设备上重新生成。</p>{% endif %}
           <p><label for="handoff-code">接力码</label>
           <input id="handoff-code" name="code" type="text" maxlength="22" required autocomplete="off" autocapitalize="none" spellcheck="false"></p>
           <button type="submit">打开工作流</button>
         </form>
       </section>
     {% endif %}
+    <p>接力码只用于在另一会话打开工作流。打开工作流不会领取任务或提交回执，此处也无法确认消息是否已读。</p>
   </main>
   {% include "enterprise_portal/live_permissions.html" %}
 </body>

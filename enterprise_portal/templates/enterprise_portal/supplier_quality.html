@@ -1,0 +1,48 @@
+{% load static %}<!doctype html>
+<html lang="zh-Hans"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>供应商品质记录 · 织贸工作台</title>
+<link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}">
+<link rel="stylesheet" href="{% static 'enterprise_portal/trade.css' %}">
+{% include "enterprise_portal/live_permissions.html" %}</head><body><main class="trade">
+{% url "enterprise-trade-operations" as ops %}
+<header><div><small>供应商名录　/　品质记录</small><h1>{{ supplier.label }}</h1></div>
+<a href="?directory=suppliers{{ suffix }}">← 返回供应商名录</a>
+<a class="tl-home" href="{% url 'enterprise-workbench-overview' %}">返回工作总览</a></header>
+<p>按本人订单的当前物料行查找，仅列供应商名称完全一致的记录。订单未绑定名录编号，同名可能是不同厂家，请逐单核实。只读，不计分、不扣款。</p>
+<p>到货须能核对供应商、采购单和物料。每批只列最新一份整改与追偿记录，金额是登记的累计数。退回或复检通过均不表示已追回款项。</p>
+{% for entry in history %}<section>
+  <h2>{{ entry.order.number }}</h2>
+  <p><a href="{{ ops }}?order={{ entry.order.pk }}&amp;tab=material">核对物料来源 →</a>
+    {% for line in entry.materials %}　#{{ line.pk }} {{ line.details.purchase }} · {{ line.details.item }} / {{ line.details.material }}{% endfor %}</p>
+  <h3>来料验收与整改　<a href="{{ ops }}?order={{ entry.order.pk }}&amp;tab=stock#claim">核对原单 →</a></h3>
+  {% for batch in entry.batches %}{% with m=batch.material.details r=batch.receipt.details %}
+    <details open><summary>采购单 {{ m.purchase }} · {{ m.item }} / {{ r.material }} · {{ r.lot|default:"未填批号" }} · 首次收货 #{{ batch.receipt.pk }}</summary>
+    <p>物料记录 #{{ batch.material.pk }} · 计划到货 {{ m.arrival }}{% if batch.late %} · 首次收货晚 {{ batch.late }} 天{% endif %}</p>
+    {% if batch.credit %}
+      <p>本批合格入库 {{ batch.credit.amount }} {{ m.unit }}{% if batch.credit.event %} · 入库依据 #{{ batch.credit.event.pk }} {{ batch.credit.event.details.day }}{% if batch.credit.late %} · 合格入库晚 {{ batch.credit.late }} 天{% endif %}{% endif %}</p>
+    {% else %}<p>本批入库数量待核对</p>{% endif %}
+    {% if batch.events|length > 1 %}<p>以下为同批验收与处理记录，实点数量不重复相加。</p>{% endif %}
+    {% for event in batch.events %}{% with d=event.details %}
+      <p>{{ d.day }} · #{{ event.pk }} {{ d.movement }} · {{ d.inspection|default:"未记抽检结论" }}
+      · {% if d.movement == "到货验收" %}实点{% else %}退回数量{% endif %} {{ d.amount }} {{ m.unit }}{% if d.movement == "到货验收" %} · 不合格 {{ d.bad }} {{ m.unit }}{% endif %}
+      {% if d.drawn %} · 实抽 {{ d.drawn }} 个，发现问题 {{ d.failed }} 个{% endif %}　{{ d.inspection_rule }}　{{ d.note }}</p>
+    {% endwith %}{% endfor %}
+    {% if batch.claim %}{% with c=batch.claim.details %}
+      <p>处理记录 #{{ batch.claim.pk }} · {{ c.status }} · {{ c.remedy }} · 期限 {{ c.deadline }}　{{ c.issue }}　{{ c.result_note }}</p>
+      <p>{% include "enterprise_portal/trade_claim_amounts.html" with claim=c only %}　{{ c.change_note }}</p>
+    {% endwith %}{% else %}<p>未查到与首次收货匹配的追偿记录。</p>{% endif %}</details>
+  {% endwith %}{% empty %}<p>未查到可核对的到货记录。</p>{% endfor %}
+  <h3>同款产前样　<a href="{{ ops }}?order={{ entry.order.pk }}&amp;tab=sample#proof">核对送样与客户意见 →</a></h3>
+  <p>产前样未记录供应商。这里只对照同单同款当前版本，可能涉及多家供方，不能据此认定责任或追偿。</p>
+  {% for row in entry.proofs %}{% with p=row.details %}
+    <p>{{ row.created|date:"Y-m-d" }} · {{ p.item }} · 款式记录 #{{ p.design_id }} · {{ p.version }} · 产前样 #{{ row.pk }} · {{ p.decision }}　{{ p.evidence }}
+    {% if p.defect %}　问题　{{ p.defect }}{% endif %}{% if p.correction %}　整改与复验　{{ p.correction }}{% endif %}</p>
+  {% endwith %}{% empty %}<p>未查到同版产前样记录。</p>{% endfor %}
+</section>{% empty %}<section>暂无可核对的同名供货记录。</section>{% endfor %}
+{% if page.has_other_pages %}<nav class="bar">
+{% if page.has_previous %}<a href="?directory=suppliers&amp;quality_history={{ supplier.pk }}{{ suffix }}&amp;page={{ page.previous_page_number }}">上一页</a>{% endif %}
+第 {{ page.number }} / {{ page.paginator.num_pages }} 页
+{% if page.has_next %}<a href="?directory=suppliers&amp;quality_history={{ supplier.pk }}{{ suffix }}&amp;page={{ page.next_page_number }}">下一页</a>{% endif %}
+</nav>{% endif %}
+</main></body></html>

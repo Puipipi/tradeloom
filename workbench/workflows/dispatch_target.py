@@ -15,14 +15,16 @@ def resolve_dispatch_target(workflow, *, status_label: Callable[[str], str] | No
     target = None
     blocked_reason = ""
 
-    if unresolved_reviews:
+    if workflow.status == "cancelled":
+        blocked_reason = f"工作流处于{label(workflow.status)}状态，当前不能执行子任务。"
+    elif unresolved_reviews:
         blocked_reason = "存在待填写或待核验的人审事项，当前不能执行。"
     elif running:
         blocked_reason = "已有子任务正在运行，请刷新查看保存状态。"
     elif workflow.status not in {"queued", "running"}:
         if workflow.status == "waiting_human":
             blocked_reason = "工作流等待人工处理，当前不能执行子任务。"
-        elif workflow.status in {"failed", "completed", "cancelled"}:
+        elif workflow.status in {"failed", "completed"}:
             blocked_reason = f"工作流处于{label(workflow.status)}状态，当前不能执行子任务。"
         else:
             blocked_reason = "当前工作流状态不能执行子任务。"

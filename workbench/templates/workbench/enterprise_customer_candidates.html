@@ -7,7 +7,8 @@
     <div class="panel-heading">
       <h2>商业候选</h2>
       {% if candidate_id %}
-  {% if candidate_source_url %}<a class="button secondary small" href="{{ candidate_source_url }}">返回工作簿来源</a>{% endif %}
+      {% if registered_customer_url %}<a class="button secondary small" href="{{ registered_customer_url }}">查看已登记客户</a>{% endif %}
+      {% if candidate_source_url %}<a class="button secondary small" href="{{ candidate_source_url }}">返回工作簿来源</a>{% endif %}
       <a class="button secondary" href="{% url 'enterprise-workbench-customer-candidates' %}">返回候选列表</a>
       {% else %}
       <a class="button secondary" href="{% url 'enterprise-workbench-customers' %}">返回客户洞察</a>
@@ -16,8 +17,8 @@
     {% for message in messages %}<p role="status">{{ message }}</p>{% endfor %}
     {% if candidate_id %}
       <dl>
-        <dt>单据中的客户名称</dt><dd>{{ candidate.party_name }}</dd>
-        <dt>单据编号</dt><dd>{{ candidate.document_reference|default:"未识别" }}</dd>
+        <dt>单据中的客户名称</dt><dd>{{ candidate.party_name }}{% if candidate.party_notice %} <small>{{ candidate.party_notice }}</small>{% endif %}</dd>
+        <dt>单据编号</dt><dd>{{ candidate.document_reference|default:"未识别" }}{% if candidate.document_notice %} <small>{{ candidate.document_notice }}</small>{% endif %}</dd>
         <dt>候选编号</dt><dd class="mono">{{ candidate_id }}</dd>
       </dl>
       {% if alias_rejected %}
@@ -28,7 +29,7 @@
       {% if caps.customer_alias_decide %}
       <form class="filter-form" method="get">
         <input type="hidden" name="candidate" value="{{ candidate_id }}">
-        <label class="filter-field">搜索已有客户
+        <label class="filter-field">搜索公司名、已确认别名或编号末 8 位
           <input type="search" name="q" maxlength="200" value="{{ query }}">
         </label>
         <button class="button secondary" type="submit">搜索</button>
@@ -40,11 +41,18 @@
         <label class="filter-field">已有客户
           <select name="customer_id" required>
             <option value="">请选择客户</option>
-            {% for customer in customers %}<option value="{{ customer.id }}">{{ customer.display_name }}</option>{% endfor %}
+            {% for customer in customers %}<option value="{{ customer.id }}">{{ customer.display_name }} · {{ customer.id|slice:"-8:" }}</option>{% endfor %}
           </select>
         </label>
         <button class="button primary" type="submit" name="decision" value="confirm">确认到已有客户</button>
       </form>
+      {% if customers.has_other_pages %}
+      <nav class="button-row" aria-label="已有客户翻页">
+        {% if customers.has_previous %}<a href="?candidate={{ candidate_id }}&amp;q={{ query|urlencode }}&amp;page={{ customers.previous_page_number }}">上一页</a>{% endif %}
+        共 {{ customers.paginator.count }} 家 · 第 {{ customers.number }} / {{ customers.paginator.num_pages }} 页
+        {% if customers.has_next %}<a href="?candidate={{ candidate_id }}&amp;q={{ query|urlencode }}&amp;page={{ customers.next_page_number }}">下一页</a>{% endif %}
+      </nav>
+      {% endif %}
       {% else %}
       <p>没有匹配的已有客户。</p>
       {% endif %}
@@ -91,7 +99,11 @@
           <thead><tr><th scope="col">单据中的客户名称</th><th scope="col">单据编号</th><th scope="col">候选编号</th><th scope="col">生成时间</th></tr></thead>
           <tbody>
             {% for row in candidates %}
-            <tr><td><a class="task-link" href="{{ row.url }}">{{ row.party_name }}</a></td><td>{{ row.document_reference|default:"未识别" }}</td><td class="mono">{{ row.id }}</td><td>{{ row.created_at|date:"Y-m-d H:i" }}</td></tr>
+            <tr>
+              <td><a class="task-link" href="{{ row.url }}">{{ row.party_name }}</a>{% if row.party_notice %} <small>{{ row.party_notice }}</small>{% endif %}</td>
+              <td>{{ row.document_reference|default:"未识别" }}{% if row.document_notice %} <small>{{ row.document_notice }}</small>{% endif %}</td>
+              <td class="mono">{{ row.id }}</td><td>{{ row.created_at|date:"Y-m-d H:i" }}</td>
+            </tr>
             {% empty %}
             <tr><td colspan="4">本页没有可处理的商业候选。</td></tr>
             {% endfor %}

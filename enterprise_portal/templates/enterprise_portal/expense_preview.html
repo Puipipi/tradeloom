@@ -1,0 +1,47 @@
+{% load static %}
+{% if tab == "payment" and not limited %}
+<details data-expense-preview data-currency="{{ order.currency }}" hidden>
+  <summary>从文件夹名或收据文字拆分杂费</summary>
+  <p>一次只粘贴同一笔支出。先在下方选择「实际支出」，再核对本单币种 {{ order.currency }}。不同日期、凭证或币种请分开处理。</p>
+  <label>一笔杂费的原文
+    <textarea rows="3" maxlength="1200" autocomplete="off" spellcheck="false" placeholder="拖车 600 过磅 30 报关 400 = RMB1030"></textarea>
+  </label>
+  <small>支持货代、拖车、过磅、报关和装柜等费用。装柜费可用加号分项。只在本页处理文字，原文不会随表单提交。</small>
+  <p>要比对本单支出，请在原文标明币种，并按凭证填写下方记账日和流水或凭证编号。无需填写银行账号。</p>
+  <button type="button" data-preview>预览分项</button>
+  <ol hidden></ol>
+  <p role="status" aria-live="polite"></p>
+  <aside data-expense-comparison hidden>
+    <strong>比对本单已登记的实际支出</strong>
+    <p aria-live="polite"></p>
+    <small>只看本页打开时的记录。日期和编号取自下方表单，请按原凭证核实。客户到账、退款及采购关联另核。不能据此确认已报销或已付款，不会自动关联或入账。</small>
+  </aside>
+  {{ expense_ledger|json_script:"expense-ledger" }}
+  <div data-review hidden>
+    <label class="bar"><input type="checkbox" autocomplete="off">已核对同一笔凭证、记账日和币种 {{ order.currency }}</label>
+    <button type="button" data-fill disabled>填入空白金额和分项</button>
+  </div>
+</details>
+<script src="{% static 'enterprise_portal/expense-preview.js' %}" defer></script>
+<details data-receipt-ocr hidden>
+  <summary>从收据图片提取杂费文字</summary>
+  <p>先加载识字工具，再选一张裁好的费用明细。图片仅在此设备处理，不上传、不保存。合上此栏会清除本栏内容。</p>
+  <button type="button" data-load>加载识字工具（约 6 MB）</button>
+  <button type="button" data-stop hidden>取消并清除</button>
+  <p role="status" aria-live="polite"></p>
+  <div data-picker hidden>
+    <label>选择 PNG 或 JPEG，最多 6 MB、800 万像素，单边最多 4096 像素
+      <input type="file" accept="image/png,image/jpeg" autocomplete="off" disabled>
+    </label>
+  </div>
+  <div data-result hidden>
+    <label>核对原图，只留下同一笔支出的费用、金额和币种
+      <textarea rows="5" maxlength="4000" autocomplete="off" spellcheck="false"></textarea>
+    </label>
+    <p>仔细核对小数点和合计，删去姓名、账号等信息。最多转入 1200 字。识别文字不能证明已付款。</p>
+    <p>有多笔时，选中一笔的文字即可单独转入。没有选中文字时转入整段。</p>
+    <button type="button" data-transfer>将核对过的文字放入空白原文框</button>
+  </div>
+</details>
+<script src="{% static 'enterprise_portal/receipt-ocr/v1/reader.js' %}" defer></script>
+{% endif %}

@@ -10,8 +10,6 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from django.core.exceptions import ValidationError
-from openpyxl import load_workbook
-from openpyxl.utils.cell import coordinate_to_tuple, range_boundaries
 
 from .limits import (
     MAX_CELLS,
@@ -92,6 +90,8 @@ def _shared_strings(archive: zipfile.ZipFile) -> list[str]:
 
 
 def _raw_cells(archive: zipfile.ZipFile, part: str, shared: list[str]):
+    from openpyxl.utils.cell import coordinate_to_tuple
+
     try:
         root = ET.fromstring(archive.read(part))
     except (KeyError, ET.ParseError) as exc:
@@ -172,6 +172,8 @@ def _validate_archive(data: bytes) -> zipfile.ZipFile:
 
 
 def _validate_merged_area(archive: zipfile.ZipFile, parts: list[tuple[str, str]]) -> None:
+    from openpyxl.utils.cell import range_boundaries
+
     total_area = 0
     for _, part in parts:
         try:
@@ -192,6 +194,9 @@ def _validate_merged_area(archive: zipfile.ZipFile, parts: list[tuple[str, str]]
 
 
 def parse_workbook(source) -> WorkbookEvidence:
+    # URL checks load this module in every service process. Import the Excel stack only for a workbook.
+    from openpyxl import load_workbook
+
     data = _read_bytes(source)
     archive = _validate_archive(data)
     try:

@@ -72,7 +72,7 @@ test('actual title skills producer delivers through current source-preload and o
  vm.runInNewContext(preload,{require:()=>({contextBridge:{exposeInMainWorld(_n,value){app=value}},ipcRenderer:{invoke:(name,...args)=>f.handlers.get(name)({sender:f.primary.webContents,senderFrame:f.primary.webContents.mainFrame},...args)}})})
  const nodes=[];const make=()=>({children:[],attrs:{},append(...xs){this.children.push(...xs)},setAttribute(k,v){this.attrs[k]=v},addEventListener(k,fn){this[k]=fn},remove(){this.removed=true}});const document={createElement:()=>{const n=make();nodes.push(n);return n},createElementNS:()=>make()}
  const install=new Function('state','app','document',`const isCurrentRole=r=>r===state.roleRecord&&r.revision===state.sceneRevision&&r.uiSceneId===state.sceneId&&!r.disposed;${source.slice(menuStart,menuEnd)}${source.slice(helperStart,helperEnd)};return installRoleSkillsControl;`)(state,app,document)
- const button=install(record);assert.deepEqual(titleControls.children,[button,fullscreen],'actual producer inserts the skills button before the existing fullscreen control');assert.equal(button.disabled,false);assert.equal(button.attrs['aria-label'],'当前助手技能');assert.equal(button.children[0].attrs.viewBox,'0 0 24 24')
+ const button=install(record);assert.deepEqual(titleControls.children,[button,fullscreen],'actual producer inserts the skills button before the existing fullscreen control');assert.equal(button.disabled,false);assert.equal(button.attrs['aria-label'],'DSH Skills（当前会话）');assert.equal(button.children[0].attrs.viewBox,'0 0 24 24')
  await button.click({preventDefault(){},stopPropagation(){}})
  const sent=f.view().webContents.messages.filter(x=>x.channel==='dsh-desktop:native-utility-request').at(-1);assert.equal(sent.args[0].action,'session-skills');assert.deepEqual(sent.args[0].descriptor,expected)
  record.disposed=true;const count=f.view().webContents.messages.length;await button.click({preventDefault(){},stopPropagation(){}});assert.equal(f.view().webContents.messages.length,count)
@@ -93,14 +93,18 @@ test('actual native skills Main IPC rejects wrong frame and binding or epoch cha
  await assert.rejects(epoch,/stale native utility target/);assert.equal(g.view().webContents.messages.length,0)
 })
 
-test('owned fine-pointer cost entry restores original native constraints without altering plugin logic or account CSS',async()=>{
+test('owned cost entry resets only the fine pointer with hover and keeps plugin typography',async()=>{
+ const native=await read('client.source-native.js'),a=native.indexOf('    const nativeChatStyles = `'),b=native.indexOf('    const whaleAutoBases',a);let own
+ const doc={createElement:()=>({dataset:{},remove(){}}),head:{append:node=>{own=node.textContent}}};vm.runInNewContext(native.slice(a,b)+';installNativeChatStyles()',{document:doc})
+ assert.match(own,/@media\s*\(hover:hover\)\s+and\s+\(pointer:fine\)\s*\{\s*\[data-source-native-root\]\s+\.cm-btn\.cm-stat-entry\s*\{\s*min-height:initial;\s*\}/)
+ assert.doesNotMatch(own,/\.cm-btn\.cm-stat-entry[^}]*\b(?:height:30px|font-size:|padding:)/)
+})
+
+test('external cost plugin keeps its compact breakpoint and typography',async()=>{
+ assert.ok(process.env.TL_COST_PLUGIN_CLIENT,'Set TL_COST_PLUGIN_CLIENT to the reviewed external cost plugin client')
  const plugin=await readFile(process.env.TL_COST_PLUGIN_CLIENT,'utf8');let spec,css
  const document={querySelector:()=>null,createElement:()=>({dataset:{}}),head:{appendChild:node=>{css=node.textContent}}}
  vm.runInNewContext(plugin,{window:{__ModuleLoader__:{load:value=>spec=value}},document,console});spec.factory(name=>name==='react'?{}:{Tooltip(){}})
  assert.match(css,/@media\(max-width:1023px\)[\s\S]*\.cm-btn,\.cm-tab,\.cm-foot,\.cm-corner-chip\{min-height:36px;height:auto\}/)
- const native=await read('client.source-native.js'),a=native.indexOf('    const nativeChatStyles = `'),b=native.indexOf('    const whaleAutoBases',a);let own
- const doc={createElement:()=>({dataset:{},remove(){}}),head:{append:node=>{own=node.textContent}}};vm.runInNewContext(native.slice(a,b)+';installNativeChatStyles()',{document:doc})
- assert.match(own,/@media\s*\(pointer:fine\)\s*\{\s*\[data-source-native-root\]\s+\.cm-btn\.cm-stat-entry\s*\{\s*min-height:initial;\s*\}/)
- assert.doesNotMatch(own,/\.cm-btn\.cm-stat-entry[^}]*\b(?:height:30px|font-size:|padding:)/)
  assert.ok(css.includes('.cm-btn.cm-stat-entry{font-size:12px;line-height:20px;padding:0 6px;'))
 })

@@ -1,0 +1,30 @@
+{% load static %}<!doctype html><html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>供应商比价与历史 · 织贸工作台</title>
+<link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}">
+<link rel="stylesheet" href="{% static 'enterprise_portal/trade.css' %}">
+{% include "enterprise_portal/live_permissions.html" %}</head><body><main class="trade">
+<header><div><small>{{ req.item_label }} · {{ req.specification }}</small><h1>供应商比价与历史</h1></div>
+<a href="{% url 'enterprise-owner-quote-sourcing-detail' selected.pk %}">← 返回本次询价</a>
+<a class="tl-home" href="{% url 'enterprise-workbench-overview' %}">返回工作总览</a></header>
+<p>只比较同商品、规格、供货方案和询价单位。按数量和币种分开，按填写的税率补税，加本档运费和计入成本的样费，再除以询价数量。显示值向上取至六位小数。</p>
+<p>请核对运费是否到同一收货点、样费及交期是否一致。历史记录仅供参考，不能直接替换本次回复。</p>
+{% if truncated %}<aside>除本次询价外，仅取同规格最近 200 份回复，再按数量筛选。</aside>{% endif %}
+{% for group in groups %}<section>
+<h2>{{ group.quantity }} {{ req.quote_unit }} · {{ group.currency }} / {{ req.quote_unit }}</h2>
+<h3>本次可比报价 · 到厂成本从低到高</h3>
+{% for row in group.offered %}{% include "enterprise_portal/supplier_cost_row.html" %}
+{% empty %}<p>本次没有符合条件的回复。</p>{% endfor %}
+{% for t in group.trends %}
+{% if forloop.first %}<p>按回复中填写的供应商名称分组。同名可能是不同厂家，请打开原询价，按回复序号核对原始依据。</p>{% endif %}
+<div class="order"><strong>{{ t.name }} · 同名回复 {{ t.count }} 条 · 来自 {{ t.source_count }} 份询价</strong>
+<svg width="240" height="48" viewBox="0 0 240 48" role="img" aria-label="{{ t.name }} · 同名回复的单位成本对比">
+<polyline fill="none" stroke="currentColor" stroke-width="2" points="{{ t.points }}"/></svg>
+<span>{{ t.first.terms.source_date }}　{{ t.first.price }} → {{ t.last.terms.source_date }}　{{ t.last.price }}</span>
+<small>低 {{ t.low }}　高 {{ t.high }}</small></div>
+{% if forloop.last %}<p>折线按报价先后等距排列，包含能算出成本的历史及失效回复。各组纵轴范围不同。</p>{% endif %}
+{% endfor %}
+{% if group.others %}<details><summary>其他询价及本次不能采用的回复 · {{ group.others|length }} 条</summary>
+{% for row in group.others %}{% include "enterprise_portal/supplier_cost_row.html" %}{% endfor %}</details>{% endif %}
+</section>{% empty %}<section>此数量暂未找到同规格回复，请回到询价页登记。</section>{% endfor %}
+</main></body></html>

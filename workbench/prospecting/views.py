@@ -105,6 +105,8 @@ def discovery(request):
         if "网站要求浏览器验证" in selected.site.get("status", ""):
             ctx["recheck_pass"] = selected.passes.order_by("-pk").values_list("pk", flat=True).first()
         ctx["operator_facts"] = sites.operator_facts(selected.site)
+        from .keywords import suggestions
+        ctx["suggestions"] = suggestions(selected.product,selected.market,selected.mode)
         ctx["companies"] = Paginator(selected.companies.order_by("name", "pk"), 40).get_page(
             request.GET.get("companies_page")
         )

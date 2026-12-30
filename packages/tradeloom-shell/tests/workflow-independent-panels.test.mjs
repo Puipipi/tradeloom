@@ -6,19 +6,13 @@ import path from 'node:path'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { workflowCatalog } from '../workflow-schema.js'
-const root=path.resolve(import.meta.dirname,'../../../../../..')
-const output=process.env.S5_08_OUTPUT || path.join(root,'stage5-build-artifacts-20261113/s5-07-auth-order01-author/higher-generation-readback')
-const ui=path.join(output,'renderer/source-shell/replica-ui')
-const fallback=path.join(root,'workspace/source-worktrees/stage5-seven-on-048/apps/tradeloom-launcher/accepted-runtime/renderer/source-shell/replica-ui')
-const sourceBridge = new URL('../../../apps/tradeloom-launcher/stage5-source06/asar/renderer/source-shell/replica-ui/business-bridge.js', import.meta.url)
+const sourceUI = new URL('../../../apps/tradeloom-launcher/stage5-source06/asar/renderer/source-shell/replica-ui/', import.meta.url)
 function read(name) {
- const current = path.join(ui,name)
  const overrides = {
-  'business-bridge.js': process.env.S5_08_WORKFLOW_BRIDGE || sourceBridge,
-  'renderer.js': process.env.S5_08_RENDERER,
-  'scenes-data.js': new URL('../../../apps/tradeloom-launcher/stage5-source06/asar/renderer/source-shell/replica-ui/scenes-data.js', import.meta.url),
+  'business-bridge.js': process.env.S5_08_WORKFLOW_BRIDGE,
+  'renderer.js': process.env.S5_08_RENDERER || (process.env.S5_08_OUTPUT && path.join(process.env.S5_08_OUTPUT, 'renderer/source-shell/replica-ui/renderer.js')),
  }
- return fs.readFileSync(overrides[name] || (fs.existsSync(current) ? current : path.join(fallback,name)), 'utf8')
+ return fs.readFileSync(overrides[name] || new URL(name, sourceUI), 'utf8')
 }
 const sceneContext={window:{}};vm.runInNewContext(read('scenes-data.js'),sceneContext)
 const scene=sceneContext.window.__SCENES__.scenes.find(s=>s.id==='agent-center')
@@ -68,9 +62,9 @@ test('opening node counts repositions the existing view menu, and a category ite
     await act(async () => root.render(React.createElement(Canvas, { initial: { doc, catalog: workflowCatalog(), editing: false } })))
     const find = selector => window.document.querySelector(selector)
     const viewMenu = find('.tl-wf-view-menu')
-    const actions = find('.tl-wf-view-actions')
-    const status = find('.tl-wf-status-menu')
-    const counts = find('.tl-wf-status-list')
+    const actions = viewMenu.querySelector('.tl-wf-view-actions')
+    const status = actions.querySelector('.tl-wf-status-menu')
+    const counts = status.querySelector('.tl-wf-status-list')
     find('.tl-wf').getBoundingClientRect = () => ({ left: 0, right: 400, top: 0, bottom: 280, width: 400, height: 280 })
     viewMenu.getBoundingClientRect = () => ({ left: 285, top: 150 })
     viewMenu.querySelector('summary').getBoundingClientRect = () => ({ left: 285, top: 150, bottom: 175 })
@@ -86,14 +80,14 @@ test('opening node counts repositions the existing view menu, and a category ite
     assert.match(counts.textContent, /等待：1/)
     assert.equal(actions.style.maxHeight, '142px', 'expanded counts make the existing viewport recalculate instead of retaining its closed size')
     assert.equal(actions.style.top, '-142px', 'the menu moves toward the available space above its anchor')
-    assert.equal(find('.tl-wf-view-actions'), actions)
+    assert.equal(viewMenu.querySelector('.tl-wf-view-actions'), actions)
     await click(status.querySelector('summary'))
     assert.equal(status.open, false)
     assert.equal(viewMenu.open, true)
     assert.equal(actions.style.maxHeight, '82px')
     assert.equal(actions.style.top, '29px', 'closing the counts restores the shorter downward menu')
 
-    const category = [...window.document.querySelectorAll('.tl-wf-category')].find(item => item.querySelector('summary').textContent === '输入')
+    const category = find('details.tl-wf-category > summary[aria-label="添加内容节点"]').parentElement
     const categorySummary = category.querySelector('summary')
     category.getBoundingClientRect = () => ({ left: 20, top: 40, right: 120, bottom: 65, width: 100, height: 25 })
     categorySummary.getBoundingClientRect = () => ({ left: 20, top: 40, right: 80, bottom: 65, width: 60, height: 25 })
@@ -104,7 +98,8 @@ test('opening node counts repositions the existing view menu, and a category ite
     assert.equal(category.open, true)
     assert.equal(Number.parseFloat(categoryMenu.style.top) + category.getBoundingClientRect().top
       - categorySummary.getBoundingClientRect().bottom, 0, 'the category submenu starts at the summary edge with no pointer gap')
-    const option = category.querySelector('button')
+    const option = [...categoryMenu.querySelectorAll('button')].find(button => button.textContent.includes('输入'))
+    assert.ok(option, 'the content menu includes an input node')
     await act(async () => { option.dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true })); option.click() })
     assert.equal(category.open, false)
     assert.equal(window.document.querySelectorAll('.tl-wf-node[data-node-id]').length, 2)
@@ -447,11 +442,15 @@ test('standalone scene canvas installs title actions in the real shell panel hea
  const panel=element(),header=element(),componentTabs=element(),identity=element()
  header.queries={'.pi-component-tabs':componentTabs,'.panel-identity':identity}
  panel.queries={'.panel-header':header};f.content.panel=null
- const source=fs.readFileSync(new URL('../../../apps/tradeloom-launcher/stage5-source06/asar/renderer/source-shell/replica-ui/renderer.js',import.meta.url),'utf8')
+ const source=read('renderer.js')
  const append=source.indexOf('wrap.append(head, content)',source.indexOf('function makePanel('))
- const call=source.indexOf('cleanups.set(meta.id, (rendererRegistry[meta.type] || unsupportedRenderer)(meta, content))',append)
+ const call=source.indexOf('cleanups.set(meta.id,',append)
  assert.ok(append>=0&&call>append,'real makePanel attaches the header/content before invoking the business renderer')
- assert.match(source,/e\.target\.closest\('\.icon-control, \.panel-expand, \.pi-component-tabs, \.workflow-header-actions'\)/,'outer workflow buttons do not start panel dragging')
+ assert.match(source.slice(call,source.indexOf('\n',call)),/rendererRegistry\[meta\.type\].*unsupportedRenderer\)\(meta, content\)/)
+ const guard = source.match(/if \(e\.target\.closest\('([^']*\.workflow-header-actions[^']*)'\)\) return/)
+ for (const selector of ['.icon-control','.panel-expand','.pi-component-tabs','.workflow-header-actions','.business-assistant-tab-row','.source-assistant-tabs']) {
+  assert.ok(guard?.[1].split(/,\s*/).includes(selector), selector+' cannot initiate a panel drag')
+ }
  f.content.panel=panel
  const cleanup=f.c.renderWorkflowPanel({standaloneCanvas:true},f.content)
  assert.ok(componentTabs.inserted,'standalone scene canvas still installs the external controls when a shell header exists')
@@ -576,11 +575,12 @@ test('actual commitScenario keeps the default-closed plan registered beside the 
  const panels=[], grid={style:{setProperty(){}}}, calls=[]
  const c={grid,window:{businessBridge:{sceneSelected(){calls.push('selected')}}},activePanelDragCancel:null,currentTab:null,
   clearScene(){panels.length=0},makePanel(meta){calls.push(meta.id);panels.push(meta)},$(){return{}},tabListOf:()=>[],
-  applyTabCollapse(){},updateSidebarScene(){},initialSceneCommit:null}
+  applyTabCollapse(){},updateSidebarScene(){},measureTabWidths(){calls.push('measured')},initialSceneCommit:null}
  const source=read('renderer.js'),start=source.indexOf('function commitScenario('),end=source.indexOf('\nfunction loadInitialScenario(',start)
  vm.runInNewContext(source.slice(start,end),c)
  assert.equal(c.commitScenario(scene),true)
  assert.equal(calls[0],'selected')
+ if (source.slice(start,end).includes('measureTabWidths(nav)')) assert.equal(calls.at(-1),'measured')
  assert.equal(panels.length,5)
  assert.equal(panels.find(panel=>panel.id==='workflow-plan').closedByDefault,true)
  assert.equal(panels.find(panel=>panel.id==='workflow-main').standaloneCanvas,true)
@@ -635,10 +635,13 @@ test('selected files preserve the native slot and the business bridge requires t
  const bridgeSource=active('business-bridge.js')
  const registered=[]
  Object.assign(f.c,{pathForScene:()=>'/runs',location:{protocol:'dsh-app:',host:'app'},
+  fileViewListeners:new Map(),fileViewModes:new Map(),isDesktop:()=>true,
   fileBridgeMounts:new Map(),window:{addEventListener(){},removeEventListener(){},TradeLoomBusinessFileBridge:{
    create(options){registered.push(options);return Object.assign(()=>{}, {requestFileExport(){},requestFileFocus(){}})}
   }}})
- vm.runInContext(['routeForPath','renderBusinessPanel','findCompanionPath','releaseFileCompanion','mountFileCompanion','isLocalWorkflowCompanion','renderCompanion']
+ vm.runInContext(['routeForPath','renderBusinessPanel','workflowTemplateRoute','fileViewMode','supportsSceneLocalFiles',
+  'sceneLocalTarget','findCompanionPath','releaseFileCompanion','mountBusinessFileHeader','mountFileCompanion',
+  'isLocalWorkflowCompanion','renderCompanionContent','renderCompanion']
   .map(name=>fn(bridgeSource,name)).join('\n'),f.c)
  const content=element(),cleanup=f.c.renderCompanion(meta,content,'files')
  assert.equal(registered[0].scene.id,copied.id)
@@ -673,6 +676,7 @@ test('selected files preserve the native slot and the business bridge requires t
  assert.equal(products.children[0].src,'/business/products')
  cleanupDynamic()
  cleanup()
+ assert.equal(f.c.fileViewListeners.size,0)
  assert.equal(content.__businessFileFocus,undefined)
  for(const forged of [{...meta,sceneId:'runs'},{...meta,hostPanelId:'auxiliary'},{...meta,path:'/artifacts'}]){
   f.c.renderCompanion(forged,content,forged.path.endsWith('#files')?'files':'preview')

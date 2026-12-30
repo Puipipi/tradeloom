@@ -2,7 +2,7 @@
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
-from decimal import Decimal, localcontext
+from decimal import Decimal, ROUND_HALF_UP, localcontext
 from hashlib import sha256
 import re
 
@@ -51,6 +51,11 @@ def save_rate(owner, market, data):
             raise OwnerSkuCatalogError("关税率须在 0% 到 100% 之间。")
     elif data["kind"] == "fx" and not data["hs_code"] and market != "CN":
         value = _amount(data["rate"], "汇率", required=True, positive=True)
+    elif data["kind"] == "fx100" and not data["hs_code"] and market == "JP":
+        # The Japanese tile quotes 100 JPY. Older forms and storage use one unit.
+        value = _amount(data["rate"], "每 100 日元兑人民币", required=True, positive=True) / 100
+        if value != value.quantize(Decimal("0.000001")):
+            raise OwnerSkuCatalogError("每 100 日元的汇率最多填 4 位小数。")
     else:
         raise OwnerSkuCatalogError("请选择可修改的税率或汇率。")
     get_user_model().objects.select_for_update().get(pk=owner.pk)
@@ -76,6 +81,8 @@ def refresh_rates(request, revision):
             return None
 
     done = 0
+    unavailable, preserved = [], []
+    manual = [currency for market, (_, currency) in MARKETS.items() if market != "CN" and market not in requested]
     with ThreadPoolExecutor(max_workers=3) as executor:
         quotes = list(executor.map(read, requested))
     with transaction.atomic():
@@ -87,22 +94,31 @@ def refresh_rates(request, revision):
             raise PermissionDenied
         for key, quote in zip(requested, quotes):
             if not quote or quote["rate"] >= Decimal("1e12"):
+                unavailable.append(MARKETS[key][1])
                 continue
             current = owner.sku_market_rates.select_for_update().filter(market=key, hs_code="").first()
             day = date.fromisoformat(quote["date"])
             if _stamp(current) != _stamp(before.get(key)) or (current and current.observed > day):
+                preserved.append(MARKETS[key][1])
                 continue
             OwnerSkuMarketRate.objects.update_or_create(owner=owner, market=key, hs_code="", defaults={
                 "rate": quote["rate"], "source": quote["source"], "observed": day})
             done += 1
-    return f"已刷新 {done}/{len(requested)} 个参考汇率。手工汇率、失败项和较新记录均保留。"
+    notes = [f"已刷新 {done}/{len(requested)} 个参考汇率。"] if requested else []
+    if manual:
+        notes.append("保留手工汇率 " + "、".join(manual) + "。")
+    if preserved:
+        notes.append("已有更新，保留 " + "、".join(preserved) + "。")
+    if unavailable:
+        notes.append("未取得 " + "、".join(unavailable) + " 的新汇率，已有值不变。请稍后重试或手工填写。")
+    return "".join(notes)
 
 
 def _display(value):
     return f"{value:,.2f}" if value is not None else "—"
 
 
-def market_dashboard(owner, market, month, visible=()):
+def market_dashboard(owner, market, month, visible=(), *, trial=None):
     """Aggregate the complete owner ledger, independent of the current page of inputs."""
     market = market if market in MARKETS else "US"
     rates = {(item.market, item.hs_code): item for item in owner.sku_market_rates.all()}
@@ -127,8 +143,11 @@ def market_dashboard(owner, market, month, visible=()):
         quote = rates.get((key, ""))
         fx = Decimal(1) if key == "CN" else quote.rate if quote else None
         scale = 100 if key == "JP" else 1
+        shown = f"{fx * scale:.4f}" if fx is not None else "—"
+        if fx and shown == "0.0000":
+            shown = f"{fx * scale:.6f}"
         tiles.append({"code": key, "label": label, "currency": currency, "selected": key == market,
-                      "shown": f"{fx * scale:.4f}" if fx is not None else "—", "scale": scale,
+                      "shown": shown, "scale": scale,
                       "source": f"{quote.source} · {quote.observed}" if quote else ("本币" if key == "CN" else "待刷新"),
                       "ready": bool(counters) and all(code and (key, code) in rates for code in counters)})
     duty_rows, missing = [], []
@@ -140,6 +159,17 @@ def market_dashboard(owner, market, month, visible=()):
             duty_rows.append({"code": code, "label": labels[code], "count": count, "revision": _stamp(tariff),
                               "value": f"{tariff.rate * 100:f}%" if tariff else "",
                               "source": f"{tariff.source} · {tariff.observed}" if tariff else ""})
+    impact = None
+    if trial is not None:
+        hs, raw = trial
+        if not hs or hs not in counters or (market, hs) not in rates:
+            raise OwnerSkuCatalogError("请先为当前市场的在售商品保存基础税率。")
+        points = _amount(raw, "假设增加的百分点", required=True)
+        if not 0 <= points <= 1000:
+            raise OwnerSkuCatalogError("试算范围为 0 至 1000 个百分点。")
+        impact = {"code": hs, "label": labels[hs], "points": str(points), "count": counters[hs],
+                  "rated": 0, "loss": 0, "volume": 0, "before": Decimal(0), "after": Decimal(0),
+                  "observed": rates[market, hs].observed}
     ok = loss = 0
     margins, gross, results = [], [], {}
     quote = rates.get((market, ""))
@@ -172,6 +202,14 @@ def market_dashboard(owner, market, month, visible=()):
             if margin is not None:
                 margins.append(margin * 100)
             units = estimate.units if estimate else entry.units
+            if impact and code == impact["code"]:
+                after = values["profit"] - values["duty_base"] * points / 100
+                impact["rated"] += 1
+                impact["loss"] += int(after < 0)
+                if units is not None:
+                    impact["volume"] += 1
+                    impact["before"] += values["profit"] * units
+                    impact["after"] += after * units
             if units is not None:
                 gross.append(values["profit"] * units)
             if pk in visible:
@@ -179,10 +217,22 @@ def market_dashboard(owner, market, month, visible=()):
                                "commission_cny": _display(values["commission_cny"]), "loss": values["profit"] < 0,
                                "margin": _display(margin * 100) + "%" if margin is not None else "—"}
         average = _display(sum(margins) / len(margins)) + "%" if margins else "—"
-        monthly = _display(sum(gross)) + " 元" if gross else "—"
+        monthly = "—"
+        if gross:
+            # Match the monthly detail's floatformat:2, rounding only the final sum.
+            rounded = sum(gross).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            monthly = _display(rounded or Decimal(0)) + " 元"
+    if impact:
+        for key in ("before", "after"):
+            impact[key] = _display(impact[key]) if impact["volume"] else "—"
     total = sum(counters.values())
+    observed = [rates[market, code].observed for code in counters if code and (market, code) in rates]
+    selected = next(tile for tile in tiles if tile["selected"])
     return {"market": market, "month": month, "label": MARKETS[market][0], "tiles": tiles,
+            "impact": impact, "oldest": min(observed, default=None),
             "total": total, "all": len(products), "updated": max((p[1] for p in products), default=None),
             "ok": ok, "loss": loss, "pending": total - ok, "average": average, "monthly": monthly,
             "missing": "、".join(missing), "duties": duty_rows, "fx_revision": _stamp(quote),
+            "fx_scale": selected["scale"], "fx_source": selected["source"],
+            "fx_input": (selected["shown"] if market == "JP" else str(quote.rate)) if quote else "",
             "fx": str(quote.rate) if quote else "", "currency": MARKETS[market][1], "results": results}

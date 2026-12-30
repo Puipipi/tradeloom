@@ -1,0 +1,114 @@
+{% url 'enterprise-trade-shipping' as shipping %}
+{% load journey_detail static %}
+{% journey_detail request risks agenda today as reminders %}
+{% if not reminders.incomplete and not reminders.segment %}
+<p data-risk-asof="{{ today|date:'Y-m-d' }}">核对日期 {{ today|date:"Y-m-d" }} · 仅依据本账号已登记的资料，未登记的风险可能未显示。</p>
+{% endif %}
+{% if reminders.incomplete %}
+<section data-journey-incomplete role="alert">{% if reminders.invalid_window %}提醒日期或范围已变化，请返回图表重新选择。{% else %}提醒明细不完整，请刷新后重试。{% endif %}
+  <a href="{% url 'enterprise-workbench-overview' %}#jr-{{ request.GET.reminder }}">返回对应图表</a>
+</section>
+{% elif reminders != None %}
+<script src="{% static 'enterprise_portal/journey-return.js' %}" defer></script>
+<section data-journey-page="{{ reminders.number }}" data-journey-segment="{{ reminders.segment }}" data-journey-detail="{{ request.GET.reminder }}" data-journey-total="{{ reminders.paginator.count }}">
+  {% if reminders.segment %}
+  <h2>{% if reminders.segment == "reached" %}已到交期{% elif reminders.segment == "upcoming" %}未来 7 天交货{% elif reminders.segment == "directory" %}名录到期跟进{% else %}客户档案到期跟进{% endif %} · {{ reminders.paginator.count }}{% if request.GET.reminder == "delivery" %} 单{% else %} 条{% endif %}</h2>
+  <p data-journey-range>{% if reminders.start %}{{ reminders.start|date:"Y-m-d" }} 至 {% else %}截至 {% endif %}{{ reminders.end|date:"Y-m-d" }}</p>
+  {% else %}
+  <h2>{% if request.GET.reminder == "delivery" %}已签待出运提醒 · {{ reminders.paginator.count }} 单{% else %}到期跟进 · {{ reminders.paginator.count }} 条{% endif %}</h2>
+  {% endif %}
+  {% if reminders.missing_selection %}<p role="status" data-journey-missing>所选记录已不在此提醒范围内。</p>{% endif %}
+  <nav class="tabs" aria-label="提醒范围">
+    <a href="{% url 'enterprise-workbench-overview' %}#jr-{{ request.GET.reminder }}{% if reminders.segment %}-{{ reminders.segment }}{% endif %}">返回对应图表</a>
+    <a href="?report=risks">全部已签订单预警</a>
+    <a href="?report=risks&amp;agenda=1#agenda">到期和未来 7 天的待办</a>
+  </nav>
+  {% for row, item in reminders %}
+    {% if row %}
+      <p><time>{{ row.due|date:"Y-m-d" }}</time>　<a data-journey-item="{{ item.event_id }}"{% if reminders.selected_id == item.event_id %} aria-current="true" id="jr-selected"{% endif %} href="?order={{ row.pk }}">{{ row.number }} · {{ row.customer }}</a>　<a data-journey-event="{{ item.event_id }}" href="{% if item.shipping %}{{ shipping }}{% endif %}?order={{ row.pk }}&amp;tab={{ item.tab }}">{{ item.message }} →</a></p>
+    {% else %}
+      <p>{{ item.timing }}　<time>{{ item.day|date:"Y-m-d" }}</time>　<a data-journey-item="{{ item.task_id }}"{% if reminders.selected_id == item.task_id %} aria-current="true" id="jr-selected"{% endif %} href="{{ item.url }}">{{ item.kind }} · {{ item.label }}{% if item.task_id|slice:":9" == "customer:" %} · 档案尾号 {{ item.task_id|slice:"-8:" }}{% endif %} →</a></p>
+    {% endif %}
+  {% empty %}<p>当前没有符合条件的提醒。</p>{% endfor %}
+  {% if reminders.has_other_pages %}
+  <nav class="tabs" aria-label="提醒分页">
+    {% if reminders.has_previous %}<a rel="prev" href="?report=risks&amp;reminder={{ request.GET.reminder }}{% if reminders.segment %}&amp;segment={{ reminders.segment }}{% endif %}&amp;asof={{ today|date:'Y-m-d' }}&amp;page={{ reminders.previous_page_number }}">上一页</a>{% endif %}
+    <span aria-current="page">第 {{ reminders.number }} / {{ reminders.paginator.num_pages }} 页</span>
+    {% if reminders.has_next %}<a rel="next" href="?report=risks&amp;reminder={{ request.GET.reminder }}{% if reminders.segment %}&amp;segment={{ reminders.segment }}{% endif %}&amp;asof={{ today|date:'Y-m-d' }}&amp;page={{ reminders.next_page_number }}">下一页</a>{% endif %}
+  </nav>
+  {% endif %}
+</section>
+{% else %}
+<section>
+  <nav class="tabs" aria-label="经营问题">
+    <a href="{{ request.path }}">全部单据</a>
+    <a href="?report=styles">选什么款</a>
+    <a href="?directory=buyers">从哪找客户</a>
+    <a href="?report=channels">获客渠道与费用</a>
+    <a href="?step=cost">怎么报价</a>
+    <a href="?report=recall">查历次报价和箱规</a>
+    <a href="?report=readiness">先生产哪单</a>
+    <a href="#funds">资金够不够</a>
+    <a href="?report=turnover">每月收支走势</a>
+  </nav>
+  <details id="agenda" {% if request.GET.agenda %}open{% endif %}>
+    <summary>回访、企业事项与采购回签 · {{ agenda.paginator.count }} 项{% if agenda.paginator.count %}　{{ agenda.0.kind }} · {{ agenda.0.timing }}{% endif %}</summary>
+    <p>回访与采购回签看未来七天内和已逾期的记录，回签日期未定也会列出。企业事项从设定的提醒日开始列出。仅供核对，不自动联系对方。</p>
+    {% for task in agenda %}
+      <p>{{ task.timing }}　{{ task.day|date:"Y-m-d" }}　<a href="{{ task.url }}">{{ task.kind }} · {{ task.label }}{% if task.task_id|slice:":9" == "customer:" %} · 档案尾号 {{ task.task_id|slice:"-8:" }}{% endif %} →</a></p>
+    {% empty %}<p>当前没有到期或临近的事项。</p>{% endfor %}
+    {% if agenda.has_previous %}<a href="?report=risks&amp;level={{ risks.selected }}&amp;process={{ workshop.process|urlencode }}&amp;agenda={{ agenda.previous_page_number }}#agenda">上一页事项</a>{% endif %}
+    {% if agenda.has_next %}<a href="?report=risks&amp;level={{ risks.selected }}&amp;process={{ workshop.process|urlencode }}&amp;agenda={{ agenda.next_page_number }}#agenda">下一页事项</a>{% endif %}
+  </details>
+  {% if seasonal %}
+  <section id="seasonal">
+    <h3>季节性打样 · {{ seasonal|length }} 项待核对</h3>
+    <p>只核对已确认关系的打样登记。请先排除漏记，不能据此断定丢单。已停联的客户请勿主动联系。</p>
+    {% for row in seasonal %}
+    <p>{% if row.repeated %}<strong>优先核对 · 连续两年在 {{ row.month }} 月启动</strong>{% else %}对照去年{% endif %}
+      · {{ row.route.ordering.display_name }} → {{ row.route.terminal.display_name }} · {{ row.season }}
+      · 去年 {{ row.last }}，今年未登记
+      <a href="{% url 'enterprise-workbench-customer-detail' row.route.ordering.pk %}?tab=profile#samples-{{ row.route.pk }}">核对打样记录</a></p>
+    {% endfor %}
+  </section>
+  {% endif %}
+  {% if reorders %}
+    <div id="reorders">
+      <h3>老客户翻单 · 待复查建议 {{ reorders.total }} 条</h3>
+      {% if reorders.total %}
+        {% if reorders.page %}
+          <p>用现有核实订单重新比较间隔。仅供判断是否需要了解情况，无订单记录不等于客户流失。</p>
+          {% for r in reorders.rows %}
+            <p><a href="{% url 'enterprise-workbench-customer-detail' r.pk %}?tab=overview#customer-follow-up-heading">{{ r.name }} →</a>
+            · {{ r.count }} 笔订单，平时相隔约 {{ r.usual }} 天，距最近一单 {{ r.days }} 天。
+            {% if r.accepted %}建议已采纳，请先查沟通记录。{% else %}待负责人复核。{% endif %}</p>
+          {% endfor %}
+          {% if reorders.skipped %}<p>本页 {{ reorders.skipped }} 条依据有变、资料不足或已不再超期，未列为异常。</p>{% endif %}
+          {% if reorders.page.has_previous %}<a href="?report=risks&amp;review={{ reorders.page.previous_page_number }}#reorders">复查前五条</a>{% endif %}
+          {% if reorders.page.has_next %}<a href="?report=risks&amp;review={{ reorders.page.next_page_number }}#reorders">复查后五条</a>{% endif %}
+        {% else %}<a href="?report=risks&amp;review=1#reorders">对照最新订单复查，每次最多五条 →</a>{% endif %}
+      {% else %}<small>目前没有待处理的翻单建议。可在客户详情中查看依据和历史。</small>{% endif %}
+    </div>
+  {% endif %}
+  <h2>已签订单 · {{ risks.total }} 单</h2>
+  <p>检查交货、到料、排产及收付款。按最紧急的一项为整单分组，同级按日期排。临近指未来 7 天。没有预警也请核对原单。</p>
+  <nav class="tabs" aria-label="按紧急程度查看">
+    <a href="?report=risks&amp;process={{ workshop.process|urlencode }}" {% if not risks.selected %}aria-current="page"{% endif %}>全部 {{ risks.total }}</a>
+    {% for label,count in risks.levels %}<a href="?report=risks&amp;level={{ forloop.counter0 }}&amp;process={{ workshop.process|urlencode }}" {% if risks.selected == forloop.counter0|stringformat:"s" %}aria-current="page"{% endif %}>{{ label }} {{ count }}</a>{% endfor %}
+  </nav>
+</section>
+{% include "enterprise_portal/trade_cash.html" %}
+{% include "enterprise_portal/trade_workshop.html" %}
+{% for row in risks.page %}
+  <section>
+    <div class="bar"><b>{{ row.label }}</b><a href="?order={{ row.pk }}">{{ row.number }} · {{ row.customer }}</a><span>交货 {{ row.due|date:"Y-m-d" }} · {{ row.phase }}</span></div>
+    {% for event in row.events %}
+      <p><time>{{ event.when|date:"Y-m-d" }}</time>　<a href="{% if event.shipping %}{{ shipping }}{% endif %}?order={{ row.pk }}&amp;tab={{ event.tab }}">{{ event.message }} →</a></p>
+    {% endfor %}
+  </section>
+{% empty %}<section>当前分组没有订单。</section>{% endfor %}
+<nav class="tabs">
+  {% if risks.page.has_previous %}<a href="?report=risks&amp;level={{ risks.selected }}&amp;process={{ workshop.process|urlencode }}&amp;page={{ risks.page.previous_page_number }}">上一页</a>{% endif %}
+  {% if risks.page.has_next %}<a href="?report=risks&amp;level={{ risks.selected }}&amp;process={{ workshop.process|urlencode }}&amp;page={{ risks.page.next_page_number }}">下一页</a>{% endif %}
+</nav>
+{% endif %}

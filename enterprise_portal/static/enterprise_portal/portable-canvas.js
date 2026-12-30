@@ -19,8 +19,10 @@
   const height = 46;
   const points = nodes.map(node => ({x: translateX.point(node.x), y: translateY.point(node.y)}));
   // Leave room to move the rightmost and bottommost nodes in the same view.
-  canvas.width = Math.max(...points.map(point => point.x)) + width + 96;
-  canvas.height = Math.max(...points.map(point => point.y)) + height + 96;
+  const stageWidth = Math.max(...points.map(point => point.x)) + width + 96;
+  const stageHeight = Math.max(...points.map(point => point.y)) + height + 96;
+  canvas.style.width = stageWidth + "px";
+  canvas.style.height = stageHeight + "px";
   canvas.hidden = false;
   document.getElementById("portable-graph-hint").hidden = false;
 
@@ -28,7 +30,7 @@
     const style = getComputedStyle(canvas);
     const theme = name => style.getPropertyValue(name).trim();
     context.fillStyle = theme("--bg");
-    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.fillRect(0, 0, stageWidth, stageHeight);
     context.strokeStyle = theme("--dim");
     context.fillStyle = context.strokeStyle;
     for (const [start, end] of edges) {
@@ -52,7 +54,7 @@
       context.fill();
     }
 
-    context.font = "14px sans-serif";
+    context.font = (theme("--wb-font-body") || "14px") + " " + (theme("--wb-font-family") || "sans-serif");
     context.textBaseline = "middle";
     points.forEach(({x, y}, index) => {
       context.fillStyle = theme("--panel");
@@ -83,8 +85,8 @@
     drag.moved = true;
     drag.handle.classList.add("is-dragging");
     const {index, originalPoint, originalNode} = drag;
-    const pointX = bound(originalPoint.x + dx, 0, canvas.width - width);
-    const pointY = bound(originalPoint.y + dy, 0, canvas.height - height);
+    const pointX = bound(originalPoint.x + dx, 0, stageWidth - width);
+    const pointY = bound(originalPoint.y + dy, 0, stageHeight - height);
     const x = bound(originalNode.x + Math.round((pointX - originalPoint.x) / translateX.scale), -coordinateLimit, coordinateLimit);
     const y = bound(originalNode.y + Math.round((pointY - originalPoint.y) / translateY.scale), -coordinateLimit, coordinateLimit);
     nodes[index] = {...nodes[index], x, y};
@@ -132,6 +134,25 @@
     stage.append(handle);
   });
 
-  draw();
+  // Only the bitmap uses device pixels. Cap large graphs at 2x, and keep
+  // pointer coordinates and the stored layout in CSS pixels on every screen.
+  let resolution;
+  function resizeBitmap() {
+    const ratio = window.devicePixelRatio || 1;
+    const scale = Math.min(2, Math.max(1, ratio));
+    canvas.width = Math.round(stageWidth * scale);
+    canvas.height = Math.round(stageHeight * scale);
+    context.setTransform(canvas.width / stageWidth, 0, 0, canvas.height / stageHeight, 0, 0);
+    draw();
+    resolution?.removeEventListener("change", resizeBitmap);
+    resolution = matchMedia("(resolution: " + ratio + "dppx)");
+    resolution.addEventListener("change", resizeBitmap);
+  }
+  resizeBitmap();
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", draw);
+  // Desktop themes also change independently of the OS. Observe only the
+  // root so moving a node cannot trigger an extra drawing pass.
+  new MutationObserver(draw).observe(document.documentElement, {
+    attributes: true, attributeFilter: ["data-color-scheme", "style"],
+  });
 })();

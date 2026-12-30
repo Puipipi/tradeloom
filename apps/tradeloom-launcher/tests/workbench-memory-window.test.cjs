@@ -78,3 +78,51 @@ test('memory IPC is bound to the local child, owner authorization and the active
   assert.ok(child.isDestroyed())
   assert.equal(await memory.open(), false)
 })
+
+test('memory opens on the assigned secondary display without activating it', async t => {
+  let child
+  let disconnected = false
+  const actions = []
+  class TestWindow extends EventEmitter {
+    constructor(options) {
+      super()
+      child = this
+      this.options = options
+      this.webContents = new EventEmitter()
+      this.webContents.setWindowOpenHandler = () => {}
+      this.webContents.ipc = { handle() {} }
+    }
+    async loadFile() {}
+    show() { actions.push('show') }
+    focus() { actions.push('focus') }
+    isDestroyed() { return Boolean(this.destroyed) }
+    destroy() { this.destroyed = true; this.emit('closed') }
+  }
+  const memory = createMemoryWindow({
+    BrowserWindow: TestWindow, parent: {}, currentScene: () => ({ id: 'intake' }),
+    resolveScope: async () => ({ identity: 'owner', verify: async () => true }),
+    createStore: () => ({}),
+    startupPresentation: {
+      options(...dims) {
+        assert.deepEqual(dims, [820, 760, 580, 480])
+        if (disconnected) throw new Error('display removed')
+        return { x: -1250, y: 49, width: 810, height: 750 }
+      },
+      show(win) { assert.equal(win, child); actions.push('inactive') },
+    },
+  })
+  t.after(() => memory.close())
+  assert.equal(await memory.open(), true)
+  assert.deepEqual(actions, ['inactive'])
+  const first = child
+  assert.deepEqual([child.options.x, child.options.y, child.options.width, child.options.height], [-1250, 49, 810, 750])
+  assert.equal(child.options.show, false)
+  assert.equal(await memory.open(), true)
+  assert.equal(child, first)
+  assert.deepEqual(actions, ['inactive'])
+  memory.close()
+  disconnected = true
+  assert.equal(await memory.open(), false)
+  assert.equal(child, first)
+  assert.deepEqual(actions, ['inactive'])
+})

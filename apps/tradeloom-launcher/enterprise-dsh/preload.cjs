@@ -1,8 +1,14 @@
 const { contextBridge, ipcRenderer } = require('electron')
 
 contextBridge.exposeInMainWorld('enterpriseWorkbench', {
+  prepareWorkflowLeave: () => ipcRenderer.invoke('enterprise-dsh:prepare-workflow-leave'),
   activateLocalScene: id => ipcRenderer.send('enterprise-dsh:active-local-scene', id),
   localFiles: (id, request) => ipcRenderer.invoke('enterprise-dsh:local-files', id, request),
+  onWorkflowNodeFile: handler => {
+    const receive = (_event, scene, node) => handler(scene, node)
+    ipcRenderer.on('enterprise-dsh:workflow-node-file', receive)
+    return () => ipcRenderer.removeListener('enterprise-dsh:workflow-node-file', receive)
+  },
   onWorkflowFolderChanged: handler => {
     const receive = (_event, id) => handler(id)
     ipcRenderer.on('enterprise-dsh:workflow-folder-changed', receive)
@@ -18,6 +24,8 @@ contextBridge.exposeInMainWorld('enterpriseWorkbench', {
   legacyLayoutAvailable: () => ipcRenderer.invoke('enterprise-dsh:legacy-layout-available'),
   readLegacyLayout: () => ipcRenderer.invoke('enterprise-dsh:read-legacy-layout'),
   readLegacyLayoutFromLauncher: () => ipcRenderer.invoke('enterprise-dsh:read-legacy-layout-from-launcher'),
+  prepareMemoryLeave: (version, recheck = false) =>
+    ipcRenderer.invoke('enterprise-dsh:prepare-memory-leave', version, recheck),
   openMemory: () => ipcRenderer.invoke('enterprise-dsh:workbench-memory'),
   openErpNextStatus: () => ipcRenderer.invoke('enterprise-dsh:open-erpnext-status'),
   databaseBackup: action => ipcRenderer.invoke('enterprise-dsh:database-backup', action),
@@ -30,6 +38,11 @@ contextBridge.exposeInMainWorld('enterpriseWorkbench', {
   refreshWorkflowPanel: () => ipcRenderer.invoke('enterprise-dsh:workflow-refresh'),
   assistantPlacement: (id, action) => ipcRenderer.invoke('enterprise-dsh:assistant-placement', id, action),
   closeAssistantTab: id => ipcRenderer.send('enterprise-dsh:close-assistant-tab', id),
+  onDotMail: handler => {
+    const receive = (_event, id, text) => handler(id, text)
+    ipcRenderer.on('enterprise-dsh:dot-mail', receive)
+    return () => ipcRenderer.removeListener('enterprise-dsh:dot-mail', receive)
+  },
   onAssistantPlacement: handler => {
     const receive = (_event, id, value) => handler(id, value)
     ipcRenderer.on('enterprise-dsh:assistant-placement', receive)
@@ -42,6 +55,7 @@ contextBridge.exposeInMainWorld('enterpriseWorkbench', {
   },
   openProvider: id => ipcRenderer.invoke('enterprise-dsh:open-provider', id),
   placeAccountTitle: height => ipcRenderer.send('enterprise-dsh:account-title-height', height),
+  prepareAccount: idle => ipcRenderer.send('enterprise-dsh:prepare-account', idle === true),
   toggleAccount: () => ipcRenderer.invoke('enterprise-dsh:account'),
   openAccountSettings: () => ipcRenderer.invoke('enterprise-dsh:account-settings'),
   openPluginManager: () => ipcRenderer.invoke('enterprise-dsh:account-plugins'),
@@ -66,6 +80,13 @@ contextBridge.exposeInMainWorld('enterpriseWorkbench', {
   },
   windowAction: action => ipcRenderer.invoke('enterprise-dsh:window', action),
   setPanelTheme: theme => ipcRenderer.send('enterprise-dsh:theme', theme),
+  setPanelMotion: enabled => ipcRenderer.send('enterprise-dsh:motion', enabled),
+  onPanelAppearance: handler => {
+    const receive = (_event, delta) => handler(delta)
+    ipcRenderer.on('enterprise-dsh:panel-appearance', receive)
+    ipcRenderer.send('enterprise-dsh:watch-panel-appearance')
+    return () => ipcRenderer.removeListener('enterprise-dsh:panel-appearance', receive)
+  },
   dragPreview: (point, header, body, local) => ipcRenderer.send('enterprise-dsh:drag-preview', point, header, body, local),
   placePanel: (id, rect, generation, tabbed) => ipcRenderer.send('enterprise-dsh:place', [id, rect, generation, tabbed]),
   onAccessTab: handler => {
@@ -84,4 +105,26 @@ contextBridge.exposeInMainWorld('enterpriseWorkbench', {
     ipcRenderer.on('enterprise-dsh:panel-unavailable', receive)
     return () => ipcRenderer.removeListener('enterprise-dsh:panel-unavailable', receive)
   },
+})
+
+// The shell owns this notice, not an untrusted business page. Its modal
+// backdrop blocks file and scene controls until the host revalidates access.
+let connectionNotice
+ipcRenderer.on('enterprise-dsh:connection-paused', (_event, paused) => {
+  if (!paused) {
+    connectionNotice?.close()
+    connectionNotice?.remove()
+    connectionNotice = undefined
+    return
+  }
+  if (connectionNotice || !document.body) return
+  const notice = connectionNotice = document.createElement('dialog')
+  notice.setAttribute('aria-label', '正在重新连接')
+  notice.style.cssText = 'position:fixed;inset:0;margin:auto;max-width:min(25em,90vw);padding:20px 24px;border:1px solid var(--border);border-radius:12px;background:var(--card,Canvas);color:var(--text,CanvasText);font:inherit;line-height:1.7;box-shadow:0 8px 36px #0002'
+  const title = document.createElement('strong')
+  title.textContent = '正在重新连接'
+  notice.append(title, document.createElement('br'), '暂时无法核对账号权限，工作区已锁定。请保留窗口，连接恢复后会自动核对并继续。')
+  notice.addEventListener('cancel', event => event.preventDefault())
+  document.body.append(notice)
+  notice.showModal()
 })

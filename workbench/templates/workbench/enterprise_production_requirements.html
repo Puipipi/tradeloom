@@ -85,6 +85,7 @@
           </div>
           {% endif %}
           {% endif %}
+          {% if field.formula_notice %}<small>{{ field.formula_notice }}</small>{% endif %}
           {% if field.source_url %}
           <small class="intake-requirement-source">
             {% if field.source_note %}说明摘录（待核实） · {{ field.source_note.display_name }} 第 {{ field.source.line_start }}–{{ field.source.line_end }} 行{% else %}原始单元格 · 工作表 {{ field.source.sheet_index }}!{{ field.source.coordinate }}{% endif %}
@@ -126,7 +127,7 @@
       {% endif %}
     </div>
     {% if material_summary.lines %}
-    <p class="intake-check-note">物料明细 {{ material_summary.lines|length }} 行，阻断 {{ material_summary.blocked }} 行。</p>
+    <p class="intake-check-note">物料明细 {{ material_summary.lines|length }} 行，阻断 {{ material_summary.blocked }} 行。明细版本 {{ material_summary.revision }}。</p>
     {% endif %}
     {% if delegated_fields.unit %}
     <p class="intake-check-note" data-testid="intake-delegated-unit">包装单位未从表头推定；已将单位核对委托给 {{ delegated_fields.unit.line_count }} 行物料明细（物料版本 {{ delegated_fields.unit.material_revision }}）。</p>
@@ -148,6 +149,7 @@
     <form class="intake-requirement-actions" method="post" action="?tab=requirements&amp;mapping={{ candidate.mapping.revision }}">
       {% csrf_token %}
       <input type="hidden" name="version" value="{{ revision.revision }}">
+      <input type="hidden" name="material_version" value="{{ material_summary.revision }}">
       {% if revision.status != "confirmed" and has_pair %}
       <label class="intake-unit-confirmation"><input type="checkbox" name="unit_pair" value="1"> 我已核对数量与包装单位的关系</label>
       {% endif %}

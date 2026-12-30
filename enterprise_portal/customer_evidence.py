@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 
 from django.core.exceptions import PermissionDenied
 from django.core import signing
+from django.core.paginator import Paginator
 from django.db import IntegrityError, transaction
 from django.db.models import Max, OuterRef, Subquery
 from django.utils import timezone
@@ -106,6 +107,10 @@ def owned_customer_event_source(owner_id, customer_id, event_id, event_kind):
     ).filter(candidate_id=candidate.pk, source__mapping__workbook__owner_id=owner_id).first()
     if handoff is None:
         raise CustomerEvidenceError("customer_inquiry_not_found", 404)
+    return _validated_binding(event, candidate, handoff)
+
+
+def _validated_binding(event, candidate, handoff):
     mapping = handoff.source.mapping
     snapshot = candidate.mapping_revision.snapshot
     semantics = candidate.typed_payload.get("semantics") if isinstance(candidate.typed_payload, dict) else None
@@ -211,30 +216,48 @@ PROFILE_STATUSES = frozenset(OwnerCustomerProfileEvidence.Status.values)
 PROFILE_SOURCE_LIMIT = 200
 
 
+def _owner_events(owner_id, customer_id, *, profile=False):
+    events = CustomerEvent.objects.filter(
+        customer_id=customer_id,
+        alias__decision=CustomerAlias.Decision.CONFIRMED, alias__customer_id=customer_id,
+        source_candidate__candidate_type=PRIVATE,
+        source_candidate__in=IntakeCandidate.objects.filter(customer_eligibility(owner_id)).values("pk"),
+    ).order_by("-occurred_on", "-created_at", "id")
+    if profile:
+        return events.filter(
+            event_type__in=(CustomerEvent.Kind.INQUIRY, CustomerEvent.Kind.ORDER),
+            occurred_on__lte=timezone.localdate(),
+        )
+    return events.filter(event_type=CustomerEvent.Kind.INQUIRY)
+
+
+def _read_bindings(owner_id, events):
+    # Only bounded slices of _owner_events. The handoff is one-to-one, so joining
+    # the proof cannot change the page size. Writes still resolve a fresh source.
+    bindings = {}
+    for event in events.select_related(
+        "source_candidate__mapping_revision__snapshot__source",
+        "source_candidate__workbook_customer_handoff__source__mapping__workbook",
+    ):
+        if not CUSTOMER_ID.fullmatch(event.customer_id) or not CUSTOMER_ID.fullmatch(event.pk):
+            continue
+        candidate = event.source_candidate
+        handoff = candidate.workbook_customer_handoff
+        if handoff.source.mapping.workbook.owner_id != owner_id:
+            continue
+        try:
+            bindings[event.pk] = _validated_binding(event, candidate, handoff)
+        except CustomerEvidenceError:
+            continue
+    return bindings
+
+
 def owner_customer_profile_context(user, customer_id):
     _require_owner(user)
-    events = CustomerEvent.objects.filter(
-        customer_id=customer_id, event_type__in=(CustomerEvent.Kind.INQUIRY, CustomerEvent.Kind.ORDER),
-        alias__decision=CustomerAlias.Decision.CONFIRMED, alias__customer_id=customer_id,
-        occurred_on__lte=timezone.localdate(),
-        source_candidate__candidate_type=PRIVATE,
-        source_candidate__in=IntakeCandidate.objects.filter(customer_eligibility(user.pk)).values("pk"),
-    ).order_by("-occurred_on", "-created_at", "id")[:PROFILE_SOURCE_LIMIT]
+    events = _owner_events(user.pk, customer_id, profile=True)
     eligible = []
-    source_memo = {}
-    def binding_for(event_id):
-        if event_id not in source_memo:
-            try:
-                source_memo[event_id] = _owned_profile_source(user.pk, customer_id, event_id)
-            except CustomerEvidenceError:
-                source_memo[event_id] = None
-        return source_memo[event_id]
-
-    for row in events:
-        binding = binding_for(row.pk)
-        if binding is None:
-            continue
-        event, candidate, workbook, mapping, snapshot, refs = binding
+    source_memo = _read_bindings(user.pk, events[:PROFILE_SOURCE_LIMIT])
+    for event, candidate, workbook, mapping, snapshot, refs in source_memo.values():
         doc_ref = _validated_field_value(candidate, snapshot, "document_reference")
         eligible.append({
             "id": event.pk, "kind": event.event_type, "occurred_on": event.occurred_on,
@@ -248,11 +271,18 @@ def owner_customer_profile_context(user, customer_id):
                    .select_related("event", "source_snapshot", "source_candidate", "source_mapping", "workbook")
                    .order_by("event_id", "dimension", "signal", "-revision")
                    .distinct("event_id", "dimension", "signal"))
+    history = list(OwnerCustomerProfileEvidence.objects.filter(owner=user, customer_id=customer_id)
+                   .select_related("event", "source_snapshot").order_by("-created_at", "id")[:200])
+    # Older confirmed evidence can still contribute even outside the source picker.
+    older_ids = list({row.event_id for rows in (current, history) for row in rows} - source_memo.keys())
+    for start in range(0, len(older_ids), 200):
+        older = events.filter(pk__in=older_ids[start:start + 200])
+        source_memo.update(_read_bindings(user.pk, older))
     current_by_event = {}
     active = []
     for row in current:
         current_by_event.setdefault(row.event_id, []).append(row)
-        binding = binding_for(row.event_id)
+        binding = source_memo.get(row.event_id)
         if binding is None:
             row.profile_stale = True
             continue
@@ -268,13 +298,11 @@ def owner_customer_profile_context(user, customer_id):
         )
         if not row.profile_stale and row.status == OwnerCustomerProfileEvidence.Status.CONFIRMED:
             active.append(row)
-    history = list(OwnerCustomerProfileEvidence.objects.filter(owner=user, customer_id=customer_id)
-                   .select_related("event", "source_snapshot").order_by("-created_at", "id")[:200])
     for historical in history:
         historical.profile_dimension_label = PROFILE_DIMENSION_LABELS.get(historical.dimension, "未知维度")
         historical.profile_signal_label = PROFILE_SIGNAL_LABELS.get(historical.signal, "未知信号")
         try:
-            binding = binding_for(historical.event_id)
+            binding = source_memo.get(historical.event_id)
             if binding is None:
                 raise CustomerEvidenceError("customer_source_unavailable", 409)
             event, candidate, workbook, mapping, snapshot, refs = binding
@@ -477,25 +505,41 @@ def save_owner_customer_profile_evidence(user, customer_id, event_id, *, dimensi
             raise CustomerEvidenceError("customer_profile_request_reused", 409) from exc
 
 
-def owner_customer_evidence_context(user, customer_id):
+def _price_unit_groups(provenance):
+    # Use the validated field order for display only. The stored review uses sorted, unique row refs.
+    prices, units = provenance.get("unit_price"), provenance.get("unit")
+    if not prices or not units or len(prices) == len(units) == 1:
+        return []
+    return [
+        {"label": FIELD_LABELS[field],
+         "cells": [f"{ref['sheet_index']}:{ref['coordinate']}" for ref in provenance[field]]}
+        for field in ("unit_price", "unit", "quantity", "currency", "amount") if provenance.get(field)
+    ]
+
+
+def owner_inquiry_page(user, customer_id, number):
     _require_owner(user)
-    eligible_ids = list(CustomerEvent.objects.filter(
-        customer_id=customer_id,
-        event_type=CustomerEvent.Kind.INQUIRY,
-        alias__decision=CustomerAlias.Decision.CONFIRMED,
-        alias__customer_id=customer_id,
-        source_candidate__candidate_type=PRIVATE,
-    ).values_list("pk", flat=True)[:100])
+    # Scope both the count and the slice to current handoffs before reading individual proofs.
+    eligible_ids = _owner_events(user.pk, customer_id).values_list("pk", flat=True)
+    return Paginator(eligible_ids, 100).page(number)
+
+
+def owner_customer_evidence_context(user, customer_id, *, inquiry_page=1):
+    page = owner_inquiry_page(user, customer_id, inquiry_page)
     inquiries = []
-    source_memo = {}
-    for event_id in eligible_ids:
+    if len(page) == 1:
+        source_memo = {}
         try:
-            event, candidate, workbook, mapping, snapshot, refs = _owned_inquiry_source(
-                user.pk, customer_id, event_id,
-            )
-            source_memo[event_id] = (event, candidate, workbook, mapping, snapshot, refs)
+            source_memo[page[0]] = _owned_inquiry_source(user.pk, customer_id, page[0])
         except CustomerEvidenceError:
+            pass
+    else:
+        events = _owner_events(user.pk, customer_id).filter(pk__in=list(page))
+        source_memo = _read_bindings(user.pk, events)
+    for event_id in page:
+        if event_id not in source_memo:
             continue
+        event, candidate, workbook, mapping, snapshot, refs = source_memo[event_id]
         inquiries.append({
             "id": event.pk,
             "occurred_on": event.occurred_on,
@@ -503,6 +547,8 @@ def owner_customer_evidence_context(user, customer_id):
             "source_sha256": candidate.source_sha256,
             "mapping_revision": mapping.revision,
             "row_refs": refs,
+            "workbook_id": workbook.pk,
+            "price_unit_groups": _price_unit_groups(candidate.provenance),
         })
     latest_assessment = OwnerInquiryAssessment.objects.filter(
         owner=user, event_id=OuterRef("event_id"),
@@ -520,40 +566,57 @@ def owner_customer_evidence_context(user, customer_id):
     owner_followups = list(OwnerCustomerInquiryFollowup.objects.filter(
         review__owner=user, review__customer_id=customer_id,
     ).select_related("review", "review__event").order_by("-created_at", "id")[:50])
-    event_ids = {review.event_id for review in reviews} | {row.review.event_id for row in owner_followups}
-    latest_by_event = _latest_owner_reviews_by_event(user, event_ids)
+    # A reminder can outlive its review window. Validate its source without
+    # admitting that event to the current page's quote or follow-up choices.
+    reviewed_ids = {row.event_id for row in reviews}
+    action_ids = set(source_memo) | reviewed_ids
+    missing = (reviewed_ids | {row.review.event_id for row in owner_followups}) - source_memo.keys()
+    if missing:
+        events = _owner_events(user.pk, customer_id).filter(pk__in=missing)
+        source_memo.update(_read_bindings(user.pk, events))
+        owner_followups = [row for row in owner_followups if row.review.event_id in source_memo]
+    # Keep recent history bounded. A different inquiry's revisions must not crowd out
+    # the current decision for an inquiry already on this page.
+    latest_review = OwnerCustomerEvidenceReview.objects.filter(
+        owner=user, event_id=OuterRef("event_id"),
+    ).order_by("-revision").values("pk")[:1]
+    current_reviews = OwnerCustomerEvidenceReview.objects.filter(
+        owner=user, customer_id=customer_id, pk=Subquery(latest_review),
+        event_id__in=action_ids.intersection(source_memo),
+    ).select_related("event", "internal_followup").order_by("-created_at", "id")
+    recent_ids = {review.pk for review in reviews}
+    recent_reminders = {row.review_id for row in owner_followups}
+    earlier = {}
+    can_quote = capability_policy(user)["quotation_data"]
     quote_ready_reviews = []
-    if capability_policy(user)["quotation_data"]:
-        for review in reviews:
-            if (latest_by_event.get(review.event_id) != review.revision
-                    or review.assessment != OwnerCustomerEvidenceReview.Assessment.QUOTE_READY):
-                continue
-            try:
-                _review_source_is_current(user, review, source_memo)
-            except CustomerEvidenceError:
-                continue
-            quote_ready_reviews.append(review)
-    reminder_review_ids = set(OwnerCustomerInquiryFollowup.objects.filter(
-        review_id__in=[review.pk for review in reviews],
-    ).values_list("review_id", flat=True))
     eligible_followup_reviews = []
-    for review in reviews:
-        latest = latest_by_event.get(review.event_id)
-        if (review.pk not in reminder_review_ids and latest == review.revision
-                and review.assessment == OwnerCustomerEvidenceReview.Assessment.NEEDS_INFORMATION):
-            try:
-                _review_source_is_current(user, review, source_memo)
-            except CustomerEvidenceError:
-                continue
-            eligible_followup_reviews.append(review)
+    for review in current_reviews:
+        try:
+            _review_source_is_current(user, review, source_memo)
+        except CustomerEvidenceError:
+            continue
+        if review.pk not in recent_ids:
+            review.reviewed_labels = [FIELD_LABELS[k] for k in review.reviewed_fields if k in FIELD_LABELS]
+            review.unsupported_labels = [FIELD_LABELS[k] for k in review.unsupported_fields if k in FIELD_LABELS]
+            earlier[review.event_id] = review
+        if can_quote and review.assessment == OwnerCustomerEvidenceReview.Assessment.QUOTE_READY:
+            quote_ready_reviews.append(review)
+        elif review.assessment == OwnerCustomerEvidenceReview.Assessment.NEEDS_INFORMATION:
+            reminder = getattr(review, "internal_followup", None)
+            if reminder is None:
+                eligible_followup_reviews.append(review)
+            elif reminder.status == OwnerCustomerInquiryFollowup.Status.OPEN and review.pk not in recent_reminders:
+                owner_followups.append(reminder)
+    for inquiry in inquiries:
+        inquiry["earlier_review"] = earlier.get(inquiry["id"])
     return {
+        "owner_inquiry_page": page,
         "owner_inquiries": inquiries,
         "owner_evidence_reviews": reviews,
         "owner_quote_ready_inquiry_reviews": quote_ready_reviews,
         "owner_inquiry_followup_reviews": eligible_followup_reviews,
         "owner_inquiry_followups": owner_customer_inquiry_followups(
-            user, customer_id, source_memo=source_memo, latest_by_event=latest_by_event,
-            rows=owner_followups,
+            user, customer_id, source_memo=source_memo, rows=owner_followups,
         ),
         "owner_review_fields": [{"name": key, "label": label} for key, label in FIELD_LABELS.items()],
     }
@@ -745,14 +808,14 @@ def owner_customer_inquiry_followups(user, customer_id, *, source_memo=None, lat
         rows = OwnerCustomerInquiryFollowup.objects.filter(
             review__owner=user, review__customer_id=customer_id,
         ).select_related("review", "review__event").order_by("-created_at", "id")[:50]
+    if latest_by_event is None:
+        latest_by_event = _latest_owner_reviews_by_event(user, {row.review.event_id for row in rows})
     for row in rows:
         try:
             _review_source_is_current(user, row.review, source_memo)
         except CustomerEvidenceError:
             continue
-        latest = latest_by_event.get(row.review.event_id) if latest_by_event is not None else _latest_owner_review(
-            user, row.review.event_id,
-        )
+        latest = latest_by_event.get(row.review.event_id)
         row.is_stale = (row.status == OwnerCustomerInquiryFollowup.Status.OPEN
                         and (latest != row.review.revision
                              or row.review.assessment != OwnerCustomerEvidenceReview.Assessment.NEEDS_INFORMATION))

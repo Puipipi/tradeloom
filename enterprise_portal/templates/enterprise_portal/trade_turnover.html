@@ -1,0 +1,34 @@
+<nav class="tabs"><a href="?report=risks">← 返回经营总览</a><a href="{% url 'enterprise-trade-shipping' %}">出货与收款 →</a></nav>
+<section>
+  <h2>近十二个月 · 截至 {{ today|date:"Y-m-d" }}</h2>
+  <p>按每笔登记的实际日期统计。净额为客户到账减退款、减实际支出。未到账的合同金额不计入。各币种分别看，本月还未结束。</p>
+  {% if turnover.names %}
+    <nav class="tabs" aria-label="订单币种">{% for currency in turnover.names %}
+      <a href="?report=turnover&amp;currency={{ currency|urlencode }}"{% if currency == turnover.currency %} aria-current="page"{% endif %}>{{ currency }}</a>
+    {% endfor %}</nav>
+    <div class="metrics">{% for name,amount in turnover.totals %}<div>{{ name }} · {{ turnover.currency }}<b>{{ amount }}</b></div>{% endfor %}</div>
+    {% if turnover.excluded %}<p>本币种有待核对的记录。收支金额和月度笔数仅汇总可计入的流水。请在「出货与收款」核对原单，日期不明的记录无法归月。</p>{% endif %}
+    <figure class="retail-trend">
+      <figcaption>每月收支净额（{{ turnover.currency }}） · 横线下方表示净流出，断开的月份暂无可计入的流水</figcaption>
+      <svg width="100%" viewBox="0 0 640 192" role="img" aria-label="按月查看收支净额。金额及笔数见下表">
+        <path d="M12 86H628" stroke="currentColor" opacity=".45"/>
+        <path d="{{ turnover.line }}" stroke="currentColor" stroke-width="2" fill="none"/>
+        {% for point in turnover.series %}
+          {% if point.count %}<circle cx="{{ point.x }}" cy="{{ point.y }}" r="4" fill="currentColor"><title>{{ point.month }} · {{ point.amounts.3 }}</title></circle>{% endif %}
+          <text x="{{ point.x }}" y="182" font-size="12" text-anchor="middle" fill="currentColor">{{ point.month|slice:"2:" }}</text>
+        {% endfor %}
+      </svg>
+    </figure>
+    <div class="scroll"><table>
+      <thead><tr><th>月份</th><th>笔数</th><th>客户到账</th><th>退款</th><th>实际支出</th><th>收支净额</th></tr></thead>
+      <tbody>{% for point in turnover.series reversed %}
+        <tr><th scope="row">{{ point.month }}{% if forloop.first %} · 本月{% endif %}</th>
+          {% if point.count %}<td>{{ point.count }}</td>{% for amount in point.amounts %}<td>{{ amount }}</td>{% endfor %}
+          {% else %}<td colspan="5">暂无可计入的流水</td>{% endif %}
+        </tr>
+      {% endfor %}</tbody>
+    </table></div>
+  {% else %}
+    <p>近十二个月尚未登记收支。在「出货与收款」打开订单，选择「到账与支出」即可登记。</p>
+  {% endif %}
+</section>

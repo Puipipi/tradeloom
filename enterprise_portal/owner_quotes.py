@@ -39,8 +39,22 @@ def _day(value, label):
         raise OwnerQuoteError(f"请核对{label}日期。") from None
 
 
+def quote_date_status(snapshot, today):
+    """Only canonical calendar dates from a saved quote authorize a new handoff."""
+    try:
+        start = date.fromisoformat(snapshot["quote_date"])
+        end = date.fromisoformat(snapshot["valid_until"])
+    except (KeyError, TypeError, ValueError):
+        return "invalid"
+    if start.isoformat() != snapshot["quote_date"] or end.isoformat() != snapshot["valid_until"] or start > end:
+        return "invalid"
+    if start > today:
+        return "future"
+    return "expired" if end < today else "current"
+
+
 def _amount(value, label, *, positive=False, max_scale=8):
-    if not isinstance(value, str) or not value.strip() or len(value) > 40:
+    if not isinstance(value, str) or not value.strip() or len(value) > 40 or "_" in value:
         raise OwnerQuoteError(f"请核对{label}。")
     try:
         amount = Decimal(value.strip())

@@ -174,17 +174,17 @@
     "sourceMode": "exact-source",
     "sourceRoot": "packages/tradeloom-shell",
     "sourcePackage": {
-      "bytes": 4775,
-      "sha256": "84fdb77e32363bbb0329f5d6bbf1550a548a5edd2895656d94201d162de9c751"
+      "bytes": 4802,
+      "sha256": "e2d395f002fe812fd8b23b0875d61d8ec49e57f19f55917d43b9a516ab0de286"
     },
     "preimages": {
       "package.json": {
-        "bytes": 4775,
-        "sha256": "84fdb77e32363bbb0329f5d6bbf1550a548a5edd2895656d94201d162de9c751"
+        "bytes": 4802,
+        "sha256": "e2d395f002fe812fd8b23b0875d61d8ec49e57f19f55917d43b9a516ab0de286"
       },
       "host.js": {
-        "bytes": 61921,
-        "sha256": "4e913c584dbc607970657a99ddf7f0bcc68ecb0bf707fb957f5467fed9ee8f4a"
+        "bytes": 70264,
+        "sha256": "0bf4e13a27c627dc01f86b7ea40e797feb6707929da73f1ee458f6944af53440"
       },
       "listener-identity.js": {
         "bytes": 15697,
@@ -211,20 +211,20 @@
         "sha256": "b66001725b882c07b13b9de1e4a97fa6557014346ff2ef78180f907a348aa51a"
       },
       "client.js": {
-        "bytes": 237429,
-        "sha256": "5adcc86d7f74db1696d5392426128c891417cdbee1c4d806e3dd42ae07993952"
+        "bytes": 242121,
+        "sha256": "42da855e6cf6a2f026907f04055d66d280b82a3070763e1caa6b4fe3b2aad286"
       },
       "client.replica-palette.js": {
         "bytes": 7434,
         "sha256": "ba85fdfa59ead0ddf2b69049ae87d4963dab3a06e17e78f11fd3fae33d530f22"
       },
       "client.source-native.js": {
-        "bytes": 42223,
-        "sha256": "021910418740739f6050bf8ec92af9006676880e6ba47e9045fba050e233026a"
+        "bytes": 45009,
+        "sha256": "cceb10e9a78e55e30c15d9dbe3f65585810343eac19dea27ef8d6b6c11f146c3"
       },
       "client.scenes.js": {
-        "bytes": 411847,
-        "sha256": "dbab5c6be42e6e8b665388c22d71619e68e2db16dd62b790e95cbf72db9a499a"
+        "bytes": 412488,
+        "sha256": "ccea19cd95d2874c5eea2f29d636c9767c11e09287e2e5b6e5ebe2227c13bf75"
       },
       "client.mobile-qr.js": {
         "bytes": 57681,
@@ -239,8 +239,8 @@
         "sha256": "1812c134313048369c40963a8e259f2b97926872dcf83af13c103907826d400d"
       },
       "scenes.json": {
-        "bytes": 19757,
-        "sha256": "b5f099670193e5b105c198dddc384a37ae74eec4ca360c8bb1dcf6842053bb65"
+        "bytes": 19772,
+        "sha256": "5c8b2d84bed24e6e43bdb9f0b5c4feabd268385f48f69778253256570265fab4"
       },
       "scene-layout.js": {
         "bytes": 16260,
@@ -311,8 +311,8 @@
         "sha256": "c51e32a2f9f6602a5992386580f372fc12093ce51598464249b2b47e52f75a63"
       },
       "assets/tradeloom-mark.svg": {
-        "bytes": 961,
-        "sha256": "7e2cdb6592de4456295d455056a1d5ca500cf8ef3c759aef90ceba66c76b5849"
+        "bytes": 871,
+        "sha256": "17b2651d2f84d6ed1b2c2677b45e501610b16dc135e727f3e20d0e4da918e7d5"
       },
       "vendor/dockview-entry.ts": {
         "bytes": 330,
@@ -359,8 +359,8 @@
         "sha256": "e279172f4e053cb0247a446e8209ce6fe22c76f40d17b7f903cc76416fbb7d4d"
       },
       "client.workflow.js": {
-        "bytes": 131336,
-        "sha256": "d26e00091cd21bb5a70d5e91b4eb550466df1945e207a22f1a3b53b5defca4f8"
+        "bytes": 133014,
+        "sha256": "95186e088ac74a261f6ce3e1c427c0436e7f0caff79e624e4aa29bee3a0a7618"
       },
       "skills/wf-planner/SKILL.md": {
         "bytes": 4983,
@@ -399,8 +399,12 @@
         "sha256": "0eeae4c4bb7b7cbbd8b29e145e60289d3381d0d10715dafd5b7b70f83920ebb1"
       },
       "workflow-files.js": {
-        "bytes": 15329,
-        "sha256": "4448d73ad1a2f90aa23cd07a5a2b5fa5a86eea6af901f415ab8ea2f0bddb3d3d"
+        "bytes": 5835,
+        "sha256": "fa6e088736dc3ac47dc0114675b1fa2e192264717714c9b08de273fb93309b51"
+      },
+      "local-directory.cjs": {
+        "bytes": 11100,
+        "sha256": "ab1c632093dbe2b0a14f229906941adc50be4adba76ec58e8609eee1a8f33461"
       },
       "workflow-native-executor.js": {
         "bytes": 25627,
@@ -497,12 +501,12 @@
     },
     "postimages": {
       "package.json": {
-        "bytes": 4775,
-        "sha256": "84fdb77e32363bbb0329f5d6bbf1550a548a5edd2895656d94201d162de9c751"
+        "bytes": 4802,
+        "sha256": "e2d395f002fe812fd8b23b0875d61d8ec49e57f19f55917d43b9a516ab0de286"
       },
       "host.js": {
-        "bytes": 61921,
-        "sha256": "4e913c584dbc607970657a99ddf7f0bcc68ecb0bf707fb957f5467fed9ee8f4a"
+        "bytes": 70264,
+        "sha256": "0bf4e13a27c627dc01f86b7ea40e797feb6707929da73f1ee458f6944af53440"
       },
       "listener-identity.js": {
         "bytes": 15697,
@@ -529,20 +533,20 @@
         "sha256": "b66001725b882c07b13b9de1e4a97fa6557014346ff2ef78180f907a348aa51a"
       },
       "client.js": {
-        "bytes": 237429,
-        "sha256": "5adcc86d7f74db1696d5392426128c891417cdbee1c4d806e3dd42ae07993952"
+        "bytes": 242121,
+        "sha256": "42da855e6cf6a2f026907f04055d66d280b82a3070763e1caa6b4fe3b2aad286"
       },
       "client.replica-palette.js": {
         "bytes": 7434,
         "sha256": "ba85fdfa59ead0ddf2b69049ae87d4963dab3a06e17e78f11fd3fae33d530f22"
       },
       "client.source-native.js": {
-        "bytes": 42223,
-        "sha256": "021910418740739f6050bf8ec92af9006676880e6ba47e9045fba050e233026a"
+        "bytes": 45009,
+        "sha256": "cceb10e9a78e55e30c15d9dbe3f65585810343eac19dea27ef8d6b6c11f146c3"
       },
       "client.scenes.js": {
-        "bytes": 411847,
-        "sha256": "dbab5c6be42e6e8b665388c22d71619e68e2db16dd62b790e95cbf72db9a499a"
+        "bytes": 412488,
+        "sha256": "ccea19cd95d2874c5eea2f29d636c9767c11e09287e2e5b6e5ebe2227c13bf75"
       },
       "client.mobile-qr.js": {
         "bytes": 57681,
@@ -557,8 +561,8 @@
         "sha256": "1812c134313048369c40963a8e259f2b97926872dcf83af13c103907826d400d"
       },
       "scenes.json": {
-        "bytes": 19757,
-        "sha256": "b5f099670193e5b105c198dddc384a37ae74eec4ca360c8bb1dcf6842053bb65"
+        "bytes": 19772,
+        "sha256": "5c8b2d84bed24e6e43bdb9f0b5c4feabd268385f48f69778253256570265fab4"
       },
       "scene-layout.js": {
         "bytes": 16260,
@@ -629,8 +633,8 @@
         "sha256": "c51e32a2f9f6602a5992386580f372fc12093ce51598464249b2b47e52f75a63"
       },
       "assets/tradeloom-mark.svg": {
-        "bytes": 961,
-        "sha256": "7e2cdb6592de4456295d455056a1d5ca500cf8ef3c759aef90ceba66c76b5849"
+        "bytes": 871,
+        "sha256": "17b2651d2f84d6ed1b2c2677b45e501610b16dc135e727f3e20d0e4da918e7d5"
       },
       "vendor/dockview-entry.ts": {
         "bytes": 330,
@@ -677,8 +681,8 @@
         "sha256": "e279172f4e053cb0247a446e8209ce6fe22c76f40d17b7f903cc76416fbb7d4d"
       },
       "client.workflow.js": {
-        "bytes": 131336,
-        "sha256": "d26e00091cd21bb5a70d5e91b4eb550466df1945e207a22f1a3b53b5defca4f8"
+        "bytes": 133014,
+        "sha256": "95186e088ac74a261f6ce3e1c427c0436e7f0caff79e624e4aa29bee3a0a7618"
       },
       "skills/wf-planner/SKILL.md": {
         "bytes": 4983,
@@ -717,8 +721,12 @@
         "sha256": "0eeae4c4bb7b7cbbd8b29e145e60289d3381d0d10715dafd5b7b70f83920ebb1"
       },
       "workflow-files.js": {
-        "bytes": 15329,
-        "sha256": "4448d73ad1a2f90aa23cd07a5a2b5fa5a86eea6af901f415ab8ea2f0bddb3d3d"
+        "bytes": 5835,
+        "sha256": "fa6e088736dc3ac47dc0114675b1fa2e192264717714c9b08de273fb93309b51"
+      },
+      "local-directory.cjs": {
+        "bytes": 11100,
+        "sha256": "ab1c632093dbe2b0a14f229906941adc50be4adba76ec58e8609eee1a8f33461"
       },
       "workflow-native-executor.js": {
         "bytes": 25627,
@@ -814,9 +822,9 @@
       }
     },
     "inventory": {
-      "fileCount": 79,
-      "bytes": 3100861,
-      "sha256": "7ded104b7238af3763e59002094edef9d56e19387efa23e96358c8bc8f6f43d4"
+      "fileCount": 80,
+      "bytes": 3120559,
+      "sha256": "b628dffd0ab8cfd18117e0e868b1046eb023344051801cbb14466e8dc029d5e8"
     },
     "validatorInput": {
       "source": "apps/tradeloom-launcher/installed-bootstrap.mjs",

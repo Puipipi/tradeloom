@@ -1,13 +1,14 @@
 {% extends "workbench/base.html" %}
 {% load static %}
 {% block page_title %}{{ customer.display_name }} · {{ customer_title }}{% endblock %}
-{% block stylesheets %}{{ block.super }}<link rel="stylesheet" href="{% static 'workbench/enterprise-customer.css' %}">{% endblock %}
+{% block stylesheets %}{{ block.super }}<link rel="stylesheet" href="{% static 'workbench/enterprise-customer.css' %}?v=rc61-contrast">{% endblock %}
 {% block content %}
 <div class="page-stack" id="customer-detail-page">
   {% include "workbench/enterprise_product_navigation.html" with current="customers" %}
   {% if caps.customer_insights %}
   <div class="customer-page-bar">
     <a class="button secondary small" href="{{ directory_url }}" data-testid="customer-exit">← 返回客户列表</a>
+    {% if candidate_return_url %}<a class="button secondary small" href="{{ candidate_return_url }}">返回商业候选</a>{% endif %}
     <strong>{{ customer.display_name }}</strong>
     {% if caps.owner_tools and not crm_profile.archived %}<a class="button secondary small" href="{{ tab_urls.profile }}&amp;edit=1" data-testid="customer-edit-link">{% if crm_profile %}编辑档案{% else %}补全档案{% endif %}</a>{% endif %}
   </div>
@@ -58,13 +59,13 @@
             <span class="metric-hint">距最后下单{% if silence_level == 'critical' %} · 已超 {{ silence_critical_days }} 天{% elif silence_level == 'warning' %} · 已超 {{ silence_warning_days }} 天{% endif %}</span>
           </div>
         </div>
-        <div class="recent-document-list">{% for event in events|slice:":5" %}<a class="recent-document" href="{{ tab_urls.analysis }}#customer-events-heading">{{ event.label }} · {{ event.occurred_on|date:"Y-m-d" }}</a>{% empty %}<span>尚无已登记事件。</span>{% endfor %}</div>
+        <div class="recent-document-list">{% for event in recent_documents %}<a class="recent-document" href="{{ recent_analysis_url }}#customer-events-heading">{{ event.label }} · {{ event.occurred_on|date:"Y-m-d" }}</a>{% empty %}<span>尚无已登记事件。</span>{% endfor %}</div>
       </div>
     </section>
   {% endif %}
   <section class="panel" aria-labelledby="customer-follow-up-heading">
     <div class="panel-heading"><h2 id="customer-follow-up-heading">跟进建议</h2><p>未处理建议优先 · 已处理显示最近 30 条</p></div>
-    {% if followup_paused %}<p>已暂停新建议，历史记录仍可查看。</p>{% elif owner_followup_enabled %}
+    {% if followup_paused %}<p>已暂停新建议，历史记录仍可查看。{% if merged_stops %}合并前曾登记退订或黑名单，请先在客户档案中复核。{% elif crm_profile.details.outreach == "stop" %}客户已退订或要求停止主动联系，请勿通过其他渠道继续推送。{% elif contact_after %}按最短联系间隔，最早可在 {{ contact_after|date:"Y-m-d" }} 安排内部复核。联系前请核对客户当地的休假和可联系时段。{% endif %}</p>{% elif owner_followup_enabled %}
     <form id="owner-followup-refresh" class="button-row" method="post" action="{% url 'enterprise-workbench-customer-detail' customer.id %}">
       {% csrf_token %}<input type="hidden" name="operation" value="owner_auto_followup">
       <button class="button primary" type="submit">刷新负责人订单建议</button>
@@ -83,7 +84,7 @@
         <article class="customer-action-card" data-owner-action="{{ action.id }}" data-testid="action-{{ action.id }}">
           <span class="status-pill {{ action.status }}">{{ action.label }}</span>
           <h3>{{ action.suggestion }}</h3>
-          <p>建议日期 {{ action.prediction.predicted_on|date:"Y-m-d" }} · 截止 {{ action.due_on|date:"Y-m-d"|default:"—" }} · 规则 {{ action.prediction.rule_version }}</p>
+          <p>建议日期 {{ action.prediction.predicted_on|date:"Y-m-d" }} · 截止 {{ action.due_on|date:"Y-m-d"|default:"—" }} · 规则 {{ action.rule_label }}</p>
           {% if action.decision_history %}<ul aria-label="负责人跟进状态历史">{% for revision in action.decision_history %}<li>{{ revision.created_at|date:"Y-m-d H:i" }} · {{ revision.get_status_display }}{% if revision.note %} · {{ revision.note }}{% endif %}</li>{% endfor %}</ul>{% endif %}
           {% if owner_followup_enabled %}
             {% if action.status == "suggested" or action.status == "accepted" %}
@@ -93,7 +94,7 @@
               <input type="hidden" name="expected_status" value="{{ action.status }}">
               <input type="hidden" name="request_key" value="{{ action.id }}-{{ action.status }}-{{ evaluation_today }}">
               <input name="note" aria-label="处理备注" placeholder="处理备注（可选）" value="{% if action_draft_id == action.id|stringformat:'s' %}{{ action_draft_note }}{% endif %}" maxlength="500">
-              {% if action.status == "suggested" %}<button class="button primary" name="decision" value="accept">采纳</button>
+              {% if action.status == "suggested" %}{% if not followup_paused %}<button class="button primary" name="decision" value="accept">采纳</button>{% endif %}
               {% else %}<button class="button primary" name="decision" value="complete">完成</button>{% endif %}
               <button class="button secondary" name="decision" value="dismiss">放弃</button>
             </form>
@@ -121,39 +122,85 @@
   <section class="panel" aria-labelledby="owner-customer-evidence-heading">
     <div class="panel-heading"><div><h2 id="owner-customer-evidence-heading">我的客户资料复核</h2>
       <p>仅显示由本人工作簿明确转入、已确认客户别名并登记为询盘的来源。保存的是人工判断和来源定位，不会写入 ERP 或发送报价。</p></div></div>
+    {% if owner_inquiry_page.has_other_pages %}
+    <nav class="button-row" aria-label="本人工作簿询盘分页" data-testid="owner-inquiry-pagination">
+      {% if owner_inquiry_page.has_previous %}<a class="button secondary" href="{% querystring inquiry_params inquiry_page=owner_inquiry_page.previous_page_number %}#owner-customer-evidence-heading">上一页询盘</a>{% endif %}
+      <span>询盘第 {{ owner_inquiry_page.number }} / {{ owner_inquiry_page.paginator.num_pages }} 页</span>
+      {% if owner_inquiry_page.has_next %}<a class="button secondary" href="{% querystring inquiry_params inquiry_page=owner_inquiry_page.next_page_number %}#owner-customer-evidence-heading">下一页询盘</a>{% endif %}
+    </nav>
+    {% endif %}
+    {% if owner_inquiries %}<script src="{% static 'workbench/inquiry-transcript.js' %}" defer></script>{% endif %}
+    {% url 'enterprise-workbench-customer-detail' customer.id as inquiry_url %}
+    {% querystring inquiry_params as inquiry_query %}
     {% for inquiry in owner_inquiries %}
     <article class="alias-resolve-card" data-testid="owner-customer-inquiry">
       <h3>询盘 · {{ inquiry.occurred_on|date:"Y-m-d" }}</h3>
+      <p>询盘编号 <code>{{ inquiry.id }}</code></p>
       <p>工作簿快照 <code>{{ inquiry.snapshot_id }}</code> · 来源 SHA-256 <code>{{ inquiry.source_sha256 }}</code></p>
       <p>来源行：{% for ref in inquiry.row_refs %}工作表索引 {{ ref.sheet_index }} / {{ ref.coordinate }}{% if not forloop.last %}，{% endif %}{% endfor %}</p>
+      {% if inquiry.earlier_review %}{% with review=inquiry.earlier_review %}
+      <details>
+        <summary>本询盘最新复核 · 版本 {{ review.revision }} · {{ review.get_assessment_display }}（已超出最近 50 条）</summary>
+        <p>{{ review.created_at|date:"Y-m-d H:i" }} · 个人备注：{{ review.note|default:"—" }}</p>
+        <p>复核字段：{{ review.reviewed_labels|join:"、" }} · 暂不支持：{{ review.unsupported_labels|join:"、"|default:"—" }}</p>
+      </details>
+      {% endwith %}{% endif %}
+      {% if inquiry.price_unit_groups %}
+      <p>单价与单位未逐项配对。请先核对计价单位，单价不会自动带入报价。</p>
+      <details>
+        <summary>按字段查看选格顺序（工作表序号:单元格）</summary>
+        <ul>{% for group in inquiry.price_unit_groups %}<li>{{ group.label }}：{{ group.cells|join:"、" }}</li>{% endfor %}</ul>
+        <a href="{% url 'enterprise-workbench-source-detail' inquiry.workbook_id %}?tab=fields&amp;type=commercial_source&amp;mapping={{ inquiry.mapping_revision }}">核对本次询盘的原始候选值</a>
+      </details>
+      {% endif %}
       {% with event_key=inquiry.id|stringformat:"s" draft=inquiry_assessment_preview %}
       <details{% if draft.event_id == event_key %} open{% endif %}>
         <summary>分析本次询盘摘录</summary>
-        <p>请只粘贴与本次询盘和主题有关的内容。每条发言单独一行，例如“买方：……”。最多 12000 字、200 行。预览不保存内容，确认保存时只保留评估和用到的引用行。</p>
-        <form class="identity-operation-form" method="post" action="{% url 'enterprise-workbench-customer-detail' customer.id %}">
+        <p>可直接粘贴。只保留与本次询盘和主题有关的内容，每条发言单独一行，例如“买方：……”。最多 12000 字、200 行。预览不保存内容，确认保存时只保留评估和用到的引用行。</p>
+        <p>只有买方发言时请留空卖方标签，每行标明买方。可保存本次买方引用行并继续核对，数量与单位仍须人工确认。</p>
+        {% if draft.event_id == event_key and draft.axes.project.source_buyer %}
+          <div data-inquiry-resume data-confirm="inquiry-confirm-{{ inquiry.id }}" data-buyer="{{ draft.axes.project.source_buyer }}" data-topic="{{ draft.topic }}">
+            {{ draft.axes.project.findings|json_script }}
+            <span role="status"></span>
+          </div>
+        {% elif draft.event_id != event_key and inquiry.saved_assessment.result.axes.project.source_buyer %}
+          <div data-inquiry-resume data-buyer="{{ inquiry.saved_assessment.result.axes.project.source_buyer }}" data-topic="{{ inquiry.saved_assessment.result.topic }}">
+            {{ inquiry.saved_assessment.result.axes.project.findings|json_script }}
+            <button type="button" class="button secondary" hidden>继续核对已保存的买方引用行</button>
+            <span role="status"></span>
+          </div>
+        {% endif %}
+        <div class="field" data-inquiry-import hidden>
+          <label for="inquiry-file-{{ inquiry.id }}">从本机读取对话（UTF-8 .txt）</label>
+          <input type="file" id="inquiry-file-{{ inquiry.id }}" accept=".txt" autocomplete="off"
+                 aria-controls="inquiry-excerpt-{{ inquiry.id }}" aria-describedby="inquiry-hint-{{ inquiry.id }}">
+          <small id="inquiry-hint-{{ inquiry.id }}">只填入空白摘录框，不上传文件。请先核对和删减，点击「仅预览三项评估与建议」才会提交框内文字。</small>
+          <span role="status" aria-atomic="true"></span>
+        </div>
+        <form class="identity-operation-form" method="post" action="{{ inquiry_url }}{{ inquiry_query }}">
           {% csrf_token %}
           <input type="hidden" name="event_id" value="{{ inquiry.id }}">
           <div class="field"><label for="inquiry-buyer-label-{{ inquiry.id }}">摘录中的买方标签</label><input id="inquiry-buyer-label-{{ inquiry.id }}" name="buyer_label" maxlength="60" required placeholder="例如：买方或客户姓名"></div>
-          <div class="field"><label for="inquiry-seller-label-{{ inquiry.id }}">摘录中的卖方标签</label><input id="inquiry-seller-label-{{ inquiry.id }}" name="seller_label" maxlength="60" required placeholder="例如：卖方或销售姓名"></div>
+          <div class="field"><label for="inquiry-seller-label-{{ inquiry.id }}">摘录中的卖方标签（仅有买方时留空）</label><input id="inquiry-seller-label-{{ inquiry.id }}" name="seller_label" maxlength="60" placeholder="例如：卖方或销售姓名"></div>
           <div class="field"><label for="inquiry-topic-{{ inquiry.id }}">本次主题（在相关发言中出现）</label><input id="inquiry-topic-{{ inquiry.id }}" name="topic" maxlength="120" required placeholder="例如：SKU-123 或商品名称"></div>
-          <div class="field"><label for="inquiry-excerpt-{{ inquiry.id }}">本次对话摘录</label><textarea id="inquiry-excerpt-{{ inquiry.id }}" name="excerpt_text" maxlength="12000" rows="8" required></textarea></div>
+          <div class="field"><label for="inquiry-excerpt-{{ inquiry.id }}">本次对话摘录</label><textarea id="inquiry-excerpt-{{ inquiry.id }}" name="excerpt_text" maxlength="12000" rows="8" autocomplete="off" spellcheck="false" required></textarea></div>
           <button class="button secondary" type="submit" name="operation" value="preview_owner_inquiry_assessment">仅预览三项评估与建议</button>
         </form>
       </details>
       {% if draft.event_id == event_key %}
         {% include "workbench/owner_inquiry_assessment.html" with analysis=draft only %}
-        <form class="identity-operation-form" method="post" action="{% url 'enterprise-workbench-customer-detail' customer.id %}">
+        <form class="identity-operation-form" method="post" action="{{ inquiry_url }}{{ inquiry_query }}">
           {% csrf_token %}
           <input type="hidden" name="event_id" value="{{ inquiry.id }}">
           <input type="hidden" name="confirmation" value="{{ draft.confirmation }}">
-          <button class="button secondary" type="submit" name="operation" value="save_owner_inquiry_assessment">保存这份评估与引用行</button>
+          <button id="inquiry-confirm-{{ inquiry.id }}" class="button secondary" type="submit" name="operation" value="save_owner_inquiry_assessment">保存这份评估与引用行</button>
         </form>
       {% endif %}
       {% if inquiry.saved_assessment %}
         {% include "workbench/owner_inquiry_assessment.html" with analysis=inquiry.saved_assessment.result saved_at=inquiry.saved_assessment.created_at only %}
       {% endif %}
       {% endwith %}
-      <form class="identity-operation-form" method="post" action="{% url 'enterprise-workbench-customer-detail' customer.id %}">
+      <form class="identity-operation-form" method="post" action="{{ inquiry_url }}{{ inquiry_query }}">
         {% csrf_token %}
         <input type="hidden" name="operation" value="save_customer_review">
         <input type="hidden" name="event_id" value="{{ inquiry.id }}">
@@ -200,13 +247,13 @@
     {% if owner_inquiry_followup_reviews %}
     <h3>确认内部询盘跟进</h3>
     <p>仅为当前最新的“需要补充信息”复核建立个人提醒；提醒不会发送给客户。</p>
-    <form class="identity-operation-form" method="post" action="{% url 'enterprise-workbench-customer-detail' customer.id %}">
+    <form class="identity-operation-form" method="post" action="{{ inquiry_url }}{{ inquiry_query }}">
       {% csrf_token %}
       <input type="hidden" name="operation" value="create_owner_inquiry_followup">
       <div class="field"><label for="inquiry-followup-review">来源复核</label>
         <select id="inquiry-followup-review" name="review_id" required>
           {% for review in owner_inquiry_followup_reviews %}
-          <option value="{{ review.id }}">{{ review.event.occurred_on|date:"Y-m-d" }} · 版本 {{ review.revision }} · 来源快照 {{ review.source_snapshot_id }}</option>
+          <option value="{{ review.id }}">{{ review.event.occurred_on|date:"Y-m-d" }} · 询盘编号 {{ review.event_id }} · 版本 {{ review.revision }} · 来源快照 {{ review.source_snapshot_id }}</option>
           {% endfor %}
         </select></div>
       <div class="field"><label for="inquiry-followup-text">内部跟进事项</label>
@@ -218,18 +265,20 @@
     {% endif %}
     {% if owner_inquiry_followups %}
     <h3>个人询盘提醒</h3>
+    <p>请按询盘编号核对来源。标记完成或放弃只更新所选提醒，不会发送消息，也不代表已联系客户。{% if followup_paused %}当前已暂停主动联系，处理提醒不会解除暂停。{% endif %}</p>
     <ul class="action-list">
       {% for reminder in owner_inquiry_followups %}
       <li><strong>{{ reminder.reminder_text }}</strong> · {{ reminder.due_on|date:"Y-m-d"|default:"未设日期" }}
         · {{ reminder.review.event.occurred_on|date:"Y-m-d" }} 询盘复核 v{{ reminder.review.revision }}
+        · <span id="reminder-source-{{ forloop.counter }}">询盘编号 <code>{{ reminder.review.event_id }}</code></span>
         · {% if reminder.is_stale %}来源复核已更新，提醒已失效{% else %}{{ reminder.get_status_display }}{% endif %}
         {% if not reminder.is_stale and reminder.status == "open" %}
-        <form class="button-row" method="post" action="{% url 'enterprise-workbench-customer-detail' customer.id %}">
+        <form class="button-row" method="post" action="{{ inquiry_url }}{{ inquiry_query }}">
           {% csrf_token %}
           <input type="hidden" name="followup_id" value="{{ reminder.id }}">
           <input type="hidden" name="expected_status" value="{{ reminder.status }}">
-          <button class="button secondary" name="operation" value="complete_owner_inquiry_followup" type="submit">标记完成</button>
-          <button class="button secondary" name="operation" value="dismiss_owner_inquiry_followup" type="submit">放弃提醒</button>
+          <button class="button secondary" name="operation" value="complete_owner_inquiry_followup" type="submit" aria-describedby="reminder-source-{{ forloop.counter }}">标记完成</button>
+          <button class="button secondary" name="operation" value="dismiss_owner_inquiry_followup" type="submit" aria-describedby="reminder-source-{{ forloop.counter }}">放弃提醒</button>
         </form>
         {% endif %}
       </li>
@@ -260,7 +309,7 @@
   {% if caps.customer_alias_reassign or caps.customer_merge %}
   <section class="panel" aria-labelledby="customer-identity-heading">
     <div class="panel-heading"><div><h2 id="customer-identity-heading">身份与客户合并</h2>
-      <p>别名改派只影响新登记的事件。客户合并保留原始记录，并在目标客户下汇总历史。</p></div></div>
+      <p>当前客户编号末 8 位为 {{ customer.id|slice:"-8:" }}。同名时请先在客户列表核对编号。别名改派只影响新登记的事件。客户合并保留原始记录，并在目标客户下汇总历史。</p></div></div>
     <div class="customer-analysis-grid">
       {% if caps.customer_alias_reassign %}
       <div>
@@ -275,7 +324,7 @@
             <input type="hidden" name="expected_customer_id" value="{{ alias.customer_id }}">
             <input type="hidden" name="expected_version" value="{{ alias.version }}">
             <div class="field"><label for="reassign-{{ alias.id }}">改派到</label><select id="reassign-{{ alias.id }}" name="target_customer_id" required>
-              <option value="">选择目标客户</option>{% for option in identity_customers %}<option value="{{ option.id }}">{{ option.display_name }}</option>{% endfor %}
+              <option value="">选择目标客户</option>{% for option in identity_customers %}<option value="{{ option.id }}">{{ option.display_name }} · {{ option.id|slice:"-8:" }}</option>{% endfor %}
             </select></div>
             <div class="field"><label for="reassign-note-{{ alias.id }}">改派依据（选填）</label><input id="reassign-note-{{ alias.id }}" name="note" maxlength="500"></div>
             <label><input type="checkbox" name="confirm" value="yes" required> 确认改派此别名</label>
@@ -292,7 +341,7 @@
           {% csrf_token %}
           <input type="hidden" name="operation" value="merge_customer">
           <div class="field"><label for="merge-source">源客户</label><select id="merge-source" name="source_customer_id" required>
-            <option value="">选择要合并的客户</option>{% for option in identity_customers %}<option value="{{ option.id }}">{{ option.display_name }}</option>{% endfor %}
+            <option value="">选择要合并的客户</option>{% for option in identity_customers %}<option value="{{ option.id }}">{{ option.display_name }} · {{ option.id|slice:"-8:" }}</option>{% endfor %}
           </select></div>
           <div class="field"><label for="merge-note">合并依据（选填）</label><input id="merge-note" name="note" maxlength="500"></div>
           <label><input type="checkbox" name="confirm" value="yes" required> 确认把所选客户合并到 {{ customer.display_name }}</label>
@@ -316,7 +365,7 @@
     <article class="alias-resolve-card" data-testid="owner-customer-profile-source">
       <h3>{{ source.kind }} · {{ source.occurred_on|date:"Y-m-d" }} · {{ source.reference_status }}{% if source.order_reference %} · {{ source.order_reference }}{% endif %}</h3>
       <p>快照 <code>{{ source.snapshot_id }}</code> · SHA-256 <code>{{ source.source_sha256 }}</code> · {% for ref in source.row_refs %}{{ ref.sheet_index }}:{{ ref.coordinate }}{% if not forloop.last %}, {% endif %}{% endfor %}</p>
-      {% if source.fields %}<form class="identity-operation-form" method="post" action="{% url 'enterprise-workbench-customer-detail' customer.id %}">
+      {% if source.fields %}<form class="identity-operation-form" method="post" action="{% url 'enterprise-workbench-customer-detail' customer.id %}{{ tab_urls.profile }}">
         {% csrf_token %}<input type="hidden" name="operation" value="save_owner_customer_profile_evidence">
         <input type="hidden" name="event_id" value="{{ source.id }}"><input type="hidden" name="request_key" value="{{ source.request_key }}">
         <div class="field"><label>维度</label><select name="dimension" required>{% for dim in owner_profile_dimensions %}<option value="{{ dim.key }}">{{ dim.label }}</option>{% endfor %}</select></div>
@@ -331,7 +380,7 @@
       </form>{% else %}<p>本事件没有可引用的有值字段，画像证据保持未知。</p>{% endif %}
       {% for prior in source.latest_profile_entries %}
       {% if prior.profile_stale %}<p>画像 {{ prior.profile_dimension_label }}/{{ prior.profile_signal_label }} v{{ prior.revision }}：来源已变化，只保留历史。</p>
-      {% else %}<form class="identity-operation-form" method="post" action="{% url 'enterprise-workbench-customer-detail' customer.id %}">
+      {% else %}<form class="identity-operation-form" method="post" action="{% url 'enterprise-workbench-customer-detail' customer.id %}{{ tab_urls.profile }}">
         {% csrf_token %}<input type="hidden" name="operation" value="save_owner_customer_profile_evidence">
         <input type="hidden" name="event_id" value="{{ source.id }}"><input type="hidden" name="request_key" value="{{ prior.request_key }}">
         <input type="hidden" name="dimension" value="{{ prior.dimension }}"><input type="hidden" name="signal" value="{{ prior.signal }}">
@@ -397,7 +446,7 @@
       <div class="filter-actions"><button class="button primary" type="submit">运行回测</button></div>
     </form>
     {% if backtest %}
-    <p class="count-note" role="status">评估 {{ backtest.summary.evaluation_count }} 次 · 建议跟进 {{ backtest.summary.recommended_count }} 次 · 可判定建议 {{ backtest.summary.resolved_recommendation_count }} 次 · 命中率 {{ backtest.hit_rate }} · 观察不足 {{ backtest.summary.censored_count }} 次</p>
+    <p class="count-note" role="status">评估 {{ backtest.summary.evaluation_count }} 次 · 建议跟进 {{ backtest.summary.recommended_count }} 次 · 可判定建议 {{ backtest.summary.resolved_recommendation_count }} 次 · 命中率 {{ backtest.hit_rate }} · 观察不足 {{ backtest.short_count }} 次 · 待核对 {{ backtest.review_count }} 次</p>
     <div class="table-wrap">
       <table><thead><tr><th scope="col">评估日</th><th scope="col">当时结论</th><th scope="col">订单数</th><th scope="col">沉默 / 阈值</th><th scope="col">观察结果</th></tr></thead>
         <tbody>{% for row in backtest.rows %}
@@ -422,7 +471,7 @@
     <div class="table-wrap">
       <table><thead><tr><th scope="col">推测日</th><th scope="col">当时结论</th><th scope="col">沉默 / 阈值</th><th scope="col">观察结果</th><th scope="col">规则</th></tr></thead>
         <tbody id="owner-followup-predictions">{% for row in predictions %}
-          <tr data-owner-prediction="{{ row.id }}"><td class="mono">{{ row.predicted_on|date:"Y-m-d" }}</td><td>{{ row.result_label }}</td><td class="mono">{{ row.silence_days|default_if_none:"—" }} / {{ row.threshold_days|default_if_none:"—" }}</td><td>{{ row.outcome_label }}</td><td class="mono">{{ row.rule }}</td></tr>
+          <tr data-owner-prediction="{{ row.id }}"><td class="mono">{{ row.predicted_on|date:"Y-m-d" }}</td><td>{{ row.result_label }}</td><td class="mono">{{ row.silence_days|default_if_none:"—" }} / {{ row.threshold_days|default_if_none:"—" }}</td><td>{{ row.outcome_label }}</td><td class="mono">{{ row.rule_label }}</td></tr>
         {% empty %}<tr data-empty-owner-prediction><td colspan="5">暂无已保存推测。</td></tr>{% endfor %}</tbody>
       </table>
     </div>

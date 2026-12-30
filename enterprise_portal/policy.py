@@ -3,23 +3,46 @@ from django.db.models import Q
 from .models import EnterpriseEntry
 
 
-def is_enterprise_owner(user):
-    return bool(user.is_authenticated and user.is_active and not user.groups.filter(name="工厂登记员").exists() and (
-        user.is_superuser or (user.groups.filter(name="企业老板").exists()
+_FIXED_ROLES = frozenset(("企业老板", "工厂登记员", "服务运维员"))
+
+
+def _role_names(user):
+    if not user.is_authenticated or not user.is_active:
+        return set()
+    return set(user.groups.filter(name__in=_FIXED_ROLES).values_list("name", flat=True))
+
+
+def _owner(user, names):
+    return bool(user.is_authenticated and user.is_active and "工厂登记员" not in names and (
+        user.is_superuser or ("企业老板" in names
         and user.has_perm("enterprise_portal.view_business_data")
         and user.has_perm("enterprise_portal.view_all_enterpriseentry"))))
 
 
+def is_enterprise_owner(user):
+    return _owner(user, _role_names(user))
+
+
+def _workflows(owner, names):
+    return owner and "服务运维员" not in names
+
+
 def can_view_business_workflows(user):
-    return is_enterprise_owner(user) and not user.groups.filter(name="服务运维员").exists()
+    names = _role_names(user)
+    return _workflows(_owner(user, names), names)
 
 
 def capability_policy(user):
+    return _capabilities(user, _role_names(user))
+
+
+def _capabilities(user, names):
     active = bool(user.is_authenticated and user.is_active)
-    owner = is_enterprise_owner(user)
-    registrar = active and user.groups.filter(name="工厂登记员").exists()
+    owner = _owner(user, names)
+    owner_workflows = _workflows(owner, names)
+    registrar = active and "工厂登记员" in names
     ops = active and not registrar and (owner or user.has_perm("enterprise_portal.use_server_operations"))
-    diagnostic_role = user.groups.filter(name="服务运维员").exists() or (
+    diagnostic_role = "服务运维员" in names or (
         not owner and user.has_perm("enterprise_portal.use_server_operations"))
     business_allowed = active and not registrar and not diagnostic_role
     capabilities = {
@@ -35,19 +58,18 @@ def capability_policy(user):
         "owner_tools": owner, "privileged_ai": ops, "local_workbench": owner, "erpnext_status": owner,
         "server_ops": ops,
     }
-    capabilities["batch_detail"] = capabilities["business_data"] and can_view_business_workflows(user)
+    capabilities["batch_detail"] = capabilities["business_data"] and owner_workflows
     capabilities["batch_confirm"] = capabilities["batch_detail"] and user.has_perm(
         "enterprise_portal.confirm_product_batch",
     )
     capabilities["batch_product_edit"] = capabilities["batch_detail"] and user.has_perm(
         "enterprise_portal.edit_batch_product_facts",
     )
-    owner_workflows = can_view_business_workflows(user)
     capabilities["workbook_requirement_read"] = owner_workflows
     capabilities["workbook_requirement_edit"] = owner_workflows and user.has_perm("enterprise_portal.edit_workbook_requirement")
     capabilities["workbook_requirement_confirm"] = owner_workflows and user.has_perm("enterprise_portal.confirm_workbook_requirement")
     capabilities["workbook_plan_edit"] = owner_workflows and user.has_perm("enterprise_portal.edit_workbook_execution_plan")
-    capabilities["customer_insights"] = capabilities["customer_data"] and can_view_business_workflows(user)
+    capabilities["customer_insights"] = capabilities["customer_data"] and owner_workflows
     capabilities["customer_alias_data"] = capabilities["customer_data"] and (
         capabilities["customer_insights"] or user.has_perm("workbench.view_customeralias")
     )
@@ -211,28 +233,35 @@ def workbench_projection(caps, *, registrar, conflict, workflows, owner, console
 
 
 def trade_member(user):
+    return _eligible_member(user) and not user.groups.filter(name__in=_FIXED_ROLES).exists()
+
+
+def _eligible_member(user):
     return (user.is_authenticated and user.is_active and not user.is_staff
-            and not user.is_superuser and not user.has_perm("enterprise_portal.use_server_operations")
-            and not user.groups.filter(name__in=("企业老板","工厂登记员","服务运维员")).exists())
+            and not user.is_superuser and not user.has_perm("enterprise_portal.use_server_operations"))
 
 
 def ui_policy_snapshot(user):
     """Authorization metadata only: no business rows, credentials or providers."""
     import hashlib
     import json
-    caps = capability_policy(user)
+    # Use the same fresh group rows for this decision and its revision only.
+    groups = list(user.groups.order_by("pk").values_list("pk", "name"))
+    names = {name for _, name in groups}
+    caps = _capabilities(user, names)
     from .models import TradeAssignment
     assignments = list(TradeAssignment.objects.filter(member=user).order_by("pk").values_list(
-        "pk", "order_id", "duty")) if trade_member(user) else []
+        "pk", "order_id", "duty")) if _eligible_member(user) and names.isdisjoint(_FIXED_ROLES) else []
     caps["trade_tasks"] = bool(assignments)
-    groups = list(user.groups.order_by("pk").values_list("pk", "name"))
-    state = {"duties": [(pk, str(order), duty) for pk, order, duty in assignments], "user": user.pk, "active": user.is_active, "staff": user.is_staff,
+    # Match the account lifetime used for assistant storage, even if an ID is reused.
+    state = {"duties": [(pk, str(order), duty) for pk, order, duty in assignments],
+             "user": user.pk, "joined": user.date_joined.isoformat(),
+             "active": user.is_active, "staff": user.is_staff,
              "superuser": user.is_superuser, "groups": groups,
              "permissions": sorted(user.get_all_permissions()), "capabilities": caps}
     revision = hashlib.sha256(json.dumps(state, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    names = {name for _, name in groups}
     registrar = "工厂登记员" in names
-    owner = is_enterprise_owner(user)
+    owner = caps["owner_tools"]
     conflict = registrar and "企业老板" in names
     can_view_accounts = owner or (user.is_active and user.is_staff and user.has_perm("auth.view_user"))
     console = user.is_active and not registrar and bool(caps["server_ops"] or can_view_accounts)
@@ -243,7 +272,7 @@ def ui_policy_snapshot(user):
         "role": "owner" if owner else "registrar" if registrar else "member",
         "configuration_conflict": conflict,
         "workbench": workbench_projection(
-            caps, registrar=registrar, conflict=conflict, workflows=can_view_business_workflows(user),
+            caps, registrar=registrar, conflict=conflict, workflows=_workflows(owner, names),
             owner=owner, console=console, can_view_accounts=can_view_accounts,
             can_maintain_login=user.is_active and user.is_superuser,
         ),

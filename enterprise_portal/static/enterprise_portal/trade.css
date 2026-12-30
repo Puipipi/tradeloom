@@ -13,12 +13,38 @@
 .trade label{display:grid;align-content:start;gap:5px;min-width:0}.trade .wide{grid-column:1/-1}
 .trade input,.trade textarea,.trade select{background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;min-width:0;max-width:100%;padding:9px;font:inherit;box-sizing:border-box}
 .trade .fields :is(input,select,textarea){width:100%}.trade .fields input[type=checkbox]{width:20px;height:20px}
+.trade .fields .multiple{min-width:0;border:1px solid var(--border);border-radius:6px;margin:0}
+.trade .fields .multiple > div:has(input[type=checkbox]){
+  display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,12rem),1fr));column-gap:12px;
+}
+.trade .fields .multiple label{
+  display:flex;flex-direction:row;align-items:center;gap:8px;min-height:36px;margin:0;overflow-wrap:anywhere;cursor:pointer;
+}
+.trade .fields .multiple input[type=checkbox]{flex:none;min-height:0;margin:0;padding:0;accent-color:var(--accent);cursor:pointer}
+.trade label:has(> input[type=checkbox]:where([name=confirm_separate],[name=include_rates],[name=originals],[name=copies],
+  [name=receipt_sheet],[name=confirmed_marks],#artwork [name=confirm],[name=confirm_share],[name=confirm_clear],[name=sold])) {
+  display:flex;flex-direction:row;align-items:center;gap:8px;min-height:36px;cursor:pointer;
+}
+.trade label > input[type=checkbox]:where([name=confirm_separate],[name=include_rates],[name=originals],[name=copies],
+  [name=receipt_sheet],[name=confirmed_marks],#artwork [name=confirm],[name=confirm_share],[name=confirm_clear],[name=sold]) {
+  flex:none;width:20px;height:20px;min-height:0;padding:0;margin:0;accent-color:var(--accent);cursor:pointer;
+}
+.trade .machine-row span:not(:last-child){color:var(--text)}
+.trade .machine-row span:last-child{margin-left:auto}
+.trade #swatch-status{color:var(--dim)}
+.trade #swatch-hits:empty{display:none}
+.trade #swatch-hits a{display:grid;gap:4px;background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:10px}
+.trade #swatch-hits a:is(:hover,:focus-visible){border-color:var(--accent)}
+.trade #swatch-hits img{display:block;object-fit:contain;width:100%;height:132px}
+.trade #swatch-hits strong{color:var(--text);font-weight:600}
+.trade .inquiry-copy{width:100%;field-sizing:content;min-height:6em;resize:vertical}
 .trade button.primary{background:#265cda;border-color:transparent;color:white;padding:9px 20px;border-radius:7px}.trade button:disabled{opacity:.5}.trade .errorlist,.trade em{font-style:normal;color:#c87122}
 .trade .scroll{overflow:auto}.trade table{width:100%;text-align:left;min-width:620px}.trade th,.trade td{padding:10px}.trade dd{margin:0;font-weight:500}
 .trade .ok,.trade .path,.trade [data-paste] p{max-width:none}
 .trade .ok a{display:inline-block;padding:3px 10px;background:var(--panel);border:1px solid var(--border);border-radius:6px}
 .trade .save-bar{position:sticky;bottom:0;z-index:1;background:var(--panel);border-top:1px solid var(--border);padding:9px 0}.trade .order>div{margin-right:auto}.trade .order form.bar{margin:0}
 .trade #step-form .fields :is(input,select,textarea){scroll-margin-bottom:68px}
+.trade #quick-report + #step-form > .fields > label:has(> input[name=note]){grid-column:1/-1}
 .trade .order input[readonly]{cursor:text}
 @media(max-height:480px){.trade .save-bar{position:static}}
 @media print{.trade :is(form,.tabs,header a,button){display:none}}
@@ -28,11 +54,68 @@
   border:1px solid var(--border);border-radius:7px;background:var(--panel);color:var(--text);
 }
 .trade header .tl-home {order:-1;font-weight:600;color:var(--accent)}
+.trade header .step-jump {display:none}
+.trade #order-steps {scroll-margin-top:12px}
+@media screen and (max-width:800px), screen and (max-height:610px) {
+  .trade header .step-jump {display:inline-flex;order:-1}
+}
 .trade header>a:hover,.trade .tabs a:hover {border-color:var(--accent);background:var(--soft)}
 .trade header {border-bottom:1px solid var(--border);padding-bottom:14px}
-.trade .tabs {gap:8px}
+/* Keep 8px between actions on WebViews without gap support in wrapping flex rows. */
+.trade .tabs {gap:0;margin:8px -4px}
+.trade .tabs > a {margin:4px}
 .trade .tabs [aria-current] {font-weight:600;border-color:var(--accent)}
 .trade input::placeholder,.trade textarea::placeholder {color:var(--dim);opacity:1}
 .trade button.primary {color:#fff;background:#2655bd}
 .trade button.primary:hover {background:#19479f}
+.trade .retail-trend {max-width:760px;margin:16px 0}
+.trade .retail-trend svg {display:block;color:var(--accent)}
+.trade .retail-trend .bar {justify-content:space-between}
 @media(max-width:580px){.trade header>div{flex-basis:100%}.trade section{padding:12px}}
+
+.trade .report-pan{display:none}
+.trade .report-actions{display:flex;flex-wrap:wrap;gap:8px}
+.trade .report-actions a{display:flex;align-items:center;padding:7px 12px;min-height:44px;border-radius:7px;border:1px solid var(--border);color:var(--text)}
+.trade .report-actions a:is(:hover,:focus-visible){background:var(--soft);border-color:var(--accent)}
+@media (max-width:600px){.trade .report-actions a{width:100%}}
+@media screen and (max-width:682px){
+  .trade .report-pan{display:block;margin:0 0 6px;color:var(--text)}
+}
+.trade .report-pan + .scroll:focus{outline:2px solid var(--accent);outline-offset:2px}
+.trade label.report-review{display:flex;flex-direction:row;align-items:flex-start;gap:0;min-height:36px;cursor:pointer}
+.trade .report-review input{flex:none;width:20px;height:20px;margin:1px 8px 0 0;padding:0;cursor:pointer}
+body.report-page #step-form .step-save[aria-disabled="true"]{background:var(--bg);color:var(--dim);border-color:var(--border)}
+@media screen and (max-width:800px), screen and (max-height:480px){
+  /* Keep the existing live status outside the editable area on compact reports. */
+  body.report-page{height:100vh;height:100dvh;display:grid;grid-template-rows:minmax(0,1fr) auto}
+  body.report-page > main.trade{width:100%;min-width:0;margin:0 auto;overflow:auto}
+  body.report-page > p[role=status]{position:static!important;margin:0;max-width:none;max-height:42vh;max-height:42dvh;overflow:auto}
+}
+
+/* A desktop guest can receive its palette before the typography sheet is available. */
+:root[data-tradeloom-desktop]:not([data-tradeloom-typeset]) .trade[data-automation] {
+  font-family:var(--wb-font-family,inherit);font-size:var(--wb-font-body,14px);
+}
+:root[data-tradeloom-desktop]:not([data-tradeloom-typeset]) .trade[data-automation] h1{font-size:calc(1em + 4px)}
+:root[data-tradeloom-desktop]:not([data-tradeloom-typeset]) .trade[data-automation] h2{font-size:calc(1em + 2px)}
+@media (forced-colors:none) and (prefers-contrast:no-preference) {
+  :root[data-tradeloom-desktop][data-color-scheme=dark]:not([data-tradeloom-typeset]) .trade[data-automation]{--accent:#a6c5ff}
+}
+.trade .sheet-status{display:flex;align-items:center;flex-wrap:wrap;gap:6px 14px;margin:8px 0;padding:7px 10px;border-radius:7px;background:var(--soft)}
+.trade .sheet-status a,.trade [data-sheet-errors] a{text-decoration:underline;text-underline-offset:3px}
+.trade :is([data-sheet-result],#sheet-rows,#sheet-review-issues,#step-form){scroll-margin-top:12px}
+.trade :is([data-sheet-result],#sheet-rows,#sheet-review-issues):focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.trade #sheet-rows form{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:start;gap:12px;border-top:1px solid var(--border);padding:12px 0;margin:0}
+.trade #sheet-rows form:hover,.trade #sheet-rows form:focus-within{background:var(--hover)}
+.trade .sheet-values{display:flex;flex-wrap:wrap;gap:2px 14px;margin-bottom:4px}
+.trade .sheet-values strong{color:var(--text)}
+.trade [data-sheet-find]:not([hidden]){display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;padding:6px 0 12px}
+.trade [data-sheet-find] label{display:flex;align-items:center;flex-direction:row;flex-wrap:wrap;margin:0}
+.trade [data-sheet-find] input{padding:5px 8px;width:15em}
+.trade [data-sheet-find] [role=status]{color:var(--dim)}
+.trade #sheet-rows button:focus{outline:2px solid var(--accent);outline-offset:2px}
+.trade #sheet-rows button{white-space:nowrap;justify-self:start}
+.trade .sheet-detail button{margin-top:6px}
+.trade #sheet-review-row p,.trade [data-sheet-errors] ul{margin:6px 0}
+.trade #sheet-review-row [role=alert],.trade #step-form:has([name=sheet_ticket]) .errorlist{font-weight:600;color:var(--text)}
+@media(max-width:560px){.trade #sheet-rows form{grid-template-columns:minmax(0,1fr);gap:4px}}

@@ -13,7 +13,12 @@ function required(name) {
 function makeRuntime(ToolRuntime) {
   const definitions = new Map()
   const runtime = { ctx: {}, layers: { effect(_ctx, install) {
-    return install({ tools: { insert(name, definition) { definitions.set(name, definition); return () => definitions.delete(name) } } })
+    // The DSH layer stores the registered tool together with its visibility condition.
+    return install({ tools: { insert(name, entry) {
+      if (entry.definition?.name !== name) throw new Error('unexpected_registered_tool')
+      definitions.set(name, entry.definition)
+      return () => definitions.delete(name)
+    } } })
   } } }
   return {
     definitions,

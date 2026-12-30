@@ -86,7 +86,7 @@ async function verifiedCompanyLink(origin, expected, fetch) {
   try { return await readVerifiedCompanyLink(origin, expected, fetch) } catch { return null }
 }
 
-function createClientEndpoint({ BrowserWindow, clipboard, dialog, session, backend, dataRoot, configuredConsoleOrigin, startupPresentation, resolvePublish = resolveCloudflareTarget, preparePublish = prepareCloudflare, connector = cloudflareConnector, acquirePublishLock = cloudflarePublishLock }) {
+function createClientEndpoint({ BrowserWindow, clipboard, dialog, session, backend, dataRoot, configuredConsoleOrigin, startupPresentation, isClosing = () => false, resolvePublish = resolveCloudflareTarget, preparePublish = prepareCloudflare, connector = cloudflareConnector, acquirePublishLock = cloudflarePublishLock }) {
   const page = path.join(__dirname, 'client-endpoint.html')
   const pageUrl = pathToFileURL(page).href
   const draftPath = path.join(dataRoot, 'personal-client-endpoint-draft.json')
@@ -267,6 +267,8 @@ function createClientEndpoint({ BrowserWindow, clipboard, dialog, session, backe
           if (confirmation.response !== 1) return { ok: false, message: '已取消启用。' }
           report('正在复核管理员权限和本机服务…')
           if (!await allowed() || !exact(event)) return { ok: false, message: '请在本机以有权限的管理员账号重新登录。' }
+          // The tray may have started stopping services while confirmation was pending.
+          if (isClosing()) return { ok: false, message: '正在退出，本次未启用新地址。' }
           activating = true
           let progress, restartClock
           let publishLock

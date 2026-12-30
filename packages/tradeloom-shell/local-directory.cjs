@@ -10,6 +10,7 @@ const entryId = /^[0-9a-f-]{36}$/
 const reject = () => new Error('工作流目录不可用或已变更。')
 const samePath = (a, b) => path.relative(a, b) === ''
 const identity = (a, b) => a.dev === b.dev && a.ino === b.ino && a.birthtimeNs === b.birthtimeNs
+const unchanged = (a, b) => a.ino !== 0n && identity(a, b) && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs
 const inspect = name => lstat(name, { bigint: true })
 
 async function ordinary(target) {
@@ -39,7 +40,7 @@ function preview(bytes, name) {
   catch { return null }
 }
 
-function createWorkflowFiles() {
+function createWorkflowFiles({ previewVersions = false } = {}) {
   const scopes = new WeakMap()
   const fresh = async (owner, record, assertOwner) => {
     await assertOwner()
@@ -84,12 +85,13 @@ function createWorkflowFiles() {
     return { target, identity: before, entries, view: { path: target, canGoUp: !samePath(target, grant.root), entries: names, truncated } }
   }
 
-  async function file(grant, item, download) {
+  async function file(grant, item, download, onRead) {
     const before = await verify(grant, item.target, item.identity)
     if (!before.isFile()) throw reject()
     const limit = download ? MAX_DOWNLOAD : MAX_PREVIEW
     if (before.size > BigInt(limit)) {
       if (download) throw new Error('文件超过下载大小限制。')
+      onRead?.(before)
       return { name: item.name, preview: null }
     }
     const handle = await open(item.target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
@@ -108,25 +110,28 @@ function createWorkflowFiles() {
       if (bytesRead !== Number(opened.size) || after.size !== opened.size || after.mtimeNs !== opened.mtimeNs) throw reject()
       await verify(grant, item.target, opened)
       const bytes = buffer.subarray(0, bytesRead)
+      onRead?.(after)
       return download ? { name: item.name, data: bytes.toString('base64') } : { name: item.name, preview: preview(bytes, item.name) }
     } finally {
       await handle.close()
     }
   }
 
-  return async (owner, request, assertOwner, chosen, commitPick) => {
+  return async (owner, request, assertOwner, chosen, commitPick, revision) => {
     await assertOwner()
     const operation = request?.operation
-    const hasEntry = ['enter', 'preview', 'download', 'open', 'reveal'].includes(operation)
+    const hasEntry = ['enter', 'preview', 'download', 'open', 'reveal', 'return-list', 'resume'].includes(operation)
     const opensRoot = operation === 'open-root'
-    if (!['pick', 'current', 'refresh', 'revoke', 'up', 'enter', 'preview', 'download', 'open', 'reveal', 'open-directory', 'open-root'].includes(operation)
+    if (!['pick', 'current', 'refresh', 'revoke', 'up', 'enter', 'preview', 'download', 'open', 'reveal', 'open-directory', 'open-root', 'return-list', 'resume'].includes(operation)
       || Object.keys(request).sort().join(',') !== (hasEntry ? 'id,operation' : opensRoot ? 'expectedPath,operation' : 'operation')
       || hasEntry && (typeof request.id !== 'string' || !entryId.test(request.id))) throw reject()
     if (operation === 'revoke') {
       scopes.delete(owner)
       return null
     }
-    if (operation === 'current') {
+    // An obsolete return must not refresh a newer listing and invalidate its IDs.
+    if (operation === 'current' || (operation === 'return-list'
+        && scopes.get(owner)?.stack?.at(-1)?.entries.has(request.id) === false)) {
       // A directory listing reads the committed snapshot. It must not block an
       // unrelated preview or acquire the lock used by grant and navigation.
       for (let attempt = 0; attempt < 2; attempt++) {
@@ -134,9 +139,20 @@ function createWorkflowFiles() {
         const current = stack?.at(-1)
         if (!grant || !current) return null
         await verify(grant, current.target, current.identity)
+        // Revalidate only the last preview. Never return native paths or
+        // identity details beyond the existing directory listing.
+        const seen = current.lastPreview
+        let stale = false
+        if (seen) {
+          const info = await verify(grant, current.entries.get(seen.id)?.target, seen.stat).catch(() => null)
+          stale = !info || !info.isFile() || info.size !== seen.stat.size || info.mtimeNs !== seen.stat.mtimeNs
+            || (seen.returned && (!unchanged(info, seen.stat) || revision !== seen.revision))
+        }
         await assertOwner()
         const latest = scopes.get(owner)
-        if (latest?.grant === grant && latest.stack === stack) return current.view
+        if (latest?.grant === grant && latest.stack === stack && current.lastPreview === seen) {
+          return stale ? { ...current.view, stalePreview: seen.id } : current.view
+        }
       }
       throw reject()
     }
@@ -175,10 +191,21 @@ function createWorkflowFiles() {
         await fresh(owner, record, assertOwner)
         return resolved
       }
-      if (operation === 'refresh') {
+      if (operation === 'refresh' || operation === 'return-list') {
         const opened = await directory(grant, current.target, current.identity)
         await fresh(owner, record, assertOwner)
         record.stack = [...record.stack.slice(0, -1), opened]
+        // Refresh assigns new IDs. Only a completed preview in this exact grant can be offered.
+        const seen = current.lastPreview
+        if (operation === 'return-list' && seen?.id === request.id && Number.isSafeInteger(revision)
+            && revision === seen.revision && !opened.view.truncated) {
+          for (const [id, item] of opened.entries) {
+            if (item.kind === 'file' && item.target === current.entries.get(seen.id)?.target && unchanged(item.identity, seen.stat)) {
+              opened.lastPreview = { ...seen, id, returned: true }
+              return { ...opened.view, resumeId: id }
+            }
+          }
+        }
         return opened.view
       }
       if (operation === 'up') {
@@ -209,8 +236,28 @@ function createWorkflowFiles() {
         await fresh(owner, record, assertOwner)
         return resolved
       }
-      const result = await file(grant, entry, operation === 'download')
+      const seen = operation === 'resume' ? current.lastPreview : null
+      if (operation === 'resume') {
+        if (!seen?.returned || seen.id !== request.id || seen.revision !== revision) throw reject()
+        current.lastPreview = undefined
+        if (!unchanged(await verify(grant, entry.target, seen.stat), seen.stat)) throw reject()
+        await fresh(owner, record, assertOwner)
+      }
+      let readStat
+      const result = await file(grant, entry, operation === 'download', stat => { readStat = stat })
       await fresh(owner, record, assertOwner)
+      if (seen && !unchanged(readStat, seen.stat)) throw reject()
+      if (operation === 'preview' || operation === 'resume') {
+        current.lastPreview = { id: request.id, stat: readStat, revision }
+        // Only the local shell gets an opaque version. A new listing has new
+        // entries, so no link can silently follow a same-name replacement.
+        if (previewVersions && result.preview) {
+          if (!entry.previewVersion || !unchanged(entry.previewVersion.stat, readStat)) {
+            entry.previewVersion = { stat: readStat, token: randomUUID() }
+          }
+          result.version = entry.previewVersion.token
+        }
+      }
       return result
     } finally {
       record.busy = false

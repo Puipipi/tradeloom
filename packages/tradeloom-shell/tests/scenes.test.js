@@ -26,11 +26,11 @@ test('scene JSON defines role-bound 4x4 grids and maps all known business routes
   assert.equal(config.version, 1)
   assert.deepEqual(config.grid, { cols: 4, rows: 4 })
   assert.deepEqual(config.scenes.map(scene => [scene.id, scene.label, scene.roleId]), [
-    ['center', '总览', 'center'],
+    ['center', '工作总览', 'center'],
     ['user-profile', '资料与核对', 'user-profile'],
     ['products', '商品', 'product'],
     ['order-production', '订单与生产', 'order-production'],
-    ['deliverables', '交付', 'delivery'],
+    ['deliverables', '资料与交付', 'delivery'],
     ['agent-center', '工作流', 'center'],
     ['runs', '运行记录', 'center'],
     ['erpnext', 'ERPNext', 'center'],
@@ -57,8 +57,8 @@ test('scene JSON defines role-bound 4x4 grids and maps all known business routes
   assert.deepEqual(config.businessRoutes['/runs'], { sceneId: 'runs', panelId: 'business-main' })
   const reviewedPanelLayouts = {
     center: [
-      ['business-main', 'business-iframe', 1, 1, 3, 3], ['files', 'business-iframe', 4, 1, 1, 2],
-      ['preview', 'business-iframe', 4, 3, 1, 2], ['native-chat', 'native-chat', 1, 4, 3, 1],
+      ['business-main', 'business-iframe', 1, 1, 3, 2], ['files', 'business-iframe', 4, 1, 1, 2],
+      ['preview', 'business-iframe', 1, 3, 1, 2], ['native-chat', 'native-chat', 2, 3, 3, 2],
       ['assistant-product', 'native-chat', 1, 3, 1, 2], ['assistant-delivery', 'native-chat', 1, 3, 1, 2],
       ['assistant-user-profile', 'native-chat', 1, 3, 1, 2], ['native-workspace', 'native-workspace', 1, 1, 2, 2],
     ],
@@ -76,9 +76,9 @@ test('scene JSON defines role-bound 4x4 grids and maps all known business routes
       ['native-workspace', 'native-workspace', 1, 1, 2, 2],
     ],
     'agent-center': [
-      ['business-main', 'business-iframe', 1, 1, 3, 2], ['business-plan', 'business-iframe', 4, 1, 1, 2],
-      ['files', 'business-iframe', 4, 3, 1, 2],
-      ['preview', 'business-iframe', 1, 3, 1, 2], ['native-chat', 'native-chat', 2, 3, 2, 2],
+      ['business-main', 'business-iframe', 1, 1, 2, 3], ['business-plan', 'business-iframe', 3, 1, 1, 3],
+      ['files', 'business-iframe', 4, 1, 1, 3],
+      ['preview', 'business-iframe', 1, 4, 2, 1], ['native-chat', 'native-chat', 3, 4, 2, 1],
       ['assistant-product', 'native-chat', 1, 3, 1, 2], ['assistant-delivery', 'native-chat', 1, 3, 1, 2],
       ['assistant-user-profile', 'native-chat', 1, 3, 1, 2], ['native-workspace', 'native-workspace', 1, 1, 2, 2],
     ],
@@ -149,7 +149,7 @@ test('scene JSON defines role-bound 4x4 grids and maps all known business routes
   assert.equal(state.roleByScene['user-profile'], 'delivery')
   assert.equal(state.roleByScene.center, 'product')
   assert.equal(state.layouts.center.panels['business-main'].visible, false)
-  assert.equal(state.layouts.center.panels['native-chat'].col, 1)
+  assert.equal(state.layouts.center.panels['native-chat'].col, 2)
   assert.equal(state.layouts.center.expandedPanel, 'native-chat')
 })
 
@@ -176,11 +176,11 @@ test('scene client chunk exposes independent layout state and scene-to-role mapp
   assert.equal(exports.roleForScene(config, 'user-profile'), 'user-profile')
   assert.equal(exports.roleForScene(config, 'unknown'), undefined)
   assert.deepEqual(JSON.parse(JSON.stringify(exports.sceneNavigationItems(config))), [
-    { id: 'center', label: '总览', icon: '⌂', route: '/home', navigationGroup: 'business' },
+    { id: 'center', label: '工作总览', icon: '⌂', route: '/home', navigationGroup: 'business' },
     { id: 'user-profile', label: '资料与核对', icon: '◈', route: null, navigationGroup: 'business' },
     { id: 'products', label: '商品', icon: '▦', route: '/products', navigationGroup: 'business' },
     { id: 'order-production', label: '订单与生产', icon: '单', route: '/orders', navigationGroup: 'business' },
-    { id: 'deliverables', label: '交付', icon: '⇩', route: '/artifacts', navigationGroup: 'business' },
+    { id: 'deliverables', label: '资料与交付', icon: '⇩', route: '/artifacts', navigationGroup: 'business' },
     { id: 'agent-center', label: '工作流', icon: '◉', route: '/agent-center', navigationGroup: 'business' },
     { id: 'runs', label: '运行记录', icon: '≋', route: '/runs', navigationGroup: 'tools' },
     { id: 'erpnext', label: 'ERPNext', icon: '▤', route: null, navigationGroup: 'tools' },
@@ -295,7 +295,7 @@ test('ERPNext status panel reads Django status on entry and rechecks when its pa
     'the bounded Quotation editor is part of the existing connected ERPNext panel')
   const links = findNodes(connectedTree, node => node.type === 'a')
   assert.deepEqual(links.map(link => [link.props.href, link.props.target, link.props.rel]), [
-    ['https://erp.example.test/tenant', '_blank', 'noopener noreferrer'],
+    ['https://erp.example.test/tenant/app', '_blank', 'noopener noreferrer'],
   ])
   const connectedDraft = findNodes(connectedTree, node => node.type?.name === 'ERPNextQuotationDraft')[0]
   assert.equal(connectedDraft.props.enabled, true)
@@ -756,7 +756,7 @@ test('scene chat renders the pinned conversation factory inside its retained rol
   }
   invoke(exports.SceneTabs)
   assert.equal(await exports.selectRole('center', 'native-center-session'), true)
-  assert.equal(exports.getSnapshot().config?.scenes.length, 7, JSON.stringify({ error: exports.getSnapshot().configError, fetchCalls }))
+  assert.equal(exports.getSnapshot().config?.scenes.length, 8, JSON.stringify({ error: exports.getSnapshot().configError, fetchCalls }))
   assert.equal(exports.getSnapshot().sessionBindings.center, 'native-center-session')
   for (const scene of sceneConfig.scenes) {
     assert.equal(JSON.stringify(exports.getSnapshot().dockDefaults[scene.id].dockview), JSON.stringify(dockLayouts.scenes[scene.id].dockview),
@@ -966,7 +966,7 @@ test('narrow scene navigation focuses the requested panel when mounting an unvis
     url: 'http://desktop.local/', pretendToBeVisual: true,
   })
   let hostSize = { width: 980, height: 650 }
-  let dockResizeCallback
+  const observedHosts = new Map()
   const globals = ['window', 'document', 'navigator', 'fetch', 'requestAnimationFrame', 'cancelAnimationFrame', 'IS_REACT_ACT_ENVIRONMENT']
     .map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)])
   let root
@@ -1019,9 +1019,11 @@ test('narrow scene navigation focuses the requested panel when mounting an unvis
       window: dom.window, document: dom.window.document, React, URLSearchParams, fetch,
       crypto: dom.window.crypto,
       ResizeObserver: class {
-        constructor(callback) { dockResizeCallback = callback }
-        observe() {}
-        disconnect() {}
+        constructor(callback) { this.callback = callback }
+        observe(element) { observedHosts.set(element, this.callback) }
+        disconnect() {
+          for (const [host, callback] of observedHosts) if (callback === this.callback) observedHosts.delete(host)
+        }
       },
       requestAnimationFrame: callback => dom.window.setTimeout(callback, 0),
       cancelAnimationFrame: id => dom.window.clearTimeout(id),
@@ -1063,6 +1065,7 @@ test('narrow scene navigation focuses the requested panel when mounting an unvis
       }
       const api = {
         get activePanel() { return panels.get(activePanelId) },
+        get panels() { return [...panels.values()] },
         fromJSON(value) { layout = value; activePanelId = getActiveView(value) ?? scene.panels[0].id; layoutListener?.() },
         toJSON() { return layout }, layout() {},
         getPanel(id) { return panels.get(id) }, getPanels() { return [...panels.values()] },
@@ -1149,7 +1152,7 @@ test('narrow scene navigation focuses the requested panel when mounting an unvis
     const resizeProductHost = async size => {
       hostSize = size
       await act(async () => {
-        dockResizeCallback([{ target: productsHost, contentRect: size }])
+        observedHosts.get(productsHost)([{ target: productsHost, contentRect: size }])
         await new Promise(resolve => setTimeout(resolve, 0))
       })
     }
@@ -1201,9 +1204,14 @@ test('narrow scene navigation focuses the requested panel when mounting an unvis
     assert.ok(activeScene, 'clicking the scene navigator makes ERPNext the active visible workbench')
     assert.equal(activeScene.style.display, 'flex')
     assert.equal(host.querySelector('#tl-scene-tools-menu button[aria-label="ERPNext"]').getAttribute('aria-current'), 'page')
+    const erpHost = activeScene.querySelector('.tl-dockview-host')
+    await act(async () => {
+      observedHosts.get(erpHost)([{ target: erpHost, contentRect: hostSize }])
+    })
     assert.ok(activeScene.querySelector('select[aria-label="选择当前面板"]'), 'the 959px canvas enters narrow single-pane mode')
     assert.equal(activeScene.querySelector('.test-dockview')?.getAttribute('data-disable-dnd'), 'true')
     const visiblePanel = activeScene.querySelector('.tl-dock-panel')
+    assert.equal(activeScene.querySelector('.tl-dock-layout-error')?.textContent, undefined, 'restoring the requested panel must not fail silently')
     assert.equal(visiblePanel?.getAttribute('data-panel-id'), 'business-main',
       'narrow unvisited scenes show the requested main business panel instead of the saved auxiliary placeholder')
     assert.equal(visiblePanel?.getAttribute('data-panel-type'), 'erpnext-status')
@@ -1342,7 +1350,7 @@ test('model directory entries retain the directory provider/model identity for s
   assert.equal(currentModel.props.title, '接口 A · 模型 A')
   assert.deepEqual(config.roles.map(role => [role.id, role.assistantLabel]), [
     ['center', '中心助手'], ['product', '商品助手'], ['market', '市场助手'],
-    ['quote', '询报价助手'], ['delivery', '交付助手'], ['user-profile', '资料助手'],
+    ['quote', '询报价助手'], ['delivery', '交付助手'], ['order-production', '订单跟进助手'], ['user-profile', '资料助手'],
   ], 'role metadata keeps the original native conversation titles as a separate display field')
   assert.equal(exports.assistantLabel('delivery', config), '交付助手')
   assert.deepEqual(JSON.parse(JSON.stringify(exports.bindSession({ product: 'session-product' }, 'delivery', 'session-delivery', config))), {
@@ -1675,7 +1683,8 @@ test('client entry passes the real Cordis context through to scene registration'
       if (found) return found
     }
   }
-  const profileTab = visit(tabs, node => node.type === 'button' && node.props?.['aria-label'] === '资料整理')
+  const profileTab = visit(tabs, node => node.type === 'button' && node.props?.['aria-label'] === '资料与核对')
+  assert.ok(profileTab, 'the profile tab is reachable by its current accessible name')
   profileTab.props.onClick()
   assert.deepEqual(selectedPanels, [['scene-workbench'], ['scene-workbench']], 'the injected layout service selects the existing scene panel')
 

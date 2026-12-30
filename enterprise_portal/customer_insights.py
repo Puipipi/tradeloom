@@ -1,13 +1,15 @@
 """Directory and customer insight projections for the enterprise personal pane."""
 import re
 from datetime import timedelta
+from heapq import nsmallest
 from urllib.parse import urlencode
 
+from django.contrib import messages
 from django.contrib.auth.views import redirect_to_login
 from django.core.exceptions import PermissionDenied
-from django.core.paginator import Paginator
+from django.core.paginator import InvalidPage, Paginator
 from django.db import connection
-from django.db.models import Count, F, Max, OuterRef, Q, Subquery
+from django.db.models import Case, Count, F, Max, OuterRef, Q, Subquery, When
 from django.db.models.expressions import RawSQL
 from django.db.models.functions import TruncMonth
 from django.http import Http404, HttpResponseNotAllowed, JsonResponse
@@ -60,14 +62,14 @@ def _filters(params, *, timeline=False):
         raise ValueError
     names = {"q", "page", *options}
     if timeline:
-        names.add("events")
+        names.update(("events", "inquiry_page"))
     if set(params) - names or any(len(params.getlist(name)) > 1 for name in params):
         raise ValueError
     query = params.get("q", "").strip()
     if len(query) > 200 or any(ord(char) < 32 for char in query):
         raise ValueError
     pages = {}
-    for name in ("page", "events") if timeline else ("page",):
+    for name in ("page", "events", "inquiry_page") if timeline else ("page",):
         value = params.get(name, "1")
         if not re.fullmatch(r"[0-9]{1,9}", value) or int(value) < 1:
             raise ValueError
@@ -91,22 +93,22 @@ def _projection_context(caps):
     }
 
 
-def _alias_matches(query):
+def _alias_matches(query, *, exact=False):
     # Start from matching confirmed aliases and walk upward to each current customer.
-    pattern = "%" + query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+    pattern = None if exact else "%" + query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
     return RawSQL("""
         WITH RECURSIVE matching(id, merged_into_id) AS (
             SELECT customer.id, customer.merged_into_id
             FROM workbench_customer customer
             JOIN workbench_customeralias alias ON alias.customer_id = customer.id
-            WHERE alias.decision = %s AND alias.raw_text ILIKE %s
+            WHERE alias.decision = %s AND (alias.raw_text ILIKE %s OR alias.normalized_text = %s)
             UNION
             SELECT parent.id, parent.merged_into_id
             FROM workbench_customer parent
             JOIN matching child ON parent.id = child.merged_into_id
         )
         SELECT id FROM matching WHERE merged_into_id IS NULL
-    """, (CustomerAlias.Decision.CONFIRMED, pattern))
+    """, (CustomerAlias.Decision.CONFIRMED, pattern, query if exact else None))
 
 
 def _family_ids(customer_id):
@@ -149,6 +151,34 @@ def _directory_summary(customer_ids):
             customer_ids, CustomerEvent.Kind.ORDER, list(EVENT_LABELS), today,
         ))
         return {root: (count, last_order, actions) for root, count, last_order, actions in cursor.fetchall()}
+
+
+def _contact_break_notices(profiles, blocked, detail_query):
+    from .customer_breaks import upcoming_break
+
+    now = timezone.now()
+    current = profiles.filter(
+        customer__merged_into__isnull=True, archived=False, details__has_key="contact_breaks",
+    ).exclude(blocked).exclude(details__contact_breaks="").values_list(
+        "customer_id", "customer__display_name", "details__display_name", "details__timezone", "details__contact_breaks",
+    )
+
+    def candidates():
+        for pk, shared, name, zone, dates in current.iterator(chunk_size=128):
+            if not CUSTOMER_ID.fullmatch(pk) or not isinstance(dates, str) or not dates.strip():
+                continue
+            if not isinstance(zone, str) or not zone.strip():
+                continue
+            period = upcoming_break({"timezone": zone, "contact_breaks": dates}, now)
+            if period:
+                yield (period["remaining"], period["end"], period["start"], pk, name or shared)
+
+    suffix = "?tab=profile" + ("&" + detail_query if detail_query else "")
+    return [
+        dict(name=name, start=start, end=end, remaining=remaining,
+             url=reverse("enterprise-workbench-customer-detail", args=[pk]) + suffix)
+        for remaining, end, start, pk, name in nsmallest(3, candidates())
+    ]
 
 
 @never_cache
@@ -211,10 +241,13 @@ def directory(request):
     customers = list(page.object_list)
     summaries = _directory_summary([customer["id"] for customer in customers]) if caps["customer_insights"] else {}
     owner_open_actions = {}
-    if caps["owner_tools"]:
-        from .customer_followups import owner_open_followup_counts
-        owner_open_actions = owner_open_followup_counts(request.user, [customer["id"] for customer in customers])
+    break_notices = []
     detail_query = _query_string(query, page.number, filters)
+    if caps["owner_tools"]:
+        from .customer_followups import owner_directory_followups
+        owner_open_actions, blocked = owner_directory_followups(request.user, [row["id"] for row in customers])
+        if private and page.number == 1 and not (query or filters["grade"] or filters["status"]):
+            break_notices = _contact_break_notices(profiles, blocked, detail_query)
     if private:
         profile_map = {p.customer_id: p for p in profiles.filter(customer_id__in=[row["id"] for row in customers])
                        .annotate(last_follow=Max("communications__happened_on"))}
@@ -238,6 +271,7 @@ def directory(request):
         "query": query,
         "page_query": _query_string(query, params=filters),
         "private_crm": private, "can_create": can_create(caps), "filters": filters,
+        "contact_break_notices": break_notices,
         "grade_choices": GRADES, "status_choices": STATUSES,
         "sort_links": {key: "?" + _query_string(query, params={**filters, "sort": value}) for key, value in
                        (("name", "name"), ("last_follow", "-last_follow"), ("last_order", "-last_order"), ("created", "-created"))},
@@ -250,6 +284,68 @@ def detail(request, customer_id):
     return render_detail(request, customer_id)
 
 
+def _detail_filters(params):
+    """Keep candidate navigation separate from directory filters and action URLs."""
+    origin = None
+    if "from_candidate" in params:
+        if (set(params) - {"from_candidate", "tab", "events", "edit", "inquiry_page"}
+                or len(params.getlist("from_candidate")) != 1 or not CUSTOMER_ID.fullmatch(params["from_candidate"])):
+            raise ValueError
+        params = params.copy()
+        origin = params.pop("from_candidate")[0]
+    query, pages = _filters(params, timeline=True)
+    return query, pages, origin
+
+
+def _inquiry_navigation(request, customer_id, caps, origin):
+    """Only carry a validated customer detail query and a still accessible candidate."""
+    params = request.GET.copy()
+    candidate_url = ""
+    if origin:
+        from .customer_operations import workbook_candidate_url
+        candidate_url = workbook_candidate_url(request.user.pk, caps, origin, customer_id=customer_id)
+        if not candidate_url:
+            params.pop("from_candidate")
+    return params, candidate_url
+
+
+def _history_rows(events, customer_id, context):
+    # Limit identity to the same validated evidence already visible in this owner's detail.
+    fields = {}
+    reminders = {}
+    visible = {item["id"] for item in context.get("owner_inquiries", ())}
+    for row in context.get("owner_inquiry_followups", ()):
+        review = row.review
+        visible.add(review.event_id)
+        status = "已失效" if row.is_stale else row.get_status_display()
+        reminders.setdefault(review.event_id, []).append(f"复核 v{review.revision} 个人提醒{status}")
+    if visible:
+        # A candidate has at most one inquiry. A shared source does not prove what a reply answered.
+        inquiry = events.filter(
+            customer_id=customer_id, event_type=CustomerEvent.Kind.INQUIRY, pk__in=visible,
+            source_candidate_id=OuterRef("source_candidate_id"),
+        ).order_by().values("pk")
+        fields["visible_inquiry"] = Case(
+            When(customer_id=customer_id, event_type=CustomerEvent.Kind.INQUIRY, pk__in=visible, then=F("pk")),
+            When(customer_id=customer_id, event_type=CustomerEvent.Kind.REPLY, then=Subquery(inquiry)),
+        )
+    rows = events.order_by("-occurred_on", "-created_at", "id").values("event_type", "occurred_on", **fields)
+    return rows, reminders
+
+
+def _history_label(event, reminders):
+    kind = event["event_type"]
+    inquiry = event.get("visible_inquiry")
+    if kind == CustomerEvent.Kind.REPLY:
+        return f"回复 · 同源询盘编号 {inquiry}" if inquiry else "回复 · 未核实同源询盘"
+    if kind == CustomerEvent.Kind.INQUIRY:
+        if not inquiry:
+            return "询盘 · 当前无法核对编号"
+        status = " · ".join(reminders.get(inquiry, ())) or "本页未列出对应个人提醒"
+        return f"询盘编号 {inquiry} · {status}"
+    return EVENT_LABELS[kind]
+
+
 def render_detail(request, customer_id, *, backtest=None, backtest_fields=None, inquiry_assessment_preview=None, profile_ui=None):
     if not is_verified_enterprise_session(request):
         return redirect_to_login(request.get_full_path(), reverse("login"))
@@ -259,7 +355,7 @@ def render_detail(request, customer_id, *, backtest=None, backtest_fields=None, 
     if not CUSTOMER_ID.fullmatch(customer_id):
         raise Http404
     try:
-        query, pages = _filters(request.GET, timeline=True)
+        query, pages, origin = _detail_filters(request.GET)
     except ValueError:
         return JsonResponse({"detail": "客户筛选参数无效。"}, status=400)
     customer = get_object_or_404(
@@ -278,6 +374,13 @@ def render_detail(request, customer_id, *, backtest=None, backtest_fields=None, 
         "directory_url": directory_url + ("?" + return_query if return_query else ""),
         "return_query": return_query,
     }
+    context["inquiry_params"], context["candidate_return_url"] = _inquiry_navigation(request, customer_id, caps, origin)
+    if context["candidate_return_url"]:
+        context["return_query"] = urlencode({"from_candidate": origin})
+    if caps["owner_tools"] and "inquiry_page" in request.GET:
+        context["return_query"] = "&".join(filter(None, (
+            context["return_query"], urlencode({"inquiry_page": pages["inquiry_page"]}),
+        )))
     if inquiry_assessment_preview:
         context["inquiry_assessment_preview"] = inquiry_assessment_preview
     if caps["customer_alias_reassign"] or caps["customer_merge"]:
@@ -293,6 +396,12 @@ def render_detail(request, customer_id, *, backtest=None, backtest_fields=None, 
         context["merge_history"] = CustomerMerge.objects.filter(target_customer_id=customer_id).order_by(
             "-created_at", "id",
         ).values("created_at", "source_customer__display_name", "note")[:30]
+    if caps["owner_tools"]:
+        from .customer_evidence import owner_customer_evidence_context
+        try:
+            context.update(owner_customer_evidence_context(request.user, customer_id, inquiry_page=pages["inquiry_page"]))
+        except InvalidPage:
+            raise Http404 from None
     if caps["customer_insights"]:
         today = timezone.localdate()
         # Attribution is the append-only event's customer, independent of later alias decisions.
@@ -309,19 +418,28 @@ def render_detail(request, customer_id, *, backtest=None, backtest_fields=None, 
             .annotate(month=TruncMonth("occurred_on")).values("month")
             .annotate(total=Count("pk"), orders=Count("pk", filter=Q(event_type=CustomerEvent.Kind.ORDER)))
         }
-        event_page = Paginator(
-            events.order_by("-occurred_on", "-created_at", "id").values("event_type", "occurred_on"),
-            PAGE_SIZE,
-        ).get_page(pages["events"])
+        history, reminders = _history_rows(events, customer_id, context)
+        event_page = Paginator(history, PAGE_SIZE).get_page(pages["events"])
         for event in event_page.object_list:
-            event["label"] = EVENT_LABELS[event["event_type"]]
+            event["label"] = _history_label(event, reminders)
         last_order = breakdown.get(CustomerEvent.Kind.ORDER, {}).get("latest")
+        tab_query = context["return_query"]
+        if caps["owner_tools"]:
+            # Overview shows the latest records regardless of the analysis cursor.
+            recent = (event_page.object_list if event_page.number == 1
+                      else event_page.paginator.object_list)[:5]
+            context["recent_documents"] = [
+                {**event, "label": _history_label(event, reminders)} for event in recent
+            ]
+            context["recent_analysis_url"] = "?" + (tab_query + "&" if tab_query else "") + "tab=analysis"
+        if pages["events"] != 1:
+            tab_query += ("&" if tab_query else "") + urlencode({"events": pages["events"]})
         context.update({
             "tab": "analysis" if backtest is not None else request.GET.get("tab") or "overview",
             "editing": request.GET.get("edit") == "1", "has_events": bool(breakdown),
             "last_event": max((row["latest"] for row in breakdown.values()), default=None),
             "silence_days": (today - last_order).days if last_order else None,
-            "tab_urls": {name: "?" + (return_query + "&" if return_query else "") + "tab=" + name
+            "tab_urls": {name: "?" + (tab_query + "&" if tab_query else "") + "tab=" + name
                          for name in ("overview", "profile", "analysis")},
         })
         actions = []
@@ -346,15 +464,20 @@ def render_detail(request, customer_id, *, backtest=None, backtest_fields=None, 
             },
         })
     if caps["owner_tools"]:
-        from .customer_evidence import owner_customer_evidence_context, owner_customer_profile_context
+        from .customer_evidence import owner_customer_profile_context
         from .customer_followups import owner_customer_followup_context
-        context.update(owner_customer_evidence_context(request.user, customer_id))
         context.update(owner_customer_profile_context(request.user, customer_id))
         context.update(owner_customer_followup_context(request.user, customer_id))
+        # Another customer may open first, before the redirect has returned.
+        receipt = request.session.get("customer_followup_receipt")
+        if request.method == "GET" and receipt and receipt[:2] == [str(request.user.pk), str(customer_id)]:
+            del request.session["customer_followup_receipt"]
+            messages.success(request, receipt[2])
         if caps["customer_insights"]:
             context.update(profile_context(request.user, customer_id, context, family))
             context.update(profile_ui or {})
-            context["action_open_count"] = sum(a.status in ("suggested", "accepted") for a in context["actions"])
+            context["action_open_count"] = (0 if context["followup_paused"] else
+                sum(a.status in ("suggested", "accepted") for a in context["actions"]))
             profile = context["crm_profile"]
             if profile and profile.details.get("display_name"):
                 customer["shared_name"] = customer["display_name"]

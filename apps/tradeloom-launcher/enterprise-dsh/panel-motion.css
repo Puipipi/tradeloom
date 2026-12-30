@@ -52,3 +52,24 @@ html:not(.reduce-motion) .pi-tab-split-preview { transition:left .12s,top .12s,w
 
 .tl-drag-chip.tl-drag-in-header{position:absolute;top:2px;bottom:2px;max-width:85%;padding:0 8px;font-size:12px;z-index:4;box-shadow:none}
 .panel-header > .panel-drop-hint{background:var(--panel-header);color:var(--text)}
+
+/* The tools list uses a direct button except for the legacy layout button group. */
+.preview-action-list > .preview-action-row {
+  display:grid; grid-template-columns:minmax(0,1fr) auto; gap:6px 14px;
+  overflow-wrap:anywhere;
+}
+.preview-action-list > .preview-action-row > .mdl-badge { display:none; }
+/* The global reduced-motion rule otherwise transitions a new popover
+   from the viewport origin before its first pointer hit test. */
+html.reduce-motion .pi-menu { transition-property:none; }
+
+.preview-action-list .mdl-name { font-size:var(--ui-font-size,13px); }
+.preview-action-list .mdl-desc,.preview-action-list .preview-action-open {
+  font-size:var(--ui-font-title-size,11.5px);
+}
+.preview-action-list .preview-action-open { min-width:4.7em; min-height:2.4em; }
+.preview-action-list .mdl-right { flex-wrap:wrap; justify-content:flex-end; }
+@media (max-width:520px) {
+  .preview-action-list > .preview-action-row { grid-template-columns:minmax(0,1fr); }
+  .preview-action-list .preview-action-open { justify-self:end; }
+}

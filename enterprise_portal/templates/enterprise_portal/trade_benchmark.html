@@ -1,0 +1,20 @@
+<section id="benchmark">
+<h2>个人产量对标</h2>
+<p>仅看本单同一工序、同一核算人的最新版有效工价日报。日期留空时不限起止日。未核算的日报不计入，请先核对人员和工时。</p>
+<form method="post" action="#benchmark">{% csrf_token %}
+<input type="hidden" name="revision" value="{{ order.revision }}">
+{% include "enterprise_portal/trade_fields.html" with form=benchmark_form %}
+<button name="action" value="wage_benchmark">按所选日报试算</button>
+<small>奖励可留空。只作对比，不保存规则、不改工钱、不扣款或付款。</small>
+</form>
+{% if comparison %}{% with b=comparison %}
+<h3>{{ b.label }}</h3>
+<p>生产记录 {{ b.first|date:"Y-m-d" }} 至 {{ b.last|date:"Y-m-d" }} · {{ b.rows|length }} 条</p>
+<p>平均效率：{{ b.good }} 合格件 ÷ {{ b.hours }} 人时 = <strong>{{ b.speed|floatformat:"-6" }} 件／人时</strong></p>
+<p>达标件数：{{ b.target }} 件／人时 × {{ b.hours }} 人时，向上取整为 {{ b.threshold }} 件。{% if b.good >= b.threshold %}已达标，超出 {{ b.extra }} 件。{% else %}未达标，不扣款。{% endif %}</p>
+{% if b.reward != None %}<p role="status">奖励试算：{{ b.extra }} 整件 × {{ b.bonus }} 元／件 = <strong>{{ b.reward|floatformat:2 }} 元</strong>（未入账，按分四舍五入）</p>{% endif %}
+<details><summary>核对纳入的日报与原工价</summary>
+{% for row in b.rows %}<p>{{ row.label }} · {{ row.report.good }} 合格件 · {{ row.report.hours }} 人时 · {{ row.current.method }} {{ row.current.quantity }} × {{ row.current.wage_rate }} = {{ row.current.amount }} 元</p>{% endfor %}
+</details>
+{% endwith %}{% endif %}
+</section>

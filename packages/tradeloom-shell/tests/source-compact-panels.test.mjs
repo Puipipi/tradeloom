@@ -53,7 +53,9 @@ test('shared panel chrome stays compact and material controls no longer duplicat
   assert.match(styles, /--ui-panel-header-height:25px/)
   assert.match(styles, /@container \(max-width:300px\)/)
   assert.match(styles, /\.pi-component-tabs\{display:flex;flex:1 1 2em;min-width:0;overflow:auto/)
-  assert.doesNotMatch(renderer, /'刷新面板'/)
+  // A panel refresh is independent of the titlebar's scene-wide data refresh.
+  assert.equal(renderer.match(/'刷新面板'/g)?.length, 1, 'one panel action, no duplicate')
+  assert.match(styles, /@container \(max-width:180px\)[^}]*}[^@]*\[aria-label="刷新面板"\][^@]*display:none/)
   assert.doesNotMatch(bridge, /makeTool\('↻', '刷新资料列表'/)
   assert.match(bridge, /if \(!fileHeaderGroup\) actions\.append\(button\('打开'/)
   assert.match(bridgeCss, /@container \(max-width:360px\)/)

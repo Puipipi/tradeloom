@@ -80,11 +80,13 @@ test('Local Owner asks before cold upgrade, checks the installation again and ne
   const started = { origin: 'http://127.0.0.1:27417' }
   let upgrades = 0
   const backend = {
-    startLocalOwner: async () => started,
+    startLocalOwner: async onProgress => { onProgress('postgresql'); return started },
     upgradeLocalOwner: async () => { upgrades++; return started },
   }
   const guarded = localOwnerBackend(backend, root)
-  assert.equal(await guarded.startLocalOwner(() => assert.fail('fresh startup prompted')), started)
+  const steps = []
+  assert.equal(await guarded.startLocalOwner(() => assert.fail('fresh startup prompted'), step => steps.push(step)), started)
+  assert.deepEqual(steps, ['postgresql'])
   backend.startLocalOwner = async () => ({ upgradeRequired: true })
   assert.equal(await guarded.startLocalOwner(), null)
   assert.equal(await guarded.startLocalOwner(async () => false), null)
@@ -118,6 +120,49 @@ test('Local Owner progress is forwarded only through the same guarded start oper
   await fs.writeFile(join(root, 'server-config.json'), JSON.stringify({ https_enabled: true }))
   assert.equal((await guarded.startWithProgress(stage => progress.push(stage))).stage, 'local-owner-policy')
   assert.deepEqual(calls, [['progress']], 'the LocalOwner public-HTTPS guard must run before forwarding progress')
+})
+
+test('copy phases require fresh startup and preserve the terminal result across split lines', () => {
+  const stages = []
+  const parser = createStartupOutputParser(stage => stages.push(stage))
+  for (const code of ['runtime-packages', 'runtime-database', 'runtime-files', 'runtime-database',
+    'runtime-packages', 'runtime-packages', 'application', 'runtime-files', 'runtime-database',
+    'postgresql', 'application', 'business-data', 'pages-access', 'web-service']) {
+    for (const chunk of ['TL_SERVER_STAGE:' + code.slice(0, 5), code.slice(5) + '\r', '\n']) {
+      assert.equal(parser.push(chunk).done, false)
+    }
+  }
+  assert.deepEqual(stages, ['runtime-files', 'runtime-packages', 'runtime-database', 'postgresql',
+    'application', 'business-data', 'pages-access', 'web-service'])
+  assert.deepEqual(parser.push('{"ok":true}\n'), { done: true, line: '{"ok":true}' })
+  assert.equal(isStartupProgressStage('runtime-packages:private'), false)
+})
+
+test('copy phases pass only fixed codes through preload and stop on unsubscribe', () => {
+  const ipcRenderer = new (require('node:events').EventEmitter)()
+  let api
+  const source = require('node:fs').readFileSync(require.resolve('../preload.cjs'), 'utf8')
+  require('node:vm').compileFunction(source, ['require'])(() => ({
+    ipcRenderer, contextBridge: { exposeInMainWorld: (_, value) => { api = value } },
+  }))
+  const received = []
+  const unsubscribe = api.onStartupProgress((...args) => received.push(args))
+  function send(stage) { ipcRenderer.emit('tl-server:startup-progress', {}, { stage, detail: 'private' }) }
+  for (const stage of ['runtime-packages', 'runtime-database', 'runtime-database:private', 'constructor']) send(stage)
+  unsubscribe()
+  send('runtime-packages')
+  assert.deepEqual(received, [['runtime-packages'], ['runtime-database']])
+})
+
+test('warm start reports storage and page preparation in order and drops premature stages', () => {
+  const stages = []
+  const parser = createStartupOutputParser(stage => stages.push(stage))
+  for (const name of ['postgresql', 'pages-access', 'application', 'business-data', 'business-data',
+    'web-service', 'pages-access', 'application', 'web-service']) {
+    assert.equal(parser.push('TL_SERVER_STAGE:' + name + '\r\n').done, false)
+  }
+  assert.deepEqual(stages, ['postgresql', 'application', 'business-data', 'pages-access', 'web-service'])
+  assert.equal(parser.push('{"ok":true}\n').line, '{"ok":true}')
 })
 
 test('opt-in startup output parser handles chunk boundaries, bounded result lines, and monotone known stages', () => {
@@ -182,6 +227,8 @@ test('startup progress IPC is limited to the same trusted window and active star
     startWithProgress: async onProgress => {
       startProgressCalls++
       onProgress('runtime-files')
+      onProgress('runtime-packages')
+      onProgress('runtime-database')
       onProgress('unexpected-path')
       onProgress('postgresql')
       return { ok: true, message: 'prepared' }
@@ -197,6 +244,8 @@ test('startup progress IPC is limited to the same trusted window and active star
   assert.deepEqual(result, { ok: true, message: 'prepared' })
   assert.deepEqual(sent, [
     ['tl-server:startup-progress', { stage: 'runtime-files' }],
+    ['tl-server:startup-progress', { stage: 'runtime-packages' }],
+    ['tl-server:startup-progress', { stage: 'runtime-database' }],
     ['tl-server:startup-progress', { stage: 'postgresql' }],
   ])
   assert.equal(startProgressCalls, 1)
@@ -207,7 +256,7 @@ test('startup progress IPC is limited to the same trusted window and active star
   const status = await ipcHandler({ sender: wc, senderFrame: wc.mainFrame }, 'status')
   assert.deepEqual(status, { ok: true })
   assert.equal(ordinaryCalls, 1, 'other actions retain the ordinary backend route')
-  assert.equal(sent.length, 2, 'other actions cannot emit startup progress')
+  assert.equal(sent.length, 4, 'other actions cannot emit startup progress')
 })
 
 test('PowerShell startup stages are opt-in and align with install, database, application, and web boundaries', () => {
@@ -224,13 +273,17 @@ test('PowerShell startup stages are opt-in and align with install, database, app
   const installerInvoke = serverBackend.indexOf("'Install-EnterpriseServer.ps1') @installArgs", installerFlag)
   assert.ok(runtimeFilesStage >= 0 && installerFlag > runtimeFilesStage && installerInvoke > installerFlag)
   assert.match(serverBackend, /ReadLineAsync\(\)/)
-  assert.match(serverBackend, /TL_SERVER_STAGE:\(runtime-files\|postgresql\|application\|web-service\)/)
+  assert.match(serverBackend, /TL_SERVER_STAGE:\(runtime-files\|postgresql\|application\|business-data\|pages-access\|web-service\)/)
   assert.match(serverBackend, /540000 - \[int\]\[Math\]::Floor\(\$startupTimer\.Elapsed\.TotalMilliseconds\)/)
+  assert.ok(install.includes("$EmitStartupStages -and $Stage -cin @('runtime-packages', 'runtime-database', 'postgresql', 'application')"))
+  assert.ok(/Write-InstallStartupStage 'runtime-packages'\s+Copy-InstallRuntimeDirectory \$sourceRuntime\.Packages /.test(install))
+  assert.ok(/Write-InstallStartupStage 'runtime-database'\s+Copy-InstallRuntimeDirectory \$sourceRuntime\.Postgres /.test(install))
   assert.match(install, /Write-InstallStartupStage 'postgresql'[\s\S]*?Invoke-Checked \(Join-Path \$pgBin 'initdb\.exe'\)/)
   assert.match(install, /Write-InstallStartupStage 'application'[\s\S]*?manage\.py', 'check'/)
   assert.match(install, /\$startArgs\.StartupProgressPrepared = \$true/)
   assert.match(start, /StartupProgressPrepared[\s\S]*?Write-StartStartupStage 'postgresql'[\s\S]*?Ensure-EnterprisePostgres/)
   assert.match(start, /Write-StartStartupStage 'application'[\s\S]*?Push-Location \$appRoot/)
+  assert.match(start, /Write-StartStartupStage 'business-data'[\s\S]*?Invoke-EnterpriseIntakeAndMigration[\s\S]*?Write-StartStartupStage 'pages-access'[\s\S]*?prepare_enterprise_assets_and_groups/)
   assert.match(start, /Write-StartStartupStage 'web-service'[\s\S]*?Start-Process -FilePath \$python/)
   assert.match(start, /if \(\$EmitStartupStages -and \(\$EnableHttps -or \$DisableHttps -or \$VerifyExternalHttps -or \$RecoveryInvocation\)\)/)
 })
@@ -310,7 +363,7 @@ test('Local Owner opens only the same-install loopback target and keeps the sess
   let main
   try { main = require('../main.cjs') }
   finally { Module._load = originalLoad }
-  const ready = { ok: true, installed: true, running: true, has_admin: true, smtp_configured: true,
+  const ready = { ok: true, installed: true, running: true, healthy: true, database_running: true, has_admin: true, smtp_configured: true,
     smtp_from_email: 'owner@fixture.test', admin_email_state: 'ready', console_target: 'https://public.fixture.test',
     local_console_target: 'http://127.0.0.1:27417/enterprise/console/' }
   let opened = []
@@ -536,7 +589,7 @@ test('setup distinguishes login failure stages and allows a later manual open', 
   compileFunction(readFileSync(entry, 'utf8'), ['require', 'module', '__dirname'])(
     name => name === 'electron' ? electron : load(name), instance, dirname(entry))
   const { openServerWindow } = instance.exports
-  const ready = { ok: true, running: true, has_admin: true, smtp_configured: true,
+  const ready = { ok: true, running: true, healthy: true, database_running: true, has_admin: true, smtp_configured: true,
     smtp_from_email: 'sender@fixture.test', admin_email_state: 'ready' }
   const target = 'http://127.0.0.1:27417'
   for (const stage of ['status', 'console-target', 'login-load']) {
@@ -679,7 +732,7 @@ test('managed HTTPS relaunch distinguishes recovery-task enable from ordinary co
     name => name === 'electron' ? electron : load(name), instance, dirname(entry))
   const { openInstalledSignIn } = instance.exports
   const origin = 'https://workbench.fixture.test'
-  const readyWithAdmin = { ok: true, installed: true, running: true, has_admin: true, smtp_configured: true,
+  const readyWithAdmin = { ok: true, installed: true, running: true, healthy: true, database_running: true, has_admin: true, smtp_configured: true,
     smtp_from_email: 'sender@fixture.test', admin_email_state: 'ready' }
   const tunnelId = 'df42f2af-06ed-4d13-85fd-d447e39116e1'
   await fs.mkdir(join(dataRoot, 'cloudflare-private'))
@@ -794,7 +847,8 @@ test('packaged startup reports invalid arguments separately from other startup f
       return call
     } }
     const instance = { exports: {} }
-    evaluate(name => name === 'electron' ? electron : name === './backend.cjs' ? backend : load(name),
+    const freshPackage = require('./fresh-package.cjs')()
+    evaluate(name => name === 'electron' ? electron : name === './backend.cjs' ? backend : name === 'node:fs' ? freshPackage : load(name),
       instance, path.dirname(entry), { argv: [exe, ...args] })
     await instance.exports.start()
     await new Promise(resolve => setImmediate(resolve))
@@ -933,10 +987,14 @@ test('HTTPS native account reads only the current console cookie and locally val
 
 test('state fails closed and strips undeclared data', () => {
   const status = publicResult({
-    ok: true, running: true, has_admin: true, smtp_configured: true, smtp_from_email: 'sender@fixture.test', admin_email_state: 'ready',
+    ok: true, running: true, healthy: true, database_running: true, has_admin: true, smtp_configured: true, smtp_from_email: 'sender@fixture.test', admin_email_state: 'ready',
     smtp_password: 'synthetic omitted', database_url: 'also omitted',
   })
   assert.ok(isReady(status))
+  for (const field of ['healthy', 'database_running']) {
+    assert.equal(isReady({ ...status, [field]: false }), false)
+    assert.equal(isReady({ ...status, [field]: undefined }), false)
+  }
   assert.equal(status.smtp_password, undefined)
   assert.equal(status.database_url, undefined)
   assert.equal(isReady({ ...status, admin_email_state: 'pending' }), false)

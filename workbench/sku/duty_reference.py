@@ -5,10 +5,11 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 import html
 import http.cookiejar
+from http.client import HTTPException
 import json
 import re
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlencode
+from urllib.parse import parse_qs, quote, urlencode
 from urllib.request import HTTPCookieProcessor, HTTPRedirectHandler, Request, build_opener
 
 
@@ -79,7 +80,7 @@ def _get(url: str, *, accept: str, opener=None) -> bytes:
             raw = response.read(MAX_RESPONSE_BYTES + 1)
     except DutyReferenceError:
         raise
-    except (HTTPError, URLError, TimeoutError, OSError) as exc:
+    except (HTTPError, URLError, TimeoutError, OSError, HTTPException) as exc:
         raise DutyReferenceError("官方税则暂时不可用，请稍后重试或手动核对。") from exc
     if len(raw) > MAX_RESPONSE_BYTES:
         raise DutyReferenceError("官方税则响应超过大小限制，已拒绝读取。")
@@ -151,7 +152,7 @@ def _gb_related(index: dict, obj: dict, name: str) -> dict | None:
     return index.get(f"{data.get('type')}:{data.get('id')}") if isinstance(data, dict) else None
 
 
-def _gb(code: str) -> tuple[list[dict], str]:
+def _gb(code: str, today: date) -> tuple[list[dict], str]:
     url = GB_API.format(code=quote(code))
     try:
         payload = json.loads(_get(url, accept="application/vnd.api+json").decode("utf-8"))
@@ -197,24 +198,27 @@ def _gb(code: str) -> tuple[list[dict], str]:
         label = str(type_attrs.get("description") or "").strip()
         area = str(area_attrs.get("description") or "").strip()
         raw = str(expression_attrs.get("base") or "").strip()
-        if type_id == "103" and geography_id == "1011":
-            if not area.upper().startswith("ERGA"):
-                raise DutyReferenceError("英国税则一般措施地理区域描述与标识不一致。")
-            start = str(attrs.get("effective_start_date") or "")[:10]
-            end = str(attrs.get("effective_end_date") or "")[:10]
-            try:
-                start_date = date.fromisoformat(start) if start else None
-                end_date = date.fromisoformat(end) if end else None
-            except ValueError as exc:
-                raise DutyReferenceError("英国税则措施生效日期格式无效。") from exc
-            today = date.today()
-            if (start_date and start_date > today) or (end_date and end_date < today):
-                continue
+        base = type_id == "103" and geography_id == "1011"
+        if not base and not any(term in label.lower() for term in (
+                "anti-dumping", "countervailing", "additional dut", "safeguard")):
+            continue
+        if base and not area.upper().startswith("ERGA"):
+            raise DutyReferenceError("英国税则一般措施地理区域描述与标识不一致。")
+        start = str(attrs.get("effective_start_date") or "")[:10]
+        end = str(attrs.get("effective_end_date") or "")[:10]
+        try:
+            start_date = date.fromisoformat(start) if start else None
+            end_date = date.fromisoformat(end) if end else None
+        except ValueError as exc:
+            raise DutyReferenceError("英国税则措施生效日期格式无效。") from exc
+        if (start_date and start_date > today) or (end_date and end_date < today):
+            continue
+        if base:
             rate, specific = _percent(raw)
             date_note = " · ".join(part for part in (f"{start} 起" if start else "", f"{end} 止" if end else "") if part)
             out.append({"label": "Third country duty（第三国一般税率）", "raw": raw,
                         "rate": rate, "specific": specific, "kind": "base", "note": date_note})
-        elif any(term in label.lower() for term in ("anti-dumping", "countervailing", "additional dut", "safeguard")):
+        else:
             out.append({"label": f"附加措施候选：{label} · {area}", "raw": raw,
                         "rate": None, "specific": True, "kind": "extra"})
     if not out:
@@ -222,17 +226,25 @@ def _gb(code: str) -> tuple[list[dict], str]:
     return out, OFFICIAL["GB"][1].format(code=quote(code))
 
 
-def _eu(code: str, origin: str) -> tuple[list[dict], str]:
+def _eu(code: str, origin: str, as_of: date) -> tuple[list[dict], str]:
     if origin != "CN":
         return [], OFFICIAL["EU"][1]
-    today = date.today().strftime("%Y%m%d")
+    today = as_of.strftime("%Y%m%d")
     list_url = EU_BASE + "measures.jsp?" + urlencode({"Lang": "en", "SimDate": today, "Area": origin,
                                                        "Taric": code, "Offset": "0", "OpCode": "1"})
     opener = build_opener(_NoRedirect, HTTPCookieProcessor(http.cookiejar.CookieJar()))
     page = _get(list_url, accept="text/html,*/*;q=0.8", opener=opener).decode("utf-8", "replace")
     frames = re.findall(r"measures_details\.jsp\?[^'\"]+", page)
-    exact_frames = [item for item in frames
-                    if (match := re.search(r"FrameId=taric_(\d+)_", item)) and match.group(1) == code]
+
+    def matches(item):
+        # Scope may be carried by the same session. Reject explicit contradictions or duplicate keys.
+        params = parse_qs(html.unescape(item).partition("?")[2], keep_blank_values=True)
+        ids = params.get("FrameId", [])
+        return (len(ids) == 1 and ids[0].startswith(f"taric_{code}_")
+                and all(params.get(key, [value]) == [value]
+                        for key, value in (("Area", origin), ("Taric", code), ("SimDate", today))))
+
+    exact_frames = [item for item in frames if matches(item)]
     if not exact_frames:
         raise DutyReferenceError("TARIC 未返回该编码的措施明细链接。")
     # Use one exact matching detail frame only. Keep path same-origin and reject malformed provider paths.
@@ -275,30 +287,31 @@ def lookup(*, code: object, market: str, origin: str = "") -> dict:
     """Fetch a user-requested current official reference; never determine applicability."""
     digits = normalize_code(code)
     market = str(market or "").strip().upper()
+    as_of = date.today()
     if market not in OFFICIAL:
         label, source_url = source_info(market, digits)
         return {"supported": False, "market": market, "code": digits, "origin": origin,
-                "as_of": date.today().isoformat(), "source": label, "source_url": source_url,
+                "as_of": as_of.isoformat(), "source": label, "source_url": source_url,
                 "candidates": [], "warnings": ["当前市场暂不支持结构化查询；请查看官方税则并手工填写。"]}
     origin = str(origin or "").strip().upper()
     if market == "EU" and not ORIGIN_RE.fullmatch(origin):
         raise DutyReferenceError("欧盟查询必须明确填写两位字母原产地代码。")
     if market == "EU" and origin != "CN":
         return {"supported": False, "market": market, "code": digits, "origin": origin,
-                "as_of": date.today().isoformat(), "source": OFFICIAL[market][0],
+                "as_of": as_of.isoformat(), "source": OFFICIAL[market][0],
                 "source_url": OFFICIAL[market][1], "candidates": [],
                 "warnings": [f"当前欧盟适配器仅能读取 CN 原产地；{origin} 未查询，也未替换为其他原产地。"]}
     if market == "US":
         candidates, url = _us(digits)
         warning = "仅为 USITC Column 1 一般税率参照；附加税、优惠资格和原产地适用性须另行核实。"
     elif market == "GB":
-        candidates, url = _gb(digits)
+        candidates, url = _gb(digits, as_of)
         warning = "仅列第三国一般税率与适用范围未自动确定的措施；优惠资格、原产地和出口商分档须核实。"
     else:
-        candidates, url = _eu(digits, origin)
+        candidates, url = _eu(digits, origin, as_of)
         warning = "按本次明确填写的原产地及当前日期查询；附加、复合或非从价项目不会合并为基础税率。"
     return {"supported": True, "market": market, "code": digits, "origin": origin,
-            "as_of": date.today().isoformat(), "source": source_info(market, digits)[0], "source_url": url,
+            "as_of": as_of.isoformat(), "source": source_info(market, digits)[0], "source_url": url,
             "candidates": candidates, "warnings": [warning]}
 
 

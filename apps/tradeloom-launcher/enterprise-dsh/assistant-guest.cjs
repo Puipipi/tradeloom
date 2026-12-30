@@ -1,10 +1,171 @@
 const { randomUUID } = require('node:crypto')
 const { readFile } = require('node:fs/promises')
 const path = require('node:path')
-const { queueWorkflowTicket, queueSitemapDelivery } = require('./workflow-start.cjs')
+const { queueWorkflowTicket, queueSitemapDelivery, readWorkflowStatus } = require('./workflow-start.cjs')
 const { createAccountThemeSession } = require('./panel-theme.cjs')
+const { attachShortcuts } = require('./assistant-shortcuts.cjs')
 
 const guestURL = 'dsh-app://app/'
+// The pinned DSH client draws the old mark inline. Reuse this edition's staged
+// vector without changing the signed runtime or other icons in the conversation.
+async function loadBrandStyle(renderer) {
+  try {
+    const mark = await readFile(path.join(renderer, 'replica-ui', 'assets', 'tradeloom-mark.svg'))
+    const selector = 'svg[role="img"][aria-label="TradeLoom"][viewBox="0 0 1024 1024"]'
+    return `<style>${selector}{background:center/contain no-repeat url("data:image/svg+xml;base64,${mark.toString('base64')}")}${selector}>*{visibility:hidden}</style>`
+  } catch { return '' } // Keep the original mark when the optional brand asset is absent.
+}
+const packagedBrandStyle = loadBrandStyle(path.join(__dirname, 'renderer'))
+
+// MenuSurface prepends an aria-hidden material layer. Count only content
+// siblings so search, loading and retry states still suppress the hint.
+function modelPickerStyle(account, localProviderHint) {
+  if (account || localProviderHint !== true) return ''
+  const group = '[role="group"][aria-label="模型与推理等级"][aria-busy="false"]'
+  const empty = 'div[role="menu"][hidden][id$="-models"]:nth-child(1 of :not([aria-hidden="true"])) + div[role="status"]'
+  const status = group + ' > ' + empty
+  // Only the empty Local Owner list has an extra setup instruction. In short
+  // panes keep that instruction brief. The shell handles available height.
+  return `<style>
+${status}::after {
+  content: "请到右上角「工作台工具」→「DeepSeek API Key」检查设置。更改后，彻底退出织贸再打开。";
+  display: block; margin-top: 6px; color: var(--dsw-alias-label-primary, inherit);
+  font-size: 13px; line-height: 1.55; white-space: normal; overflow-wrap: anywhere;
+}
+${status} { min-height: 0; overflow-y: auto; }
+@media (max-height: 210px) {
+  ${status} { padding-block: 3px; }
+  ${status}::after {
+    content: "在「工作台工具」检查 DeepSeek API Key，修改后彻底退出再打开。";
+    margin-top: 2px; line-height: 18px;
+  }
+}
+</style>`
+}
+
+// The embedded guest can be much shorter than a DSH window. Scroll one
+// surface above its actual trigger instead of collapsing the model list
+// under the search field and provider errors. Never alter account menus.
+function modelMenuLayout(account) {
+  if (account) return ''
+  const picker = '[data-menu-material][id$="-menu"][style*="--dsh-model-anchor:"]'
+  const surface = ':is([role="menu"],[role="group"])' + picker
+  return `<style>
+@media (max-height: 280px) {
+  ${surface} {
+    top: 4px; bottom: calc(anchor(top, 64px) + 4px);
+    height: auto; max-height: max-content; align-self: stretch; margin-top: auto;
+    /* The native material scrolls away with the list. Keep an opaque
+       theme surface behind the last rows, even over a populated draft. */
+    overflow-y: auto; overflow-wrap: anywhere;
+    background: var(--dsw-alias-bg-layer-1, Canvas);
+  }
+  ${surface} > :not([aria-hidden="true"]) { flex: none; }
+  ${surface} > [role="menu"][id$="-models"]:not([hidden]) { overflow: visible; }
+  ${surface} [data-menu-group-heading] { position: static; }
+  [role="menu"]${picker} > button[role="menuitem"] { height: 28px; }
+}
+</style>`
+}
+
+function compactQueueLayout(account) {
+  return account ? '' : `<style>
+/* Give the draft and actions their intrinsic height. Only the native list
+   shrinks and scrolls. DSH may wrap its outlets in display:contents. */
+@media (max-height: 480px) {
+  [data-source-native-root][data-conversation-density="compact"] [data-composer-seat]:has([data-queue-dock]) {
+    max-height: 100%;
+    box-sizing: border-box;
+    padding-block: 0 2px;
+    --dsh-composer-dock-inset: 2px;
+
+    [class$="_composerStack"] { min-height: 0; }
+    [data-queue-dock], [data-queue-dock] > div {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      flex-shrink: 1;
+    }
+    [data-queue-dock] { max-width: 100%; min-height: 38px; }
+    [data-queue-dock]:has(button[aria-expanded="true"]) { min-height: 76px; }
+    [data-queue-dock] > div > button { flex: none; }
+    /* Fit whole rows below the header. Reserve space for the two-line
+       composer and the optional usage meter. Let flex handle extra content. */
+    --tl-queue-step: 36px;
+    --tl-queue-reserved: 121px;
+    @media (max-height: 280px) { --tl-queue-reserved: 145px; }
+    --tl-queue-meter: 0px;
+    &:has([data-composer-dock] > :not([data-slot]), [data-composer-dock] [data-slot] > *) {
+      --tl-queue-meter: 26px;
+    }
+    [data-queue-dock] ul {
+      overscroll-behavior-y: contain;
+      scroll-snap-type: y proximity;
+    }
+    [data-queue-dock] button[aria-expanded="true"] + ul {
+      max-height: clamp(var(--tl-queue-step), round(down, 100vh - var(--tl-queue-reserved) - var(--tl-queue-meter), var(--tl-queue-step)), 5 * var(--tl-queue-step));
+    }
+    [data-queue-dock] li { scroll-snap-align: start; }
+    [data-composer-dock]:not(:has(> :not([data-slot]), [data-slot] > *)) {
+      min-height: 0;
+      padding-block: 0;
+    }
+  }
+}
+@media (max-height: 210px) {
+  [data-source-native-root][data-conversation-density="compact"] [data-composer-seat]:has([data-queue-dock]) {
+    --tl-queue-step: 32px;
+    --tl-queue-reserved: 113px;
+    [data-queue-dock]:has(button[aria-expanded="true"]) { min-height: 64px; }
+    [data-composer-card] { padding-block: 3px; }
+    [data-composer-card] > [class$="_row"] { margin-top: 4px; }
+    [data-queue-dock] > div > button { height: 28px; padding-block: 2px; }
+    [data-queue-dock] li { min-height: 32px; gap: 4px; padding: 2px 4px; }
+  }
+}
+/* Leave a scrollable line for the draft when the usage meter needs the
+   last row in a very short pane. Restore two lines on collapse. */
+@media (max-height: 184px) {
+  [data-source-native-root][data-conversation-density="compact"] [data-composer-seat]:has([data-queue-dock] button[aria-expanded="true"]):has([data-composer-dock] > :not([data-slot]), [data-composer-dock] [data-slot] > *) {
+    padding-block: 0;
+    [data-composer-dock] { min-height: 20px; padding-block: 0; }
+    [data-composer-card] { padding-block: 2px; }
+    [data-input-scroll] { max-height: 1lh; }
+    [data-composer-input] { min-height: 1lh; }
+  }
+}
+</style>`
+}
+
+function compactComposerLayout(account) {
+  return account ? '' : `<style>
+/* In a short role pane the upstream 26px cap clips line two when
+   shrinking the workflow. Let the scroll box fit two lines when needed. */
+@media (min-height: 144px) and (max-height: 280px) {
+  [data-source-native-root][data-conversation-density="compact"] [data-composer-card] [data-input-scroll] {
+    max-height: max(2lh, var(--dsh-composer-text-max-height));
+  }
+}
+/* Keep the compact role controls on one line when the permission and
+   model triggers are both present. Preserve native control hit areas. */
+@media (max-width: 260px) and (max-height: 260px) {
+  [data-source-native-root][data-conversation-density="compact"] [data-composer-seat] {
+    --dsh-composer-side-clearance: 0px;
+    padding-inline: 4px;
+  }
+  [data-source-native-root][data-conversation-density="compact"] [data-composer-card] {
+    max-width: 100%;
+    padding: 5px 6px;
+  }
+}
+@media (max-width: 260px) and (max-height: 160px) {
+  [data-source-native-root][data-conversation-density="compact"] [data-composer-seat] {
+    --dsh-native-composer-padding-bottom: 2px;
+  }
+}
+</style>`
+}
+
 const assetTypes = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
   '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json',
@@ -26,6 +187,8 @@ async function attachAssistantGuest({
   WebContentsView, sessionFromPartition, nativeAssistant, binding, current, authorize, addView,
   bounds, embedded = () => true, mounted, failed, signal, account = false, accountOverlay, closeOverlay,
   registerSuspension, recallAllowed = () => true,
+  registerShortcutReset, registerRoleScopeCheck, roleShortcutEligible = () => false,
+  brandStyle = packagedBrandStyle, localProviderHint = false,
   accountSettings = false, accountPluginNavigation = false, publishAccountTheme, assistantTheme,
 }) {
   const lifetime = new AbortController()
@@ -143,13 +306,46 @@ async function attachAssistantGuest({
       partition.webRequest.onBeforeSendHeaders(null)
     }
   }
-  async function startWorkflow(text, sourceCurrent, signal) {
+  // The native grant can arrive after a logout or role rebind. Recheck
+  // the enterprise session and native binding before either queue forwards.
+  function promptTransport(isCurrent, signal, onSending) {
+    const { transport } = resolved
+    if (typeof transport.issueSceneMemoryOriginGrant !== 'function') return transport
+    return {
+      async issueSceneMemoryOriginGrant(event, request) {
+        const grant = await transport.issueSceneMemoryOriginGrant(event, request)
+        if (!grant?.token || !isCurrent() || !await resolved.verifyWorkflowBinding(isCurrent, signal)
+            || !isCurrent() || grant.expiresAt <= Date.now()) return null
+        return grant
+      },
+      forward(request) {
+        onSending?.()
+        return transport.forward(request)
+      },
+    }
+  }
+  // Hold only the request identity and guest lifetime. Do not capture the
+  // submitted prompt or reuse the dispatch signal, which closes after ACK.
+  function workflowInspector(requestId, frameEvent, version) {
+    return async (sourceCurrent, signal) => {
+      const isCurrent = () => !signal.aborted && version === exposure && sourceCurrent() && authorizeFrame(frameEvent)
+      if (!isCurrent() || !await resolved.verifyWorkflowBinding(isCurrent, signal) || !isCurrent()) return 'unknown'
+      const status = await readWorkflowStatus({ requestId, sessionId: resolved.sessionId,
+        transport: promptTransport(isCurrent, signal), frameEvent, isCurrent, signal })
+      return isCurrent() && await resolved.verifyWorkflowBinding(isCurrent, signal) && isCurrent() ? status : 'unknown'
+    }
+  }
+  async function startWorkflow(text, sourceCurrent, signal, remember, onSending, onConflict, onRejected) {
     const frameEvent = { sender: guest, senderFrame: guest.mainFrame }
     const isCurrent = () => !signal.aborted && sourceCurrent() && authorizeFrame(frameEvent)
     if (!isCurrent() || typeof resolved.verifyWorkflowBinding !== 'function'
         || !await resolved.verifyWorkflowBinding(isCurrent)) return false
-    return queueWorkflowTicket({ text, sessionId: resolved.sessionId, transport: resolved.transport,
-      frameEvent, isCurrent, signal })
+    const version = exposure
+    return queueWorkflowTicket({ text, sessionId: resolved.sessionId,
+      transport: promptTransport(isCurrent, signal, onSending), frameEvent, isCurrent, signal, onConflict, onRejected,
+      onAccepted: requestId => {
+        if (version === exposure && isCurrent()) remember?.(workflowInspector(requestId, frameEvent, version))
+      } })
   }
   async function startSitemapDelivery(text, attemptId, sourceCurrent, signal) {
     const frameEvent = { sender: guest, senderFrame: guest.mainFrame }
@@ -158,14 +354,15 @@ async function attachAssistantGuest({
     try {
       if (!await resolved.verifyWorkflowBinding(isCurrent) || !isCurrent()) return 'not_sent'
       return await queueSitemapDelivery({ text, attemptId, sessionId: resolved.sessionId,
-        transport: resolved.transport, frameEvent, isCurrent, signal })
+        transport: promptTransport(isCurrent, signal), frameEvent, isCurrent, signal })
     } catch { return 'not_sent' }
   }
   signal.addEventListener('abort', close, { once: true })
   try {
     resolved = await nativeAssistant.open({
       ...binding, signal: guestSignal, authorizeRequest, authorizeGuest,
-      isRecallCurrent: () => active() && recallAllowed() && exactFrame(guest?.mainFrame),
+      recallEpoch: () => exposure,
+      isRecallCurrent: purpose => active() && recallAllowed(purpose) && exactFrame(guest?.mainFrame),
     })
     if (!resolved || (account && typeof resolved.verify !== 'function') || !current() || guestSignal.aborted || resolved.isCurrent() !== true
         || resolved.transport.signal.aborted || !path.isAbsolute(resolved.frontendRoot)
@@ -198,7 +395,8 @@ async function attachAssistantGuest({
         if (!active()) return new Response(null, { status: 403 })
         // The original desktop protocol inserts this readiness promise before the frontend module.
         const body = filename === 'index.html' ? contents.toString('utf8').replace('<head>',
-          '<head><script>globalThis.__DSH_BOOT_READY__ = Promise.withResolvers()</script>') : contents
+          '<head><script>globalThis.__DSH_BOOT_READY__ = Promise.withResolvers()</script>' + await brandStyle
+          + modelPickerStyle(account, localProviderHint) + modelMenuLayout(account) + compactComposerLayout(account) + compactQueueLayout(account)) : contents
         return new Response(request.method === 'HEAD' ? null : body, {
           headers: { 'content-type': assetTypes[path.extname(filename)], 'x-content-type-options': 'nosniff' },
         })
@@ -259,6 +457,36 @@ async function attachAssistantGuest({
       })
     }
     const handle = (channel, handler) => handleGuest('dsh-desktop:' + channel, handler)
+    // TradeLoom owns application updates. The embedded preload interprets
+    // undefined as no standalone updater overlay, not an update verdict.
+    handle('mandatory-status', () => undefined)
+    let pendingRoleCheck
+    const clearShortcutKeys = attachShortcuts({
+      guest, signal: guestSignal, handle, epoch: () => exposure,
+      current: () => !pendingRoleCheck && active() && exactFrame(guest.mainFrame),
+      // A modal can hide a still-focused role while its binding remains valid.
+      visible: () => account ? accountOverlay().eligible
+        : roleShortcutEligible() && (view.getVisible?.() ?? Boolean(bounds())),
+      profileRoot: resolved.shortcutProfile, preloadPath: resolved.preloadPath,
+    })
+    registerShortcutReset?.(clearShortcutKeys)
+    registerRoleScopeCheck?.(async () => {
+      if (!active()) return
+      const version = exposure
+      const current = () => pendingRoleCheck === current && version === exposure
+        && active() && exactFrame(guest.mainFrame)
+      pendingRoleCheck = current
+      clearShortcutKeys()
+      let valid = false
+      try {
+        valid = await resolved.verifyWorkflowBinding(current, AbortSignal.any([
+          guestSignal, AbortSignal.timeout(8000),
+        ]))
+      } catch { /* Unknown authority cannot resume input. */ }
+      if (pendingRoleCheck !== current) return
+      if (valid !== true || !current()) return expire()
+      pendingRoleCheck = undefined
+    })
     if (accountTheme) {
       handleGuest('source-shell:themePublish', (_event, value) => accountTheme.snapshot(value))
       handleGuest('source-shell:themePreferenceResult', (_event, request, ok) => accountTheme.complete(request, ok))
@@ -335,10 +563,27 @@ async function attachAssistantGuest({
         else throw new Error('Invalid native plugin navigation result')
       })
     }
-    handle('native-surface-mounted', (_event, value) => {
+    handle('native-surface-mounted', async (event, value) => {
       if (!value || Object.keys(value).length !== Object.keys(descriptor).length
           || !Object.entries(descriptor).every(([key, expected]) => value[key] === expected)) {
         throw new Error('Invalid assistant mount acknowledgement')
+      }
+      // The role may have changed while the renderer retained its session.
+      // Confirm the original binding before exposing it, just as on resume.
+      if (!account) {
+        const version = exposure
+        const valid = () => version === exposure && authorizeFrame(event)
+        const check = AbortSignal.any([guestSignal, AbortSignal.timeout(8000)])
+        let verified = false
+        try {
+          verified = typeof resolved.verifyWorkflowBinding === 'function'
+            && await resolved.verifyWorkflowBinding(valid, check)
+            && valid() && !check.aborted && await authorized()
+        } catch { /* A failed lookup cannot confirm this role. */ }
+        if (!verified || !valid() || check.aborted) {
+          if (valid()) expire()
+          throw new Error('Assistant mount binding unavailable')
+        }
       }
       clearTimeout(mountDeadline)
       mounted(accountSettings ? requestSettings : undefined, account ? undefined : startWorkflow,
@@ -354,6 +599,8 @@ async function attachAssistantGuest({
         suspend() {
           suspended = true
           ++exposure
+          pendingRoleCheck = undefined
+          clearShortcutKeys()
           resolved.transport.invalidateGrants()
           return partition.closeAllConnections()
         },
@@ -376,7 +623,7 @@ async function attachAssistantGuest({
     view.setVisible(false)
     addView(view, () => {
       if (active()) guest.send('dsh-desktop:native-surface-changed', descriptor)
-    }, accountTheme ? { setPreference: setAccountTheme, needsReattach: accountTheme.needsReattach } : undefined)
+    }, accountTheme ? { setPreference: setAccountTheme, needsReattach: accountTheme.needsReattach, verify: authorized } : undefined)
     await guest.loadURL(guestURL)
     if (!alive() || (!suspended && !await authorized() && !suspended)) throw new Error('Assistant guest authority expired')
   } catch {
@@ -384,4 +631,4 @@ async function attachAssistantGuest({
   }
 }
 
-module.exports = { attachAssistantGuest }
+module.exports = { attachAssistantGuest, loadBrandStyle }

@@ -1,0 +1,42 @@
+<section id="remnant">
+{% if trade_saved == "remnant_saved" %}<p role="status">已记录余料盘点，没有新增到货。</p>{% endif %}
+<details {% if remnant_form.is_bound or request.GET.lot_edit or request.GET.remnant_saved %}open{% endif %}>
+<summary>余料盘点 · 残卷、备品和剩余包材</summary>
+<p>本款完工后再盘点。只登记在库实物，已领但没用完的先做「余料退库」。同物料、同批号填写当前总量，不累加。已登记的余料不再供本单领用。</p>
+{% for lot in remnants.values %}{% with d=lot.details %}<p>{{ d.material }} · {{ d.name }} · 批号 {{ d.tag }} · {{ d.bin_name }} · {% if d.unit == "米" or d.unit == "码" %}总量 {% endif %}{{ d.remaining }} {{ d.unit }}
+{% if d.roll_count and d.single_length %}（{{ d.roll_count }} 卷，每卷 {{ d.single_length }} {{ d.unit }}）
+{% elif d.unit == "米" or d.unit == "码" %}{% if d.remaining|floatformat:"-6u" != "0" %}（每卷余长未登记）{% endif %}{% endif %}
+<a href="?order={{ order.pk }}&amp;tab=stock&amp;lot_edit={{ lot.pk }}#remnant">重新盘点</a></p>{% endwith %}{% endfor %}
+{% if remnant_edit_missing %}
+<p role="alert">这条余料记录已更新或不可用。请核对上方当前余量，再从对应批号点「重新盘点」。<a href="?order={{ order.pk }}&amp;tab=stock#remnant">取消更正</a></p>
+{% if remnant_form.is_bound %}<fieldset disabled><legend>上次填写（未保存）</legend>
+{% include "enterprise_portal/trade_fields.html" with form=remnant_form %}
+</fieldset>{% endif %}
+{% else %}
+<form method="post" action="#remnant">{% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
+<input type="hidden" name="recount" value="{{ recount }}">
+{% if recount %}<p>正在更正已有记录。<a href="?order={{ order.pk }}&amp;tab=stock#remnant">取消更正</a></p>{% endif %}
+{% include "enterprise_portal/trade_fields.html" with form=remnant_form %}
+<small>重新盘点时保留物料和批号。已登记的余料填 0 可解除预留，请同时清空残卷数与余长。</small>
+<button name="action" value="remnant">保存实点余量</button></form>
+{% endif %}
+{% if groups.remnant %}<details><summary>历次实点依据</summary>{% for lot in groups.remnant reversed %}<p>{{ lot.details.day }} · {{ lot.details.material }} · {{ lot.details.result }} · {{ lot.details.evidence }}</p>{% endfor %}</details>{% endif %}
+</details></section>
+<section id="reuse">
+{% if trade_saved == "transferred" %}<p role="status">余料已转入，两张单的库存已更新，未计入供应商到货。</p>{% endif %}
+{% if reuse_form %}
+<h2>从其他订单转入余料</h2>
+<p>仅限自己名下的订单。按实际交接量填写，不能超过本单缺口。残卷按整卷转入。请另行核实原采购安排和供应商账款。</p>
+<p>总量不代表连续可用长度。需要整段时，请核对每卷余长和实物，不能把多卷余长相加。</p>
+{% if reuse_form.fields.source_lot.choices|length > 1 %}
+<details><summary>展开核对各批余量与卷长</summary>
+{% for value,label in reuse_form.fields.source_lot.choices %}{% if value %}<p>{{ label }}</p>{% endif %}{% endfor %}
+</details>
+{% endif %}
+<form method="post" action="#reuse">{% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
+{% include "enterprise_portal/trade_fields.html" with form=reuse_form %}
+<button name="action" value="reuse">确认两单实物交接</button></form>
+{% elif approved and shipment != '已出运' and shipment != '已交提单副本' %}
+<a href="?order={{ order.pk }}&amp;tab=stock&amp;reuse=1#reuse">查看其他订单的可用余料并转入</a>
+{% endif %}
+</section>

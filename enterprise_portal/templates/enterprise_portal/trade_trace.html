@@ -1,0 +1,67 @@
+<section id="trace"><h2>按箱号查生产和来料</h2>
+<form method="get" action="{{ request.path }}#trace" class="bar">
+<input type="hidden" name="order" value="{{ order.pk }}"><input type="hidden" name="tab" value="pack">
+<label>本单箱号 <input required name="box" inputmode="numeric" maxlength="9" value="{% if not ambiguous_box %}{{ request.GET.box }}{% endif %}"></label>
+<button>查这箱</button></form>
+{% if trace_warning %}<aside role="alert">{{ trace_warning }}</aside>{% endif %}
+{% if trace %}
+<p><strong>第 {{ trace.box }} 箱 · {{ trace.item }}　{{ trace.mark.name }}</strong>　{% if trace.mark.tail %}尾箱{% else %}整箱{% endif %} {{ trace.mark.each }} 件　外箱条码 {{ trace.mark.carton_code|default:"未登记" }}　装箱记录 #{{ trace.pack }}</p>
+{% if trace.incomplete %}
+<aside role="alert">本次装箱有 {{ trace.incomplete|length }} 条用料关联的箱号范围不完整，不计入客诉对照。请核对历次记录，如需撤回，请查询该关联原登记的起始箱号。</aside>
+{% for row in trace.at_start %}
+<details><summary>撤回未核实关联 #{{ row.pk }} · {{ row.details.label }}</summary>
+<form method="post" class="bar">{% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
+<input type="hidden" name="box" value="{{ trace.box }}"><input type="hidden" name="cancel" value="{{ row.pk }}">
+<label>撤回原因 <input required maxlength="180" name="evidence"></label><button name="action" value="lot_link">撤回这条关联</button>
+</form></details>
+{% endfor %}
+{% endif %}
+{% if trace.cases %}
+<h3>本箱客诉与收货核对</h3>
+<p>只列客诉上次保存时已核实且仍有效的用料关联。同批处理可能另有原因，请人工确认与客诉是否有关。此处不认定供应商责任。</p>
+{% for review in trace.cases %}{% with d=review.case.details %}
+<p><strong>{{ d.case_no }} · {{ d.status }}</strong>　{{ d.reported }}　{{ d.issue }} · {{ d.affected }} 件</p>
+{% if review.changed %}<p>用料关联已有变化，请对照下方历次记录核实。撤回或新增的关联未计入本次对照。</p>{% endif %}
+{% for key,entry in review.sources %}
+<p>用料关联 #{{ key }}　{{ entry.label }}</p>
+{% if entry.conflict %}<p>处理记录与收货信息不符，结果待核对。</p>
+{% elif entry.claim %}<details><summary>核对同批处理记录 #{{ entry.claim.pk }} · 与客诉的关系待确认</summary>
+<p>{{ entry.claim.details.issue }}　{{ entry.claim.details.remedy }} · {{ entry.claim.details.status }}
+<a href="{% url 'enterprise-trade-operations' %}?order={{ order.pk }}&amp;tab=stock&amp;claim={{ entry.ref }}#claim">查看收货与处理凭据</a></p></details>
+{% else %}<p>这条收货记录暂无整改与追偿记录。</p>{% endif %}
+{% empty %}<p>暂无可对照的用料关联，请核实领料和装箱凭据。</p>{% endfor %}
+{% endwith %}{% endfor %}
+{% endif %}
+<h3>同款工序与质检</h3>
+{% for p in trace.plans %}<p>#{{ p.pk }}　{{ p.details.process }} · {{ p.details.station }} · {{ p.details.operator }}　完成 {{ p.done }} 件</p>{% empty %}<p>没有本款工序记录。</p>{% endfor %}
+{% if trace.reports %}<details><summary>生产日报 · {{ trace.reports|length }} 条</summary>
+{% for r in trace.reports %}<p>工序 #{{ r.details.plan }}　{{ r.details.day }}　合格 {{ r.details.good }}，不良 {{ r.details.bad }}　{{ r.details.note }}</p>{% endfor %}</details>{% endif %}
+{% for r in trace.quality %}<p>抽检 #{{ r.pk }}　{{ r.details.day }}　{{ r.details.decision }}　{{ r.details.note }}</p>{% empty %}<p>没有本款抽检记录。</p>{% endfor %}
+<h3>按凭据核实的用料 · 第 {{ trace.box }} 箱</h3>
+{% if trade_saved == "linked" %}<p role="status">本次用料关联已更新，未改动库存。</p>{% endif %}
+{% for link in trace.links %}{% with d=link.details %}
+<p>{% if link.pk in trace.unverified %}<strong>领料依据不足，原关联待复核，不计入客诉对照。</strong>　{% endif %}{{ d.label }}　{{ d.box }}–{{ d.through }} 箱　依据 {{ d.evidence }}
+<a href="{% url 'enterprise-trade-operations' %}?order={{ order.pk }}&amp;tab=stock&amp;claim={{ d.receipt }}#claim">核对处理</a></p>
+<details><summary>撤回这段箱号的关联</summary>
+<form method="post" class="bar">{% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
+<input type="hidden" name="box" value="{{ trace.box }}"><input type="hidden" name="cancel" value="{{ link.pk }}">
+<label>撤回原因 <input required maxlength="180" name="evidence"></label><button name="action" value="lot_link">撤回 {{ d.box }}–{{ d.through }} 箱的关联</button>
+</form></details>{% endwith %}{% empty %}<p>尚未核实本箱实际用料。</p>{% endfor %}
+{% if trace.link_history %}<details><summary>本款历次核实和撤回记录</summary>
+{% for row in trace.link_history reversed %}{% with d=row.details %}<p>#{{ row.pk }} · 装箱记录 #{{ d.pack }}　{{ d.box }}–{{ d.through }} 箱　{{ d.label }}　{% if d.cancel %}撤回 #{{ d.cancel }}{% endif %}　{{ d.evidence }}</p>{% endwith %}{% endfor %}
+</details>{% endif %}
+<h3>同款合格来料 · 请按领料凭据核实</h3>
+<p>以下是同款合格来料，不能仅凭同款认定本箱使用了哪批材料或应由谁负责。若净领料已在日报全部确认归属，只可选择有投入记录的批次，仍需人工核对装箱凭据。</p>
+{% for entry in trace.incoming %}<p>{{ entry.label }}　合格入库 {{ entry.received }} {{ entry.unit }}　{% if entry.conflict %}处理记录与收货信息不符，结果待核对{% else %}{{ entry.claim.details.status }}{% endif %}
+<a href="{% url 'enterprise-trade-operations' %}?order={{ order.pk }}&amp;tab=stock&amp;claim={{ entry.ref }}#claim">核对收货与追偿</a></p>
+{% empty %}<p>没有可核实的本款采购入库记录。</p>{% endfor %}
+{% for d in trace.transfers %}<p>余料转入　{{ d.result }}　{{ d.note }}</p>{% endfor %}
+{% if trace.incoming %}<details><summary>按领料和装箱凭据核实具体批次</summary>
+<p>从当前箱开始，只核实一箱时保持末箱号不变。可分次记录多种材料，修改装箱后需重新核实。</p>
+<form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
+<input type="hidden" name="box" value="{{ trace.box }}"><div class="fields">
+<label>收货批次<select name="receipt" required><option value="">请选择有领料记录的批次</option>{% for d in trace.incoming %}{% if d.eligible %}<option value="{{ d.ref }}">{{ d.label }}</option>{% endif %}{% endfor %}</select></label>
+<label>末箱号<input type="number" required name="through" value="{{ trace.box }}" min="{{ trace.box }}"></label>
+<label>领料和装箱依据<input required name="evidence" maxlength="180"></label></div>
+<button name="action" value="lot_link">保存用料关联</button></form></details>{% endif %}
+{% endif %}</section>

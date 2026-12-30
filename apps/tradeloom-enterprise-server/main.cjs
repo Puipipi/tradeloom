@@ -65,7 +65,9 @@ function incompleteSetupState(status) {
   return safe
 }
 
-function openServerWindow(backend, { show = true, openWorkbench, openClientEndpoint, openConsole, startupSignal, autoStartFresh = false, initialSetupState = null, localOwner = false } = {}) {
+function openServerWindow(backend, options = {}) {
+  const { show = true, openWorkbench, openClientEndpoint, openConsole, setupFeedback,
+    startupSignal = setupFeedback?.signal, autoStartFresh = false, initialSetupState = null, localOwner = false } = options
   const openSignIn = openConsole ?? ((origin, visible) => openLocalConsole(origin, visible, openWorkbench, openClientEndpoint))
   const win = new BrowserWindow({
     width: 940, height: 710, minWidth: 450, minHeight: 500,
@@ -82,7 +84,7 @@ function openServerWindow(backend, { show = true, openWorkbench, openClientEndpo
   let autoStartFreshHintPending = autoStartFresh === true
   let initialSetupStateHintPending = validIncompleteSetupState(initialSetupState)
   const wc = win.webContents
-  wc.on('did-finish-load', () => {
+  function sendHint() {
     if (win.isDestroyed()) return
     const shouldStartFresh = autoStartFreshHintPending
     const setupState = initialSetupStateHintPending
@@ -93,7 +95,7 @@ function openServerWindow(backend, { show = true, openWorkbench, openClientEndpo
       initialSetupState: shouldStartFresh ? null : setupState,
       localOwner: localOwner === true,
     })
-  })
+  }
   wc.setWindowOpenHandler(() => ({ action: 'deny' }))
   wc.on('will-navigate', (event) => event.preventDefault())
   wc.on('will-redirect', (event) => event.preventDefault())
@@ -108,20 +110,26 @@ function openServerWindow(backend, { show = true, openWorkbench, openClientEndpo
     try { payloadFor(action, input) }
     catch { return { ok: false, message: '操作或输入不符合服务器工作台要求。' } }
     if (busy) return { ok: false, message: '已有操作正在进行。' }
+    if (action !== 'status' && desktopTray?.isQuitting()) {
+      return { ok: false, message: '正在退出，暂时无法执行此操作。' }
+    }
     busy = action
     try {
       if (action.startsWith('manage-') || action.startsWith('company-')) {
         return { ok: false, message: '请登录工作台后管理服务。' }
       }
       if (action === 'open') {
-        let ready
+        let status
         try {
-          ready = isReady(publicResult(await backend('status')))
+          status = publicResult(await backend('status'))
         } catch {
           return { ok: false, stage: 'status', message: '无法确认服务器状态。请刷新状态后重试打开登录。' }
         }
-        if (!ready) {
-          return { ok: false, message: '请先完成 SMTP 和首管理员邮箱验证。' }
+        if (!isReady(status)) {
+          const healthy = status.ok && status.running && status.database_running && status.healthy
+          return { ok: false, stage: 'status', message: healthy
+            ? '登录设置未就绪。请刷新状态，核对 SMTP 和管理员邮箱后重试。'
+            : '未能确认网页服务和数据库均可用。请刷新状态后重试打开登录。' }
         }
         let origin
         try {
@@ -156,13 +164,82 @@ function openServerWindow(backend, { show = true, openWorkbench, openClientEndpo
     }
   })
   win.on('close', (event) => { if (busy && busy !== 'status') event.preventDefault() })
-  win.on('closed', () => {
-    ipcMain.removeHandler('tl-server:invoke')
-  })
-  if (show) win.once('ready-to-show', () => {
-    if (!win.isDestroyed() && !startupSignal?.aborted) showWindow(win)
-  })
-  win.loadFile(mainPage).catch(() => app.exit(1))
+  const removeHandler = () => ipcMain.removeHandler('tl-server:invoke')
+  win.once('closed', removeHandler)
+  if (!setupFeedback) {
+    wc.on('did-finish-load', sendHint)
+    if (show) win.once('ready-to-show', () => {
+      if (!win.isDestroyed() && !startupSignal?.aborted) showWindow(win)
+    })
+    win.loadFile(mainPage).catch(() => app.exit(1))
+    return win
+  }
+
+  // Only the initial Server setup page needs a deadline. A hidden attempt
+  // must not send the automatic Start hint until both load and paint succeed.
+  let loaded = false, painted = false, failed = false
+  let timer = setTimeout(failSetup, 12000)
+  function detach() {
+    clearTimeout(timer)
+    win.removeListener('ready-to-show', onPaint)
+    win.removeListener('closed', finish)
+    startupSignal.removeEventListener('abort', cancel)
+  }
+  function finish() {
+    detach()
+    setupFeedback.finish()
+  }
+  function cancel() {
+    finish()
+    if (!win.isDestroyed()) win.close()
+  }
+  function present() {
+    if (!loaded || !painted || failed || startupSignal.aborted || win.isDestroyed()) return
+    wc.on('did-finish-load', sendHint)
+    sendHint()
+    showWindow(win)
+    finish()
+  }
+  function onPaint() { painted = true; present() }
+  function failSetup() {
+    if (failed || startupSignal.aborted || win.isDestroyed()) return
+    failed = true
+    clearTimeout(timer)
+    setupFeedback.pause()
+    win.trayExitBusy = () => true
+    releaseTray?.()
+    win.removeListener('closed', removeHandler)
+    removeHandler()
+    if (!wc.isDestroyed()) wc.stop()
+    if (presentation) { finish(); app.exit(1); return }
+    void offerRetry()
+  }
+  async function offerRetry() {
+    if (win.isDestroyed() || startupSignal.aborted) return
+    // A pending tray stop can still be denied. Let it settle first.
+    if (desktopTray?.isQuitting()) { timer = setTimeout(offerRetry, 250); return }
+    try {
+      const { response } = await dialog.showMessageBox({
+        type: 'error', message: '服务器设置页面未能加载。', detail: '请重试，或关闭后重新打开服务端。',
+        buttons: ['重试', '关闭'], defaultId: 0, cancelId: 1,
+      })
+      if (win.isDestroyed() || startupSignal.aborted || desktopTray?.isQuitting()) return
+      if (response === 0) {
+        detach()
+        setupFeedback.resume()
+        // Keep one window alive while replacing the failed renderer.
+        openServerWindow(backend, options)
+        win.destroy()
+        return
+      }
+    } catch { /* If recovery itself fails, close instead of prompting again. */ }
+    if (!win.isDestroyed() && !startupSignal.aborted) { finish(); app.quit() }
+  }
+  win.once('closed', finish)
+  startupSignal.addEventListener('abort', cancel, { once: true })
+  win.once('ready-to-show', onPaint)
+  try { win.loadFile(mainPage).then(() => { loaded = true; present() }, failSetup) }
+  catch { failSetup() }
   return win
 }
 
@@ -234,7 +311,9 @@ function openConfiguredWorkbench(options) {
   })
 }
 
-async function openLocalConsole(origin, show, openWorkbench = openConfiguredWorkbench, openClientEndpoint, onActivationResult, backend, edition = 'server', ownerSession, ownerCompany) {
+class OwnerHandoffTimeout extends Error {}
+
+async function openLocalConsole(origin, show, openWorkbench = openConfiguredWorkbench, openClientEndpoint, onActivationResult, backend, edition = 'server', ownerSession, ownerCompany, ownerStartupSignal) {
   const localOwner = edition === 'local-owner'
   if (localOwner && !localOwnerConsoleOrigin(origin + '/enterprise/console/')) throw new Error('Local Owner only opens its exact loopback server.')
   const consoleUrl = origin + '/enterprise/console/'
@@ -255,7 +334,8 @@ async function openLocalConsole(origin, show, openWorkbench = openConfiguredWork
   let activeMode = localOwner ? 'personal' : 'server'
   let switchingMode = false
   const sessionForConsole = wc.session
-  const parentOwnsOrigin = () => !win.isDestroyed() && !wc.isDestroyed()
+  let handoffError
+  const parentOwnsOrigin = () => !handoffError && !win.isDestroyed() && !wc.isDestroyed()
     && wc.getURL() === homeUrl && wc.mainFrame.url === homeUrl && wc.session === sessionForConsole
   let openMode
   const switchMode = async (current, currentMode, targetMode) => {
@@ -303,6 +383,7 @@ async function openLocalConsole(origin, show, openWorkbench = openConfiguredWork
     let child
     child = await openWorkbench({ BrowserWindow, WebContentsView, parent: win, origin,
       session: wc.session, mode, requireOwner: localOwner, ownerCompany,
+      ...(localOwner ? { canShow: parentOwnsOrigin, ownerTray: !presentation && desktopTray } : {}),
       startupPresentation: presentation?.secondarySurface, nativeAccountAuthority,
       openClientEndpoint: localOwner ? undefined : openEndpoint, databaseBackup,
       onEditionSwitch: localOwner ? targetMode => switchMode(child, mode, targetMode) : undefined,
@@ -317,13 +398,24 @@ async function openLocalConsole(origin, show, openWorkbench = openConfiguredWork
       if (shellWindow !== child) return
       shellWindow = null
       if (win.isDestroyed()) return
+      let cleanupTimer
       try {
-        await wc.session.clearStorageData({ origin, storages: ['cookies'] })
+        const clearing = wc.session.clearStorageData({ origin, storages: ['cookies'] })
+        const sessionEnded = child.enterpriseWorkbenchCloseReason === 'authorization-changed'
+          || child.enterpriseWorkbenchCloseReason === 'signed-out'
+        if (localOwner && (!desktopTray || sessionEnded)) {
+          // This private partition is never reused. A revoked window cannot be restored
+          // from the tray, so a stuck cookie deletion must not hold the instance lock.
+          await Promise.race([clearing, new Promise(resolve => { cleanupTimer = setTimeout(resolve, 5000) })])
+        } else await clearing
+        if (win.isDestroyed() || (localOwner && desktopTray?.isQuitting())) return
         if (localOwner) { win.destroy(); return }
         await win.loadURL(signInUrl)
         if (show && !win.isDestroyed()) showWindow(win)
       } catch {
-        if (!win.isDestroyed()) win.destroy()
+        if (!win.isDestroyed() && !(localOwner && desktopTray?.isQuitting())) win.destroy()
+      } finally {
+        if (cleanupTimer) clearTimeout(cleanupTimer)
       }
     })
     return child
@@ -375,11 +467,31 @@ async function openLocalConsole(origin, show, openWorkbench = openConfiguredWork
   try {
     if (localOwner) {
       if (typeof ownerSession !== 'string' || !/^[a-z0-9]{32}$/.test(ownerSession)) throw new Error('Missing local session.')
-      await sessionForConsole.cookies.set({ url: homeUrl, name: 'sessionid', value: ownerSession,
-        path: '/', httpOnly: true, secure: false, sameSite: 'strict' })
-      await win.loadURL(homeUrl)
-      shellWindow = await openMode('personal')
-      if (!shellWindow || shellWindow.isDestroyed()) throw new Error('Local Owner workbench unavailable.')
+      // One budget for the final UI handoff, after service preparation and upgrades.
+      const { promise: interrupted, reject } = Promise.withResolvers()
+      // Invalidate canShow synchronously, before the rejected race unwinds.
+      const interrupt = reason => {
+        handoffError ??= reason
+        reject(handoffError)
+      }
+      const cancel = () => interrupt(new Error('Owner startup cancelled.'))
+      const timer = setTimeout(() => interrupt(new OwnerHandoffTimeout()), 60_000)
+      ownerStartupSignal?.addEventListener('abort', cancel, { once: true })
+      win.once('closed', cancel)
+      try {
+        ownerStartupSignal?.throwIfAborted()
+        await Promise.race([interrupted, sessionForConsole.cookies.set({ url: homeUrl, name: 'sessionid', value: ownerSession,
+          path: '/', httpOnly: true, secure: false, sameSite: 'strict' })])
+        if (handoffError) throw handoffError
+        await Promise.race([interrupted, win.loadURL(homeUrl)])
+        shellWindow = await Promise.race([interrupted, openMode('personal')])
+        if (handoffError) throw handoffError
+        if (!shellWindow || shellWindow.isDestroyed()) throw new Error('Local Owner workbench unavailable.')
+      } finally {
+        clearTimeout(timer)
+        win.removeListener('closed', cancel)
+        ownerStartupSignal?.removeEventListener('abort', cancel)
+      }
     } else {
       await win.loadURL(signInUrl)
     }
@@ -473,10 +585,21 @@ async function openInstalledSignIn(backend, open = openLocalConsole, dataRoot, p
 
 function startupFeedback(localOwner = false) {
   let win
+  let started = null
+  let accumulated = 0
+  function elapsedMs() {
+    return Math.floor(accumulated + (started === null ? 0 : performance.now() - started))
+  }
   const controller = new AbortController()
   let timer
   let mayShow = false
   let upgrading = false
+  let stage = 'checking'
+  function progress(next) {
+    if (next !== 'checking' && next !== 'workbench' && !isStartupProgressStage(next)) return
+    stage = next
+    if (win && !win.isDestroyed()) win.webContents.send('tl-server:splash-phase', upgrading ? 'upgrade' : stage)
+  }
   async function present() {
     mayShow = true
     try {
@@ -484,24 +607,56 @@ function startupFeedback(localOwner = false) {
         win = new BrowserWindow({
           show: false, width: 480, height: 190, ...presentationOptions(480, 190), resizable: false, maximizable: false,
           title: localOwner ? '织贸本机老板版 · 正在启动' : '织贸企业服务器 · 正在启动', autoHideMenuBar: true, backgroundColor: '#f8fafc',
-          webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, devTools: false },
+          webPreferences: {
+            sandbox: true, contextIsolation: true, nodeIntegration: false, devTools: false,
+            backgroundThrottling: false, preload: path.join(__dirname, 'startup-feedback.cjs'),
+          },
         })
         win.once('closed', cancel)
         win.on('close', event => { if (upgrading) event.preventDefault() })
       }
       const page = `<!doctype html><meta charset="utf-8">
       <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
-      <style>body{margin:26px;color:#17283b;background:#f8fafc;font:15px "Microsoft YaHei UI",sans-serif}
+      <style>
+      /* Let the margins give way before the stage, counters or motion control. */
+      body{--room:calc(100vh - 9em);margin:clamp(4px,var(--room),18px) clamp(4px,100vw - 30.5em,26px);color:#17283b;background:#f8fafc;font:14px "Microsoft YaHei UI",sans-serif}
+      header,footer{display:flex;align-items:center;justify-content:space-between;gap:clamp(3px,100vw - 31em,8px)}
+      footer{margin-top:clamp(2px,100vh - 11em,10px);font-size:12px}
+      [role=timer],button{white-space:nowrap}
+      h1,p{text-wrap:balance}
+      #startup-step-time{margin-left:auto;font-variant-numeric:tabular-nums}
+      #startup-static{display:none}
+      #startup-elapsed,footer{color:#516175;font-variant-numeric:tabular-nums}
+      button{font:inherit;color:var(--accent);background:none;border:0;padding:2px;cursor:pointer}
+      @media(prefers-color-scheme:dark){
+        body{background:#12141c;color:#eef3ff}
+        #startup-elapsed,footer{color:#afbdd1}
+        body{--border:#303746;--accent:#91b4ff}
+      }
       :root{--border:#d7dde7;--accent:#2563eb}
-      h1{font-size:21px;margin:0 0 10px}
-      p{margin:0 0 16px;line-height:1.5}
+      h1{font-size:20px;margin:0}
+      p{margin:clamp(2px,var(--room),9px) 0 clamp(3px,var(--room),13px);line-height:1.5}
       .startup-track { height:5px; border-radius:5px; overflow:hidden; background:var(--border); }
       .startup-track::after {
         content:""; display:block; width:25%; height:100%; border-radius:inherit;
-        background:var(--accent); transform:translateX(150%);
+        background:var(--accent); will-change:transform;
       }
       @media (prefers-reduced-motion:no-preference) {
-        .startup-track::after { animation:startup-sweep 1.15s ease-in-out infinite alternate; }
+        .startup-track::after { animation:startup-sweep 1.4s linear infinite alternate; }
+      }
+      @media (prefers-reduced-motion:reduce) {
+        :root:not(.startup-animate) #startup-static{display:inline-block}
+        .startup-track::after { transform:translateX(var(--step,0%)); }
+        [data-phase="runtime-files"] { --step:60%; }
+        [data-phase="runtime-packages"] { --step:80%; }
+        [data-phase="runtime-database"] { --step:100%; }
+        [data-phase="postgresql"] { --step:120%; }
+        [data-phase="application"] { --step:180%; }
+        [data-phase="business-data"] { --step:200%; }
+        [data-phase="pages-access"] { --step:220%; }
+        [data-phase="web-service"] { --step:240%; }
+        [data-phase="workbench"] { --step:300%; }
+        .startup-animate .startup-track::after { animation:startup-sweep 1.4s linear infinite alternate; }
       }
       @keyframes startup-sweep {
         from { transform:translateX(0); }
@@ -511,11 +666,15 @@ function startupFeedback(localOwner = false) {
         .startup-track::after { background:Highlight; forced-color-adjust:none; }
       }
       </style>
-      <h1>${upgrading ? (localOwner ? '正在升级本机老板版' : '正在升级企业服务端') : localOwner ? '正在打开老板工作台' : '正在准备服务器'}</h1>
-      <p>${upgrading ? '正在保留恢复副本并更新本机服务，请勿关机。' : localOwner ? '正在准备本机数据库和服务，首次启动可能需要几分钟。' : '正在检查本机服务和连接配置，请稍候。'}</p>
-      <div class="startup-track" role="progressbar" aria-label="${upgrading ? '正在升级本机服务' : '正在准备本机服务'}"></div>`
+      <header><h1>${upgrading ? (localOwner ? '正在升级本机老板版' : '正在升级企业服务端') : localOwner ? '正在打开老板工作台' : '正在准备服务器'}</h1><span id="startup-elapsed" role="timer" data-offset-ms="${elapsedMs()}">已等待 ${Math.floor(elapsedMs() / 1000)} 秒</span></header>
+      <p id="startup-stage" role="status">${upgrading ? '正在保留恢复副本并更新本机服务，请勿关机。' : localOwner ? '正在准备本机数据库和服务，首次启动可能需要几分钟。' : '正在检查本机服务和连接配置，请稍候。'}</p>
+      <div class="startup-track" role="progressbar" aria-label="${upgrading ? '正在升级本机服务' : '正在准备本机服务'}"></div>
+      <footer><span>${upgrading ? '升级期间请勿关机。' : '首次启动可能需要几分钟。'}<span id="startup-static">${upgrading ? '进度条保持静止。' : '进度条随步骤更新。'}</span></span>
+      <span id="startup-step-time" role="timer"></span>
+      <button id="startup-toggle" type="button" hidden aria-pressed="false">开启动画</button></footer>`
       await win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(page))
       if (mayShow && win && !win.isDestroyed()) {
+        progress(stage)
         if (presentation) presentation.show(win)
         else win.showInactive()
       }
@@ -524,11 +683,16 @@ function startupFeedback(localOwner = false) {
     }
   }
   function pause() {
+    accumulated = elapsedMs()
+    started = null
     clearTimeout(timer)
     mayShow = false
     if (win && !win.isDestroyed()) win.hide()
   }
   function resume() {
+    started ??= performance.now()
+    clearTimeout(timer)
+    stage = 'checking'
     timer = setTimeout(present, 250)
   }
   resume()
@@ -546,6 +710,8 @@ function startupFeedback(localOwner = false) {
     win = null
   }
   function beginUpgrade() {
+    started ??= performance.now()
+    clearTimeout(timer)
     upgrading = true
     void present()
   }
@@ -554,7 +720,206 @@ function startupFeedback(localOwner = false) {
     upgrading = false
     void present()
   }
-  return { signal: controller.signal, pause, resume, beginUpgrade, endUpgrade, isUpgrading: () => upgrading, finish }
+  return { signal: controller.signal, progress, pause, resume, beginUpgrade, endUpgrade, isUpgrading: () => upgrading, finish }
+}
+
+// A prepared journal can survive a crash between the two directory moves.
+// This is a location for manual inspection only. Never choose the newest copy.
+function preparedUpgradeFolder(root) {
+  const directory = name => fs.lstatSync(name).isDirectory()
+  const regular = (name, limit = Infinity) => {
+    const info = fs.lstatSync(name)
+    if (!info.isFile() || info.nlink !== 1 || !info.size || info.size > limit) throw new Error('Unexpected upgrade file')
+    return info
+  }
+  if (!directory(root) || fs.realpathSync.native(root).toLowerCase() !== root.toLowerCase()) return
+  const names = fs.readdirSync(root).filter(name => /^upgrade-/i.test(name))
+  if (names.length !== 1 || !/^upgrade-\d{8}T\d{9}-[0-9a-f]{8}$/.test(names[0])) return
+  const copy = path.join(root, names[0])
+  if (!directory(copy)) return
+  const journal = path.join(copy, 'state.txt')
+  const prepared = regular(journal, 512)
+  if (fs.readFileSync(journal, 'utf8').trim() !==
+      'prepared: old app and cold database must be recovered together; never restore code alone after migration.') return
+  for (const app of ['app', 'staged-app']) {
+    if (!directory(path.join(copy, app))) return
+    regular(path.join(copy, app, 'manage.py'))
+  }
+  const config = base => {
+    const file = path.join(base, 'server-config.json')
+    if (regular(file, 65536).mtimeMs > prepared.mtimeMs) throw new Error('Configuration changed since staging')
+    return fs.readFileSync(file)
+  }
+  const current = config(root)
+  if (!current.equals(config(copy))) return
+  const settings = JSON.parse(current.toString('utf8').replace(/^\uFEFF/, ''))
+  for (const [key, suffix] of [['install_root', ''], ['app_root', 'app'], ['runtime_root', 'runtime'], ['postgres_data', 'postgres-data']]) {
+    if (!path.isAbsolute(settings[key]) || path.resolve(settings[key]).toLowerCase() !== path.join(root, suffix).toLowerCase()) return
+  }
+  // An ordinary restart can make an old prepared copy stale. Compare metadata only.
+  const controls = []
+  for (const base of [root, copy]) {
+    const pg = path.join(base, 'postgres-data')
+    if (!directory(pg) || !directory(path.join(pg, 'global')) || fs.lstatSync(path.join(pg, 'postmaster.pid'), { throwIfNoEntry: false })) return
+    regular(path.join(pg, 'PG_VERSION'))
+    controls.push(regular(path.join(pg, 'global', 'pg_control')))
+  }
+  const [live, saved] = controls
+  if (live.size !== saved.size || live.mtimeMs !== saved.mtimeMs || live.mtimeMs > prepared.mtimeMs) return
+  return copy
+}
+
+function missingAppNotice(dataRoot) {
+  const root = path.resolve(dataRoot)
+  const absent = () => !fs.lstatSync(path.join(root, 'app'), { throwIfNoEntry: false })
+  try {
+    if (!absent() || !fs.lstatSync(path.join(root, 'server-config.json'), { throwIfNoEntry: false })?.isFile()) return
+  } catch { return }
+  if (presentation) return '未找到本机服务程序目录。请从开始菜单正常打开，查看升级恢复提示。'
+  let copy
+  try { copy = preparedUpgradeFolder(root) } catch { /* Never expose raw file errors or guess a location. */ }
+  try { if (!absent()) return } catch { return }
+  return '数据目录：' + root + '\n' +
+    (copy ? '待核对的升级副本（尚未验证能否恢复）：' + copy : '未能确认对应的升级副本，请勿自行选择。') +
+    '\n\n如果正在升级，请等待完成后再打开。若升级已中断，请保留整个数据目录和所有升级副本，联系管理员核对同一次升级的程序、数据库和配置。请勿覆盖、删除或单独还原。'
+}
+
+function packagedServiceState(packageRoot, dataRoot) {
+  // Read the list from the package only. Two RCs can have the same marketing version.
+  const assets = path.join('enterprise_portal', 'desktop-assets-v14.json')
+  const read = (root, file, limit = 4 * 1024 * 1024) => {
+    const name = path.join(root, file)
+    const info = fs.statSync(name, { throwIfNoEntry: false })
+    if (!info?.isFile() || info.size < 1 || info.size > limit) throw new Error('Invalid application file')
+    return fs.readFileSync(name)
+  }
+  let expected
+  try {
+    const marker = read(packageRoot, assets, 16384)
+    const { desktop, required } = JSON.parse(marker.toString('utf8'))
+    const minimum = [
+      'enterprise_portal/templates/enterprise_portal/service_home.html',
+      'enterprise_portal/portable_canvas.py',
+      'enterprise_portal/templates/enterprise_portal/workbench_workflow_canvas.html',
+      'enterprise_portal/static/enterprise_portal/workbench-workflow-canvas.css',
+      'enterprise_portal/static/enterprise_portal/dsh-workflow.css',
+      'enterprise_portal/static/enterprise_portal/workbench-workflow-canvas.js',
+      'enterprise_portal/static/enterprise_portal/workbench-workflow-node-editor.js',
+      'enterprise_portal/static/enterprise_portal/dsh-workflow-geometry.js',
+      'enterprise_portal/management/commands/prepare_enterprise_startup.py',
+      'enterprise_portal/workbooks.py',
+      'workbench/intake/api.py',
+      'workbench/intake/parser.py',
+      'enterprise_portal/policy.py',
+      'enterprise_portal/middleware.py',
+      'enterprise_portal/customer_breaks.py',
+      'enterprise_portal/templates/enterprise_portal/overview_display.html',
+      'enterprise_portal/templates/enterprise_portal/trade_recall.html',
+      'enterprise_portal/templates/enterprise_portal/trade.html',
+      'enterprise_portal/templates/enterprise_portal/portal_access_denied.html',
+      'enterprise_portal/static/enterprise_portal/overview_display.css',
+      'workbench/templates/workbench/customer_snapshot.html',
+      'enterprise_portal/migrations/0065_entry_submission.py',
+      'enterprise_portal/models.py',
+      'enterprise_portal/static/enterprise_portal/reply-duration.js',
+      'enterprise_portal/static/enterprise_portal/registration-tabs.js',
+      'enterprise_portal/static/enterprise_portal/trade-section-links.js',
+      'enterprise_portal/static/enterprise_portal/catalog-images.js',
+      'workbench/static/workbench/products-tabs.js',
+      'enterprise_portal/templates/enterprise_portal/catalog_images.html',
+      'workbench/templates/workbench/products.html',
+      'workbench/templates/workbench/home.html',
+      'enterprise_portal/trade_cash.py',
+      'workbench/static/workbench/styles.css',
+      'workbench/templates/workbench/intake_sources.html',
+      'workbench/templates/workbench/enterprise_source_field_preview.html',
+      'workbench/intake/mapping.py',
+      'workbench/static/workbench/enterprise-source-fields.js',
+      'enterprise_portal/trade_attributes.py',
+      'enterprise_portal/trade_units.py',
+      'enterprise_portal/trade_scorecard.py',
+      'workbench/static/workbench/sku-ledger.js',
+      'enterprise_portal/templates/enterprise_portal/directory.html',
+      'enterprise_portal/market_trials.py',
+      'workbench/templates/workbench/owner_market_trials.html',
+      'enterprise_portal/delivery_versions.py',
+      'workbench/templates/workbench/deliverable_versions.html',
+      'enterprise_portal/business_workflows.py',
+      'enterprise_portal/retail_pages.py',
+      'enterprise_portal/trade_logic.py',
+      'enterprise_portal/assistant_records.py',
+      'enterprise_portal/templates/enterprise_portal/trade_parcel_report.html',
+      'enterprise_portal/trade_buyer.py',
+      'enterprise_portal/trade_visit.py',
+      'enterprise_portal/trade_samples.py',
+      'enterprise_portal/static/enterprise_portal/trade-row.js',
+      'enterprise_portal/trade_style_report.py',
+      'enterprise_portal/workbook_review.py',
+      'enterprise_portal/trade_payment_check.py',
+      'enterprise_portal/owner_sku_catalog.py',
+      'enterprise_portal/owner_sku_transfer.py',
+      'enterprise_portal/workbook_pictures.py',
+      'enterprise_portal/templates/enterprise_portal/workbook_print.html',
+      'enterprise_portal/trade_artwork.py',
+      'enterprise_portal/trade_payables.py',
+      'enterprise_portal/trade_recall.py',
+      'enterprise_portal/trade_evidence.py',
+      'enterprise_portal/trade_price_trial.py',
+      'enterprise_portal/trade_wages.py',
+      'enterprise_portal/trade_forms.py',
+      'enterprise_portal/trade_bom.py',
+      'enterprise_portal/company_profile.py',
+      'enterprise_portal/purchase_draft.py',
+      'enterprise_portal/trade_market_sample.py',
+      'workbench/prospecting/routes.py',
+      'enterprise_portal/static/enterprise_portal/console.js',
+      'enterprise_portal/trade_contacts.py',
+      'enterprise_portal/save_confirmation.py',
+      'workbench/static/workbench/inquiry-transcript.js',
+    ]
+    const extraAssets = [
+      'workbench/static/workbench/inquiry-transcript.js',
+      'enterprise_portal/static/enterprise_portal/workbench-workflow-canvas.js',
+      'enterprise_portal/static/enterprise_portal/workbench-workflow-node-editor.js',
+      'enterprise_portal/static/enterprise_portal/dsh-workflow-geometry.js',
+      'workbench/static/workbench/sku-ledger.js',
+      'workbench/static/workbench/enterprise-source-fields.js',
+      'enterprise_portal/static/enterprise_portal/console.js',
+      'enterprise_portal/static/enterprise_portal/reply-duration.js',
+      'enterprise_portal/static/enterprise_portal/registration-tabs.js',
+      'enterprise_portal/static/enterprise_portal/live-permissions.js',
+      'enterprise_portal/static/enterprise_portal/trade-section-links.js',
+      'enterprise_portal/static/enterprise_portal/catalog-images.js',
+      'workbench/static/workbench/products-tabs.js',
+      'enterprise_portal/static/enterprise_portal/trade-row.js',
+      'config/enterprise_settings.py',
+      'enterprise_portal/static/enterprise_portal/receipt-ocr/v1/tesseract-core-lstm.wasm.js',
+      'enterprise_portal/static/enterprise_portal/receipt-ocr/v1/chi_sim.traineddata',
+      'enterprise_portal/static/enterprise_portal/receipt-ocr/v1/LICENSE-core.txt',
+      'enterprise_portal/static/enterprise_portal/receipt-ocr/v1/LICENSE-data.txt',
+      'enterprise_portal/static/enterprise_portal/receipt-ocr/v1/reader.js',
+      'enterprise_portal/static/enterprise_portal/receipt-ocr/v1/worker.js',
+      'enterprise_portal/static/enterprise_portal/receipt-ocr/v1/NOTICE.txt',
+    ]
+    if (desktop !== '6.18.0-rc.61' || !Array.isArray(required) || required.length > 192 ||
+        !minimum.every(file => required.includes(file)) ||
+        required.some(file => typeof file !== 'string' ||
+          !extraAssets.includes(file) &&
+          !/^(?:enterprise_portal|workbench)\/(?:[a-z0-9_-]+\/)*[a-z0-9_-]+\.(?:html|css|py)$/.test(file)) ||
+        new Set(required).size !== required.length) return 'incomplete'
+    expected = new Map([[assets, marker], ...required.map(file => [file, read(packageRoot, file)])])
+  } catch { return 'incomplete' }
+  // Initial launch checks the package only. The branch opening a service
+  // checks its private copy immediately before requesting upgrade consent.
+  if (dataRoot === undefined) return 'ready'
+  if (!fs.existsSync(path.join(dataRoot, 'server-config.json'))) return 'fresh'
+  const installed = path.join(dataRoot, 'app')
+  try {
+    for (const [name, data] of expected) {
+      if (!data.equals(read(installed, name, data.length))) return 'upgrade'
+    }
+  } catch { return 'upgrade' }
+  return 'current'
 }
 
 async function start() {
@@ -606,10 +971,24 @@ async function start() {
     await app.whenReady()
     Menu.setApplicationMenu(null)
     const dataRoot = options.DataRoot ?? path.join(process.env.LOCALAPPDATA, 'TradeLoomEnterpriseServer')
+    if (app.isPackaged && packagedServiceState(packageRoot) === 'incomplete') {
+      if (!presentation) dialog.showErrorBox('织贸安装文件不完整',
+        '请用同一版本的完整安装包修复程序，然后重新打开工作台。本机业务数据已保留。')
+      app.exit(1)
+      return
+    }
+    const notice = app.isPackaged && missingAppNotice(dataRoot)
+    if (notice) {
+      if (presentation) console.error(notice)
+      else dialog.showErrorBox('未找到本机服务程序目录（app）', notice)
+      app.exit(64) // Already reported. Suppress a second generic message from the VBS launcher.
+      return
+    }
     const rawBackend = makeBackend(packageRoot, options)
     const backend = localOwner ? localOwnerBackend(rawBackend, dataRoot) : rawBackend
     const openClientEndpoint = createClientEndpoint({
       BrowserWindow, clipboard, dialog, session, backend, configuredConsoleOrigin,
+      isClosing: () => desktopTray?.isQuitting(),
       startupPresentation: presentation?.secondarySurface,
       dataRoot,
     })
@@ -642,7 +1021,7 @@ async function start() {
             if (response !== 1 || feedback.signal.aborted) return false
             feedback.beginUpgrade()
             return true
-          })
+          }, feedback.progress)
           if (feedback.signal.aborted) return
           if (!owner) { feedback.finish(); app.quit(); return }
           if (feedback.isUpgrading()) {
@@ -654,14 +1033,29 @@ async function start() {
             app.exit(0)
             return
           }
-          await openLocalConsole(owner.origin, false, openWorkbench, undefined, undefined, backend, edition, owner.sessionKey, owner.companyId)
-        } catch {
+          feedback.progress('workbench')
+          await openLocalConsole(owner.origin, false, openWorkbench, undefined, undefined, backend, edition, owner.sessionKey, owner.companyId, feedback.signal)
+        } catch (error) {
           if (feedback.signal.aborted) return
           feedback.finish()
           if (!presentation) {
             if (feedback.isUpgrading()) dialog.showErrorBox('未能确认老板版升级完成',
               '请保留本机数据目录和其中的 upgrade- 恢复副本。请勿单独还原程序或数据库。请先检查磁盘空间和服务日志，再从原 Windows 账号重开。')
-            else dialog.showErrorBox('无法打开织贸本机老板版',
+            else if (error instanceof OwnerHandoffTimeout) dialog.showErrorBox('打开老板工作台超时',
+              '本机服务已启动，但工作台未能及时打开。请从开始菜单重新打开老板版。若仍无法打开，请检查本机服务日志。')
+            else if (error?.code === 'TL_OWNER_START_BUSY' || error?.code === 'TL_OWNER_START_TIMEOUT'
+                || error?.code === 'TL_OWNER_INCOMPLETE_DATA') {
+              if (error.code === 'TL_OWNER_INCOMPLETE_DATA') dialog.showErrorBox('老板版缺少安装配置',
+                '数据文件夹里已有文件，但找不到安装配置。原文件已保留。\n\n'
+                + '请先备份整个文件夹，再请管理员检查安装是否完整。不要删除或覆盖原文件。\n\n'
+                + '数据文件夹\n' + dataRoot)
+              else if (error.code === 'TL_OWNER_START_BUSY') dialog.showErrorBox('本机服务正忙',
+                '其他操作正在使用此数据目录。请等待操作完成，勿重复启动。')
+              else dialog.showErrorBox('尚未确认老板版启动结果',
+                '等待 10 分钟仍未收到结果。后台可能仍在运行，请勿重复启动。请联系管理员核对服务状态。')
+              app.exit(64) // The VBS launcher must not add a second generic failure dialog.
+              return
+            } else dialog.showErrorBox('无法打开织贸本机老板版',
               '未能确认本机服务或老板身份。请使用原 Windows 账号，检查服务端口、安装版本和管理员状态。')
           }
           app.exit(1)
@@ -670,15 +1064,15 @@ async function start() {
       }
       // Setup replaces the shell and payload, while an existing installation
       // runs its private copy of Django. Ask before any service interruption.
-      const serviceHome = path.join('enterprise_portal', 'templates', 'enterprise_portal', 'service_home.html')
-      // The shell and Data/app are updated separately. An RC.42 console
-      // already has service_home.html but still serves the previous assets.
-      const assets = path.join('enterprise_portal', 'desktop-assets-v11.json')
-      if (app.isPackaged && !presentation && fs.existsSync(path.join(packageRoot, serviceHome))
-          && fs.existsSync(path.join(packageRoot, assets))
-          && fs.existsSync(path.join(dataRoot, 'server-config.json'))
-          && (!fs.existsSync(path.join(dataRoot, 'app', serviceHome))
-            || !fs.existsSync(path.join(dataRoot, 'app', assets)))) {
+      const state = app.isPackaged ? packagedServiceState(packageRoot, dataRoot) : 'development'
+      if (state === 'incomplete' || (state === 'upgrade' && presentation)) {
+        feedback.finish()
+        if (presentation) console.error('请先从开始菜单正常打开服务端，检查安装文件并确认升级。')
+        else dialog.showErrorBox('织贸安装文件不完整', '请使用完整的同一版本安装包修复服务端。')
+        app.exit(1)
+        return
+      }
+      if (state === 'upgrade') {
         feedback.pause()
         const { response } = await dialog.showMessageBox({
           type: 'question', buttons: ['暂不升级', '保留数据并升级'], defaultId: 0, cancelId: 0,
@@ -689,7 +1083,7 @@ async function start() {
         feedback.beginUpgrade()
         try {
           const result = await rawBackend.upgradeServer()
-          if (!result.ok) throw new Error()
+          if (!result.ok || packagedServiceState(packageRoot, dataRoot) !== 'current') throw new Error()
           feedback.endUpgrade()
         } catch {
           feedback.finish()
@@ -703,7 +1097,11 @@ async function start() {
       let autoStartFresh = false
       let initialSetupState = null
       // Let an in-flight service operation settle. Closing feedback cancels all subsequent steps.
-      const checked = (...args) => { feedback.signal.throwIfAborted(); return backend(...args) }
+      const checked = (...args) => {
+        feedback.signal.throwIfAborted()
+        if (args.length === 1 && args[0] === 'start' && backend.startWithProgress) return backend.startWithProgress(feedback.progress)
+        return backend(...args)
+      }
       checked.consoleTarget = () => { feedback.signal.throwIfAborted(); return backend.consoleTarget() }
       checked.localConsoleTarget = () => { feedback.signal.throwIfAborted(); return backend.localConsoleTarget() }
       checked.statusWithConsoleTarget = () => { feedback.signal.throwIfAborted(); return backend.statusWithConsoleTarget() }
@@ -725,18 +1123,7 @@ async function start() {
               onIncompleteSetup: value => { initialSetupState = value },
             })
             if (!opened && !feedback.signal.aborted) {
-              setupWindow = openServerWindow(backend, { openConsole: open, startupSignal: feedback.signal, autoStartFresh, initialSetupState, localOwner })
-              const finishSetup = () => {
-                feedback.signal.removeEventListener('abort', cancelSetup)
-                feedback.finish()
-              }
-              const cancelSetup = () => {
-                if (!setupWindow.isDestroyed()) setupWindow.close()
-                finishSetup()
-              }
-              setupWindow.once('ready-to-show', finishSetup)
-              setupWindow.once('closed', finishSetup)
-              feedback.signal.addEventListener('abort', cancelSetup, { once: true })
+              setupWindow = openServerWindow(backend, { openConsole: open, setupFeedback: feedback, autoStartFresh, initialSetupState })
             }
             return
           } catch (error) {
@@ -762,7 +1149,17 @@ async function start() {
     dialog.showErrorBox('无法打开织贸企业服务器', '请确认启动参数和服务器包完整，或使用 WinForms 恢复入口。')
     app.exit(1)
   }
-  app.on('window-all-closed', () => app.quit())
+  app.on('window-all-closed', () => {
+    // Do not load assistant code just to close a login or setup window.
+    const bundled = path.join(__dirname, 'enterprise-dsh')
+    const source = path.join(__dirname, '..', 'tradeloom-launcher', 'enterprise-dsh')
+    // Follow the loaded host, even if tray setup cached a different module.
+    const directory = !require.cache?.[path.join(bundled, 'host.cjs')] && require.cache?.[path.join(source, 'host.cjs')]
+      ? source : bundled
+    const desktop = !desktopTray && require.cache?.[path.join(directory, 'desktop-tray.cjs')]?.exports
+    if (desktop) return desktop.quitAfterLastWindow(app, BrowserWindow)
+    app.quit()
+  })
 }
 
 module.exports = { openInstalledSignIn, openLocalConsole, openServerWindow, start }

@@ -6,6 +6,11 @@ import re
 from http.client import HTTPConnection, HTTPException
 
 
+def _current_indices(evidence):
+    # Preserve reference numbers when a past email is no longer current.
+    return [i for i in reversed(range(len(evidence))) if not evidence[i].get("unconfirmed_on")]
+
+
 def assess(companies, frontier):
     model = os.environ.get("TRADELOOM_PROSPECT_LOCAL_MODEL", "").strip()
     if not model:
@@ -51,7 +56,9 @@ def assess(companies, frontier):
         for c in companies:
             # Keep the latest example for every fact type, then fill remaining slots with
             # recent evidence. IDs stay tied to the displayed company evidence.
-            indices = list(range(len(c.evidence) - 1, -1, -1))
+            indices = _current_indices(c.evidence)
+            if not indices:
+                continue
             chosen = {}
             for i in indices:
                 chosen.setdefault(c.evidence[i]["kind"], i)

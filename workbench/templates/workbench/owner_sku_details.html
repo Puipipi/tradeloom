@@ -38,7 +38,7 @@
               <label>采购价 CNY <input name="cost_cny" inputmode="decimal"></label>
               <label>头程 CNY <input name="freight_cny" inputmode="decimal"></label>
               <label>预估月销 <input name="units" inputmode="decimal"></label>
-              <label>佣金率（15、0.15 或 15%） <input name="commission" inputmode="decimal"></label>
+              <label>佣金率（示例 15%，单填 1 表示 100%） <input name="commission" inputmode="decimal"></label>
               <label>符合条件的不含税基数 CNY / 件 <input name="export_rebate_basis_cny" inputmode="decimal"></label>
               <label>出口退税估算率（15、0.15 或 15%） <input name="export_rebate_rate" inputmode="decimal"></label>
               <p>填写你估计符合条件的不含税基数与退税率；两项一起用于利润和退税估算。留空沿用上一成本快照；关税仍按现有计税基数估算。</p>
@@ -56,7 +56,7 @@
             <input type="hidden" name="owner_sku_q" value="{{ owner_sku_filters.q }}">
             <input type="hidden" name="owner_sku_active" value="{{ owner_sku_filters.active }}">
             <input type="hidden" name="owner_sku_page" value="{{ owner_sku_page.number }}">
-            <input type="hidden" name="period_market" value="{{ owner_sku_period.market }}">
+            <input type="hidden" name="period_market" value="{{ dashboard.market }}">
             <input type="hidden" name="period_month" value="{{ owner_sku_period.month }}">
             {% with latest=row.cost_history.0 %}<input type="hidden" name="cost_entry_id" value="{{ latest.pk }}">{% endwith %}
             <label>关税率（15、0.15 或 15%） <input name="duty_rate" inputmode="decimal" required
@@ -69,16 +69,19 @@
                 formaction="{% url 'enterprise-workbench-products-fx-reference' %}#owner-sku-cost-result-{{ row.sku.pk }}" formnovalidate>查询参考汇率</button>{% endif %}
             {% endwith %}
             {% if row.cost_history.0.hs_code %}
-              {% if owner_sku_period.market == "EU" %}
-                <label>欧盟参考查询原产地两位代码 <input name="origin" value="{% if owner_sku_duty_reference_sku_id == row.sku.pk %}{{ owner_sku_duty_reference_origin }}{% endif %}" maxlength="2" autocomplete="off"></label>
+              <div data-unit-origin{% if dashboard.market != "EU" %} hidden{% endif %}>
+                <label>欧盟参考查询原产地两位代码 <input name="origin"{% if dashboard.market != "EU" %} disabled{% endif %} value="{% if owner_sku_duty_reference_sku_id == row.sku.pk %}{{ owner_sku_duty_reference_origin }}{% endif %}" maxlength="2" autocomplete="off"></label>
                 <p>仅查询时使用；当前适配仅支持 CN。其他原产地会显示为未支持，不会改查 CN。</p>
-              {% endif %}
-              <p>税则编码：{{ row.cost_history.0.hs_code }} · 当前市场：{{ owner_sku_period.market|default:"未选择" }} · 查询按当前日期执行，不代表历史估算期间税率。</p>
+              </div>
+              <p>税则编码：{{ row.cost_history.0.hs_code }} · 当前市场：<span data-unit-market>{{ dashboard.market }}</span> · 查询按当前日期执行，不代表历史估算期间税率。</p>
               <button class="button secondary" type="submit" name="owner_sku_duty_action" value="lookup" formnovalidate>查询官方税则参考（只读）</button>
+              <p data-duty-changed role="status" hidden>原产地或估算期间已变更，请重新查询税则。</p>
             {% endif %}
             <button class="button secondary" type="submit">测算当前成本快照</button>
           </form>
+          <p data-market-changed hidden>已切换市场，请核对手填汇率和关税率，再重新查询或测算。</p>
           {% if owner_sku_cost_sku_id == row.sku.pk %}
+            <div data-unit-result>
             {% if owner_sku_cost_error %}<p class="form-error" role="alert" tabindex="-1" autofocus>{{ owner_sku_cost_error }}</p>{% endif %}
             {% if owner_sku_cost_result %}
             {% with values=owner_sku_cost_result.values %}
@@ -99,14 +102,16 @@
             </dl>
             {% endwith %}
             {% endif %}
+            </div>
           {% endif %}
         </details>
         {% if owner_sku_duty_reference_sku_id == row.sku.pk %}
-          <details class="duty-reference" open>
+          <details class="duty-reference" data-unit-result open>
           <summary>官方税则参考（只读，不会修改手工关税率）</summary>
           {% if owner_sku_duty_reference_sku_id == row.sku.pk %}
             {% if owner_sku_duty_reference_error %}<p class="form-error" role="alert">{{ owner_sku_duty_reference_error }}</p>{% endif %}
             {% if owner_sku_duty_reference %}
+              {% if owner_sku_duty_reference.code %}<p>查询市场：{{ owner_sku_duty_reference.market }} · 税则编码：{{ owner_sku_duty_reference.code }}{% if owner_sku_duty_reference.market == "EU" %} · 原产地：{{ owner_sku_duty_reference.origin }}{% endif %}</p>{% endif %}
               <p role="status">{{ owner_sku_duty_reference.source }} · {{ owner_sku_duty_reference.as_of }} 当前查询 · 成本快照 {{ owner_sku_duty_reference.snapshot_created_at|date:"Y-m-d H:i" }} · {{ owner_sku_duty_reference.period_month }} 估算期间。此查询不是该历史月份的历史税率。</p>
               {% if owner_sku_duty_reference.source_url %}<p><a href="{{ owner_sku_duty_reference.source_url }}" target="_blank" rel="noopener noreferrer">打开官方税则来源</a></p>{% endif %}
               {% for item in owner_sku_duty_reference.candidates %}
@@ -119,6 +124,7 @@
         </details>
         {% endif %}
         {% if owner_sku_fx_reference_sku_id == row.sku.pk %}
+          <div data-unit-result>
           {% if owner_sku_fx_reference_error %}<p class="form-error" role="alert">{{ owner_sku_fx_reference_error }}</p>{% endif %}
           {% if owner_sku_fx_reference %}
           <p role="status">参考汇率：1 {{ owner_sku_fx_reference.base }} = {{ owner_sku_fx_reference.rate }} {{ owner_sku_fx_reference.quote }} · 日期 {{ owner_sku_fx_reference.date }} · 来源 {{ owner_sku_fx_reference.source }}。仅供参考，不代表官方金融汇率。</p>
@@ -131,12 +137,13 @@
             <input type="hidden" name="owner_sku_q" value="{{ owner_sku_filters.q }}">
             <input type="hidden" name="owner_sku_active" value="{{ owner_sku_filters.active }}">
             <input type="hidden" name="owner_sku_page" value="{{ owner_sku_page.number }}">
-            <input type="hidden" name="period_market" value="{{ owner_sku_period.market }}">
+            <input type="hidden" name="period_market" value="{{ dashboard.market }}">
             <input type="hidden" name="period_month" value="{{ owner_sku_period.month }}">
             <label>关税率（15、0.15 或 15%） <input name="duty_rate" inputmode="decimal" required maxlength="64" value="{{ owner_sku_cost_duty }}"></label>
             <button class="button secondary" type="submit">明确使用此参考汇率测算</button>
           </form>
           {% endif %}
+          </div>
         {% endif %}
         <details class="period-sku-estimate"{% if owner_sku_period_sku_id == row.sku.pk %} open{% endif %}>
           <summary>录入本月销量估算</summary>

@@ -1,0 +1,39 @@
+<section><details {% if cash_form.is_bound %}open{% endif %}>
+<summary>收支试算 · 未来 30 / 60 / 90 天</summary>
+<p{% if risks %} id="funds" style="scroll-margin-top: 5rem"{% endif %}>按当前账号名下全部同币种应收计算，不受列表筛选影响。逾期应收单列。选 CNY 时还计入全部订单已约定的人民币采购款，包含外币销售订单的人民币采购款。</p>
+<form method="post">{% csrf_token %}
+<div class="fields">{% for field in cash_form %}<label {% if field.name == "expenses" %}class="wide"{% endif %}>{{ field.label }}{{ field }}{{ field.errors }}</label>{% endfor %}</div>
+<small>只填未登记账期的支出，如工资、房租等。有采购账期的款请先核对已付流水，不要再填。本次试算不保存。</small>
+<button class="primary" name="action" value="forecast">查看资金缺口</button>
+</form>
+{% if cash.incomplete %}
+<p role="alert">{{ cash.currency }} 有 {{ cash.incomplete }} 份合同的总额或流水待核对，暂不能试算。请核实合同总额、记账日、方向和金额。</p>
+{% elif cash %}
+<h2>{{ cash.currency }} · 逾期未收 {{ cash.overdue }}</h2>
+{% if cash.currency == "CNY" %}
+<p>逾期待付 {{ cash.late_payable }} 元，按今天支付计入。尚未合格收齐的采购尾款 {{ cash.pending }} 元，日期未定，暂未计入。</p>
+{% for label,amount,order_id in cash.undated %}<p><a href="{% if risks %}{{ shipping }}{% endif %}?order={{ order_id }}&amp;tab=payable">{{ label }}</a>　{{ amount }} 元 · 待收齐</p>{% endfor %}
+{% endif %}
+<p>假设未逾期款项按约到账。每期从今天算到截止日，包含当天。最低余额按当前余额和每日收支相抵后的余额计算，未考虑同一天内付款先后。</p>
+<div class="fields">{% for row in cash.periods %}
+<article><h3>{{ row.horizon }} 天 · 至 {{ row.end|date:"Y-m-d" }}</h3>
+<p>预计收 {{ row.income }}　预计付 {{ row.outgo }}</p>
+<p>期末余额 {{ row.balance }}<br>最低余额 {{ row.low }}（{{ row.low_day|date:"m-d" }}）</p>
+{% if row.gap %}<em>最大缺口 {{ row.gap }}</em>{% elif cash.pending %}按已列收支测算，未见缺口。{% else %}预计无缺口{% endif %}
+{% if cash.pending %}<small>未含日期待定的采购尾款 {{ cash.pending }} 元。</small>{% endif %}</article>
+{% endfor %}</div>
+<details><summary>核对日期、订单和支出（{{ cash.details|length }} 笔）</summary>
+{% for day,label,amount,order_id in cash.details %}<p>{{ day|date:"Y-m-d" }}　{% if order_id %}<a href="{% if risks %}{{ shipping }}{% endif %}?order={{ order_id }}&amp;tab={% if amount < 0 %}payable{% else %}payment{% endif %}">{{ label }}</a>{% else %}{{ label }}{% endif %}　{{ amount }}{% if day < today %}{% if amount < 0 %}（按今天支付）{% else %}（逾期未计入）{% endif %}{% endif %}</p>
+{% empty %}<p>本次试算没有可按日期列出的收支。第 90 天后的款项不在本次试算内。</p>{% endfor %}</details>
+{% endif %}</details></section>
+<section><details>
+<summary>按月导出 · 交给会计核对</summary>
+<p>导出本人当月所有订单的收支、工时、已付工资与装柜劳务、出运凭证索引。核对表按实际记账日期筛选，凭证仅含编号或位置。下载后请先检查备注和人员信息，系统不会代发。</p>
+<p>在“核对说明”按范围筛选“资料缺项”，可按订单号和原始行号找到未填的凭证、工资分项等。“人工核对”提醒你另查报关和适用的税务资料原件。</p>
+<p>凭证包附核对表和清单。仅填写凭证位置不会附上原件。请按清单中的「未附」原因核对原始行。请在本单“归档凭据和照片”选择“收付款”“报关单”或“提单”，说明只填对应流水号、报关号或提单号。仅附本单同类编号唯一匹配的最新版，分别按记账日、“已报关”日期或交提单副本日期归月。包内有敏感资料，分享前请逐份检查。</p>
+<form method="post" action="{% url 'enterprise-trade-shipping' %}" class="bar">{% csrf_token %}
+<label>记账月份<input type="month" name="month" required min="2000-01" max="2100-12" value="{{ today|date:'Y-m' }}"></label>
+<label><input type="checkbox" name="include_rates">另附当月工钱核对及分人汇总（含姓名与工价，按生产日期，未计入实付）</label>
+<button name="action" value="month_book">下载核对表（Excel）</button>
+<button name="action" value="month_evidence">下载核对表及凭证包（ZIP，最多 128 份、48 MB）</button>
+</form></details></section>

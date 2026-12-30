@@ -42,10 +42,28 @@
   <section class="panel" aria-labelledby="candidate-links-history">
     <h2 id="candidate-links-history">判断历史</h2>
     <ul>
-      {% for link, left_label, right_label in history %}
-      <li>{{ link.left.workbook.display_name }} · {{ left_label }}（映射 v{{ link.left.revision }}）↔
-        {{ link.right.workbook.display_name }} · {{ right_label }}（映射 v{{ link.right.revision }}）<br>
-        <strong>{{ link.get_decision_display }}</strong> · {{ link.created_at }}<br>{{ link.reason }}
+      {% for row in history %}
+      <li>
+        <a href="{{ row.source_url }}">{{ row.source.workbook.display_name }} · {{ row.source_label }}（映射 v{{ row.source.revision }}）</a> ↔
+        <a href="{{ row.target_url }}">{{ row.target.workbook.display_name }} · {{ row.target_label }}（映射 v{{ row.target.revision }}）</a><br>
+        <strong>{% if row.request_id %}本组最新判断{% else %}历史判断{% endif %} · {{ row.link.get_decision_display }}</strong> · {{ row.link.created_at }}<br>{{ row.link.reason }}
+        {% if row.request_id %}
+        <details>
+          <summary>重新核对这两条候选</summary>
+          <form method="post" class="form-grid">
+            {% csrf_token %}
+            <input type="hidden" name="left" value="{{ row.source.pk|unlocalize }}">
+            <input type="hidden" name="right" value="{{ row.target.pk|unlocalize }}">
+            <input type="hidden" name="request_id" value="{{ row.request_id }}">
+            <label>复核判断<select name="decision" required>
+              <option value="">请选择</option>
+              {% for code, label in decisions %}<option value="{{ code }}">{{ label }}</option>{% endfor %}
+            </select></label>
+            <label>本次依据<textarea name="reason" required maxlength="1000" rows="3"></textarea></label>
+            <button class="button secondary small" type="submit">追加判断并保留原记录</button>
+          </form>
+        </details>
+        {% endif %}
       </li>
       {% empty %}<li>暂无关联判断。</li>{% endfor %}
     </ul>

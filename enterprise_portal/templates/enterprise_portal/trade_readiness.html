@@ -1,0 +1,29 @@
+<section>
+<h2>待跟进 {{ readiness_page.paginator.count }} 单 · 优先核对 {{ urgent_count }} 单</h2>
+<p>交期已到、到料有风险、指定设备占用重叠、工序预计晚交，或同单已有款式齐料但缺料款还未排工序时，优先核对。再按交期由近到远排列，同日优先显示已核对且齐料的订单。不会自动改排期。</p>
+<small>齐套按合格到货和余料转入的总量判断，包含已领用部分。总量不代表连续可用长度，整段用料请核对每卷余长和实物。开工前另核领料、人手和设备。仅显示已登记款式且有合同或备料的未出运单，工序全完且物料齐全的单据不再列出。</small></section>
+{% load l10n %}
+{% for r in readiness_page %}<section>
+<h2>{% if r.urgent %}<em>优先核对</em> · {% endif %}{{ r.number }} · {{ r.customer }}</h2>
+<p>交期 {{ r.due|date:"Y-m-d" }}　{{ r.label }}　按总量已齐 {{ r.ready|length }}/{{ r.count }} 款</p>
+{% if r.machine_overlap %}<aside>{{ r.machine_overlap }}</aside>{% endif %}
+{% if r.unknown_fit %}<p>指定设备适用性待核对，请确认能否完成本单工序。</p>{% endif %}
+{% if r.stoppages %}
+<aside>本单未完工序指定的设备或所在设备组有停机记录。请核实可用设备和交期，原排期未改。
+{% for fault in r.stoppages %}<a href="?report=equipment&amp;machine={{ fault.machine_id|unlocalize }}#affected">{{ fault.station }} · {{ fault.code }} 停机中</a>{% endfor %}
+</aside>
+{% endif %}
+{% if r.finish %}<p>{% if r.machine_overlap or r.stoppages or r.unknown_fit %}按原排期预计最晚{% else %}已排工序预计最晚{% endif %} {{ r.finish|date:"Y-m-d" }} 完成{% if r.late %} · <em>影响整单交期</em>{% endif %}</p>{% endif %}
+{% if r.ready and r.missing %}<p>已齐款号 · {{ r.ready|join:"、" }}</p>{% endif %}
+{% if r.unplanned %}<p>未排工序 · {{ r.unplanned|join:"、" }}</p>
+<p>整单完工时间待核对。{% if r.missing %}请补齐以上款式的物料和排期，再确认能否一起出货。{% else %}如需整段用料，请核对每卷余长和实物，确认连续可用长度。请补排以上款式的工序，再确认能否一起出货。{% endif %}</p>{% endif %}
+{% if r.missing %}<details {% if r.urgent %}open{% endif %}><summary>待补齐 {{ r.missing|length }} 项</summary>
+{% for gap in r.missing %}<p>{{ gap }}</p>{% endfor %}</details>{% endif %}
+<nav class="tabs"><a href="?order={{ r.pk }}&amp;tab={{ r.tab }}">处理本单</a>
+{% if r.tab != 'material' %}<a href="?order={{ r.pk }}&amp;tab=material">核对物料</a>{% endif %}
+{% if r.tab != 'plan' %}<a href="?order={{ r.pk }}&amp;tab=plan">查看排期</a>{% endif %}</nav>
+</section>{% empty %}<section>暂无需要跟进的生产单。</section>{% endfor %}
+<nav class="tabs">
+{% if readiness_page.has_previous %}<a href="?report=readiness&amp;page={{ readiness_page.previous_page_number }}">上一页</a>{% endif %}
+{% if readiness_page.has_next %}<a href="?report=readiness&amp;page={{ readiness_page.next_page_number }}">下一页</a>{% endif %}
+</nav>

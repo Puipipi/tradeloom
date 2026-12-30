@@ -1,1 +1,37 @@
-{{ form.non_field_errors }}<div class="fields">{% for field in form %}<label {% if field.field.widget.input_type == 'checkbox' or field.field.widget.attrs.rows %}class="wide"{% endif %}>{{ field.label }}{% if not field.field.required %}（选填）{% endif %}{{ field }}{{ field.errors }}</label>{% endfor %}</div>
+{{ form.non_field_errors }}
+<div class="fields">
+{% for field in form %}
+{% if not form.extra_names or field.name not in form.extra_names %}
+{% if field.is_hidden %}{{ field }}
+{% elif field.field.widget.allow_multiple_selected %}
+<fieldset class="wide multiple"><legend>{{ field.label }}</legend>{{ field }}{{ field.errors }}</fieldset>
+{% elif field.name != 'usage_reason' %}
+<label {% if field.field.widget.input_type == 'checkbox' or field.field.widget.attrs.rows %}class="wide"{% endif %}>{% if limited and step_tab == "report" and field.field.widget.input_type == "number" %}本次{% endif %}{{ field.label }}{% if field.name == 'offer' %}（正向必选）{% elif field.field.required_when %}（{{ field.field.required_when }}）{% elif not field.field.required and field.name != 'spare_pricing' %}（选填）{% endif %}{{ field }}{{ field.errors }}</label>
+{% elif field.errors or field.value %}
+<label class="wide">{{ field.label }}{{ field }}{{ field.errors }}</label>
+{% endif %}
+{% endif %}
+{% endfor %}
+</div>
+{% if form.extra_inputs %}
+<details data-extra-fields {% if form.extra_open %}open{% endif %}>
+<summary>{{ form.extra_title }}</summary>
+{% if limited and tab == "report" %}
+<p>按批号记录时，请填齐物料编号、库存单位和验收批号，并勾选下方核对项。{% if not warning and not report_review and not trade_saved %}日报不接收附件。如需归档原件，请交给单据负责人。{% endif %}</p>
+{% endif %}
+<p>{{ form.extra_note }}</p>
+<div class="fields">
+{% for field in form.extra_inputs %}{% if field.field.widget.allow_multiple_selected %}
+<fieldset class="wide multiple"><legend>{{ field.label }}</legend>{{ field }}{{ field.errors }}</fieldset>
+{% else %}<label>{{ field.label }}{{ field }}{{ field.errors }}</label>{% endif %}{% endfor %}
+</div>
+</details>
+{% endif %}
+{% if form.fee_rows %}
+<details data-process-fees {% if form.fee_open or fee_hints %}open{% endif %}>
+<summary>工艺加价 · 另收时填写</summary>
+{% for code,name,amount in fee_hints %}<p>款号 {{ code }} 品名提到 {{ name }} +{{ amount }}，请先确认计价单位和币种。</p>{% endfor %}
+<p>金额均填人民币。每采购单位按含损耗的采购量算，每件按成品数量算。原报价、其他费用已含或不适用时，选择「已含或不另计」，金额留空。</p>
+{% for row in form.fee_rows %}{% if forloop.counter == 4 %}<details {% if form.more_fees %}open{% endif %}><summary>继续填写其他工艺</summary>{% endif %}<div class="fields">{% for field in row %}
+<label>{{ field.label }}{{ field }}{{ field.errors }}</label>{% endfor %}</div>{% if forloop.last %}</details>{% endif %}{% endfor %}
+</details>{% endif %}

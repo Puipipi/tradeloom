@@ -1,0 +1,16 @@
+<section id="proof"><details open><summary>产前样确认与整改 · {{ proofs|length }} 款</summary>
+<p>需要客户看样的款式在这里登记。退回后请换复样编号，记录复验结果。核对点会写入生产指令和采购草稿。改款或重做样品后须重新核对指令。这里不记费用。</p>
+{% if proof_pending %}<aside>尚未确认当前版本　{{ proof_pending|join:"、" }}</aside>{% endif %}
+{% if trade_saved == "proof_saved" %}<p role="status">产前样记录已保存。</p>{% endif %}
+{% for item,row in proofs.items %}<p><strong>{{ item }} · {{ row.details.version }}</strong>　{{ row.details.decision }}　{{ row.details.location }}</p>{% endfor %}
+{% if groups.proof %}<details><summary>历次送样与客户意见</summary>
+{% for row in groups.proof reversed %}{% with d=row.details %}
+<p>{{ row.created|date:"Y-m-d H:i" }}　{{ d.item }} · {{ d.version }} · 款式记录 #{{ d.design_id }} · 产前样记录 #{{ row.pk }}　{{ d.decision }}　{{ d.evidence }}
+{% if d.defect %}　问题　{{ d.defect }}{% endif %}{% if d.correction %}　复验　{{ d.correction }}{% endif %}　{{ d.checkpoint }}　{{ d.location }}</p>
+{% endwith %}{% endfor %}</details>{% endif %}
+{% if groups.stock or groups.plan or released %}<p>已收料或排产，产前样已锁定，变更请另开修订单。</p>{% else %}
+<form method="post" action="?order={{ order.pk }}&amp;tab=sample#proof">
+{% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
+{% include "enterprise_portal/trade_fields.html" with form=proof_form %}
+<button name="action" value="proof">保存本次确认</button>
+</form>{% endif %}</details></section>

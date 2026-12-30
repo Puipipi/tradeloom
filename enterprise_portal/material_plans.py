@@ -16,14 +16,14 @@ from workbench.intake.mapping import build_mapping, fingerprint
 from workbench.intake.schemas import SCHEMA_VERSION, MappingError
 from workbench.materials.rules import BLOCKING, CONFIRM, evaluate_line
 from workbench.materials.store import load_items
-from workbench.models import ProductionRequirementRevision
+from workbench.models import MaterialItem, ProductVariant, ProductionRequirementRevision
 
 from .models import WorkbookRequirementDraft
 from .policy import capability_policy
 from .production_requirements import LABELS, _number, _url
-from .source_fields import COORDINATE, _source_snapshot
+from .source_fields import COORDINATE, FORMULA_NOTICE, _source_snapshot
 from .variant_catalog import VariantCatalogError, load_variants, parse_components, resolve_variant, save_variant
-from .workbook_plan_sources import bind_source_selections, plan_source_choices, source_tokens
+from .workbook_plan_sources import bind_source_selections, cached_plan_tokens, plan_source_choices, source_tokens
 from .workbooks import UNAVAILABLE, own_imports
 
 CONFIRMED = ProductionRequirementRevision.Status.CONFIRMED
@@ -79,7 +79,7 @@ def _check_row(reference, quantity, unit, items, ref, owner_id, variants):
         issues = []
         if variant.disabled:
             issues.append({"issue_key": "disabled_variant", "item_ref": ref,
-                           "question": "该机型已停用，请确认是否仍适用。", "severity": BLOCKING,
+                           "question": "该机型已停用，请改用已启用的机型并重新保存物料明细。", "severity": BLOCKING,
                            "detail": {"variant_code": variant.variant_code}})
         try:
             parsed_quantity = Decimal(quantity)
@@ -128,6 +128,30 @@ def _check_row(reference, quantity, unit, items, ref, owner_id, variants):
         "resolution": check.resolution.status,
         "issues": [issue.to_dict() for issue in check.issues],
     }
+
+
+def verify_material_catalog(lines, owner_id):
+    """Re-resolve against a single catalog, including newly introduced code collisions."""
+    codes = {" ".join(row["material"].split()).upper() for row in lines}
+    variants = tuple(ProductVariant.objects.select_for_update().filter(
+        owner_id=owner_id, variant_code__in=codes,
+    ).order_by("pk").prefetch_related("components"))
+    if any(variant.disabled for variant in variants):
+        raise MappingError("requirement_variant_disabled")
+    # A reference may be an alias. Lock the resolved codes, not the text from Excel.
+    item_codes = {row["item_ref"]["name"] for row in lines if row.get("item_ref") and not row.get("variant_ref")}
+    if item_codes:
+        locked = MaterialItem.objects.select_for_update().filter(item_code__in=item_codes).order_by("pk")
+        if any(locked.values_list("disabled", flat=True)):
+            raise MappingError("requirement_item_disabled")
+    items = load_items()
+    for n, row in enumerate(lines, 1):
+        checked = _check_row(row["material"], row["quantity"], row.get("unit") or None,
+                             items, f"material:{n}", owner_id, variants)
+        if any(checked[key] != row.get(key) for key in ("item_ref", "variant_snapshot", "issues")):
+            if row.get("variant_ref"):
+                raise MappingError("requirement_variant_changed")
+            raise MappingError("requirement_item_changed")
 
 
 def _material_values(snapshot, text, owner_id):
@@ -479,6 +503,7 @@ def plan_or_material_page(request, import_id):
     latest = draft.revisions.order_by("-revision").first()
     context = {
         "business_embed": True, "enterprise_business_pane": True, "record": record, "requirement": requirement,
+        "formula_notice": FORMULA_NOTICE,
         "error": error, "mapping": mapping, "mode": tab, "return_url": return_url,
         "requirement_url": _url(record, draft.candidate.mapping, version=revision),
         "requirement_kind": "历史参考" if draft.record_kind == "historical_reference" else "新需求",
@@ -495,6 +520,8 @@ def plan_or_material_page(request, import_id):
             )
         else:
             context.update(_plan_context(requirement, selected, flags))
+            if context["plan"]:
+                context["cached_tokens"] = cached_plan_tokens(context["plan"], record.owner_id)
             if context["can_plan"]:
                 context["plan_source_choices"] = plan_source_choices(record.owner_id)
             if plan_submission is not None and error and context["can_plan"]:

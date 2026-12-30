@@ -17,6 +17,50 @@
       <div class="missing-row"><span>待补</span>{% for label in product.missing_fields %}<span class="missing-chip">{{ label }}</span>{% endfor %}</div>
     {% endif %}
   </section>
+  {% if sku_lookup %}
+  <section class="panel" id="sku-orders">
+    <div class="panel-heading"><h2>客户货号与包装</h2></div>
+    {% if sku_lookup.id %}
+      <p>{{ sku_lookup.number }} · 单据客户 {{ sku_lookup.customer }} · 本单同款号最新记录 {{ sku_lookup.created|date:"Y-m-d H:i" }} · 款式记录 #{{ sku_lookup.design_id }}</p>
+      {% if sku_lookup.relinked %}
+      <p role="status">本款登记后有新的客户关联或解除关联记录。请从本单款式历史核对原始资料，勿直接沿用原货号、包装或条码。</p>
+      {% else %}
+      <p>{% if sku_lookup.proof_id %}产前样记录 #{{ sku_lookup.proof_id }} · {{ sku_lookup.proof_status }}{% else %}本单此款暂无产前样记录{% endif %}。仅供核对本单，不代表复单授权。</p>
+      <div class="field-readout">
+        {% for label, value in sku_lookup.facts %}<div><span>{{ label }}</span><strong>{{ value|default:"—" }}</strong></div>{% endfor %}
+      </div>
+      {% endif %}
+      {% url 'enterprise-trade-operations' as operations %}{% url 'enterprise-trade-shipping' as shipping %}
+      <nav class="customer-context-nav" aria-label="核对所选订单">
+        <a class="customer-context-link" href="?{{ lookup_filters.urlencode }}#sku-orders">重选订单</a>
+        <a class="customer-context-link" href="{{ operations }}?order={{ sku_lookup.id }}&amp;tab=design">本单款式历史</a>
+        <a class="customer-context-link" href="{{ operations }}?order={{ sku_lookup.id }}&amp;tab=sample#proof">本单产前样历史</a>
+        <a class="customer-context-link" href="{{ shipping }}?order={{ sku_lookup.id }}&amp;tab=pack">本单装箱记录</a>
+        <a class="customer-context-link" href="{{ operations }}?order={{ sku_lookup.id }}&amp;tab=cost">本单成本与报价</a>
+        <a class="customer-context-link" href="{{ shipping }}?order={{ sku_lookup.id }}&amp;tab=ship">本单出货与发票</a>
+      </nav>
+    {% elif sku_lookup.choices %}
+      {% if sku_lookup.page_changed %}<p role="status">请求的订单页不存在，已显示最后一页。</p>{% endif %}
+      <form method="get" action="#sku-orders">
+        {% for key, value in lookup_filters.items %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+        <label>按款号核对（按更新顺序，每页最多 20 单）<select name="sku_order" required>
+          <option value="">请选择订单</option>
+          {% for id, number in sku_lookup.choices %}<option value="{{ id }}">{{ number }}</option>{% endfor %}
+        </select></label>
+        <button class="button secondary" type="submit">查看本单记录</button>
+      </form>
+      {% with orders=sku_lookup.choices %}
+      {% if orders.has_other_pages %}
+      <nav class="customer-context-nav" aria-label="同款号订单分页">
+        {% if orders.has_previous %}<a class="customer-context-link" href="{% querystring lookup_filters sku_order_page=orders.previous_page_number %}#sku-orders">上一页</a>{% endif %}
+        <span>第 {{ orders.number }} / {{ orders.paginator.num_pages }} 页 · 共 {{ orders.paginator.count }} 单</span>
+        {% if orders.has_next %}<a class="customer-context-link" href="{% querystring lookup_filters sku_order_page=orders.next_page_number %}#sku-orders">下一页</a>{% endif %}
+      </nav>
+      {% endif %}
+      {% endwith %}
+    {% else %}<p>暂无同款号订单。</p>{% endif %}
+  </section>
+  {% endif %}
   <section class="panel">
     <div class="panel-heading"><h2>版本历史</h2></div>
     <div class="revision-list">

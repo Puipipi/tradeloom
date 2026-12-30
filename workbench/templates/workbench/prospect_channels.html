@@ -1,0 +1,28 @@
+<details class="panel" id="channels"{% if channels_open %} open{% endif %}>
+  <summary>常用搜索渠道与检索词 · {{ channels.paginator.count }} 条</summary>
+  <p>只保存自己试过的渠道名称与公开检索词。请勿填写网址、联系人或内部资料。套用后可改词另存或复制到所选渠道，不会打开网站或发出查询。</p>
+  {% if request.GET.reuse %}<p role="status">已带入保存的检索词。修改后保存为新条目，内容相同只保留一条。</p>{% endif %}
+  <form method="post" action="{% url 'enterprise-prospect-discovery' %}#channels" autocomplete="off">
+    {% if channel_options %}
+      <p>可在名称栏选用原地区和买方类型的常用渠道，也可直接填新名称。</p>
+    {% endif %}
+    <datalist id="regional-channels">{% for name in channel_options %}<option value="{{ name }}"></option>{% endfor %}</datalist>
+    {% csrf_token %}{{ channel_form.as_p }}
+    <button type="submit">保存常用检索词</button>
+    <a href="?channel_page=1#channels">清空重填</a>
+  </form>
+  {% for entry in channels %}
+    <article>
+      <strong>{{ entry.site.channel }}</strong> · {{ entry.market }} · {{ entry.site.language }} · {% if entry.mode == 'retailer' %}下游零售商{% else %}销售或采购中间人{% endif %}
+      <label>检索词<input readonly value="{{ entry.product }}"></label>
+      <a href="?reuse={{ entry.pk }}#channels">套用并另存</a>
+      <details><summary>移除这条常用检索词</summary>
+        <form method="post" action="{% url 'enterprise-prospect-discovery' %}#channels">{% csrf_token %}
+          <button type="submit" name="manual-remove" value="{{ entry.pk }}">确认移除</button>
+        </form>
+      </details>
+    </article>
+  {% endfor %}
+  {% if channels.has_previous %}<a href="?channel_page={{ channels.previous_page_number }}#channels">上一页渠道</a>{% endif %}
+  {% if channels.has_next %}<a href="?channel_page={{ channels.next_page_number }}#channels">下一页渠道</a>{% endif %}
+</details>

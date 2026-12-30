@@ -88,10 +88,19 @@ class RegistrarUpdateForm(forms.Form):
 
 
 def checked_factories(selected):
-    groups = list(Group.objects.select_for_update().filter(pk__in=[g.pk for g in selected]))
+    groups = list(Group.objects.select_for_update().filter(pk__in=[g.pk for g in selected]).order_by("pk"))
     if len(groups) != len(selected) or any(not g.name.startswith("工厂:") or g.permissions.exists() for g in groups):
         raise ValidationError("工厂组已变化或带有额外权限，请在管理后台核对。")
     return groups
+
+
+def _factory_ids(user):
+    # The target account is locked (or newly inserted). Read its actual memberships
+    # now, never the submitted choices or a later state observed by the callback.
+    ids = (user.groups.through.objects.select_for_update(of=("self",))
+           .filter(user_id=user.pk, group__name__startswith="工厂:")
+           .order_by("group_id").values_list("group_id", flat=True))
+    return "[" + ",".join(map(str, ids)) + "]"
 
 
 @login_required
@@ -129,10 +138,15 @@ def setup(request):
                         raise PermissionDenied
                     if action == "factory":
                         target_pk = Group.objects.create(name=form.cleaned_data["factory_name"]).pk
+                        changes = ""
                     else:
                         role = registrar_group()
                         factories = checked_factories(form.cleaned_data["factory_groups"])
                         if action == "create":
+                            # A validated account request is auditable even if creation rolls back.
+                            # Only the commit callback records a target or granted access.
+                            audit.info("registrar_create_requested actor_id=%s", actor.pk)
+                            before, active = "[]", "none"
                             user = form.save()
                         else:
                             try:
@@ -141,10 +155,15 @@ def setup(request):
                                 raise ValidationError("请选择可由此入口管理的登记员。")
                             if not manageable_target(user, actor):
                                 raise ValidationError("此账号含其他角色、授权或管理身份，请使用原管理后台；未修改账号。")
+                            before, active = _factory_ids(user), int(user.is_active)
                             change_registrar_status(user, form.cleaned_data["is_active"])
                         user.groups.set([role, *factories])
                         target_pk = user.pk
-                audit.info("registrar_setup actor_id=%s target_id=%s action=%s", request.user.pk, target_pk, action)
+                        user.refresh_from_db(fields=["is_active"])
+                        changes = (f" factory_ids_before={before} factory_ids_after={_factory_ids(user)}"
+                                   f" active_before={active} active_after={int(user.is_active)}")
+                    event = f"registrar_setup actor_id={actor.pk} target_id={target_pk} action={action}{changes}"
+                    transaction.on_commit(lambda: audit.info(event), robust=True)
                 messages.success(request, "设置已保存；既有登记记录的工厂归属保持不变。")
                 return redirect("enterprise-registrar-setup")
             except ValidationError as exc:

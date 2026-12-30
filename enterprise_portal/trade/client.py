@@ -56,8 +56,29 @@ class TradeError(Exception):
 
 
 def normalize_hs6(raw: object) -> str | None:
-    digits = re.sub(r"\D", "", str(raw or ""))
-    return digits[:6] if len(digits) >= 6 else None
+    """Extract the common prefix of one code, never digits from free text or a list."""
+    text = str(raw or "").strip().translate(str.maketrans("ＨＳｈｓ．－：　", "HShs.-: "))
+    text = re.sub(r"[ \u00a0\u202f]+", " ", text)
+    text = re.sub(r"^hs(?:6(?=[: ])| *(?:code|编码))? *[:-]? *", "", text, flags=re.I)
+    # Accept contiguous national extensions without imposing a country-specific length.
+    # Grouped HS6 is 4+2 or 2+2+2. A separate full code cannot be an extension.
+    groups = re.split(r"[. -]", text)
+    if not all(part.isdecimal() for part in groups):
+        return None
+    if len(groups[0]) >= 6:
+        prefix, suffix = groups[0], groups[1:]
+    else:
+        count = 2 if len(groups[0]) == 4 else 3
+        prefix, suffix = "".join(groups[:count]), groups[count:]
+        if len(prefix) != 6 or any(len(part) != 2 for part in groups[1:count]):
+            return None
+    # Three pairs after a complete number, or a delimiter change before a second
+    # grouped code, can signal two pasted identifiers rather than a single code.
+    if sum(map(len, suffix)) >= 6 and (len(groups[0]) >= 6 or len(set(re.findall(r"[. -]", text))) > 1):
+        return None
+    if suffix and (len(suffix[-1]) not in (2, 4) or any(len(part) != 2 for part in suffix[:-1])):
+        return None
+    return "".join(str(int(c)) for c in prefix[:6])
 
 
 def market_label(code: str) -> str:
@@ -125,15 +146,24 @@ def _query(**params: object) -> str:
     return urllib.parse.urlencode(values, safe=",")
 
 
+def _integer(value: object) -> int:
+    # JSON booleans and fractional dimensions must not become valid observation keys.
+    if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
+        raise ValueError("expected a whole number")
+    return int(value)
+
+
 def _number(value: object) -> float | None:
     try:
         if value is None or value == "":
             return None
+        if isinstance(value, bool):
+            raise ValueError("expected a numeric value")
         number = float(value)
         if not math.isfinite(number):
             raise TradeError("trade_invalid_response", "non_finite_number")
         return number
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise TradeError("trade_invalid_response", "invalid_number") from exc
 
 
@@ -145,11 +175,10 @@ def _row(item: dict, hs6: str, year: int, reporters: set[int], flow: str) -> dic
         reporter_raw = item.get("reporterCode")
         partner_raw = item.get("partnerCode")
         period_raw = str(item.get("period") or "")
-        if (isinstance(reporter_raw, bool) or isinstance(partner_raw, bool)
-                or not re.fullmatch(r"\d{4}", period_raw)):
+        if not re.fullmatch(r"\d{4}", period_raw):
             raise ValueError("invalid dimension type")
-        reporter = int(reporter_raw)
-        partner = int(partner_raw)
+        reporter = _integer(reporter_raw)
+        partner = _integer(partner_raw)
         period = int(period_raw)
     except (TypeError, ValueError):
         raise TradeError("trade_invalid_response", "invalid_dimensions") from None
@@ -214,7 +243,7 @@ def fetch(hs6: str, year: int, reporters: tuple[int, ...], *, partners=(PARTNER_
         raise TradeError("trade_unavailable", "invalid_data")
     count_value = payload.get("count")
     try:
-        count = int(count_value) if count_value is not None else len(data)
+        count = _integer(count_value) if count_value is not None else len(data)
     except (TypeError, ValueError):
         raise TradeError("trade_invalid_response", "invalid_count") from None
     if count < len(data):

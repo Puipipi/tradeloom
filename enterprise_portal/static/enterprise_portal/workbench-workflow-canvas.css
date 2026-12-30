@@ -22,11 +22,35 @@
   background:var(--tl-theme-panel);
   font:14px/1.4 system-ui,sans-serif;
 }
+/* Keep the surface measurable for the initial fit while input is blocked. */
+.workbench-workflow > .tl-wf[inert] {visibility:hidden}
+.wf-startup {
+  position:fixed;
+  inset:0;
+  overflow:auto;
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  justify-content:safe center;
+  gap:10px;
+  padding:12px;
+  text-align:center;
+  overflow-wrap:anywhere;
+  font-size:var(--wb-font-body,14px);
+  color:var(--wb-theme-text,var(--tl-theme-text));
+}
+.wf-startup p {margin:0}
+.wf-startup a {
+  color:inherit;
+  border:1px solid var(--wb-theme-border,var(--tl-theme-border));
+  border-radius:6px;
+  padding:5px 10px;
+}
 .workbench-workflow .tl-wf-tabs a,
 .workbench-draft-tab {
   display:block;
   flex:none;
-  max-width:16em;
+  max-width:min(16em,100%);
   overflow:hidden;
   text-overflow:ellipsis;
   white-space:nowrap;
@@ -40,6 +64,16 @@
   background:var(--tl-surface);
 }
 .workbench-workflow .tl-wf-tabs [data-rename-tab][hidden] {display:none}
+.workbench-workflow .tl-wf-page {
+  flex:none;
+  padding:2px 6px;
+  color:inherit;
+  text-decoration:none;
+  white-space:nowrap;
+  border-radius:4px;
+}
+.workbench-workflow .tl-wf-page:is(:hover,:focus-visible) {background:var(--tl-surface)}
+.workbench-workflow [data-undo-delete][hidden] {display:none}
 .workbench-workflow .tl-wf-tab-rename input {
   box-sizing:border-box;
   width:16em;
@@ -58,6 +92,29 @@
 }
 .workbench-workflow .tl-wf-toolbar a {color:inherit}
 .workbench-workflow .tl-wf-surface:active {cursor:grabbing}
+.workbench-workflow .tl-wf-body:has(> .tl-wf-surface[inert]) {user-select:none}
+.workbench-workflow .tl-wf :is(.tl-wf-toolbar,.tl-wf-body) button[data-locate-added] {
+  flex:none;
+  white-space:nowrap;
+  background:var(--tl-surface);
+  border:1px solid var(--wf-key,var(--tl-accent));
+  color:var(--tl-ink);
+  border-radius:0;
+  outline-offset:-2px;
+}
+.workbench-workflow .tl-wf-body button[data-locate-added] {
+  position:absolute;
+  top:100%;
+  right:8px;
+  font:inherit;
+  font-size:var(--wf-text);
+  line-height:1.4;
+  padding:0 6px;
+  cursor:pointer;
+}
+.workbench-workflow .tl-wf button[data-locate-added]:focus-visible {
+  outline:2px solid var(--wf-key,var(--tl-accent));
+}
 .workbench-workflow .tl-wf-layer {pointer-events:none}
 .workbench-workflow :is(.tl-wf-edge,.tl-wf-node,.tl-wf-port) {pointer-events:none;cursor:inherit}
 .workbench-workflow [data-node-index] {pointer-events:auto;cursor:move}
@@ -65,13 +122,183 @@
 .workbench-workflow [data-edge-from]:focus-visible {stroke:var(--tl-accent);stroke-width:4}
 .workbench-workflow button[data-port] {pointer-events:auto;padding:0;color:inherit;cursor:crosshair;font:inherit}
 .workbench-workflow [data-port][aria-pressed="true"] {background:var(--tl-accent)}
-.workbench-workflow .tl-wf-view-tools > :is([data-arrange],[data-copy-markdown]) {display:inline-block}
+.workbench-workflow .tl-wf-view-tools > button:is([data-arrange],[data-copy-markdown]) {display:inline-block}
 .workbench-workflow [data-node-message] {margin:0}
+.workbench-workflow .wf-feedback {
+  flex:0 1 auto;
+  min-height:0;
+  max-height:min(39cqh,12em);
+  overflow:auto;
+  overscroll-behavior:contain;
+  font-size:var(--wf-text);
+  line-height:1.45;
+  overflow-wrap:anywhere;
+}
+.workbench-workflow .wf-ticket:has([data-receipt-toggle]:not([hidden])) {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) auto;
+  align-items:center;
+  column-gap:8px;
+  padding:4px 8px;
+  border-top:1px solid var(--tl-border);
+  background:color-mix(in srgb,var(--tl-accent) 7%,var(--tl-surface));
+}
+.workbench-workflow [data-workflow-receipt] {
+  margin:0;
+  color:var(--tl-ink);
+  border-inline-start:3px solid var(--tl-accent);
+  padding-inline-start:8px;
+}
+.workbench-workflow .wf-ticket button {
+  grid-area:1/2;
+  align-self:start;
+  position:sticky;
+  top:2px;
+  min-height:var(--wf-height);
+  font:inherit;
+  padding:1px 6px;
+  color:var(--tl-ink);
+  background:var(--tl-surface);
+  border:1px solid var(--tl-border);
+  border-radius:5px;
+  white-space:nowrap;
+}
+.workbench-workflow .wf-ticket button[aria-expanded="false"] {
+  grid-column:1/-1;
+  justify-self:start;
+}
+.workbench-workflow .wf-ticket [data-receipt-check] {
+  min-inline-size:calc(4em + 14px);
+}
+/* A reply is a message, never a checkmark for delivery. Keep the original
+   text and controls readable with forced colors or motion disabled. */
+.workbench-workflow .wf-receipt-mark {display:none}
+.workbench-workflow .wf-ticket[data-receipt-state] {
+  --receipt-color:color-mix(in srgb,#d98b1b 74%,var(--tl-ink));
+  &[data-receipt-state="reply"] {--receipt-color:color-mix(in srgb,#0eae96 72%,var(--tl-ink))}
+  &[data-receipt-state="stopped"] {--receipt-color:color-mix(in srgb,#e35b62 70%,var(--tl-ink))}
+  &:is([data-receipt-state="sent"],[data-receipt-state="unfinished"],[data-receipt-state="checking"]) {
+    --receipt-color:color-mix(in srgb,var(--tl-accent) 78%,var(--tl-ink));
+  }
+  &:has([data-receipt-toggle]:not([hidden])) {
+    background:color-mix(in srgb,var(--receipt-color) 8%,var(--tl-surface));
+    box-shadow:inset 3px 0 var(--receipt-color);
+  }
+  &:has([data-workflow-receipt]:not([hidden])) .wf-receipt-mark {
+    display:block;
+    grid-area:1/1;
+    align-self:center;
+    width:1.18em;
+    height:1.18em;
+    color:var(--receipt-color);
+    pointer-events:none;
+  }
+  & [data-workflow-receipt] {
+    grid-area:1/1;
+    border:0;
+    padding-inline-start:1.7em;
+  }
+  & .wf-receipt-mark path {display:none}
+  &:is([data-receipt-state="sent"],[data-receipt-state="unfinished"]) .wf-wait,
+  &[data-receipt-state="checking"] .wf-reading,
+  &[data-receipt-state="reply"] .wf-answer,
+  &[data-receipt-state="stopped"] .wf-ended,
+  &[data-receipt-state="conflict"] .wf-attention,
+  &[data-receipt-state="rejected"] .wf-attention,
+  &:is([data-receipt-state="unknown"],[data-receipt-state="mixed"],[data-receipt-state="stale"],
+      [data-receipt-state="denied"],[data-receipt-state="manual"],[data-receipt-state="copied"]) .wf-attention {display:block}
+}
+@media (prefers-reduced-motion:no-preference) {
+  .workbench-workflow .wf-ticket[data-receipt-state="checking"] .wf-receipt-mark {
+    animation:wf-receipt-check 850ms linear infinite;
+  }
+}
+@keyframes wf-receipt-check {to {transform:rotate(1turn)}}
+.workbench-workflow .wf-ticket:has([data-receipt-check]:not([hidden])) {
+  grid-template-columns:minmax(0,1fr) auto auto;
+}
+.workbench-workflow .wf-ticket:has([data-receipt-check]:not([hidden])) [data-receipt-toggle] {
+  grid-column:3;
+}
+@container (width < 375px) {
+  .workbench-workflow .wf-ticket:has([data-receipt-check]:not([hidden])) {
+    grid-template-columns:minmax(0,1fr) auto;
+    row-gap:3px;
+  }
+  .workbench-workflow .wf-ticket:has([data-receipt-check]:not([hidden])) [data-workflow-receipt] {
+    grid-area:1/1/2/-1;
+  }
+  .workbench-workflow .wf-ticket:has([data-receipt-check]:not([hidden])) [data-receipt-toggle] {
+    grid-area:2/2;
+    position:static;
+  }
+  .workbench-workflow .wf-ticket [data-receipt-check] {
+    position:static;
+    grid-area:2/1;
+    justify-self:end;
+  }
+}
+.workbench-workflow .wf-ticket button[data-receipt-locate] {display:none}
+.workbench-workflow [data-local-node-files="true"] .wf-ticket[data-receipt-state="reply"]:has([data-receipt-locate]):has([data-receipt-check]:not([hidden])) {
+  grid-template-columns:minmax(0,1fr) auto auto auto;
+  & button[data-receipt-locate] {display:block;grid-area:1/3;color:var(--tl-ink)}
+  & [data-receipt-toggle] {grid-area:1/4}
+  @container (width < 610px) {
+    grid-template-columns:minmax(0,1fr) auto auto;
+    gap:3px;
+    & [data-workflow-receipt] {grid-area:1/1/2/-1}
+    & button {position:static;padding-inline:4px}
+    & [data-receipt-check] {grid-area:2/1;justify-self:end;min-inline-size:auto}
+    & button[data-receipt-locate] {grid-area:2/2}
+    & [data-receipt-toggle] {grid-area:2/3}
+  }
+}
+.workbench-workflow .wf-ticket textarea {
+  grid-column:1/-1;
+  margin-block:5px 1px;
+  width:100%;
+  box-sizing:border-box;
+  resize:vertical;
+  height:5em;
+  padding:6px;
+  border:1px solid var(--tl-border);
+  border-radius:5px;
+  color:var(--tl-ink);
+  background:var(--tl-surface);
+  font:inherit;
+}
+@container (height < 220px) {
+  .workbench-workflow .wf-feedback {max-height:22cqh}
+  .workbench-workflow .wf-ticket:has([data-receipt-toggle]:not([hidden])) {padding-block:1px}
+  .workbench-workflow .wf-feedback:has([data-receipt-toggle][aria-expanded="true"]:not([hidden])) {
+    position:absolute;
+    inset:auto 0 0;
+    z-index:4;
+    max-height:50cqh;
+    background:var(--tl-surface);
+    box-shadow:0 -4px 16px #0002;
+  }
+  .workbench-workflow .tl-wf .wf-feedback:has([data-receipt-check]:not([hidden])) {
+    max-height:68cqh;
+  }
+  .workbench-workflow .wf-feedback:has([data-receipt-toggle][aria-expanded="false"]:not([hidden])) {
+    display:flex;
+    align-items:start;
+    gap:3px;
+    & .wf-ticket {flex:none}
+  }
+  .workbench-workflow .wf-ticket button[aria-expanded="false"] {padding-inline:3px}
+}
+/* The generated workflow stylesheet sets the folder group to flex. The
+   native host alone decides when an authorized folder may be shown. */
+.workbench-workflow .tl-wf-toolbar [hidden] {display:none}
+.workbench-workflow .tl-wf-edge[data-edge-from] {marker-end:url(#wf-direction)}
 .workbench-workflow .tl-wf-project-folder:not([hidden]) {
   display:inline-flex;
   align-items:center;
   gap:2px;
-  border-inline-start:2px solid #eab308;
+  border-inline-start:2px solid var(--tl-border);
+  font-size:inherit;
   background:var(--tl-surface);
 }
 .tl-wf-project-folder [data-project-folder-card] {
@@ -98,6 +325,478 @@ dialog.workbench-node-editor {position:fixed;inset:1rem 1rem auto auto;margin:0;
 .workbench-node-editor .tl-wf-dialog-header {cursor:default}
 .workflow-node-window .workbench-node-editor {width:auto;padding:10px;box-sizing:border-box}
 .workflow-node-window .tl-wf-inspector {box-shadow:none;border-color:var(--tl-border)}
-@container (max-width:28em) {
+
+/* Use the host's scale and palette when embedded. Keep the standalone defaults. */
+.workbench-workflow .tl-wf {
+  --tl-surface:var(--wb-theme-panel,var(--tl-theme-panel));
+  --tl-surface-soft:var(--wb-theme-canvas,var(--tl-theme-canvas));
+  --tl-ink:var(--wb-theme-text,var(--tl-theme-text));
+  --tl-muted:var(--wb-theme-muted,var(--tl-theme-muted));
+  --tl-border:var(--wb-theme-border,var(--tl-theme-border));
+  --wf-text:max(12px,calc(var(--wb-font-body,14px) - 1px));
+  --wf-height:max(25px,calc(var(--wb-control-height,28px) - 2px));
+}
+.workbench-workflow :is(.tl-wf-head,.tl-wf-tabs-row,.tl-wf-toolbar) {
+  font-size:var(--wf-text);
+  padding:3px 8px;
+  gap:4px;
+}
+.workbench-workflow .tl-wf-tabs-row {padding-block:2px 0}
+.workbench-workflow .tl-wf-tabs-row .tl-wf-tab-count {font-size:inherit}
+.workbench-workflow .tl-wf-tabs-row form .tl-wf-new-workflow {
+  padding:0;
+  min-height:var(--wf-height);
+  width:auto;
+  white-space:nowrap;
+  font-size:inherit;
+}
+.workbench-workflow .tl-wf-toolbar {background:var(--tl-surface)}
+.workbench-workflow :is(.tl-wf-categories,.tl-wf-view-tools,.tl-wf-primary) {gap:2px}
+.workbench-workflow .tl-wf-view-tools {
+  border-inline-start:1px solid var(--tl-border);
+  padding-inline-start:4px;
+}
+.workbench-workflow .tl-wf-head > button,
+.workbench-workflow .tl-wf-primary button,
+.workbench-workflow .tl-wf .tl-wf-head summary,
+.workbench-workflow .tl-wf .tl-wf-toolbar :is(summary,button),
+.workbench-workflow .tl-wf-doc-actions :is(a,button),
+.workbench-workflow .tl-wf-kind-menu a {
+  box-sizing:border-box;
+  padding:2px 6px;
+  font:inherit;
+  line-height:1.4;
+  min-height:var(--wf-height);
+  border-radius:5px;
+  cursor:pointer;
+}
+.workbench-workflow .tl-wf-head summary {
+  display:flex;
+  align-items:center;
+  gap:5px;
+  border-color:transparent;
+}
+.workbench-workflow .tl-wf-tabs [aria-current="page"] {
+  box-shadow:inset 0 2px var(--tl-accent);
+  border-bottom-color:transparent;
+  font-weight:600;
+}
+.workbench-workflow .tl-wf-primary button,
+.workbench-workflow .tl-wf .tl-wf-toolbar :is(summary,.tl-wf-view-action) {
+  color:var(--tl-ink);
+  background:transparent;
+  border:1px solid transparent;
+  white-space:nowrap;
+}
+.workbench-workflow .tl-wf .tl-wf-toolbar .tl-wf-category > summary {
+  background:color-mix(in srgb,var(--tl-wf-group-color) 7%,var(--tl-surface));
+}
+/* No animation or layout slot. The edge touches the trigger for pointer travel. */
+.workbench-workflow #wf-preview-tip {
+  position:fixed;
+  z-index:6;
+  box-sizing:border-box;
+  width:min(17em,calc(100vw - 16px));
+  padding:6px 9px;
+  color:var(--tl-ink);
+  background:var(--tl-surface);
+  border:1px solid var(--tl-border);
+  border-radius:6px;
+  box-shadow:0 3px 10px #0002;
+  line-height:1.5;
+  white-space:normal;
+}
+.workbench-workflow .tl-wf-head .tl-wf-start {
+  color:var(--tl-ink);
+  border-color:color-mix(in srgb,var(--tl-accent) 40%,var(--tl-border));
+  background:color-mix(in srgb,var(--tl-accent) 9%,var(--tl-surface));
+}
+.workbench-workflow .tl-wf :is(.tl-wf-toolbar,.tl-wf-head,.tl-wf-tabs-row) :is(summary,button:not(:disabled),a):hover,
+.workbench-workflow .tl-wf :is(.tl-wf-toolbar,.tl-wf-head) details[open] > summary {
+  background:color-mix(in srgb,var(--tl-accent) 10%,var(--tl-surface));
+  border-color:var(--tl-accent);
+}
+.workbench-workflow .tl-wf-primary {flex-wrap:nowrap}
+.workbench-workflow .tl-wf-primary button {min-width:var(--wf-height);background:var(--tl-surface-soft)}
+.workbench-workflow .tl-wf-primary button[data-zoom]:focus-visible {outline-offset:-2px}
+/* The live readout already includes the zoom level. Label the reset action once. */
+.workbench-workflow .tl-wf-primary [data-zoom="reset"] {font-size:0}
+.workbench-workflow .tl-wf-primary [data-zoom="reset"]::before {content:"重置";font-size:var(--wf-text)}
+.workbench-workflow .tl-wf-counts {
+  position:static;
+  margin-inline-end:4px;
+  font-size:inherit;
+  opacity:1;
+  font-variant-numeric:tabular-nums;
+}
+.workbench-workflow .wf-summary {margin-left:auto;color:var(--tl-muted)}
+.workbench-workflow .tl-wf-project-folder :is([data-project-folder-open],[data-project-folder-change]) {flex:none;white-space:nowrap}
+.workbench-workflow .tl-wf-tab-rename {flex:none;width:min(16em,100%)}
+.workbench-workflow .tl-wf-canvas-hint {
+  font-size:var(--wf-text);
+  opacity:1;
+  position:static;
+  flex:none;
+  padding:3px 8px;
+  background:var(--tl-surface-soft);
+}
+.workbench-workflow .tl-wf :is(.tl-wf-doc-actions,.tl-wf-kind-menu,.tl-wf-view-actions) {
+  left:0;
+  right:auto;
+  z-index:30;
+  width:max-content;
+  max-width:min(23em,calc(100cqw - 12px));
+  padding:6px;
+  overflow-wrap:anywhere;
+}
+.workbench-workflow .tl-wf-kind-menu a,.workbench-workflow .tl-wf-doc-actions :is(a,button) {
+  border:1px solid transparent;
+  color:inherit;
+  text-align:left;
+  background:none;
+  text-decoration:none;
+}
+.workbench-workflow .tl-wf-kind-menu small,.workbench-workflow .tl-wf-view-actions small {
+  color:var(--tl-muted);
+  display:block;
+  padding:4px;
+  white-space:normal;
+  font-size:inherit;
+}
+.workbench-workflow [data-tools]:empty,
+.workbench-workflow [data-tools]:empty ~ .wf-tools-locate,
+.workbench-workflow [data-tools]:not(:empty) ~ .wf-tools-empty {display:none}
+.workbench-workflow [data-tools] {display:grid;gap:4px;grid-template-columns:minmax(0,1fr)}
+.workbench-workflow .tl-wf-kind-menu button {white-space:normal;overflow-wrap:anywhere;flex-shrink:0}
+.workbench-workflow .tl-wf-kind-menu > * {flex-shrink:0}
+/* The legacy toggle handler only measures once. Keep the popup in the pane
+   when the window resizes, without clipping it inside the wrapping toolbar. */
+@supports (position-area:bottom) {
+  .workbench-workflow .tl-wf details[open] {position:static;anchor-name:--wf-trigger}
+  .workbench-workflow .tl-wf details[open] > div {
+    --menu-width:min(20em,calc(100cqw - 12px));
+    position-anchor:--wf-trigger;
+    width:var(--menu-width);
+    position-area:bottom;
+    top:3px;
+    left:clamp(6px,anchor(left),100% - var(--menu-width) - 6px);
+    transform:none !important;
+    max-height:calc(100% - 9px) !important;
+  }
+}
+@container (max-width:69em) {
+  .workbench-workflow .tl-wf .tl-wf-toolbar :is(summary,.tl-wf-view-action) {padding-inline:3px}
+}
+@container (max-width:44em) {
+  .workbench-workflow :is(.tl-wf-head,.tl-wf-tabs-row,.tl-wf-toolbar) {padding-inline:5px;gap:3px}
+  .workbench-workflow :is(.tl-wf-categories,.tl-wf-view-tools) {display:contents}
+  .workbench-workflow .tl-wf-canvas-hint {text-align:center}
+  .workbench-workflow .tl-wf-toolbar .tl-wf-project-folder {max-width:calc(100% - 1em)}
+}
+@container (max-height:30em) {
+  .workbench-workflow :is(.tl-wf-head,.tl-wf-tabs-row,.tl-wf-toolbar) {padding-block:1px;row-gap:1px}
+  .workbench-workflow .tl-wf-canvas-hint {padding-block:1px}
+  html[data-tradeloom-desktop] .workbench-workflow [data-node-message] {padding-block:0}
+}
+
+.workbench-workflow .tl-wf-node {font-size:.94em}
+.workbench-workflow .tl-wf-node[data-node-index]:is(:focus-within,.is-selected) {z-index:1}
+.workbench-workflow .tl-wf-node:focus {
+  border-color:var(--tl-accent);
+  box-shadow:0 0 0 2px color-mix(in srgb,var(--tl-accent) 25%,transparent);
+}
+@container (max-height:20em) {
   .workbench-workflow .tl-wf-canvas-hint {display:none}
+}
+
+/* Keep the embedded graph's controls distinct without changing its metrics. */
+html[data-tradeloom-desktop] .workbench-workflow .tl-wf {
+  --wf-tone:76%;
+  --wf-key:color-mix(in srgb,var(--tl-accent) 78%,var(--tl-ink));
+  --wf-hover:color-mix(in srgb,var(--tl-accent) 12%,var(--tl-surface));
+  --wf-rule:color-mix(in srgb,var(--tl-ink) 9%,var(--tl-border));
+
+  & .tl-wf-head {background:color-mix(in srgb,var(--tl-accent) 5%,var(--tl-surface))}
+  & .tl-wf-head summary {background:transparent;color:var(--tl-ink)}
+  & .tl-wf-primary button,
+  & .tl-wf-view-tools .tl-wf-view-action {
+    border-color:var(--tl-border);
+    background:var(--tl-surface);
+  }
+  & .tl-wf-toolbar {background:var(--tl-surface-soft)}
+  & .tl-wf-toolbar .tl-wf-category > summary {
+    color:color-mix(in srgb,var(--tl-wf-group-color) var(--wf-tone),var(--tl-ink));
+    background:var(--tl-surface);
+    border-color:color-mix(in srgb,currentColor 18%,var(--tl-border));
+  }
+  & :is(.tl-wf-toolbar,.tl-wf-head) :is(summary,button:enabled):hover,
+  & :is(.tl-wf-toolbar,.tl-wf-head) details[open] > summary,
+  & .tl-wf-doc-actions :is(a,button:enabled):is(:hover,:focus) {
+    background:var(--wf-hover);
+    border-color:var(--wf-key);
+  }
+  & :is(.tl-wf-doc-actions,.tl-wf-kind-menu,.tl-wf-view-actions) {
+    border-color:var(--wf-rule);
+    box-shadow:0 4px 12px #0002;
+  }
+  & :is(.tl-wf-head,.tl-wf-tabs-row,.tl-wf-toolbar,.tl-wf-doc-actions) :is(a,button,summary):focus-visible {
+    outline:2px solid var(--wf-key);
+    outline-offset:-2px;
+  }
+
+  & .tl-wf-surface {
+    background-image:radial-gradient(circle,color-mix(in srgb,var(--tl-muted) 15%,transparent) .55px,transparent 1.1px);
+  }
+  & .tl-wf-node-category-bar {display:none}
+  & .tl-wf-node {
+    border-left-color:var(--tl-wf-category-color);
+    box-shadow:none;
+  }
+  & .tl-wf-icon {
+    align-self:center;
+    background:color-mix(in srgb,var(--tl-wf-category-color) 12%,var(--tl-surface));
+    color:color-mix(in srgb,var(--tl-wf-category-color) var(--wf-tone),var(--tl-ink));
+  }
+  & .tl-wf-text {padding-bottom:0}
+  & .tl-wf-node:is(:focus,.is-selected) {
+    border-color:var(--wf-key);
+    outline:2px solid var(--wf-key);
+    outline-offset:-1px;
+    box-shadow:none;
+  }
+}
+html[data-tradeloom-desktop][data-color-scheme="light"] .workbench-workflow .tl-wf {--wf-tone:43%}
+
+/* The shell switches activities. This row switches documents within the activity. */
+.workbench-workflow .tl-wf {
+  & .tl-wf-head {
+    gap:4px;
+    padding:4px 6px;
+    background:var(--tl-surface);
+  }
+  & .tl-wf-tabs-row {
+    flex:1 1 12em;
+    background:transparent;
+    padding:0;
+    border:0;
+    gap:4px;
+  }
+  & .tl-wf-tabs {
+    padding:0;
+    align-items:center;
+    gap:4px;
+    scroll-padding-inline:3px;
+  }
+  & .tl-wf-tabs :is(a,.workbench-draft-tab,input) {
+    box-sizing:border-box;
+    border:1px solid transparent;
+    border-radius:5px;
+    min-height:var(--wf-height);
+    padding:3px 8px;
+  }
+  & .tl-wf-tabs [aria-current="page"] {
+    box-shadow:inset 0 2px var(--tl-accent);
+    border-color:var(--tl-border);
+    background:var(--tl-surface-soft);
+  }
+  & .tl-wf-tabs .workbench-draft-tab {
+    display:flex;
+    align-items:center;
+    gap:5px;
+  }
+  & .workbench-draft-tab > :first-child {overflow:hidden;text-overflow:ellipsis}
+  & .workbench-draft-tab .wf-unsaved {
+    flex:none;
+    font-size:.9em;
+    line-height:1.3;
+    padding-inline:4px;
+    border-radius:4px;
+    background:var(--tl-surface);
+    color:var(--wf-key,var(--tl-accent));
+  }
+  & .tl-wf-tabs-row form .tl-wf-new-workflow {
+    display:grid;
+    place-items:center;
+    box-sizing:border-box;
+    width:var(--wf-height);
+    height:var(--wf-height);
+    min-height:var(--wf-height);
+    padding:0;
+    background:var(--tl-surface-soft);
+    border-color:var(--tl-border);
+    border-radius:5px;
+    color:var(--wf-key,var(--tl-accent));
+  }
+  & .tl-wf-tabs-row form .tl-wf-new-workflow span {font-size:1.35em;line-height:1}
+  & .tl-wf-doc-menu {flex:none}
+  & .tl-wf-doc-menu > summary {font-weight:500}
+  & .tl-wf-doc-actions [data-reload] {border-top:1px solid var(--tl-border)}
+  & .tl-wf-head .tl-wf-start:not([hidden]) {
+    display:inline-flex;
+    align-items:center;
+    gap:.45em;
+    padding-inline:9px;
+    white-space:nowrap;
+  }
+  & .tl-wf-start:not([hidden])::before {
+    content:"";
+    width:0;
+    height:0;
+    border-block:.33em solid transparent;
+    border-left:.53em solid currentColor;
+  }
+  & .tl-wf-toolbar {padding-block:4px;column-gap:5px}
+  & .tl-wf-toolbar .tl-wf-category > summary {font-weight:500}
+  & .tl-wf-toolbar .tl-wf-view-action {white-space:nowrap}
+  & .wf-summary {overflow:hidden;white-space:nowrap;text-overflow:ellipsis;flex:1;min-width:0;text-align:end}
+  & .wf-footer {
+    display:flex;
+    align-items:center;
+    flex:none;
+    gap:5px;
+    border-top:1px solid var(--tl-border);
+    background:var(--tl-surface-soft);
+    padding:2px 6px;
+    font-size:var(--wf-text);
+  }
+  & .tl-wf-canvas-hint {padding:0;text-overflow:ellipsis;overflow:hidden;white-space:nowrap;flex:0 1 auto}
+  & .tl-wf-primary {flex:none}
+  & .tl-wf-primary button {padding:0 4px}
+  & .tl-wf-text small {
+    white-space:normal;
+    overflow-wrap:anywhere;
+    display:-webkit-box;
+    -webkit-line-clamp:2;
+    -webkit-box-orient:vertical;
+    line-height:1.4;
+    font-size:max(12px,.9em);
+  }
+  & .tl-wf-node[data-node-index]:is(:hover,:focus-within,.is-selected) {
+    border-color:var(--wf-key,var(--tl-accent));
+    box-shadow:0 0 0 2px color-mix(in srgb,var(--tl-accent) 18%,transparent);
+  }
+  & .tl-wf-edge:is([data-near-pointer],[data-near-focus]) {
+    stroke:var(--wf-key,var(--tl-accent));
+    stroke-width:3;
+  }
+  & .tl-wf-doc-actions[data-node-menu] {min-width:0;max-height:min(22em,calc(100cqh - 8px))}
+  & [data-node-menu] button {flex:none;text-align:start;overflow-wrap:anywhere;white-space:normal}
+  & [data-node-menu] button:first-child {font-weight:600;border-bottom:1px solid var(--tl-border)}
+  & :is(.tl-wf-kind-menu,.tl-wf-doc-actions,.tl-wf-view-actions) {min-width:min(10em,calc(100cqw - 12px))}
+}
+/* A possible drop, not a saved edge. Outlines do not move the port or change hit testing. */
+.workbench-workflow .tl-wf .tl-wf-node[data-link-target] {
+  --wf-receiver:color-mix(in srgb,#14b87e 64%,var(--tl-ink,var(--tl-theme-text)));
+  outline:2px solid var(--wf-receiver);
+  outline-offset:1px;
+}
+.workbench-workflow .tl-wf .tl-wf-node[data-link-target] > [data-port="in"] {
+  background:var(--wf-receiver);
+  border-color:var(--tl-surface);
+  outline:3px solid var(--wf-receiver);
+}
+@container (max-width:48em) {
+  .workbench-workflow .tl-wf .tl-wf-head .tl-wf-tab-count {display:none}
+  .workbench-workflow .tl-wf .tl-wf-toolbar {column-gap:2px}
+  .workbench-workflow .tl-wf .tl-wf-tabs-row {flex-basis:9em}
+}
+@container (max-width:28em) {
+  .workbench-workflow .tl-wf .tl-wf-head {justify-content:flex-end}
+  .workbench-workflow .tl-wf .tl-wf-tabs-row {flex-basis:100%}
+  .workbench-workflow .tl-wf .wf-footer {overflow-x:auto}
+  .workbench-workflow .tl-wf .tl-wf-canvas-hint {display:none}
+}
+@container (max-height:19em) {
+  .workbench-workflow .tl-wf :is(.tl-wf-head,.tl-wf-toolbar,.wf-footer) {padding-block:1px;row-gap:1px}
+}
+@media (prefers-reduced-motion:no-preference) {
+  .workbench-workflow .tl-wf .tl-wf-edge {transition:stroke .12s ease-out,stroke-width .12s ease-out}
+  .workbench-workflow .tl-wf .tl-wf-node {transition:border-color .12s ease-out,box-shadow .12s ease-out}
+  .workbench-workflow .tl-wf :is(details[open] > div,[data-node-menu]) {animation:wf-open .11s ease-out}
+}
+@media (prefers-reduced-motion:reduce) {
+  /* Suppress the inherited shadow fade as well as the workflow animations. */
+  .workbench-workflow .tl-wf .tl-wf-node {transition:none}
+}
+@keyframes wf-open {
+  from {opacity:.35;translate:0 -3px}
+  to {opacity:1;translate:0}
+}
+.workbench-workflow .wf-tools-toggle {display:none}
+/* Very short docked panes must still leave a surface for panning. */
+@container (width < 29em) or ((height < 16em) and (width < 60em)) {
+  .workbench-workflow .tl-wf {
+    & .wf-tools-toggle {display:block;white-space:nowrap}
+    & .wf-tools-toggle[aria-expanded="true"] {border-color:var(--tl-accent)}
+    & .tl-wf-head:has(.wf-tools-toggle[aria-expanded="false"]) + .tl-wf-toolbar {display:none}
+    & .tl-wf-toolbar {
+      position:absolute;
+      inset:auto 0 0;
+      z-index:5;
+      max-height:calc(100cqh - 36px);
+      overflow:auto;
+      box-sizing:border-box;
+      box-shadow:0 -4px 16px #0002;
+    }
+    & .tl-wf-toolbar details[open] > div {
+      position:fixed;
+      position-area:none;
+      inset:4px !important;
+      max-height:calc(100% - 8px) !important;
+      width:auto;
+      height:fit-content;
+      margin:auto;
+      outline:1px solid var(--tl-border);
+    }
+    & .tl-wf-head {gap:2px;row-gap:1px}
+    & .wf-footer {padding-inline:2px}
+    & .tl-wf-counts {font-size:12px}
+  }
+}
+
+@container (height < 165px) and (width >= 212px) {
+  /* On a shallow split, keep a collapsed answer beside zoom controls.
+     Never cover other notices, drafts or expanded receipt details. */
+  .workbench-workflow .tl-wf:has(.wf-ticket[data-receipt-state="reply"] [data-receipt-toggle][aria-expanded="false"]:not([hidden])):not(:has([data-node-message]:not([hidden]))) {
+    & .wf-feedback {
+      position:absolute;left:0;bottom:0;max-height:calc(var(--wf-height) + 3px);
+      max-width:calc(100% - 8em);z-index:2;
+    }
+    & .wf-ticket {padding:1px 4px}
+    & .wf-footer {justify-content:flex-end;padding-left:calc(5.5em + 12px)}
+    & .tl-wf-canvas-hint {display:none}
+    @container (width < 390px) {
+      & .tl-wf-counts {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+    }
+  }
+}
+/* A browser alone cannot open the desktop's local preview. */
+.workbench-workflow .tl-wf-node .wf-node-file {display:none}
+.workbench-workflow [data-local-node-files="true"] .tl-wf-node:has(> .wf-node-file) {
+  display:grid;grid-template-columns:auto minmax(0,1fr);grid-template-rows:minmax(0,1fr) 24px;
+  padding-block:4px;row-gap:2px;
+}
+.workbench-workflow [data-local-node-files="true"] .tl-wf-node .wf-node-file {
+  grid-column:1 / -1;display:flex;align-items:center;gap:7px;min-width:0;height:24px;
+  padding:0 5px;border:0;border-top:1px solid var(--wf-rule,var(--tl-border));border-radius:0 0 4px 4px;
+  background:transparent;color:var(--tl-ink);font:inherit;font-size:.9em;cursor:pointer;
+}
+.workbench-workflow .tl-wf-node .wf-node-file::before {
+  content:"";width:8px;height:10px;border:1px solid currentColor;border-radius:2px;
+  background:linear-gradient(currentColor,currentColor) center 3px/4px 1px no-repeat,
+             linear-gradient(currentColor,currentColor) center 6px/4px 1px no-repeat;
+}
+.workbench-workflow .tl-wf-node .wf-node-file::after {
+  content:"";width:5px;height:5px;margin-inline: auto 3px;border:solid currentColor;
+  border-width:1px 1px 0 0;transform:rotate(45deg);
+}
+.workbench-workflow [data-local-node-files="true"] .tl-wf-node .wf-node-file:is(:hover,:focus-visible) {
+  background:var(--wf-hover);color:var(--wf-key);
+}
+.workbench-workflow .tl-wf-node .wf-node-file:focus {
+  outline:2px solid var(--wf-key);outline-offset:-2px;
+}
+@media (prefers-reduced-motion:no-preference) {
+  .workbench-workflow .tl-wf-node .wf-node-file::after {transition:translate .12s ease-out}
+  .workbench-workflow .tl-wf-node .wf-node-file:is(:hover,:focus-visible)::after {translate:2px 0}
 }

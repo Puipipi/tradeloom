@@ -111,7 +111,7 @@ function createAccountProvider({ origin, session, profileBase, ownsSession, scop
       await transport.stop()
       throw error
     }
-    return Object.freeze({ transport, frontendRoot, preloadPath,
+    return Object.freeze({ transport, frontendRoot, preloadPath, shortcutProfile: profileRoot,
       verify: async () => sameScope(await getScope()),
       isCurrent: () => current() && !transport.signal.aborted,
     })

@@ -1,0 +1,37 @@
+{% url 'enterprise-trade-operations' as review_ops %}{% url 'enterprise-trade-shipping' as review_ship %}
+<section><details id="order-review" {% if actual_requested or request.GET.actuals %}open{% endif %}>
+  <summary>本单复盘 · 预计与实付（{{ order.currency }}）</summary>
+  <p>本单币种 {{ order.currency }}。收支净额不是实际利润。未核清的材料损耗、工钱、税费和汇兑差额需另外核对。</p>
+  {% if r.quote_cost != None %}
+    <p><a href="{% url 'enterprise-owner-quote-drafts' %}?draft={{ source.revision.draft_id }}&amp;revision={{ source.revision.revision }}">原报价第 {{ source.revision.revision }} 版 · 第 {{ source.tier_number }} 档</a>
+    {{ source.tier.quantity }} {{ source.quote.quote_unit }} 报价 {{ source.tier.tier_total }}，目标毛利率 {{ source.tier.target_margin_percent }}%。
+    预计成本约 {% if r.quote_cost < 1 %}{{ r.quote_cost }}{% else %}{{ r.quote_cost|floatformat:"-2" }}{% endif %}，报价减预计成本约 {% if r.quote_spread < 1 %}{{ r.quote_spread }}{% else %}{{ r.quote_spread|floatformat:"-2" }}{% endif %}。仅按原档数量核算，请对照实际合同。</p>
+  {% elif order.quote_revision_id %}<p>原报价无法核对，不沿用其他测算。</p>
+  {% elif r.styles %}
+    <p>按签约前各款最后一次供应商实报测算列示。请另核成交依据，共用费用不跨款相加。</p>
+    {% for line in r.styles %}<p>{{ line.item }} · <a href="{{ review_ops }}?order={{ order.pk }}&amp;tab=cost#order-entry-{{ line.pk }}">测算 #{{ line.pk }}</a>
+      {{ line.quantity }} 件预计成本 {{ line.total }}，目标毛利率 {{ line.margin }}%，测算汇率 {{ line.exchange }}。</p>{% endfor %}
+  {% elif contract %}<p>缺少可核对的签约前成本。</p>{% endif %}
+  {% for item, issue in r.style_issues %}<p>{{ item }} · {{ issue }}</p>{% endfor %}
+  {% if contract %}<p>合同 {{ contract.amount }}，{% if excess %}多收 {{ excess }}，请核对退款{% else %}尚待收款 {{ balance }}{% endif %}。</p>
+  {% else %}<p>尚未登记合同。</p>{% endif %}
+  {% if r.cash != None %}<p>到账 {{ r.received }}，退款 {{ r.refunds }}，扣除退款后实收 {{ paid }}，实付 {{ outflow }}，收支净额 {{ r.cash }}。</p>
+  {% else %}<p>暂无收支记录。</p>{% endif %}
+  {% if r.expenses %}
+    {% if r.variance != None %}<p>有预算的 {{ r.matched }} 笔合计预计 {{ r.budget }}，实付 {{ r.comparable }}，实付减预计 {{ r.variance }}。</p>
+    {% else %}<p>没有可比预算。</p>{% endif %}
+    {% if r.unpriced %}<p>另有实付 {{ r.unpriced }} 未填预算，未计入差额。</p>{% endif %}
+    <p>实付按本单登记的流水列示，预计是原预算，不另计入实付。多张订单共用一张运费等支出凭证时，请对照原件核对各单份额与整票总额。仅凭相同编号无法判断是否重复分摊。</p>
+    {% if r.incomplete %}<p>{{ r.incomplete }} 笔支出的核对资料不全，已计入实付。{% if r.missing_notes %}其中 {{ r.missing_notes }} 笔支出未填凭证位置。{% endif %}请展开逐笔核对。</p>{% endif %}
+    <details><summary>逐笔核对实付（{{ r.expenses|length }} 笔）</summary>
+      {% for line in r.expenses %}<p><a href="{{ review_ship }}?order={{ order.pk }}&amp;tab=payment#order-entry-{{ line.pk }}">#{{ line.pk }} {% if line.gaps.ref %}未填编号{% else %}{{ line.ref }}{% endif %}</a>
+        {{ line.category|default:"未分类" }} · 实付 {{ line.amount }}{% if line.difference != None %}，预计 {{ line.budget }}，差额 {{ line.difference }}{% else %}，未填预计{% endif %}{% if line.gaps %}。待核对{{ line.gaps.values|join:"、" }}{% endif %}</p>{% endfor %}
+    </details>
+  {% else %}<p>暂无实付记录，成本仍待核实。</p>{% endif %}
+  <p>以下单列人民币（CNY），不换汇、不重复计入实付。</p>
+  <p><a href="{{ review_ship }}?order={{ order.pk }}&amp;tab=payable">采购账期</a>　{% if r.supplier_open != None %}尚待核对 {{ r.supplier_open }} 元{% else %}未登记{% endif %}
+    <a href="{{ review_ops }}?order={{ order.pk }}&amp;tab=report&amp;wages=1">核对工钱</a>　{% if r.wage_total != None %}已核算 {{ r.wage_total }} 元{% else %}尚无核算金额{% endif %}{% if r.pending_wages %}，另有 {{ r.pending_wages }} 份日报待核算{% endif %}</p>
+  <a href="{{ review_ops }}?order={{ order.pk }}&amp;tab=report">对照日报用料和报废 →</a>
+  {% if tab == "payment" %}{% include "enterprise_portal/trade_actuals.html" %}
+  {% else %}<a href="{{ review_ship }}?order={{ order.pk }}&amp;tab=payment&amp;actuals=1#actuals">核对本单实际结算 →</a>{% endif %}
+</details></section>

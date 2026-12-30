@@ -1,0 +1,17 @@
+<section id="overhead"><details {% if overhead_form.is_bound %}open{% endif %}>
+<summary>整批费用按款试算</summary>
+<p>仅适用于本单全部款式、全部件数一起出货。请先把月租、每柜费用等换算成本批应承担的人民币总额。没有的费用填 0，勿计入已含的税运费。尾箱按一箱算。按预计体积分摊时，请填每款的单箱体积（m³），同款尾箱也须用相同箱规。若单箱大小不同或按实重分摊，请另核装箱清单。</p>
+<form method="post" action="#overhead">{% csrf_token %}
+<input type="hidden" name="revision" value="{{ order.revision }}">
+{% include "enterprise_portal/trade_fields.html" with form=overhead_form %}
+<button name="action" value="split_overhead">试算各款费用</button></form>
+{% if overhead %}
+<div class="scroll"><table><thead><tr><th>款号</th><th>件数</th><th>箱数</th>{% if overhead.by_volume %}<th>预计体积（m³）</th>{% endif %}
+<th>房租水电（元）</th><th>国内运输（元）</th><th>报关等（元）</th><th>本款合计（元）</th><th>每件参考（元）</th></tr></thead>
+<tbody>{% for row in overhead.rows %}<tr><td>{{ row.item }}</td><td>{{ row.qty }}</td><td>{{ row.boxes }}</td>{% if overhead.by_volume %}<td>{{ row.cbm }}</td>{% endif %}
+<td>{{ row.rent }}</td><td>{{ row.freight }}</td><td>{{ row.customs }}</td><td>{{ row.total }}</td><td>{{ row.per_piece }}</td></tr>{% endfor %}</tbody>
+<tfoot><tr><th>核对合计</th><td>{{ overhead.qty }}</td><td>{{ overhead.boxes }}</td>
+{% if overhead.by_volume %}<td>{{ overhead.cbm }}</td>{% endif %}<td>{{ overhead.rent }}</td><td>{{ overhead.freight }}</td><td>{{ overhead.customs }}</td><td>{{ overhead.total }}</td><td>—</td></tr></tfoot></table></div>
+<p>每项费用分别分摊到分，余下的分按小数余数从大到小分配，余数相同按款号排序。核对后按款填写报价中的对应三栏，勿再加合计或每件参考值。试算不修改报价。</p>
+{% endif %}
+</details></section>

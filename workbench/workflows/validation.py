@@ -9,6 +9,7 @@ from django.db import transaction
 
 from workbench.agents.context import WorkflowContext
 from workbench.agents.workflow_contracts import WorkflowRoleError
+from workbench.delivery.storage import DeliveryStorageError, read_task_image
 from workbench.models import (
     HumanReview,
     ProductRevision,
@@ -184,6 +185,40 @@ def _candidate(issue_key: str, item_ref: str, source_refs: dict[str, Any]) -> Re
     )
 
 
+class ReviewImageChanged(ValueError):
+    """A new review is required. Never derive a missing baseline from a later request."""
+
+
+def _image_digest(stored_name: str, original_name: str) -> str | None:
+    try:
+        return read_task_image(stored_name, original_name)[2]
+    except (DeliveryStorageError, OSError):
+        return None
+
+
+def _image_evidence(workflow: WorkflowTask, candidate: ReviewCandidate) -> dict[str, Any]:
+    # Capture once when creating this review. Retries must keep its original evidence.
+    if candidate.issue_key != "uncertainty:ambiguous_image_candidate":
+        return {}
+    images = TaskFile.objects.filter(
+        task_id=workflow.batch_id, kind="image", pk__in=candidate.source_refs["task_file_ids"],
+    )
+    return {"candidate_sha256": {
+        image.pk: _image_digest(image.stored_name, image.original_name)
+        for image in images
+    }}
+
+
+def matches_review_image(review: HumanReview, candidate: dict[str, str], *, digest: str | None = None) -> bool:
+    evidence = review.source_conflict.get("candidate_sha256")
+    expected = evidence.get(candidate["task_file_id"]) if isinstance(evidence, dict) else None
+    if not isinstance(expected, str) or not expected:
+        return False
+    if digest is None:
+        digest = _image_digest(candidate["stored_name"], candidate["original_name"])
+    return digest == expected
+
+
 def frozen_image_candidates_for_review(
     workflow: WorkflowTask,
     review: HumanReview,
@@ -260,7 +295,9 @@ def frozen_image_candidates_for_review(
     if len(candidate_ids) != len(set(candidate_ids)):
         raise ValueError("不可变图片候选包含重复文件")
     saved_file_ids = refs.get("task_file_ids")
-    if not isinstance(saved_file_ids, list) or set(saved_file_ids) != set(candidate_ids):
+    if len({item["stored_name"] for item in candidates}) != len(candidates):
+        raise ReviewImageChanged("候选图片指向同一文件，请核对批次原图并重新发起审核。")
+    if not isinstance(saved_file_ids, list) or len(saved_file_ids) != len(candidate_ids) or set(saved_file_ids) != set(candidate_ids):
         raise ValueError("审核文件引用与不可变图片候选不一致")
     files = {
         item.id: item
@@ -295,6 +332,8 @@ def validate_image_selection_response(
     ]
     if len(selected) != 1:
         raise ValueError("所选文件不属于此审核事项的冻结图片候选")
+    if not matches_review_image(review, selected[0]):
+        raise ReviewImageChanged("所选图片缺失、已变化或缺少核对依据，请核对批次原图并重新发起审核。")
     return selected[0]
 
 
@@ -546,6 +585,7 @@ def persist_review_candidates(
                     "subtask_id": subtask.id,
                     "result_ref": result_ref,
                     "source_refs": candidate.source_refs,
+                    **_image_evidence(workflow, candidate),
                     **(
                         {"origin_step_id": origin_step.id}
                         if origin_step is not None

@@ -1,0 +1,24 @@
+<section id="freight"><details {% if freight_form.is_bound or request.GET.freight or request.GET.freight_saved %}open{% endif %}>
+<summary>比较货代报价 · 每柜费用和整票费用分开算</summary>
+<p>起终点、服务范围、柜型和数量相同才比较。按报价有效日排除过期项。价差相对组内最低有效报价，仍需核对船期、绕行和保障范围。</p>
+{% for group in freight_table %}{% with b=group.basis %}
+<h3>{{ b.origin_port }} → {{ b.destination_port }} · {{ b.scope }} · {{ b.units }} × {{ b.box_type }}</h3>
+<div class="scroll"><table><thead><tr><th>货代与报价编号</th><th>每柜折人民币</th><th>整票另收</th><th>合计（元）</th><th>价差（元）</th><th>开船 → 到港</th><th>有效至</th></tr></thead>
+<tbody>{% for row in group.offers %}{% with d=row.d %}
+<tr><td>{{ d.forwarder }} · {{ d.quote_ref }}<small>{{ d.route_note }}</small></td><td>{{ d.unit_cny }}</td><td>{{ d.fixed_cny }}</td>
+<td>{% if row.amount == None %}金额待核对{% else %}{{ d.total_cny }}{% endif %}</td>
+<td>{% if row.expired %}已过期{% elif row.amount == None %}不参与比价{% else %}{{ row.gap }}{% endif %}</td><td>{{ d.sail_date }} → {{ d.eta_date }}</td>
+<td>{{ d.quote_until }}{% if freight_form %} <a href="?order={{ order.pk }}&amp;tab=ship&amp;freight={{ row.pk }}#freight">按此重填</a>{% endif %}</td></tr>
+{% endwith %}{% endfor %}</tbody></table></div>
+{% endwith %}{% endfor %}
+{% if freight_form %}
+<p>同一家货代同一编号只取最新版本。不同方案请换编号。未收费用填 0，已包在海运费中的费用不重复填。此处不登记付款。</p>
+<form method="post" action="?order={{ order.pk }}&amp;tab=ship#freight">{% csrf_token %}
+<input type="hidden" name="revision" value="{{ order.revision }}">
+{% include "enterprise_portal/trade_fields.html" with form=freight_form %}
+<button name="action" value="freight">保存并比较报价</button></form>
+{% endif %}
+{% if groups.freight %}<details><summary>历次报价（{{ groups.freight|length }}）</summary>
+{% for r in groups.freight reversed %}{% with d=r.details %}<p>{{ r.created|date:"Y-m-d H:i" }} · {{ d.result }}　{{ d.origin_port }} → {{ d.destination_port }}　{{ d.units }} × {{ d.box_type }} · {{ d.scope }}<br>
+每柜海运 {{ d.sea_cost }} 加附加费 {{ d.fuel_cost }} {{ d.sea_currency }}，汇率 {{ d.sea_rate }}。每柜拖车 {{ d.truck_cost }}、过磅 {{ d.weigh_cost }}、装柜 {{ d.loading_cost }} 元。整票报关 {{ d.customs_cost }}、保险 {{ d.insurance_cost }}、其他 {{ d.other_cost }} 元。{{ d.route_note }}</p>{% endwith %}{% endfor %}
+</details>{% endif %}</details></section>

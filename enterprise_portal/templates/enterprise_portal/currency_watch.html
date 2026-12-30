@@ -1,0 +1,19 @@
+<section>
+  <p>在「商品 → SKU 成本台账」刷新汇率后，重新打开工作总览即可看到已到线的币种。这里只比较北京时间当天已保存的参考价，不在后台查价、锁价或交易。</p>
+  <p>金额按下方标出的外币数量填写，日元以 100 日元为单位。每个币种单独保存，周末或节假日没有当日价时不沿用旧价。</p>
+  <a href="{% url 'enterprise-workbench-products' %}">查看商品台账</a>
+</section>
+{% for row in currency_watches %}
+<section id="watch-{{ row.market }}">
+  <h2>{{ row.unit }} 兑人民币 · {{ row.status }}</h2>
+  {% if row.market == watch_saved %}<p role="status">已保存本币种的提醒设置。</p>{% endif %}
+  {% if row.value %}<p>当日参考价 {{ row.value }} 元</p>{% endif %}
+  {% if row.quote %}<p>{{ row.quote.source }} · {{ row.quote.observed|date:"Y-m-d" }}</p>{% endif %}
+  <form method="post" action="?watch=1#watch-{{ row.market }}">{% csrf_token %}
+    <input type="hidden" name="market" value="{{ row.market }}">
+    <input type="hidden" name="revision" value="{{ row.revision }}">
+    {% include "enterprise_portal/trade_fields.html" with form=row.form %}
+    <button>保存 {{ row.unit }} 提示条件</button>
+  </form>
+</section>
+{% endfor %}

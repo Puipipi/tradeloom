@@ -186,6 +186,29 @@ class OrdinarySites(TestCase):
         company.refresh_from_db()
         self.assertEqual(company.assessment["status"], "待核实")
 
+    def test_local_buyer_terms_preserve_mode_and_exclude_private_notes(self):
+        from workbench.prospecting.keywords import suggestions
+        with patch.object(pages,"fetch") as fetch:
+            response=self.post("", "", product="欧根纱缎带 A991",market="德国")
+            self.assertContains(response,"Organzaband Einzelhandel Deutschland")
+            self.assertContains(response,"satin ribbon retail store Germany")
+            self.assertFalse(any("A991" in row["phrase"] for row in response.context["suggestions"]))
+            fetch.assert_not_called()
+        self.assertEqual(suggestions("缎带","FR","intermediary")[0]["phrase"],
+                         "ruban de satin agent commercial France")
+        self.assertEqual(suggestions("丝绒","墨西哥","retailer")[0]["phrase"],
+                         "cinta de terciopelo tienda México")
+        self.assertFalse(suggestions("flowers","DE","retailer"))
+        self.assertEqual(len(suggestions("礼品蝴蝶结","未覆盖市场","retailer")),4)
+        self.assertEqual([s["phrase"] for s in suggestions("彩带、蝴蝶结、彩带","UK","retailer")],
+                         ["gift ribbon retail store United Kingdom","gift bows retail store United Kingdom"])
+
+    def test_empty_direct_site_is_not_a_failed_connection(self):
+        url="https://empty.example/"
+        with patch.object(pages,"fetch",return_value=doc(url,"<title>Empty</title><script>data()</script>")):
+            response=self.post("direct",url)
+            self.assertContains(response,"已读取网页，但没有可提取的正文或入口")
+
     def test_same_site_published_business_mailbox(self):
         url = "https://ribbonstore.example/"
         p = doc(url, "<a href='mailto:ribbons@ribbonstore.example'>Contact our ribbon desk</a>")

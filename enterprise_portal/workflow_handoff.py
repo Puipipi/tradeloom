@@ -3,6 +3,7 @@ import re
 import secrets
 from datetime import timedelta
 
+from django.db.models.functions import Now
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.utils.crypto import salted_hmac
@@ -51,6 +52,14 @@ def start(request, workflow_id):
     })
 
 
+def _is_html_receiver_form(request):
+    # The receiver uses the default form encoding. A wildcard alone also matches API clients.
+    if request.content_type != "application/x-www-form-urlencoded" or not request.accepted_types:
+        return False
+    preferred = request.accepted_types[0]
+    return (preferred.main_type, preferred.sub_type) == ("text", "html")
+
+
 @never_cache
 @require_http_methods(["GET", "POST"])
 @csrf_protect
@@ -58,20 +67,28 @@ def start(request, workflow_id):
 def receive(request):
     denied = workflow_access_denial(request)
     if denied is not None:
+        if denied.status_code == 403 and (request.method == "GET" or _is_html_receiver_form(request)):
+            return render(request, "enterprise_portal/portal_access_denied.html", {
+                "reason": "无权读取业务工作流。",
+            }, status=403)
         return denied
 
     template = "enterprise_portal/workflow_handoff.html"
     if request.method == "GET":
         return render(request, template)
 
-    code = request.POST.get("code", "").strip()
+    codes = request.POST.getlist("code")
+    code = codes[0].strip() if len(codes) == 1 else ""
     if CODE_PATTERN.fullmatch(code):
         pending = WorkflowHandoff.objects.filter(
             user=request.user, code_digest=_code_digest(request.user, code),
         ).exclude(source_session_digest=_session_digest(request))
         workflow_id = pending.values_list("workflow_id", flat=True).first()
-        now = timezone.now()
-        if workflow_id is not None and pending.filter(expires_at__gt=now).update(expires_at=now):
+        # A delayed request can have an earlier clock than the winner. Retire
+        # the matching code in the same write instead of relying on time alone.
+        if workflow_id is not None and pending.filter(
+            workflow_id=workflow_id, expires_at__gt=Now(),
+        ).update(expires_at=Now(), code_digest=""):
             return redirect("enterprise-workflow-detail", workflow_id=workflow_id)
 
     return render(request, template, {"invalid": True}, status=400)

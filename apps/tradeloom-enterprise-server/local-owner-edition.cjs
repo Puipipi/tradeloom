@@ -77,9 +77,9 @@ function localOwnerBackend(backend, dataRoot) {
   for (const method of ['statusWithConsoleTarget', 'consoleTarget', 'localConsoleTarget', 'databaseBackup', 'readNativeAccountScope']) {
     if (typeof backend[method] === 'function') guarded[method] = backend[method].bind(backend)
   }
-  guarded.startLocalOwner = async confirmUpgrade => {
+  guarded.startLocalOwner = async (confirmUpgrade, onProgress) => {
     if (publicHttpsConfigured(dataRoot)) throw new Error('Local Owner requires private HTTP.')
-    const result = await backend.startLocalOwner()
+    const result = await backend.startLocalOwner(onProgress)
     if (result?.upgradeRequired !== true) return result
     if (typeof confirmUpgrade !== 'function' || await confirmUpgrade() !== true) return null
     if (publicHttpsConfigured(dataRoot)) throw new Error('Local Owner requires private HTTP.')

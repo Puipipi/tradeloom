@@ -25,6 +25,7 @@
   let selectedImageUrl = "";
   let imageScale = 0;
   let previewGeneration = 0;
+  let pendingPreview = null;
   let activeFilter = mode === "deliverables" ? "artifact" : "all";
   let displayMode = "rows";
   let nextSourceOffset = null;
@@ -194,7 +195,8 @@
         ? " · 图片预览失败，点击此项重试"
         : (sourceImageLoading || (previewUrl && !item.source_record?.thumbnailLoaded) ? " · 图片预览正在载入" : ""))
       : "";
-    button.title = `${baseTitle}${imageStatus}`;
+    const identity = enterpriseFiles ? " · " + (item.filename || item.name) + " · 版本编号 " + item.id : "";
+    button.title = baseTitle + imageStatus + identity;
     button.setAttribute("aria-label", button.title);
     button.addEventListener("click", () => {
       choose(item.kind, item.id, true);
@@ -475,7 +477,18 @@
     }
   }
 
+  function cancelPreviewLookup() {
+    pendingPreview?.controller.abort();
+    pendingPreview = null;
+  }
+
+  function lookupCurrent(signal) {
+    return !signal || (!signal.aborted && !window.closed && mode === "preview"
+      && root.isConnected && !root.hidden && !by("[data-file-preview-pane]")?.hidden);
+  }
+
   function preview(item) {
+    cancelPreviewLookup();
     const generation = ++previewGeneration;
     const empty = by("[data-file-preview-empty]");
     const heading = by("[data-file-preview-heading]");
@@ -501,6 +514,11 @@
     empty.hidden = true;
     download.hidden = true;
     if (!enterpriseFiles) renderImage([], "");
+    if (!item) {
+      download.removeAttribute("href");
+      setMetadata([]);
+      return;
+    }
 
     if (item.kind === "source") {
       const source = sourceById.get(item.id);
@@ -533,6 +551,10 @@
     setMetadata([
       ["类别", artifact.category], ["版本", artifact.name], ["状态", artifact.status],
       ["更新时间", artifact.timestamp], ["所属批次", artifact.task_title],
+      ...(enterpriseFiles ? [
+        ["版本编号", artifact.id], ["文件名", artifact.filename || artifact.name],
+        ["文件大小", Number.isSafeInteger(artifact.byte_size) ? artifact.byte_size + " 字节" : "—"],
+      ] : []),
     ]);
     if (enterpriseFiles) {
       download.href = artifact.download_url;
@@ -736,13 +758,15 @@
     }
   }
 
-  async function fetchSourcePage(offset) {
+  async function fetchSourcePage(offset, signal) {
     const host = by("[data-file-list]");
     const url = new URL(globalThis.TradeLoomBusiness?.businessUrl?.(workbench.dataset.sourcesUrl) || workbench.dataset.sourcesUrl, window.location.href);
     url.searchParams.set("offset", String(offset));
     url.searchParams.set("limit", "100");
-    const response = await fetch(url.href, { credentials: "same-origin", headers: { Accept: "application/json" } });
+    const response = await fetch(url.href, { credentials: "same-origin", headers: { Accept: "application/json" }, ...(signal && { signal }) });
     const body = await response.json();
+    // An old response body must not replace records or advance a newer lookup's cursor.
+    if (!lookupCurrent(signal)) return;
     if (!response.ok || body.ok === false) throw new Error(body.detail || "来源资料暂时无法读取。");
     for (const source of body.sources || []) sourceById.set(source.id, {
       ...source,
@@ -754,6 +778,7 @@
 
   async function loadSources() {
     if (sourcesLoading) return false;
+    cancelPreviewLookup();
     const host = by("[data-file-list]");
     const previousSources = [...sourceById.entries()];
     for (const [id, source] of previousSources) {
@@ -806,36 +831,51 @@
     }
   }
 
-  async function ensureSource(id) {
+  async function ensureSource(id, signal) {
     if (sourceById.has(id)) return sourceById.get(id);
-    while (nextSourceOffset !== null && nextSourceOffset <= 100000 && !sourceById.has(id)) {
-      await fetchSourcePage(nextSourceOffset);
+    while (lookupCurrent(signal) && nextSourceOffset !== null && nextSourceOffset <= 100000 && !sourceById.has(id)) {
+      await fetchSourcePage(nextSourceOffset, signal);
     }
     return sourceById.get(id) || null;
   }
 
   async function receiveSelection(message) {
-    if (message.kind === "artifact") {
+    const artifact = message.kind === "artifact";
+    if ((artifact ? artifactById : sourceById).has(message.id)) {
       choose(message.kind, message.id, false);
       return;
     }
-    if (sourceById.has(message.id)) {
-      choose(message.kind, message.id, false);
+    if (mode !== "preview" || (!artifact && pendingPreview?.id === message.id)) return;
+    selected = null;
+    markSelected();
+    preview(null);
+    if (artifact) {
+      setStatus("交付版本不存在或已不可用。");
+      setPreviewEmpty("交付版本不可用", "请刷新文件列表后重新选择。");
       return;
     }
-    if (mode !== "preview") return;
     setStatus("正在载入所选来源资料…");
+    setPreviewEmpty("正在读取工作簿", "正在载入所选来源资料…");
+    const controller = new AbortController();
+    pendingPreview = { id: message.id, controller };
     try {
-      const source = await ensureSource(message.id);
+      const source = await ensureSource(message.id, controller.signal);
+      if (!lookupCurrent(controller.signal)) return;
       if (!source) throw new Error("来源资料不在当前可载入范围内。");
+      pendingPreview = null;
       choose("source", message.id, false);
     } catch (error) {
-      setStatus(error.message || "来源资料暂时不可用。");
-      by("[data-file-preview-empty]").hidden = false;
+      if (!lookupCurrent(controller.signal)) return;
+      const messageText = error.message || "来源资料暂时不可用。";
+      setStatus(messageText);
+      setPreviewEmpty("工作簿预览不可用", messageText);
+    } finally {
+      if (pendingPreview?.controller === controller) pendingPreview = null;
     }
   }
 
   window.addEventListener("message", onParentMessage);
+  window.addEventListener("pagehide", cancelPreviewLookup);
   by("[data-file-filter]")?.addEventListener("change", event => {
       const nextFilter = event.currentTarget.value;
       if (!["all", "source", "artifact"].includes(nextFilter)) return;
@@ -878,6 +918,7 @@
       ? window.location.hash.slice(1)
       : "";
     if (previousMode === mode) return;
+    cancelPreviewLookup();
     if (mode === "deliverables" && selected?.kind === "source") selected = null;
     if (mode === "deliverables") activeFilter = "artifact";
     else if (previousMode === "deliverables") activeFilter = "all";
@@ -890,8 +931,83 @@
     }
   });
   if (mode === "preview" && sourcePreviewNode) sourcePreviewNode.hidden = true;
-  by("[data-file-refresh]")?.addEventListener("click", () => {
-    if (mode === "deliverables") window.location.reload();
+  async function refreshDeliveries(button) {
+    const page = root.closest("[data-delivery-policy]");
+    if (!page?.dataset.deliveryPolicy) return window.location.reload();
+    if (button.disabled) return;
+    by("[data-delivery-refresh-error]")?.remove();
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    // Retire both waits even if the transport ignores abort. Share one deadline.
+    const cancelled = new Promise(resolve => controller.signal.addEventListener("abort", resolve, { once: true }));
+    const timer = window.setTimeout(() => {
+      if (controller.signal.aborted) return;
+      cancel();
+      const message = text("div", "刷新超时，仍显示上次的列表。", "file-list-error");
+      message.dataset.deliveryRefreshError = "";
+      message.setAttribute("role", "status");
+      const retry = text("button", "重试", "button secondary small");
+      retry.type = "button";
+      retry.addEventListener("click", () => button.click(), { once: true });
+      message.append(retry);
+      by("[data-file-list]").before(message);
+    }, 8000);
+    window.addEventListener("pagehide", cancel, { once: true });
+    button.disabled = true;
+    button.setAttribute("aria-busy", "true");
+    try {
+      const response = await Promise.race([fetch(location.href, {
+        mode: "same-origin", cache: "no-store", redirect: "manual", signal: controller.signal,
+      }), cancelled]);
+      if (controller.signal.aborted) return;
+      if (response.status === 403 || response.type === "opaqueredirect") {
+        artifactById.clear();
+        artifactRows = [];
+        selected = null;
+        page.textContent = "无权读取交付版本。";
+        if (response.type === "opaqueredirect") window.location.reload();
+        return;
+      }
+      if (!response.ok) return window.location.reload();
+      const html = await Promise.race([response.text(), cancelled]);
+      if (controller.signal.aborted) return;
+      const doc = new DOMParser().parseFromString(html, "text/html");
+      const fresh = doc.querySelector("[data-delivery-policy]");
+      if (!fresh?.dataset.deliveryPolicy) return window.location.reload();
+      const data = fresh.querySelector("#file-browser-rows").textContent;
+      const rows = JSON.parse(data);
+      if (!Array.isArray(rows)) return window.location.reload();
+
+      // Reconcile the latest choice against only this authorized page, never by row position.
+      if (fresh.dataset.deliveryPolicy !== page.dataset.deliveryPolicy) {
+        selected = null;
+        displayMode = "rows";
+      }
+      page.dataset.deliveryPolicy = fresh.dataset.deliveryPolicy;
+      page.querySelector(".delivery-version-actions")?.remove();
+      const navigation = fresh.querySelector(".delivery-version-actions");
+      if (navigation) page.prepend(navigation);
+      rowsNode.textContent = data;
+      artifactRows = rows;
+      artifactById.clear();
+      for (const row of rows) artifactById.set(row.id, row);
+      if (!artifactById.has(selected?.id)) selected = null;
+      renderFiles([]);
+      preview(selected);
+      if (!selected) by("[data-file-preview-empty]").hidden = false;
+    } catch {
+      if (!controller.signal.aborted) window.location.reload();
+    } finally {
+      window.clearTimeout(timer);
+      window.removeEventListener("pagehide", cancel);
+      button.removeAttribute("aria-busy");
+      button.disabled = false;
+    }
+  }
+
+  by("[data-file-refresh]")?.addEventListener("click", event => {
+    if (enterpriseFiles) void refreshDeliveries(event.currentTarget);
+    else if (mode === "deliverables") window.location.reload();
     else loadSources();
   });
   document.querySelector("[data-intake-refresh-sources]")?.addEventListener("click", loadSources);
@@ -908,6 +1024,12 @@
     if (localCombined) {
       by("[data-file-list-pane]").hidden = false;
       by("[data-file-preview-pane]").hidden = false;
+    }
+    // Keep the authorized server list until the interactive pane is ready.
+    const interactive = enterpriseFiles && root.closest("[data-delivery-interactive]");
+    if (interactive) {
+      interactive.hidden = false;
+      interactive.parentElement.querySelector("[data-delivery-fallback]")?.remove();
     }
   }
 })();

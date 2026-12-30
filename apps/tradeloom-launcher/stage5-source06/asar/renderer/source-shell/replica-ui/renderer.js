@@ -55,6 +55,7 @@ function projectTrustedScene(scene) {
 function applyTrustedSceneConfiguration(value) {
   if (!configurationTemplates || !Array.isArray(value?.scenes)) throw Error('trusted scene configuration unavailable')
   const next = visibleConfiguredScenes(value).map(projectTrustedScene)
+  if (!next.length) throw Error('trusted scene configuration unavailable')
   const current = next.find(scene => scene.id === currentTab)
   const previous = data.scenes.find(scene => scene.id === currentTab)
   const layoutChanges = next.flatMap(scene => {
@@ -66,8 +67,15 @@ function applyTrustedSceneConfiguration(value) {
   if (layoutChanges.length) window.dispatchEvent(new CustomEvent('scene-configuration-layout', { detail: layoutChanges }))
   trustedSceneConfiguration = value
   data.scenes = next
+  const focusedId = document.querySelector('#scenario-tabs > .tab:focus')?.dataset.scId
   buildTabs()
+  if (focusedId) {
+    const tabs = tabListOf($('#scenario-tabs'))
+    const target = tabs.find(tab => tab.dataset.scId === focusedId) || tabs.find(tab => tab.classList.contains('active')) || tabs[0]
+    target?.focus()
+  }
   if (!current) { void loadScenario(next[0].id); return }
+  updateSidebarScene(current)
   // Retain the DOM and the native surface for every unchanged panel. Geometry
   // and labels are updated in place, not via a global scene reload.
   activePanelDragCancel?.()
@@ -1087,6 +1095,8 @@ function refreshPanel(wrap) {
 
 function refreshSinglePanel(wrap) {
   const meta = wrap.__meta
+  // A later mount can reuse both the scene id and the panel id.
+  if (wrap.isConnected === false || meta.sceneId !== currentTab) return
   if (wrap.classList.contains('pi-closed') || wrap.classList.contains('pi-tab-inactive')) return
   const refresh = cleanups.get(meta.id)?.refresh
   if (refresh) {
@@ -1156,10 +1166,8 @@ function applyGeom(panel, expanded) {
   ;['left', 'top', 'width', 'height', 'zIndex'].forEach(k => panel.style.removeProperty(k))
 }
 
-function createPanelExpansionSlot(wrap) {
+function createPanelExpansionSlot(gridRect, wrapRect) {
   const slot = make('div', 'panel-slot')
-  const gridRect = grid.getBoundingClientRect()
-  const wrapRect = wrap.getBoundingClientRect()
   const gridStyle = getComputedStyle(grid)
   const scaleX = gridRect.width / Math.max(1, grid.offsetWidth)
   const scaleY = gridRect.height / Math.max(1, grid.offsetHeight)
@@ -1195,94 +1203,196 @@ function restorePanelExpansionLayout(wrap, state) {
 
 /* ---- 面板展开/收起（照搬源码：占位格 + position:fixed 撑满网格高，ESC 逐层收） ---- */
 function expandedStateOf(wrap) {
-  return panelExpandStates.find(s => s.wrap === wrap) || null
+  return panelExpandStates.find(s => s.wrap === wrap && !s.closing) || null
+}
+// Preview can cover the native canvas header. An extended canvas can also
+// cover the local preview and its controls without removing them from Tab order.
+function isPreviewLayer(wrap) {
+  return wrap.dataset.panelId === 'preview' || wrap.dataset.panelId === 'workflow-main'
+}
+function coveringExpansion(target, click) {
+  const owner = target?.closest('.panel')
+  if (owner?.parentNode !== grid || owner.classList.contains('pi-maximized')) return
+  const inPreview = owner.dataset.panelId === 'preview'
+  if (!inPreview && !target.closest('.panel-header')) return
+  const overlayId = inPreview ? 'workflow-main' : 'preview'
+  const overlay = panelExpandStates.findLast(st => st.wrap.dataset.panelId === overlayId &&
+    st.wrap !== owner && st.wrap.isConnected && st.btn?.isConnected)
+  if (!overlay || Number(overlay.wrap.style.zIndex) <= (Number(owner.style.zIndex) || 0) ||
+      overlay.btn.closest('[hidden], [inert], [aria-hidden="true"], .pi-closed, .pi-tab-inactive')) return
+  const box = target.getBoundingClientRect(), cover = overlay.wrap.getBoundingClientRect()
+  if (!box.width || !box.height) return
+  if (box.left >= cover.left && box.right <= cover.right && box.top >= cover.top && box.bottom <= cover.bottom) return overlay
+  // Keep the exposed part keyboard-accessible. Only reject a pointed click in the overlap.
+  if (click?.detail > 0 && click.clientX >= Math.max(box.left, cover.left) && click.clientX < Math.min(box.right, cover.right) &&
+      click.clientY >= Math.max(box.top, cover.top) && click.clientY < Math.min(box.bottom, cover.bottom)) return overlay
+}
+function guardPreviewControls(event) {
+  const target = event.target.closest?.('button, [role="tab"], [tabindex]')
+  const overlay = coveringExpansion(target, event.type === 'click' ? event : null)
+  if (!overlay) return
+  if (event.type !== 'focusin') {
+    event.preventDefault()
+    event.stopImmediatePropagation()
+  }
+  overlay.btn.focus({ preventScroll: true })
+}
+// Let the browser choose the next stop in either direction. A focus redirect
+// alone can send Tab back to the same panel on every pass.
+function skipCoveredTabStops() {
+  const st = panelExpandStates.findLast(item => isPreviewLayer(item.wrap))
+  if (!st) return
+  st.restoreStops?.()
+  const stops = Array.from(grid.querySelectorAll('.panel-header :is(button, [tabindex]), [data-panel-id="preview"] :is(button, [tabindex])'))
+    .filter(el => el.tabIndex >= 0 && !el.disabled && el !== document.activeElement && coveringExpansion(el))
+    .map(el => [el, el.getAttribute('tabindex')])
+  if (!stops.length) return
+  for (const [el] of stops) el.tabIndex = -1
+  const frame = requestAnimationFrame(() => st.restoreStops?.())
+  st.restoreStops = () => {
+    cancelAnimationFrame(frame)
+    st.restoreStops = null
+    for (const [el, value] of stops) {
+      if (el.getAttribute('tabindex') !== '-1') continue
+      if (value === null) el.removeAttribute('tabindex')
+      else el.setAttribute('tabindex', value)
+    }
+  }
+}
+function clearPanelExpansions(e) {
+  if (e.persisted) return
+  for (const st of [...panelExpandStates]) {
+    if (isPreviewLayer(st.wrap)) finishPanelExpansion(st, 'cancelled')
+  }
+}
+function onExpansionKey(e) {
+  if (e.key === 'Tab' && !e.defaultPrevented && !e.ctrlKey && !e.altKey && !e.metaKey) return skipCoveredTabStops()
+  if (e.key === 'Enter' || e.key === ' ') return guardPreviewControls(e)
+  if (e.key !== 'Escape') return
+  const top = panelExpandStates.findLast(s => !s.closing)
+  if (top) { e.preventDefault(); collapsePanel(top.wrap) }
+}
+function reducePanelMotion() {
+  return document.documentElement.classList.contains('reduce-motion') || matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+function setExpansionRect(wrap, column, extent) {
+  wrap.style.left = column.left + 'px'
+  wrap.style.width = column.width + 'px'
+  wrap.style.top = extent.top + 'px'
+  wrap.style.height = extent.height + 'px'
+}
+function stopPanelMotion(st, outcome) {
+  if (st.frame != null) cancelAnimationFrame(st.frame)
+  clearTimeout(st.timer)
+  st.frame = st.timer = null
+  st.endGeometry?.(outcome)
+  st.endGeometry = null
+}
+function finishPanelExpansion(st, outcome, restoreFocus = outcome !== 'cancelled') {
+  const idx = panelExpandStates.indexOf(st)
+  if (idx < 0) return
+  panelExpandStates.splice(idx, 1)
+  st.restoreStops?.()
+  st.observer.disconnect()
+  window.removeEventListener('resize', st.onResize)
+  if (!panelExpandStates.length) document.removeEventListener('keydown', onExpansionKey, true)
+  if (!panelExpandStates.some(item => isPreviewLayer(item.wrap))) {
+    window.removeEventListener('pagehide', clearPanelExpansions)
+    document.removeEventListener('focusin', guardPreviewControls, true)
+    document.removeEventListener('click', guardPreviewControls, true)
+  }
+  st.wrap.classList.remove('panel-anim', 'panel-expanded')
+  restorePanelExpansionLayout(st.wrap, st)
+  st.slot.remove()
+  if (st.btn) setPanelExpandControl(st.btn, false)
+  stopPanelMotion(st, outcome)
+  if (st.closing && restoreFocus && st.wrap.contains?.(document.activeElement)) {
+    guardPreviewControls({ type: 'focusin', target: document.activeElement })
+  }
+}
+function showExpandedPanel(st, column, extent, animate) {
+  st.frame = null
+  st.wrap.classList.toggle('panel-anim', animate)
+  setExpansionRect(st.wrap, column, extent)
+  const settle = () => {
+    st.wrap.classList.remove('panel-anim')
+    stopPanelMotion(st)
+  }
+  if (animate) st.timer = setTimeout(settle, 340)
+  else settle()
 }
 function expandPanel(wrap, btn) {
-  const endGeometry = window.sourcePanelGeometryProof?.begin([wrap], 'extend')
-  const originalStyle = wrap.getAttribute('style')
-  const originalManaged = wrap.dataset.splitTreeManaged
-  let slot
+  if (wrap.parentNode !== grid) return
+  const st = panelExpandStates.find(s => s.wrap === wrap)
+  if (st && !st.closing) return
+  // 收起途中反向时沿用同一占位和原始分割，不把过渡中的 fixed 当成原布局。
+  if (st) {
+    stopPanelMotion(st, 'superseded')
+    st.closing = false
+    panelExpandStates.splice(panelExpandStates.indexOf(st), 1)
+    panelExpandStates.push(st)
+    st.endGeometry = window.sourcePanelGeometryProof?.begin([wrap], 'extend')
+    const column = st.slot.getBoundingClientRect(), extent = grid.getBoundingClientRect()
+    wrap.style.zIndex = String(++panelExpandZ)
+    if (btn) setPanelExpandControl(btn, true)
+    showExpandedPanel(st, column, extent, !reducePanelMotion())
+    return
+  }
+  const from = wrap.getBoundingClientRect()
+  const extent = grid.getBoundingClientRect()
+  const slot = createPanelExpansionSlot(extent, from)
+  const state = {
+    wrap, slot, btn, originalStyle: wrap.getAttribute('style'), originalManaged: wrap.dataset.splitTreeManaged,
+    endGeometry: window.sourcePanelGeometryProof?.begin([wrap], 'extend'),
+    observer: new MutationObserver(() => {
+      if (wrap.parentNode !== grid || slot.parentNode !== grid || wrap.classList.contains('pi-closed') ||
+          wrap.classList.contains('pi-tab-inactive')) finishPanelExpansion(state, 'cancelled')
+    }),
+    onResize: () => {
+      if (state.closing || !wrap.isConnected) return finishPanelExpansion(state, 'cancelled', wrap.isConnected)
+      stopPanelMotion(state, 'superseded')
+      showExpandedPanel(state, slot.getBoundingClientRect(), grid.getBoundingClientRect(), false)
+    }
+  }
+  panelExpandStates.push(state)
   try {
-    slot = createPanelExpansionSlot(wrap)
     grid.insertBefore(slot, wrap)
-    const g = grid.getBoundingClientRect()
-    const s = slot.getBoundingClientRect()
-    const from = wrap.getBoundingClientRect()
-    const to = { left: s.left, top: g.top, width: s.width, height: g.height }
+    state.observer.observe(grid, { childList: true })
+    state.observer.observe(wrap, { attributes: true, attributeFilter: ['class'] })
+    window.addEventListener('resize', state.onResize)
+    document.addEventListener('keydown', onExpansionKey, true)
+    if (isPreviewLayer(wrap)) {
+      window.addEventListener('pagehide', clearPanelExpansions)
+      document.addEventListener('focusin', guardPreviewControls, true)
+      document.addEventListener('click', guardPreviewControls, true)
+    }
     wrap.style.position = 'fixed'
     wrap.style.zIndex = String(++panelExpandZ)
-    wrap.style.left = Math.round(from.left) + 'px'
-    wrap.style.top = Math.round(from.top) + 'px'
-    wrap.style.width = Math.round(from.width) + 'px'
-    wrap.style.height = Math.round(from.height) + 'px'
     wrap.classList.add('panel-expanded')
-    requestAnimationFrame(() => {
-      wrap.classList.add('panel-anim')
-      wrap.style.left = Math.round(to.left) + 'px'
-      wrap.style.top = Math.round(to.top) + 'px'
-      wrap.style.width = Math.round(to.width) + 'px'
-      wrap.style.height = Math.round(to.height) + 'px'
-      setTimeout(() => { wrap.classList.remove('panel-anim'); endGeometry?.() }, 340)
-    })
     if (btn) setPanelExpandControl(btn, true)
-    const onResize = () => {
-      if (!wrap.isConnected) { collapsePanel(wrap); return }
-      try {
-        wrap.classList.remove('panel-anim')
-        const g2 = grid.getBoundingClientRect()
-        const s2 = slot.getBoundingClientRect()
-        wrap.style.left = Math.round(s2.left) + 'px'
-        wrap.style.top = Math.round(g2.top) + 'px'
-        wrap.style.width = Math.round(s2.width) + 'px'
-        wrap.style.height = Math.round(g2.height) + 'px'
-      } catch { /* ignore */ }
-    }
-    const onKey = e => {
-      if (!wrap.isConnected) { collapsePanel(wrap); return }
-      // ESC 只收最上层那个（最后展开的），连按逐个退栈
-      if (e.key === 'Escape' && panelExpandStates[panelExpandStates.length - 1] === st) {
-        e.preventDefault(); collapsePanel(wrap)
-      }
-    }
-    window.addEventListener('resize', onResize)
-    document.addEventListener('keydown', onKey, true)
-    const st = { wrap, slot, btn, onResize, onKey, originalStyle, originalManaged }
-    panelExpandStates.push(st)
+    if (reducePanelMotion()) return showExpandedPanel(state, from, extent, false)
+    setExpansionRect(wrap, from, from)
+    // 先绘制起点，不强制同步布局。切场景、收起或缩放时可取消任一帧。
+    state.frame = requestAnimationFrame(() => {
+      state.frame = requestAnimationFrame(() => showExpandedPanel(state, from, extent, !reducePanelMotion()))
+    })
   } catch {
-    if (slot?.parentNode) slot.parentNode.removeChild(slot)
-    restorePanelExpansionLayout(wrap, { originalStyle, originalManaged })
-    endGeometry?.('cancelled') /* 展开失败保持原状 */
+    finishPanelExpansion(state, 'cancelled')
   }
 }
 function collapsePanel(wrap) {
-  const idx = panelExpandStates.findIndex(s => s.wrap === wrap)
-  if (idx < 0) return
-  const st = panelExpandStates[idx]
-  const endGeometry = window.sourcePanelGeometryProof?.begin([wrap], 'collapse')
-  panelExpandStates.splice(idx, 1)
-  window.removeEventListener('resize', st.onResize)
-  document.removeEventListener('keydown', st.onKey, true)
+  const st = expandedStateOf(wrap)
+  if (!st) return
+  const pending = st.frame != null
+  stopPanelMotion(st, 'superseded')
+  st.closing = true
+  st.endGeometry = window.sourcePanelGeometryProof?.begin([wrap], 'collapse')
+  if (pending || !wrap.isConnected || reducePanelMotion()) return finishPanelExpansion(st)
+  const slot = st.slot.getBoundingClientRect()
   if (st.btn) setPanelExpandControl(st.btn, false)
-  try {
-    const s = st.slot.getBoundingClientRect()
-    const g = grid.getBoundingClientRect()
-    wrap.classList.add('panel-anim')
-    wrap.style.left = Math.round(s.left) + 'px'
-    wrap.style.top = Math.round(s.top) + 'px'
-    wrap.style.width = Math.round(s.width) + 'px'
-    wrap.style.height = Math.round(Math.min(s.height, g.height)) + 'px'
-    setTimeout(() => {
-      wrap.classList.remove('panel-anim', 'panel-expanded')
-      restorePanelExpansionLayout(wrap, st)
-      if (st.slot.parentNode) st.slot.parentNode.removeChild(st.slot)
-      endGeometry?.()
-    }, 330)
-  } catch {
-    wrap.classList.remove('panel-anim', 'panel-expanded')
-    restorePanelExpansionLayout(wrap, st)
-    if (st.slot.parentNode) st.slot.parentNode.removeChild(st.slot)
-    endGeometry?.('cancelled')
-  }
+  wrap.classList.add('panel-anim')
+  setExpansionRect(wrap, slot, slot)
+  st.timer = setTimeout(() => finishPanelExpansion(st), 330)
 }
 
 /* ---- 面板拖拽移动 + 自动吸附到网格（交互保留） ---- */
@@ -1459,41 +1569,60 @@ function swapGeom(a, b, drop) {
    场景加载（照搬源码 loadScenario 的清理/重挂骨架）
    ============================================================ */
 function clearScene() {
+  // Body-level menus can survive a grid replacement with no new panels.
+  window.sourcePanelInteractions?.dismissMenu?.()
   for (const cleanup of cleanups.values()) { try { cleanup?.() } catch { /* ignore */ } }
   cleanups.clear()
   // 展开栈清干净（面板要没了）
-  for (const st of [...panelExpandStates]) {
-    window.removeEventListener('resize', st.onResize)
-    document.removeEventListener('keydown', st.onKey, true)
-  }
-  panelExpandStates = []
+  for (const st of [...panelExpandStates]) finishPanelExpansion(st, 'cancelled')
   grid.replaceChildren()
   grid.querySelectorAll('.drop-ghost').forEach(n => n.remove())
 }
 
 function commitScenario(scene) {
   if (!scene) return false
+  // A removed scene can take the focused header or its open menu with it.
+  const outgoing = window.document?.activeElement
+  const restoreSceneTab = currentTab && !data.scenes.some(item => item.id === currentTab)
+    && outgoing?.closest?.('#grid > .panel .panel-header, .pi-menu')
   activePanelDragCancel?.()
   currentTab = scene.id
   clearScene()
   // Advance the bridge generation before the new role/workflow records capture it.
   // Rendering first would make their ACKs stale when sceneSelected increments it.
-  window.businessBridge?.sceneSelected?.(scene)
-  grid.style.setProperty('--cols', scene.cols || 4)
-  grid.style.setProperty('--rows', scene.rows || 4)
-  scene.panels.forEach((p, i) => makePanel({ ...p, sceneId: scene.id }, i))
-  // 标签激活态
   const nav = $('#scenario-tabs')
+  try {
+    window.businessBridge?.sceneSelected?.(scene)
+    grid.style.setProperty('--cols', scene.cols || 4)
+    grid.style.setProperty('--rows', scene.rows || 4)
+    scene.panels.forEach((p, i) => makePanel({ ...p, sceneId: scene.id }, i))
+  } catch (error) {
+    currentTab = null
+    tabListOf(nav).forEach(tab => tab.classList.remove('active'))
+    applyTabCollapse(nav)
+    updateSidebarScene()
+    throw error
+  }
+  // 标签激活态
   tabListOf(nav).forEach(t => t.classList.toggle('active', t.dataset.scId === scene.id))
   applyTabCollapse(nav)
   updateSidebarScene(scene)
-  if(initialSceneCommit?.id===scene.id){const pending=initialSceneCommit;initialSceneCommit=undefined;pending.resolve(true)}
+  if (restoreSceneTab && !outgoing.isConnected && document.activeElement === document.body) {
+    const target = nav.querySelector('.tab.active')
+    if (target?.isConnected && !target.closest('[hidden], [inert], [aria-hidden="true"], :disabled')) target.focus()
+  }
+  // The first choice can be superseded while the bridge is preparing.
+  if (initialSceneCommit && requestedSceneId === scene.id) {
+    const pending = initialSceneCommit
+    initialSceneCommit = undefined
+    pending.resolve(true)
+  }
   return true
 }
 
 function loadInitialScenario(id){
   return new Promise((resolve,reject)=>{
-    const pending={id,resolve,reject};initialSceneCommit=pending
+    const pending={resolve,reject};initialSceneCommit=pending
     Promise.resolve(loadScenario(id)).then(()=>{if(initialSceneCommit===pending){initialSceneCommit=undefined;reject({firstPaintStage:'scene'})}},()=>{if(initialSceneCommit===pending)initialSceneCommit=undefined;reject({firstPaintStage:'scene'})})
   })
 }
@@ -1524,7 +1653,17 @@ function runSceneLoadQueue() {
     }
   })().finally(() => {
     sceneLoadPromise = undefined
-    if (sceneHandledVersion < sceneRequestVersion) void runSceneLoadQueue()
+    if (sceneHandledVersion < sceneRequestVersion) return void runSceneLoadQueue()
+    // Return focus only if it is still on the rejected destination.
+    const focused = window.document?.activeElement
+    if (focused?.matches('#scenario-tabs > .tab:not(.active)') && focused.dataset.scId === requestedSceneId) {
+      const nav = focused.parentElement
+      const active = nav.querySelector('.tab.active')
+      if (active) {
+        active.focus()
+        nav.revealSceneTab?.()
+      }
+    }
   })
   return sceneLoadPromise
 }
@@ -1540,6 +1679,13 @@ function loadScenario(id) {
 function updateSidebarScene(scene) {
   const current = document.getElementById('ui-sidebar-current')
   if (current) current.textContent = scene?.name || '工作台'
+  const identity = document.querySelector('.solo-window-identity')
+  if (identity) {
+    const name = scene?.name || '场景'
+    document.title = '织贸工作台 · ' + name + '（独立窗口）'
+    identity.title = identity.textContent = '场景独立窗口 · ' + name
+    identity.setAttribute('aria-label', identity.title)
+  }
 }
 
 function initSidebarOverlay() {
@@ -1652,11 +1798,12 @@ function buildTabs() {
     detach.title = '在新窗口打开此场景'
     detach.addEventListener('click', ev => {
       ev.preventDefault(); ev.stopPropagation()
+      if (tab.isConnected === false) return
       openDetachedScene(scene.id)
     })
     tab.append(detach)
     tab.addEventListener('click', () => {
-      if (tab._moved) return
+      if (tab._moved || tab.isConnected === false) return
       persistActiveScene(scene.id)
       loadScenario(scene.id)
     })
@@ -1666,7 +1813,10 @@ function buildTabs() {
   applyTabCollapse(nav)
 }
 function getOrder() {
-  try { return JSON.parse(localStorage.getItem('sceneTabOrder') || '[]') } catch { return [] }
+  try {
+    const order = JSON.parse(localStorage.getItem('sceneTabOrder') || '[]')
+    return Array.isArray(order) ? [...new Set(order)] : []
+  } catch { return [] }
 }
 const ACTIVE_SCENE_KEY = 'ui18.activeScene:v1'
 function isSoloWindow() {

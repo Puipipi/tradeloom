@@ -4,6 +4,7 @@ from unittest.mock import Mock, patch
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group, Permission
+from django.db import transaction
 from django.test import SimpleTestCase
 from .testing import EmailVerifiedClient as Client, EmailVerifiedTestCase as TestCase
 
@@ -37,6 +38,64 @@ class WebsiteTests(TestCase):
         self.assertEqual(self.write("replacement", 1).json()["notice"]["revision"], 2)
         self.assertEqual(self.client.get("/enterprise/").context["website_notice"]["text"], "replacement")
         self.assertEqual(self.write("", 2).json()["notice"]["text"], "")
+
+    def test_notice_history_records_only_committed_transitions_without_content(self):
+        self.client.force_login(self.owner)
+        with self.assertLogs("tradeloom.operations.audit", level="INFO") as history:
+            with self.captureOnCommitCallbacks(execute=True):
+                self.assertEqual(self.write("private-first", 0).status_code, 200)
+                self.assertEqual(self.write("private-stale", 0).status_code, 409)
+                self.assertEqual(self.write(" ", 1).status_code, 400)
+                self.assertEqual(self.write("private-second", 1).status_code, 200)
+                self.assertEqual(self.write("", 2).status_code, 200)
+                self.assertEqual(self.write("private-again", 3).status_code, 200)
+                self.assertEqual(self.write("", 4).status_code, 200)
+                self.assertEqual(self.write("", 5).status_code, 200)
+        self.assertEqual([record.getMessage() for record in history.records], [
+            f"website_notice_changed actor_id={self.owner.pk} action={action} "
+            f"revision_before={before} revision_after={before + 1}"
+            for before, action in enumerate(("publish", "replace", "withdraw", "publish", "withdraw", "clear_empty"))
+        ])
+
+    def test_notice_history_skips_rollback_and_denied_write(self):
+        self.client.force_login(self.owner)
+        with self.assertNoLogs("tradeloom.operations.audit", level="INFO"):
+            with self.captureOnCommitCallbacks(execute=True):
+                with transaction.atomic():
+                    self.assertEqual(self.write("rolled-back", 0).status_code, 200)
+                    transaction.set_rollback(True)
+                self.client.force_login(self.tech)
+                self.assertEqual(self.write("denied", 0).status_code, 403)
+        self.assertEqual(self.client.get(self.url).json()["notice"]["revision"], 0)
+
+    def test_bad_manual_input_cannot_silently_clear_an_existing_notice(self):
+        self.client.force_login(self.owner)
+        self.assertEqual(self.write(" 盘点\n明天\t上午 ", 0).status_code, 200)
+        for text in ("   ", "\r\n", "无效\x00字符", "无效\x0b字符", "坏\ud800字符"):
+            self.assertEqual(self.write(text, 1).status_code, 400)
+        self.assertEqual(self.write("有效", 2**50).status_code, 400)
+        current = self.client.get(self.url).json()["notice"]
+        self.assertEqual((current["text"], current["revision"]), ("盘点\n明天\t上午", 1))
+        self.assertEqual(self.write("", 1).json()["notice"]["text"], "")
+
+    def test_restore_previous_notice_is_owner_only_and_requires_new_publication(self):
+        self.client.force_login(self.owner)
+        self.write("第一份正文", 0)
+        self.assertEqual(self.write("第二份正文", 1).json()["notice"]["previous"]["text"], "第一份正文")
+        notice = self.write("", 2).json()["notice"]
+        self.assertEqual(notice["previous"], {"text": "第二份正文", "revision": 2})
+        self.assertEqual(self.write("旧窗口", 1).status_code, 409)
+        self.assertEqual(self.client.get(self.url).json()["notice"]["previous"], notice["previous"])
+        self.assertNotIn("previous", self.client.get("/enterprise/").context["website_notice"])
+        self.client.force_login(self.tech)
+        self.assertNotIn("previous", self.client.get(self.url).json()["notice"])
+        self.client.force_login(self.factory)
+        self.assertNotContains(self.client.get("/enterprise/"), "第二份正文")
+        self.client.force_login(self.owner)
+        restored = self.write(notice["previous"]["text"], notice["revision"]).json()["notice"]
+        self.assertEqual((restored["revision"], restored["text"]), (4, "第二份正文"))
+        self.client.force_login(self.factory)
+        self.assertContains(self.client.get("/enterprise/"), "第二份正文")
 
     def test_roles_and_input(self):
         self.assertEqual(self.client.get(self.url).status_code, 302)

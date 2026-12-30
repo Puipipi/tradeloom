@@ -1,0 +1,38 @@
+{% load static %}
+<link rel="stylesheet" href="{% static 'enterprise_portal/product-post-calendar.css' %}">
+<script type="module" src="{% static 'enterprise_portal/product-post-calendar.js' %}"></script>
+<details class="post-calendar" data-post-calendar hidden {% if checks %}open{% endif %}>
+  <summary>安排商品推广 · 本地日历</summary>
+  <p>一份排期对应一款商品，可安排多个平台。只在本机编辑，离开前请保存文件。到时由你手动发布。</p>
+  <label>重新打开排期文件（JSON）<input type="file" accept=".json,application/json" data-open></label>
+  <label>商品名称或款号<input data-product required maxlength="120" autocomplete="off"></label>
+  <div data-entries></div>
+  <template>
+    <fieldset>
+      <legend></legend>
+      <div class="post-fields">
+        <label>平台或目标页面<input data-target required maxlength="300" autocomplete="off"></label>
+        <label>计划时间（北京时间）<input type="datetime-local" data-when required></label>
+      </div>
+      <label>页面标题（选填）<input data-title maxlength="200" autocomplete="off"></label>
+      <label>发布文案<textarea data-copy required maxlength="2400" rows="4" autocomplete="off"></textarea></label>
+      <button type="button" data-remove>移除这一条</button>
+    </fieldset>
+  </template>
+  <div class="post-actions">
+    <button type="button" data-add>再安排一条</button>
+    <button type="button" data-preview>按时间预览</button>
+  </div>
+  <p role="alert"></p>
+  <div data-review hidden>
+    <h4 tabindex="-1"></h4>
+    <ol></ol>
+    <label class="post-check"><input type="checkbox" data-checked>我已核对商品、目标页面、时间和文案</label>
+    <div class="post-actions">
+      <button type="button" data-save disabled>保存可编辑排期（JSON）</button>
+      <button type="button" data-export disabled>导出日历（ICS）</button>
+    </div>
+    <p>文件含完整文案，请妥善保管。要修改排期，请重新打开 JSON 文件。导入日历前请确认所选日历的共享范围。</p>
+  </div>
+  <p role="status"></p>
+</details>

@@ -6,6 +6,7 @@ import { resolve } from 'node:path'
 import { runInNewContext } from 'node:vm'
 import test from 'node:test'
 import { createSourceShellController } from '../accepted-runtime/lib/tradeloom-source-shell/source-shell-controller.mjs'
+import { createSourceShellController as createCurrentController } from '../stage5-source06/asar/lib/tradeloom-source-shell/source-shell-controller.mjs'
 import { mountSourceNative } from '../../../packages/tradeloom-shell/tests/client-source-native-session-list-probe.test.js'
 import { createGatewayFixture } from './session-list-failure-phase.test.mjs'
 
@@ -66,8 +67,8 @@ class FakeWebContentsView {
   getBounds() { return this.bounds }
 }
 
-async function createMainObserver(records, append = (_path, line) => records.push(JSON.parse(line))) {
-  const mainSource = await readFile(mainPath, 'utf8')
+async function createMainObserver(records, append = (_path, line) => records.push(JSON.parse(line)), entry = mainPath) {
+  const mainSource = await readFile(entry, 'utf8')
   const constants = readBlock(mainSource, 'const STAGES = [', 'const SOURCE_FAILURE_OPERATIONS =')
   const observerSource = readBlock(mainSource, 'function createStartupObservation(path, append =', 'const observeStartup = createStartupObservation')
   const sandbox = {
@@ -75,7 +76,7 @@ async function createMainObserver(records, append = (_path, line) => records.pus
     process: { pid: 789 },
     appendFileSync: () => {}
   }
-  runInNewContext(constants + '\n' + observerSource + '\nglobalThis.__makeObserver = createStartupObservation', sandbox, { filename: mainPath })
+  runInNewContext(constants + '\n' + observerSource + '\nglobalThis.__makeObserver = createStartupObservation', sandbox, { filename: entry })
   return sandbox.__makeObserver('D:\\owned\\desktop-startup-observation.jsonl', append)
 }
 
@@ -135,14 +136,29 @@ async function createOriginGrantCase({
 }
 
 test('actual SourceShellController console listener forwards only current guest probe to the Main allowlist', async t => {
+  const current = await setupProbeListener(t, createCurrentController, resolve(repo, 'apps/tradeloom-launcher/stage5-source06/asar/lib/main.js'))
+  assert.equal(current.guestDescriptor.roleId, 'fixture-role')
+  assert.equal(current.guestDescriptor.bindingRevision, '1')
+  assert.equal(current.guestDescriptor.surface, 'chat')
+  // The intermediate controller omits role identity. Keep its wire checks and
+  // mount the current client only with the complete live source06 descriptor.
+  const legacy = await setupProbeListener(t, createSourceShellController, mainPath)
+  for (const key of ['kind', 'sceneId', 'panelId', 'sessionId', 'surface', 'generation']) {
+    assert.equal(legacy.guestDescriptor[key], current.guestDescriptor[key], key)
+  }
+  await verifyProbeListener(legacy, current.guestDescriptor)
+  await verifyProbeListener(current, current.guestDescriptor)
+})
+
+async function setupProbeListener(t, createController, entry) {
   FakeWebContentsView.instances.length = 0
   const records = []
-  const observe = await createMainObserver(records)
+  const observe = await createMainObserver(records, undefined, entry)
   const observedPhases = []
   const handlers = new Map()
   const main = new FakeWindow()
-  const config = { scenes: [{ id: 'fixture-scene', panels: [{ id: 'fixture-panel', type: 'native-chat' }] }] }
-  const controller = createSourceShellController({
+  const config = { scenes: [{ id: 'fixture-scene', roleId: 'fixture-role', panels: [{ id: 'fixture-panel', type: 'native-chat' }] }] }
+  const controller = createController({
     BrowserWindow: FakeWindow,
     WebContentsView: FakeWebContentsView,
     ipcMain: {
@@ -154,8 +170,10 @@ test('actual SourceShellController console listener forwards only current guest 
     ownedPartition: 'persist:fixture-owned',
     getConfig: async () => config,
     resolveBinding: async ({ sceneId, panelId }) => ({
-      sceneId, panelId, bindingStatus: 'bound', sessionId: 'fixture-session', bindingRevision: 'fixture-revision'
+      sceneId, panelId, roleId: 'fixture-role', bindingStatus: 'bound', sessionId: 'fixture-session', bindingRevision: '1'
     }),
+    resolveNativeTheme: () => 'light',
+    subscribeNativeTheme: () => () => {},
     installProtocol: async () => {},
     primaryWindow: main,
     loadUiScale: async () => 1,
@@ -185,6 +203,10 @@ test('actual SourceShellController console listener forwards only current guest 
   const send = (message, frame = guestContents.mainFrame) => guestContents.emit('console-message', { message, frame })
   const guestDescriptor = controller.nativeDescriptor(guestContents, guestContents.mainFrame)
   assert.ok(guestDescriptor)
+  return { controller, main, guestContents, guestDescriptor, send, records, observedPhases, observe }
+}
+
+async function verifyProbeListener({ controller, main, guestContents, guestDescriptor, send, records, observedPhases, observe }, sourceDescriptor) {
   const validWire = wireMessage({ surface: guestDescriptor.surface, generation: guestDescriptor.generation })
 
   const statusEventsBefore = main.webContents.sent.filter(event => event.channel === 'source-shell:status-event').length
@@ -294,7 +316,7 @@ test('actual SourceShellController console listener forwards only current guest 
   const beforeActualPhases = records.filter(record => record.phase === 'list-probe').length
   const rpcGateway = await createGatewayFixture({ rpcCall: async () => { throw new Error('private RPC fixture') } })
   const rpcSource = await mountSourceNative({
-    initialDescriptor: guestDescriptor,
+    initialDescriptor: sourceDescriptor,
     gatewayApi: rpcGateway.api,
     remoteList: async () => (await rpcGateway.invokeList()).result
   })
@@ -305,7 +327,7 @@ test('actual SourceShellController console listener forwards only current guest 
   send(rpcWire)
   const decodeGateway = await createGatewayFixture({ rpcCall: async () => ({ ok: true, value: { items: [] } }) })
   const decodeSource = await mountSourceNative({
-    initialDescriptor: guestDescriptor,
+    initialDescriptor: sourceDescriptor,
     gatewayApi: decodeGateway.api,
     remoteList: async () => (await decodeGateway.invokeList({ decode: () => { throw new Error('private decode fixture') } })).result
   })
@@ -335,7 +357,7 @@ test('actual SourceShellController console listener forwards only current guest 
   await controller.destroy()
   send(validWire)
   assert.equal(records.filter(record => record.phase === 'list-probe').length, beforeRejects + 3, 'events after controller close are ignored')
-})
+}
 test('actual Main scene-memory grant records bounded outcomes without changing results', async t => {
   const makeRequest = (endpoint = 'session/list', bodyBytes = new Uint8Array([1, 2, 3])) => ({
     endpoint, httpMethod: 'POST', bodyBytes

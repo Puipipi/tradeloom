@@ -10,7 +10,7 @@ from django.core import signing
 from django.urls import reverse
 from django.utils import timezone
 
-from enterprise_portal.models import BusinessQuoteDraft, BusinessQuoteRevision, OwnerMarketTrial
+from enterprise_portal.models import BusinessQuoteDraft, BusinessQuoteRevision, OwnerMarketTrial, QuoteWorkingCopy
 from enterprise_portal.owner_quotes import OwnerQuoteError, create_quote, normalize_quote
 from enterprise_portal.testing import EmailVerifiedClient, EmailVerifiedTestCase
 from workbench.models import OwnerSku, ProspectCompany, ProspectSearch
@@ -67,6 +67,133 @@ class OwnerQuoteTests(EmailVerifiedTestCase):
     def post(client, fields):
         return client.post(reverse("enterprise-owner-quote-drafts"), urlencode(fields),
                            content_type="application/x-www-form-urlencoded")
+
+    def test_incomplete_quote_recovery_across_login_and_successful_submission(self):
+        client, csrf = self.verified_client(self.owner)
+        route = reverse("enterprise-owner-quote-drafts")
+        key = uuid4().hex
+        form = {"action": "keep_input", "request_key": key, "csrfmiddlewaretoken": csrf, "copy_version": "0",
+                **self.payload(customer_label="", item_label="待续手工报价", quantity_1="")}
+        self.assertEqual(self.post(client, form).json(), {"version": 1})
+        self.assertEqual(self.post(client, form).json(), {"version": 1})
+        self.assertFalse(BusinessQuoteDraft.objects.exists())
+        copy = QuoteWorkingCopy.objects.get()
+        self.assertNotIn("csrfmiddlewaretoken", copy.fields)
+        client.logout()
+        client, csrf = self.verified_client(self.owner)
+        self.assertContains(client.get(route), "待续手工报价")
+        resume = client.get(route, {"resume": copy.pk})
+        self.assertContains(resume, 'value="待续手工报价"')
+        self.assertContains(resume, 'name="copy_version" value="1"')
+        self.assertContains(resume, "已带回暂存内容")
+        retry = {**form, "action": "create", "copy_version": "1", "csrfmiddlewaretoken": csrf}
+        self.assertContains(self.post(client, retry), 'value="待续手工报价"', status_code=400)
+        self.assertTrue(QuoteWorkingCopy.objects.exists())
+        submit = {**retry, "customer_label": "补填名称", "quantity_1": "8"}
+        self.assertEqual(self.post(client, submit).status_code, 302)
+        self.assertEqual(self.post(client, submit).status_code, 302)
+        self.assertFalse(QuoteWorkingCopy.objects.exists())
+        self.assertEqual(self.post(client, {**form, "csrfmiddlewaretoken": csrf}).status_code, 409)
+        self.assertEqual(BusinessQuoteRevision.objects.count(), 1)
+        self.assertEqual(client.get(route, {"resume": copy.pk}).status_code, 404)
+
+    def test_quote_working_copy_access_expiry_and_limits(self):
+        client, csrf = self.verified_client(self.owner)
+        other, _ = self.verified_client(self.other_owner)
+        registrar, _ = self.verified_client(self.registrar)
+        route = reverse("enterprise-owner-quote-drafts")
+        form = {"action": "keep_input", "request_key": uuid4().hex, "copy_version": "0",
+                **self.payload(item_label="只给本人看的内容")}
+        self.assertEqual(self.post(client, form).status_code, 403)
+        form["csrfmiddlewaretoken"] = csrf
+        for name in ("source_token", "manual_basis_confirmed", "revision_id", "other"):
+            self.assertEqual(self.post(client, {**form, name: "x"}).status_code, 400)
+        self.assertEqual(self.post(client, {**form, "item_label": "x" * 201}).status_code, 400)
+        self.assertEqual(self.post(client, form).status_code, 200)
+        copy = QuoteWorkingCopy.objects.get()
+        self.assertNotContains(other.get(route), "只给本人看的内容")
+        self.assertEqual(other.get(route, {"resume": copy.pk}).status_code, 404)
+        self.assertEqual(registrar.get(route, {"resume": copy.pk}).status_code, 403)
+        with patch("enterprise_portal.quote_working.MAX_COPIES", 1):
+            self.assertEqual(self.post(client, {**form, "request_key": uuid4().hex}).status_code, 409)
+        QuoteWorkingCopy.objects.update(touched=timezone.now() - timedelta(days=8))
+        self.assertEqual(client.get(route, {"resume": copy.pk}).status_code, 404)
+        self.assertNotContains(client.get(route), "只给本人看的内容")
+        self.assertEqual(self.post(client, {**form, "request_key": uuid4().hex}).status_code, 200)
+        self.assertFalse(QuoteWorkingCopy.objects.filter(pk=copy.pk).exists())
+
+    def test_quote_autosave_version_conflicts_discard_and_revision_recovery(self):
+        client, csrf = self.verified_client(self.owner)
+        draft, _, _ = create_quote(self.owner, self.payload(), uuid4().hex)
+        route = reverse("enterprise-owner-quote-drafts")
+        form = {"action": "keep_input", "request_key": uuid4().hex, "copy_version": "0",
+                "draft_id": str(draft.pk), "expected_revision": "1", "csrfmiddlewaretoken": csrf,
+                **self.payload(item_label="第一次修改")}
+        self.assertEqual(self.post(client, form).json()["version"], 1)
+        changed = {**form, "copy_version": "1", "item_label": "第二次修改"}
+        self.assertEqual(self.post(client, changed).json()["version"], 2)
+        stale = {**changed, "item_label": "旧窗口修改"}
+        self.assertEqual(self.post(client, stale).status_code, 409)
+        self.assertEqual(self.post(client, {**stale, "action": "revise"}).status_code, 409)
+        copy = QuoteWorkingCopy.objects.get()
+        resume = client.get(route, {"resume": copy.pk})
+        self.assertContains(resume, 'value="第二次修改"')
+        self.assertContains(resume, 'name="copy_version" value="2"')
+        self.assertContains(resume, '<details open><summary>基于当前版本')
+        other = {**form, "action": "revise", "request_key": uuid4().hex}
+        self.assertEqual(self.post(client, other).status_code, 302)
+        conflict = client.get(route, {"resume": copy.pk})
+        self.assertContains(conflict, "查看最新版本 2")
+        self.assertNotContains(conflict, 'name="action" value="revise"')
+        self.assertEqual(self.post(client, changed).status_code, 409)
+        discard = {"action": "discard_input", "request_key": form["request_key"],
+                   "copy_version": "1", "csrfmiddlewaretoken": csrf}
+        self.assertContains(self.post(client, discard), "本次没有丢弃", status_code=409)
+        self.assertTrue(QuoteWorkingCopy.objects.exists())
+        self.assertEqual(self.post(client, {**discard, "copy_version": "2"}).status_code, 302)
+        self.assertFalse(QuoteWorkingCopy.objects.exists())
+        self.assertEqual(BusinessQuoteRevision.objects.count(), 2)
+
+    def test_older_quotes_are_reachable_without_loading_other_accounts(self):
+        client, _ = self.verified_client(self.owner)
+        route = reverse("enterprise-owner-quote-drafts")
+        old, _, _ = create_quote(self.owner, self.payload(item_label="旧款样带"), uuid4().hex)
+        for _ in range(50):
+            create_quote(self.owner, self.payload(), uuid4().hex)
+        create_quote(self.other_owner, self.payload(item_label="同行私有样带"), uuid4().hex)
+        first = client.get(route)
+        self.assertContains(first, "共 51 份")
+        self.assertContains(first, '?quotes_page=2')
+        self.assertNotContains(first, "旧款样带")
+        self.assertNotContains(first, "同行私有样带")
+        last = client.get(route, {"quotes_page": "2"})
+        self.assertContains(last, "旧款样带")
+        self.assertContains(last, f'?draft={old.pk}&amp;quotes_page=2')
+        self.assertContains(last, f'编号 {str(old.pk)[:8]}')
+        self.assertNotContains(last, "同行私有样带")
+        self.assertContains(client.get(route, {"draft": old.pk, "quotes_page": "2"}), "第 2 / 2 页")
+        self.assertContains(client.get(route, {"quotes_page": "bad"}), "第 1 / 2 页")
+
+    def test_revise_errors_keep_input_but_never_rebase_a_stale_form(self):
+        client, csrf = self.verified_client(self.owner)
+        draft, _, _ = create_quote(self.owner, self.payload(), uuid4().hex)
+        fields = {"csrfmiddlewaretoken": csrf, "action": "revise", "request_key": uuid4().hex,
+                  "draft_id": str(draft.pk), "expected_revision": "1",
+                  **self.payload(item_label="还没保存的修改", margin_1="101")}
+        response = self.post(client, fields)
+        self.assertContains(response, '<details open><summary>基于当前版本', status_code=400)
+        self.assertContains(response, 'value="还没保存的修改"', status_code=400)
+        self.assertContains(response, 'name="margin_1" inputmode="decimal" value="101"', status_code=400)
+        self.assertEqual(draft.revisions.count(), 1)
+        corrected = {**fields, "margin_1": "23"}
+        self.assertEqual(self.post(client, corrected).status_code, 302)
+        stale = self.post(client, {**corrected, "request_key": uuid4().hex, "item_label": "旧窗口另填的商品"})
+        self.assertContains(stale, "查看最新版本 2", status_code=409)
+        self.assertContains(stale, 'value="旧窗口另填的商品"', status_code=409)
+        self.assertNotContains(stale, 'name="action" value="revise"', status_code=409)
+        self.assertEqual(draft.revisions.count(), 2)
+        self.assertEqual(self.post(client, {**corrected, "draft_id": "broken"}).status_code, 404)
+        self.assertEqual(client.get(reverse("enterprise-owner-quote-drafts"), {"draft": "broken"}).status_code, 404)
 
     def test_market_trial_form_lists_owned_sku_and_can_create_trial(self):
         client, csrf = self.verified_client(self.owner)

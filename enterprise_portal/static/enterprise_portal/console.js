@@ -6,8 +6,12 @@
   const messageForm = byId("message-form");
   const websiteForm = byId("website-form");
   let noticeRevision = null;
+  let publishedText = "";
+  let previousNotice = null;
+  let noticeSaving = false;
   let draftBaseRevision = null;
   let withdrawal = null;
+  let noticeProposalVersion = 0;
   let noticeLoaded = false;
   const labels = {registrar:"登记员",username:"内部账号",factories:"所属工厂",active:"允许登录",id:"目标",path:"入口",operation:"支持操作",deepseek_api_key:"DeepSeek API Key",model_provider:"模型提供方",model_name:"模型名称",service:"网站服务", database:"数据库", database_type:"数据库类型", assistant:"运营助手", commands:"可用检查", credential_storage:"凭据存储", credentials:"凭据状态", cloudflare:"Cloudflare", websites:"网站", ssh:"SSH", local_authentication:"登录认证", model:"模型", configured:"已配置", operations:"服务运维", credential_lifecycle:"配置凭据", credential_readback:"读取凭据原文", arbitrary_network:"任意网络请求", shell:"命令行", status:"状态", targets:"网站目标", cloudflare_zone_id:"Cloudflare Zone ID",cloudflare_api_token:"Cloudflare API Token", cloudflare_oauth_client_secret:"Cloudflare OAuth 客户端密钥"};
   const values = {enterprise_portal:"企业登记站",website_notice:"企业公告",deepseek:"DeepSeek",postgresql:"PostgreSQL", running:"运行中", ok:"正常", unavailable:"不可用", ready:"可用", not_integrated:"未接入", not_configured:"未配置", allowlisted_commands:"仅允许固定检查", django_session_required:"需要企业账号登录", health:"服务健康", capabilities:"已接入能力", credentials:"凭据状态", permissions:"运维权限", websites:"网站状态"};
@@ -76,6 +80,8 @@
   }
   byId("refresh-status")?.addEventListener("click", refresh);
   function setWithdrawal(notice) {
+    // A replacement draft also supersedes any withdrawal awaiting a response.
+    noticeProposalVersion++;
     withdrawal = notice?.text ? {...notice} : null;
     byId("withdraw-proposal").hidden = !withdrawal;
     byId("withdraw-text").textContent = withdrawal?.text || "";
@@ -83,19 +89,99 @@
     byId("clear-notice").textContent = withdrawal ? "确认撤下此公告" : "撤下公告";
   }
   byId("cancel-withdraw-proposal")?.addEventListener("click", () => {
+    if (noticeSaving) return;
     setWithdrawal(null); byId("notice-feedback").textContent = "已取消撤下提案；网站未修改。";
     byId("assistant-message")?.focus();
   });
-  function renderNotice(data, fillDraft) {
+  function validNotice(notice) {
+    return typeof notice?.text === "string" && Number.isSafeInteger(notice.revision) && notice.revision >= 0;
+  }
+  function closeNoticePreview(returnToEditor = false) {
+    const preview = byId("notice-preview");
+    if (!preview || preview.hidden) return;
+    preview.hidden = true;
+    byId("preview-notice").setAttribute("aria-expanded", "false");
+    byId("notice-preview-text").textContent = "";
+    byId("notice-preview-meta").textContent = "";
+    if (returnToEditor) websiteForm.elements.text.focus();
+  }
+  byId("preview-notice")?.addEventListener("click", () => {
+    if (!noticeLoaded || websiteForm.hidden || noticeSaving) return;
+    const text = websiteForm.elements.text.value.trim();
+    if (!text) {
+      byId("notice-feedback").textContent = "请先填写公告正文。";
+      websiteForm.elements.text.focus();
+      return;
+    }
+    byId("notice-preview-text").textContent = text;
+    byId("notice-preview-meta").textContent = draftBaseRevision === null && text === publishedText
+      ? `已发布 · 版本 ${noticeRevision}`
+      : `未发布 · 草稿基于版本 ${draftBaseRevision ?? noticeRevision} · 当前版本 ${noticeRevision}`;
+    byId("notice-preview").hidden = false;
+    byId("preview-notice").setAttribute("aria-expanded", "true");
+    byId("return-notice").focus();
+  });
+  byId("return-notice")?.addEventListener("click", () => closeNoticePreview(true));
+  byId("notice-preview")?.addEventListener("keydown", event => {
+    if (event.key === "Escape") { event.preventDefault(); closeNoticePreview(true); }
+  });
+  function renderNotice(data, fillDraft, proposal = false) {
+    const notice = data?.notice;
+    if (data?.can_write === false) {
+      closeNoticePreview();
+      websiteForm.hidden = true;
+      setWithdrawal(null);
+      previousNotice = null;
+      byId("previous-notice").hidden = true;
+      byId("previous-notice-text").textContent = "";
+    }
+    if (!validNotice(notice)) {
+      if (!noticeLoaded) byId("website-notice").textContent = "当前公告暂时无法核实。";
+      byId("notice-feedback").textContent = "公告正文或版本信息不完整，未采用该记录。请刷新核对。";
+      return;
+    }
+    if (noticeLoaded && notice.revision < noticeRevision) return;
+    closeNoticePreview();
+    // A proposal omits history. Retain a verified previous record only on an exact version match.
+    const prior = proposal && notice.revision === noticeRevision && notice.text === publishedText
+      ? previousNotice : notice.previous;
     byId("website").hidden = false;
-    const notice = data.notice;
     noticeRevision = notice.revision;
+    publishedText = notice.text;
+    previousNotice = data.can_write && validNotice(prior) && prior.text && prior.revision < noticeRevision ? prior : null;
+    byId("previous-notice").hidden = !previousNotice;
+    byId("previous-notice-text").textContent = previousNotice ? `版本 ${previousNotice.revision}\n${previousNotice.text}` : "";
     byId("website-notice").textContent = notice.text || "当前没有公告。";
-    byId("notice-meta").textContent = `版本：${notice.revision} · 更新时间：${notice.updated_at || "暂无"}`;
+    byId("notice-meta").textContent = `${notice.text ? "已发布" : "暂无已发布公告"} · 版本：${notice.revision} · 更新时间：${notice.updated_at || "暂无"}`;
     websiteForm.hidden = !data.can_write;
-    if (fillDraft) websiteForm.elements.text.value = notice.text;
+    if (fillDraft || draftBaseRevision === null) {
+      websiteForm.elements.text.value = notice.text;
+      draftBaseRevision = null;
+    } else if (draftBaseRevision !== noticeRevision) {
+      byId("notice-feedback").textContent = "当前公告已更新，你的草稿仍保留。发布前请对照两个版本。";
+    }
     noticeLoaded = true;
   }
+  websiteForm?.elements.text.addEventListener("input", () => {
+    closeNoticePreview();
+    if (websiteForm.elements.text.value === publishedText) draftBaseRevision = null;
+    else if (draftBaseRevision === null) draftBaseRevision = noticeRevision;
+  });
+  byId("restore-notice")?.addEventListener("click", () => {
+    if (!previousNotice || noticeSaving || websiteForm.hidden) return;
+    if (draftBaseRevision !== null && websiteForm.elements.text.value !== previousNotice.text &&
+        !window.confirm("编辑框里还有未发布的草稿，确认用上一次公告替换？")) {
+      closeNoticePreview();
+      websiteForm.elements.text.focus();
+      return;
+    }
+    setWithdrawal(null);
+    closeNoticePreview();
+    websiteForm.elements.text.value = previousNotice.text;
+    draftBaseRevision = previousNotice.revision;
+    byId("notice-feedback").textContent = "已填回上一次公告，尚未发布。请核对正文和日期。";
+    websiteForm.elements.text.focus();
+  });
   async function refreshNotice() {
     const button = byId("refresh-notice"); button.disabled = true;
     try { renderNotice(await request("website"), !noticeLoaded); }
@@ -103,28 +189,58 @@
     finally { button.disabled = false; }
   }
   async function saveNotice(clear) {
+    if (!noticeLoaded || noticeSaving || websiteForm.hidden) return;
     const text = clear ? "" : websiteForm.elements.text.value;
     if (!clear && !text.trim()) { byId("notice-feedback").textContent = "请输入公告；撤下请使用撤下公告按钮。"; return; }
-    const targetWithdrawal = clear && withdrawal ? {...withdrawal} : null;
-    if (!window.confirm(targetWithdrawal ? `确认撤下版本 ${targetWithdrawal.revision} 的以下公告？\n${targetWithdrawal.text}` : (clear ? "确认撤下企业登记站公告？" : "确认发布 / 替换企业登记站公告？"))) return;
-    const buttons = websiteForm.querySelectorAll("button"); buttons.forEach(button => button.disabled = true);
+    const targetWithdrawal = clear ? (withdrawal || {revision:noticeRevision, text:publishedText}) : null;
+    if (clear && !targetWithdrawal.text) {
+      byId("notice-feedback").textContent = "当前没有公告，无需撤下。";
+      return;
+    }
+    const revision = targetWithdrawal?.revision ?? noticeRevision;
+    const changed = draftBaseRevision !== null && draftBaseRevision !== noticeRevision;
+    const prompt = clear ? `确认撤下版本 ${revision} 的以下公告？\n${targetWithdrawal.text}`
+      : (changed ? `草稿基于版本 ${draftBaseRevision}，当前已是版本 ${revision}。\n当前公告\n${publishedText || "（无）"}\n\n` : "")
+        + `确认发布以下公告？\n${text}`;
+    if (!window.confirm(prompt)) {
+      if (!clear) {
+        byId("notice-feedback").textContent = draftBaseRevision === null
+          ? "已取消，当前公告未修改。" : "已取消发布，未发布的草稿已保留。";
+        closeNoticePreview();
+        websiteForm.elements.text.focus();
+      }
+      return;
+    }
+    const originalInput = websiteForm.elements.text.value;
+    const submittedProposal = noticeProposalVersion;
+    noticeSaving = true;
+    const buttons = [...websiteForm.querySelectorAll("button"), byId("cancel-withdraw-proposal")].filter(Boolean);
+    buttons.forEach(button => button.disabled = true);
+    byId("notice-feedback").textContent = clear ? "正在提交撤下请求…" : "正在提交公告…";
     try {
-      renderNotice(await request("website", {text, revision:clear ? (targetWithdrawal?.revision ?? noticeRevision) : (draftBaseRevision ?? noticeRevision)}), true);
-      draftBaseRevision = null;
-      setWithdrawal(null);
-      byId("notice-feedback").textContent = clear ? "公告已撤下。" : "公告已发布。";
+      const data = await request("website", {text, revision});
+      const keep = websiteForm.elements.text.value !== originalInput || (clear && draftBaseRevision !== null);
+      if (keep && draftBaseRevision === null) draftBaseRevision = revision;
+      renderNotice(data, !keep);
+      if (submittedProposal === noticeProposalVersion || withdrawal?.revision < noticeRevision) setWithdrawal(null);
+      const receipt = data.notice.revision < noticeRevision
+        ? `本次提交为版本 ${data.notice.revision}，当前公告已更新至版本 ${noticeRevision}。请核对最新内容。`
+        : clear ? "公告已撤下。" : "公告已发布。";
+      byId("notice-feedback").textContent = receipt +
+        (keep ? "编辑框中另有未发布的草稿，已保留。" : "");
     } catch (error) {
       if (error.status === 409 && error.data.notice) {
         renderNotice(error.data, false);
-        if (targetWithdrawal) {
-          setWithdrawal(error.data.notice);
+        if (targetWithdrawal && submittedProposal !== noticeProposalVersion) {
+          byId("notice-feedback").textContent = "原撤下请求未生效。公告已更新，请核对当前内容。";
+        } else if (targetWithdrawal) {
+          setWithdrawal({text:publishedText, revision:noticeRevision});
           byId("notice-feedback").textContent = withdrawal ? "公告已更新，原提案未撤下。已展示最新全文与版本，请核对后重新明确确认。" : "公告已被撤下，无需再次提交。";
         } else {
-          draftBaseRevision = null;
           byId("notice-feedback").textContent = "公告已被其他人更新，已刷新当前公告并保留你的草稿。请核对后重新提交。";
         }
       } else byId("notice-feedback").textContent = error.message;
-    } finally { buttons.forEach(button => button.disabled = false); }
+    } finally { noticeSaving = false; buttons.forEach(button => button.disabled = false); }
   }
   websiteForm?.addEventListener("submit", event => { event.preventDefault(); saveNotice(false); });
   byId("clear-notice")?.addEventListener("click", () => saveNotice(true));
@@ -263,6 +379,22 @@
     chatLine("你", message);
     try {
       const data = await request("assistant", {message, consent:messageForm.elements.consent.checked === true});
+      const noticeProposal = ["prepare_website_notice", "prepare_website_notice_withdrawal"].includes(data.proposal?.action);
+      const reviewedNotice = noticeProposal ? data.proposal.notice : data.notice;
+      const missingDraft = data.proposal?.action === "prepare_website_notice"
+        && (typeof data.proposal.text !== "string" || !data.proposal.text.trim());
+      if (websiteForm && (localNotice || noticeProposal) && (!validNotice(reviewedNotice) || missingDraft)) {
+        const warning = "公告正文或版本信息不完整，未采用该提案。请刷新核对。";
+        chatLine("运营助手", warning);
+        byId("notice-feedback").textContent = warning;
+        return;
+      }
+      if (websiteForm && (localNotice || noticeProposal) && noticeLoaded && reviewedNotice.revision < noticeRevision) {
+        const warning = "公告已更新，已忽略基于旧版本的回复。请核对最新公告后重新准备。";
+        chatLine("运营助手", warning);
+        byId("notice-feedback").textContent = warning;
+        return;
+      }
       chatLine("运营助手", data.result);
       renderRegistrar(data);
       if (websiteForm && message === "撤下公告" && data.effect === "read" && data.proposal === null && data.notice) {
@@ -271,15 +403,17 @@
         byId("notice-feedback").textContent = "当前没有公告，旧撤下提案已取消；无需提交。";
       }
       if (data.proposal?.action === "prepare_website_notice" && messageForm.dataset.canDraft === "true") {
+        if (draftBaseRevision !== null && websiteForm.elements.text.value !== data.proposal.text &&
+            !window.confirm("已有未发布的草稿，确认用这次助手起草的内容替换编辑框？")) return;
         setWithdrawal(null);
-        renderNotice({notice:data.proposal.notice, can_write:true}, false);
+        renderNotice({notice:data.proposal.notice, can_write:true}, false, true);
         draftBaseRevision = data.proposal.notice.revision;
         websiteForm.elements.text.value = data.proposal.text;
         byId("notice-feedback").textContent = "完整草稿已填入；请核对正文，再点击确认发布。";
         byId("notice-text").focus(); byId("website").scrollIntoView({behavior:"smooth"});
       }
       if (data.proposal?.action === "prepare_website_notice_withdrawal" && messageForm.dataset.canDraft === "true") {
-        renderNotice({notice:data.proposal.notice, can_write:true}, false);
+        renderNotice({notice:data.proposal.notice, can_write:true}, false, true);
         setWithdrawal(data.proposal.notice);
         byId("notice-feedback").textContent = "撤下提案已准备；网站尚未修改。请核对全文和版本后确认，或取消。";
         byId("withdraw-proposal").scrollIntoView({behavior:"smooth"});

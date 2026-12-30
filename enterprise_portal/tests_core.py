@@ -116,6 +116,11 @@ class EnterprisePortalAccessTests(TestCase):
     def test_single_factory_registrar_gets_accessible_scope_radios(self):
         self.client.force_login(self.registrar)
         no_factory_page = self.client.get("/enterprise/")
+        self.assertContains(no_factory_page, 'class="record-switch"')
+        self.assertContains(no_factory_page, 'enterprise_portal/registration-tabs.js', count=1)
+        self.assertNotContains(no_factory_page, 'href="#owner-quote-entry-title"')
+        self.assertContains(no_factory_page, 'href="#record-new"')
+        self.assertContains(no_factory_page, 'href="#record-log"')
         self.assertContains(no_factory_page, '<select name="factory_group">')
         self.assertNotContains(no_factory_page, 'type="radio"')
 

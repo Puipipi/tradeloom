@@ -1,0 +1,160 @@
+{% load l10n %}
+<nav class="tabs">
+  {% if machine %}<a href="?report=equipment">← 返回设备列表</a>{% endif %}
+  <a href="{{ request.path }}">返回生产与采购</a>
+  <a href="?report=readiness">齐套与排产</a>
+</nav>
+{% if machine %}
+<section>
+  <h2>{{ machine.code }} · {{ machine.name }}</h2>
+  <p>{{ machine.station }} · 负责人 {{ machine.keeper }} · 每 {{ machine.interval }} 天保养</p>
+  <p {% if machine.next_service <= today %}class="warn"{% endif %}>
+    {% if machine.next_service < today %}保养已逾期{% elif machine.next_service == today %}今天保养到期{% else %}下次保养{% endif %}
+    · {{ machine.next_service|date:"Y-m-d" }}
+  </p>
+  {% if ongoing %}<aside>停机中 · {{ ongoing.started|date:"Y-m-d H:i" }} · {{ ongoing.reason }}</aside>{% endif %}
+  {% if outage_error %}<aside role="alert">{{ outage_error }}</aside>{% endif %}
+  <details {% if outage.errors %}open{% endif %}>
+    <summary>{% if ongoing %}记录复工{% else %}登记设备停机{% endif %}</summary>
+    <p>只记录这台设备，人员等待时间仍在生产日报的「停工与等待」登记。</p>
+    <form method="post" action="?report=equipment&amp;machine={{ machine.pk|unlocalize }}">{% csrf_token %}
+      <input type="hidden" name="revision" value="{{ machine.revision|unlocalize }}">
+      <div class="fields">{{ outage.as_div }}</div>
+      {% if ongoing %}<button name="action" value="resume">确认已复工</button>{% else %}<button name="action" value="stop">确认已停机</button>{% endif %}
+    </form>
+  </details>
+  <details {% if service.errors %}open{% endif %}><summary>登记已完成的保养</summary>
+    <p>从实际完成日重新计算下次日期。同一天做了几项保养请合并填写。</p>
+    <form method="post" action="?report=equipment&amp;machine={{ machine.pk|unlocalize }}">{% csrf_token %}
+      <input type="hidden" name="revision" value="{{ machine.revision|unlocalize }}">
+      <div class="fields">{{ service.as_div }}</div>
+      <button name="action" value="service">记录保养并更新日期</button>
+    </form>
+  </details>
+{% else %}
+<section>
+  <h2>保养计划 · {{ machines.paginator.count }} 台</h2>
+  <p>每台设备单独编号。先列停机设备，再按下次保养日期排序。</p>
+{% endif %}
+  <details {% if card.errors or not machine and not machines %}open{% endif %}>
+    <summary>{% if machine %}修改设备和计划{% else %}新增设备{% endif %}</summary>
+    <p>工位或设备组请使用和排产时相同的名称。</p>
+    <form method="post" action="?report=equipment{% if machine %}&amp;machine={{ machine.pk|unlocalize }}{% endif %}">{% csrf_token %}
+      {% if machine %}<input type="hidden" name="revision" value="{{ machine.revision|unlocalize }}">{% endif %}
+      <div class="fields">{{ card.as_div }}</div>
+      {% if machine %}<button name="action" value="edit">保存修改</button>{% else %}<button name="action" value="create">保存设备</button>{% endif %}
+    </form>
+  </details>
+</section>
+{% if machine %}
+{% if ongoing %}
+<section id="affected">
+  <h2>停机影响待核对 · {{ affected|length }} 道工序</h2>
+  <p>列出排期时指定本机或工位为「{{ ongoing.station }}」的未完工序。请核实实际用机和剩余产能，现有排期未改。</p>
+  {% for row in affected %}
+    <article class="order">
+      <strong>{{ row.order.number }} · {{ row.plan.details.item }} · {{ row.plan.details.process }}</strong>
+      {% if row.original_station %}<small>排期时指定本机 · 原工位 {{ row.original_station }}</small>{% endif %}
+      <span>还需 {{ row.plan.left }} 件 · 原排 {{ row.plan.details.machines }} 个工位 · 交期 {{ row.order.due|date:"Y-m-d" }}</span>
+      <a href="?order={{ row.order.pk }}&amp;tab=plan">核对排期</a>
+      <a href="?report=equipment&amp;machine={{ machine.pk|unlocalize }}&amp;draft={{ ongoing.pk|unlocalize }}.{{ row.plan.pk|unlocalize }}#contingency">生成紧急外发预案</a>
+    </article>
+  {% empty %}<p>未找到指定本机或同组的未完排产。若现场有任务，请核对设备和工位名称。</p>{% endfor %}
+  {% if selected_plan %}
+  <section id="contingency">
+    <h3>外发核对 · {{ selected_plan.order.number }} · {{ selected_plan.plan.details.process }}</h3>
+    <p>这道工序还需 {{ selected_plan.plan.left }} 件，整单交期 {{ selected_plan.order.due|date:"Y-m-d" }}。先核实本厂能完成多少，再填需要外发的部分。</p>
+    <form method="get" action="#contingency" class="bar">
+      <input type="hidden" name="report" value="equipment">
+      <input type="hidden" name="machine" value="{{ machine.pk|unlocalize }}">
+      <input type="hidden" name="draft" value="{{ draft_key }}">
+      <label>拟外发件数<input type="number" name="quantity" min="1" max="{{ selected_plan.plan.left|unlocalize }}" value="{{ inquiry_qty|unlocalize }}" required></label>
+      <button>更新询价草稿</button>
+    </form>
+    <ol>
+      <li>核对同组可用设备、在途物料、在制品和样品版本，避免重复加工。</li>
+      <li>确认加工方有资质接单，核对客户对外发和保密的要求。</li>
+      <li>确认交回后还有时间验货和装箱，另行登记用料、交接与费用。</li>
+    </ol>
+    <label>可复制的询价草稿 · 未发送<textarea class="inquiry-copy" rows="8" readonly>{{ inquiry }}</textarea></label>
+    <p>仅供核对。未联系加工方、转移物料或更改排期。</p>
+    <nav class="tabs">
+      <a href="?directory=suppliers">查看供应商</a>
+      <a href="?order={{ selected_plan.order.pk }}&amp;tab=material">核对物料</a>
+      <a href="?report=equipment&amp;machine={{ machine.pk|unlocalize }}#affected">收起预案</a>
+    </nav>
+  </section>
+  {% endif %}
+  <h3>同组其他设备</h3>
+  <p>下列设备未登记停机，是否空闲、规格是否相符仍需确认。</p>
+  {% for other in alternatives %}
+    <a class="order" href="?report=equipment&amp;machine={{ other.pk|unlocalize }}">
+      {{ other.code }} · {{ other.name }} · {{ other.keeper }}{% if other.next_service <= today %} · 保养到期{% endif %}
+    </a>
+  {% empty %}<p>本组没有其他未登记停机的设备。</p>{% endfor %}
+</section>
+{% endif %}
+<section id="spares">
+  <h2>易损件与备品</h2>
+  <p>只登记为本机单独留出的数量。共用库存不要在多台设备重复登记。这里不会自动采购或扣减仓库库存。</p>
+  <details {% if part_record or spare.errors %}open{% endif %}>
+    <summary>{% if part_record %}更新盘点 · {{ part_record.name }}{% else %}登记备件{% endif %}</summary>
+    <form method="post" action="?report=equipment&amp;machine={{ machine.pk|unlocalize }}{% if part_record %}&amp;spare={{ part_record.pk|unlocalize }}{% endif %}#spares">{% csrf_token %}
+      <input type="hidden" name="revision" value="{{ machine.revision|unlocalize }}">
+      <div class="fields">{{ spare.as_div }}</div>
+      <button name="action" value="spare">保存盘点</button>
+      {% if part_record %}<a href="?report=equipment&amp;machine={{ machine.pk|unlocalize }}#spares">取消修改</a>{% endif %}
+    </form>
+  </details>
+  {% for item in spares %}
+    <article class="order">
+      <strong>{{ item.name }}</strong>
+      <span>实有 {{ item.count }} {{ item.unit }} · 至少留 {{ item.minimum }} {{ item.unit }}</span>
+      {% if item.shortage %}<em>还缺 {{ item.shortage }} {{ item.unit }}</em>{% endif %}
+      <span>{{ item.location }} · {{ item.updated|date:"Y-m-d H:i" }}</span>
+      <a href="?report=equipment&amp;machine={{ machine.pk|unlocalize }}&amp;spare={{ item.pk|unlocalize }}#spares">更新盘点</a>
+    </article>
+  {% empty %}<p>暂未登记本机备件。</p>{% endfor %}
+</section>
+<section>
+  <h2>保养记录</h2>
+  {% for item in history %}
+    <article class="order">
+      <strong>{{ item.day|date:"Y-m-d" }} · {{ item.operator }}</strong>
+      <p>{{ item.note|linebreaksbr }}</p>
+      <small>原定 {{ item.planned|date:"Y-m-d" }} · 当时排定下次 {{ item.next_service|date:"Y-m-d" }}</small>
+    </article>
+  {% empty %}<p>完成第一次保养后，记录会显示在这里。</p>{% endfor %}
+  {% if history.has_previous %}<a href="?report=equipment&amp;machine={{ machine.pk|unlocalize }}&amp;page={{ history.previous_page_number|unlocalize }}">上一页</a>{% endif %}
+  {% if history.has_next %}<a href="?report=equipment&amp;machine={{ machine.pk|unlocalize }}&amp;page={{ history.next_page_number|unlocalize }}">下一页</a>{% endif %}
+</section>
+{% if closed %}
+<section id="closed">
+  <h2>已复工记录</h2>
+  {% for item in closed %}
+    <article>
+      <strong>{{ item.started|date:"Y-m-d H:i" }} 至 {{ item.resumed|date:"Y-m-d H:i" }} · 停机 {{ item.minutes }} 分钟</strong>
+      <p>{{ item.code }} · {{ item.station }} · {{ item.reason }}</p>
+      <p>复工确认 · {{ item.resolution }}</p>
+    </article>
+  {% endfor %}
+  {% if closed.has_previous %}<a href="?report=equipment&amp;machine={{ machine.pk|unlocalize }}&amp;events={{ closed.previous_page_number|unlocalize }}#closed">上一页</a>{% endif %}
+  {% if closed.has_next %}<a href="?report=equipment&amp;machine={{ machine.pk|unlocalize }}&amp;events={{ closed.next_page_number|unlocalize }}#closed">下一页</a>{% endif %}
+</section>
+{% endif %}
+{% else %}
+<section>
+  {% for item in machines %}
+    <a class="order machine-row" href="?report=equipment&amp;machine={{ item.pk|unlocalize }}">
+      <b>{{ item.code }} · {{ item.name }}</b>
+      {% if item.stopped %}<em>停机中</em>{% endif %}
+      <span>{{ item.station }} · {{ item.keeper }}</span>
+      {% if item.short_parts %}<em>{{ item.short_parts }} 种备件不足</em>{% endif %}
+      <span>{% if item.next_service < today %}已逾期{% elif item.next_service == today %}今天到期{% else %}下次保养{% endif %} · {{ item.next_service|date:"Y-m-d" }}</span>
+      <span>查看设备 →</span>
+    </a>
+  {% empty %}<p>暂未登记设备。</p>{% endfor %}
+  {% if machines.has_previous %}<a href="?report=equipment&amp;page={{ machines.previous_page_number|unlocalize }}">上一页</a>{% endif %}
+  {% if machines.has_next %}<a href="?report=equipment&amp;page={{ machines.next_page_number|unlocalize }}">下一页</a>{% endif %}
+</section>
+{% endif %}

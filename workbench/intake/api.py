@@ -11,7 +11,6 @@ from django.db import IntegrityError, transaction
 from django.db.models import Count, Max
 from django.http import FileResponse, HttpRequest, HttpResponse, JsonResponse
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
-from openpyxl.utils.cell import coordinate_to_tuple, get_column_letter
 
 from workbench.intake.limits import MAX_SOURCE_BYTES
 from workbench.models import (
@@ -434,6 +433,8 @@ def _evidence_cell(candidate: IntakeCandidate, field_key: str, body: dict, *, re
     coordinate = body.get("coordinate")
     if type(sheet_index) is not int or sheet_index < 1 or not isinstance(coordinate, str) or not _COORDINATE.fullmatch(coordinate):
         raise MappingError("invalid_evidence")
+    from openpyxl.utils.cell import coordinate_to_tuple, get_column_letter
+
     try:
         row, column = coordinate_to_tuple(coordinate)
     except ValueError:
@@ -689,6 +690,8 @@ def preview(request: HttpRequest, snapshot_id: str) -> JsonResponse:
         sheet = snapshot.sheets.filter(sheet_index=sheet_index).first()
         if sheet is None:
             return _error("preview_not_found")
+        from openpyxl.utils.cell import coordinate_to_tuple, get_column_letter
+
         cell_reference_count = snapshot.sheets.aggregate(total=Count("cells"))["total"] or 0
         coordinates = [
             f"{get_column_letter(column)}{row}"
@@ -720,7 +723,6 @@ def preview(request: HttpRequest, snapshot_id: str) -> JsonResponse:
         for image in snapshot.image_references.filter(sheet=sheet):
             coordinate = image.coordinate
             if coordinate:
-                from openpyxl.utils.cell import coordinate_to_tuple
                 try:
                     image_row, image_col = coordinate_to_tuple(coordinate)
                 except ValueError:

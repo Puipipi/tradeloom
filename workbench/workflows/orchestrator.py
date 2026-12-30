@@ -78,6 +78,10 @@ class StaleAttemptResult(WorkflowOrchestrationError):
     pass
 
 
+class CancelledAttemptResult(StaleAttemptResult):
+    """The parent workflow was cancelled before the role returned."""
+
+
 MAX_SUBTASK_ATTEMPTS = 3
 
 
@@ -1642,6 +1646,9 @@ class WorkflowOrchestrator:
     def _assert_current_running_attempt(
         workflow: WorkflowTask, subtask: SubTask, step: WorkflowStep
     ) -> None:
+        # Cancellation can commit while the role runs outside the claim transaction.
+        if workflow.status == "cancelled":
+            raise CancelledAttemptResult("工作流已取消，未写入迟到的执行结果")
         latest = WorkflowStep.objects.filter(
             task=workflow, step_key=f"subtask:{subtask.id}"
         ).order_by("-attempt", "-created_at", "-id").first()

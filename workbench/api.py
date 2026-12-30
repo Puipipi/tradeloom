@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import csv
 import hmac
 import io
@@ -16,6 +15,7 @@ from django.utils.safestring import mark_safe
 from django.views.decorators.http import require_http_methods, require_POST
 
 from .business_urls import public_url
+from .delivery.storage import DeliveryStorageError, read_task_image
 from .diagnostics import collect_local_diagnostics
 from .agents.workflow_contracts import UnknownTaskIntent
 from .agents.collaboration import collaboration_event_metadata, project_collaboration_envelope
@@ -71,7 +71,7 @@ from .workflows.fact_application import (
     InvalidFactApplication,
     apply_fact_review_cycle,
 )
-from .workflows.validation import frozen_image_candidates_for_review
+from .workflows.validation import frozen_image_candidates_for_review, matches_review_image
 from .workflows.execution import (
     DispatchTargetNotFound,
     NativeAssignmentRequired,
@@ -103,7 +103,7 @@ from .delivery.service import (
     list_workflow_deliverables,
     review_delivery_bundle,
     take_over_generation,
-    verify_download_version,
+    read_verified_download,
 )
 from .delivery.checklist import CHECKLIST_FIELDS
 
@@ -245,16 +245,12 @@ def preview_artifact(_request: HttpRequest, workflow_id: str, version_id: str) -
 @require_http_methods(["GET"])
 def download_artifact(_request: HttpRequest, workflow_id: str, version_id: str) -> HttpResponse:
     try:
-        version, path, filename = verify_download_version(workflow_id, version_id)
+        _, content, filename = read_verified_download(workflow_id, version_id)
     except DeliveryNotFound:
         return error("交付版本不存在或文件不可用", 404)
     except DeliveryConflict as exc:
         return error(str(exc), 409)
-    try:
-        handle = path.open("rb")
-    except OSError:
-        return error("登记的交付文件不可用", 404)
-    response = FileResponse(handle, as_attachment=True, filename=filename)
+    response = FileResponse(io.BytesIO(content), as_attachment=True, filename=filename)
     response["X-Content-Type-Options"] = "nosniff"
     return response
 
@@ -402,7 +398,7 @@ def get_workflow_task(_request: HttpRequest, workflow_id: str) -> JsonResponse:
 
 @require_http_methods(["GET"])
 def preview_workflow_task_image(
-    _request: HttpRequest,
+    request: HttpRequest,
     workflow_id: str,
     task_file_id: str,
 ) -> HttpResponse:
@@ -411,8 +407,11 @@ def preview_workflow_task_image(
     except UnknownPreparedWorkflowError:
         return error("工作流不存在", 404)
 
+    reviews = workflow.human_reviews.order_by("id")
+    if "review_id" in request.GET:
+        reviews = reviews.filter(pk=request.GET["review_id"], status="approved")
     frozen_candidate = None
-    for review in workflow.human_reviews.order_by("id"):
+    for review in reviews:
         refs = review.source_conflict.get("source_refs") if isinstance(review.source_conflict, dict) else None
         file_ids = refs.get("task_file_ids") if isinstance(refs, dict) else None
         if not isinstance(file_ids, list) or task_file_id not in file_ids:
@@ -445,7 +444,7 @@ def preview_workflow_task_image(
         ):
             return error("冻结图片候选的文件身份已变化", 409)
     else:
-        for review in workflow.human_reviews.order_by("id"):
+        for review in reviews:
             try:
                 upload_step, upload_file, file_info = validate_upload_credential(
                     workflow, review,
@@ -462,43 +461,18 @@ def preview_workflow_task_image(
         if image_file is None:
             return error("图片文件不是此工作流的人审候选或补图凭据", 404)
 
-    mime_types = {
-        ".gif": "image/gif",
-        ".jpeg": "image/jpeg",
-        ".jpg": "image/jpeg",
-        ".png": "image/png",
-        ".svg": "image/svg+xml",
-        ".webp": "image/webp",
-    }
-    content_type = (
-        validated_upload[1]["mime_type"]
-        if validated_upload is not None
-        else mime_types.get(Path(image_file.original_name).suffix.lower())
-    )
-    if content_type is None:
-        return error("图片格式不受支持", 404)
-    media_root = Path(settings.MEDIA_ROOT).resolve()
-    image_path = (media_root / image_file.stored_name).resolve()
     try:
-        image_path.relative_to(media_root)
-    except ValueError:
-        return error("图片路径无效", 404)
-    if not image_path.is_file():
+        content, content_type, digest = read_task_image(image_file.stored_name, image_file.original_name)
+    except (OSError, DeliveryStorageError):
         return error("图片文件不可用", 404)
     if validated_upload is not None:
-        try:
-            upload_step, _ = validated_upload
-            expected_hash = upload_step.output_refs.get("sha256")
-            if hashlib.sha256(image_path.read_bytes()).hexdigest() != expected_hash:
-                return error("人审补图文件哈希与凭据不一致", 409)
-        except OSError:
-            return error("图片文件不可用", 404)
-    try:
-        handle = image_path.open("rb")
-    except OSError:
-        return error("图片文件不可用", 404)
+        if digest != validated_upload[0].output_refs.get("sha256"):
+            return error("人审补图文件哈希与凭据不一致", 409)
+    elif not matches_review_image(review, frozen_candidate, digest=digest):
+        return error("原图与审核内容不符，请重新核对图片", 409)
+    # Serve the exact bytes checked above, even if the source changes while streaming.
     response = FileResponse(
-        handle,
+        io.BytesIO(content),
         content_type=content_type,
         filename=Path(image_file.original_name).name,
         as_attachment=False,
@@ -506,6 +480,7 @@ def preview_workflow_task_image(
     response["Content-Security-Policy"] = "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'"
     response["X-Content-Type-Options"] = "nosniff"
     response["X-Frame-Options"] = "DENY"
+    response["Cache-Control"] = "private, no-store"
     return response
 
 

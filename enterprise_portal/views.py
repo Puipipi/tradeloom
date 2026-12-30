@@ -5,6 +5,7 @@ import hmac
 import os
 import re
 import time
+import uuid
 
 from django.contrib.auth.decorators import login_required, permission_required
 from django.contrib.auth.models import Group
@@ -20,12 +21,13 @@ from django.views.decorators.http import require_GET, require_POST, require_http
 from workbench.models import Product, Task, WorkflowTask
 from workbench.views import overview_context
 
-from .models import EnterpriseEntry
+from .models import EnterpriseEntry, TradeAssignment
+from .save_confirmation import confirmed_redirect, consume_confirmation
 from .website_notice import current as current_website_notice
 
 
 from .email_login import is_verified_enterprise_session
-from .policy import can_view_business_workflows, capability_policy, is_enterprise_owner, policy_payload, visible_entries
+from .policy import can_view_business_workflows, capability_policy, is_enterprise_owner, policy_payload, trade_member, visible_entries
 
 
 def _can_view_all(user):
@@ -43,6 +45,7 @@ def _registration_context(request, caps, tasks):
         "tasks": tasks,
         "entries": _visible_entries(request.user)[:100],
         "can_add": caps["records_create"],
+        "entry_submission_id": uuid.uuid4().hex if caps["records_create"] else None,
         "can_view_business": caps["business_data"],
         "factory_groups": groups.filter(name__startswith="工厂:"),
     }
@@ -109,16 +112,23 @@ def health(request: HttpRequest) -> JsonResponse:
 @require_GET
 def home(request: HttpRequest, *, desktop_overview=False) -> HttpResponse:
     caps = capability_policy(request.user)
+    verified = is_verified_enterprise_session(request)
     can_view_business = caps["business_data"]
     tasks = Task.objects.all()[:20] if can_view_business else Task.objects.none()
     products = Product.objects.select_related("task")[:50] if can_view_business else Product.objects.none()
     return render(request, "enterprise_portal/home.html", {
         **_registration_context(request, caps, tasks),
+        "caps": caps,
         "products": products,
         "can_view_customers": caps["customer_data"],
         "can_view_quotations": caps["quotation_data"],
         "can_view_orders": caps["order_followup"],
-        "can_view_workflows": is_verified_enterprise_session(request) and can_view_business_workflows(request.user),
+        "can_view_workflows": verified and can_view_business_workflows(request.user),
+        "can_view_trade_tasks": (
+            not desktop_overview and verified and trade_member(request.user)
+            and request.headers.get("Sec-Fetch-Site") not in {"cross-site", "same-site"}
+            and TradeAssignment.objects.filter(member=request.user).exists()
+        ),
         "can_view_deliveries": is_enterprise_owner(request.user),
         "desktop_overview": desktop_overview,
         "can_use_console": not desktop_overview and (caps["server_ops"] or (
@@ -136,29 +146,38 @@ def workbench_overview(request: HttpRequest) -> HttpResponse:
     if request.method == "POST":
         return create_entry(request, desktop_overview=True)
     caps = capability_policy(request.user)
-    if caps["business_data"] and can_view_business_workflows(request.user):
+    # batch_detail combines business_data and workflow access from this same role lookup.
+    if caps["batch_detail"]:
         pending = Task.objects.filter(status="awaiting_confirmation").values(
             "id", "title", "status", "updated_at",
         ).annotate(
             product_count=Count("products"),
-            missing_count=Count("products", filter=Q(products__missing_fields__0__isnull=False)),
+            # Match _batch_pending_error: only an empty list clears a product for review.
+            missing_count=Count("products", filter=~Q(products__missing_fields=[])),
         ).order_by("-created_at")
         context = overview_context(
-            pending,
+            pending.iterator(),
             batch_count=Task.objects.count(),
             product_count=Product.objects.count(),
             workflow_count=WorkflowTask.objects.count(),
         )
-        tasks = Task.objects.values("id", "title")[:20]
+        # The notice and registration controls live outside the refreshed fragment.
+        if "X-TradeLoom-Panel" not in request.headers:
+            tasks = Task.objects.values("id", "title")[:20]
+            context.update(_registration_context(request, caps, tasks))
         from .panel_snapshot import render_snapshot
-        from .trade_contacts import overview as owner_overview
+        from .home_overview import owner_overview
         return render_snapshot(request, "workbench/home.html", "workbench/overview_snapshot.html", {
             **context,
-            **_registration_context(request, caps, tasks),
             "business_embed": True,
             "enterprise_business_pane": True,
             "caps": caps,
             "desktop_overview": True,
+            "entry_saved": (
+                caps["records_read"] and caps["records_create"]
+                and "X-TradeLoom-Panel" not in request.headers
+                and consume_confirmation(request, key="overview-entry")
+            ),
             "journey": owner_overview(request.user) if caps["workbook_requirement_read"] else None,
         })
     return home(request, desktop_overview=True)
@@ -202,5 +221,21 @@ def create_entry(request: HttpRequest, *, desktop_overview=False) -> HttpRespons
         factory_group = allowed.first()
         if factory_group is None:
             return JsonResponse({"detail": "无权将记录分配到该工厂组。"}, status=403)
-    EnterpriseEntry.objects.create(task=task, created_by=request.user, factory_group=factory_group, body=body)
+    keys = request.POST.getlist("submission_id")
+    values = {"task": task, "factory_group": factory_group, "body": body}
+    if not keys:  # Older forms have no submission identity. Equal text can be intentional.
+        EnterpriseEntry.objects.create(created_by=request.user, **values)
+    else:
+        if len(keys) != 1 or not re.fullmatch(r"[0-9a-f]{32}", keys[0]):
+            return JsonResponse({"detail": "登记表单无效，请重新打开登记页。"}, status=400)
+        entry, created = EnterpriseEntry.objects.get_or_create(
+            created_by=request.user, submission_id=keys[0], defaults=values,
+        )
+        if not created and (entry.body != body or entry.task_id != getattr(task, "pk", None)
+                            or entry.factory_group_id != getattr(factory_group, "pk", None)):
+            return JsonResponse({"detail": "此表单已保存过不同的登记。请核对记录后重新打开登记页。"}, status=409)
+    if desktop_overview and can_view_business_workflows(request.user):
+        caps = capability_policy(request.user)
+        if caps["business_data"] and caps["records_read"] and caps["records_create"]:
+            return confirmed_redirect(request, request.path + "#record-log", key="overview-entry")
     return redirect("enterprise-workbench-overview" if desktop_overview else "enterprise-home")

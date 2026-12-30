@@ -1,0 +1,14 @@
+.post-calendar { margin-block: 16px 4px; overflow-wrap: anywhere; }
+.post-calendar summary { font-weight: 600; cursor: pointer; color: var(--accent); }
+.post-calendar fieldset { margin: 12px 0; min-width: 0; padding: 10px 14px; border: 1px solid var(--border); border-radius: 6px; }
+.post-calendar legend { padding: 0 6px; font-weight: 600; }
+.post-calendar label { display: grid; gap: 4px; margin-block: 8px; min-width: 0; }
+.post-calendar :is(input:not([type=checkbox]), textarea) { min-width: 0; width: 100%; }
+.post-calendar .post-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 235px), 1fr)); gap: 0 14px; }
+.post-calendar :is(.post-actions, .post-check) { display: flex; gap: 8px; align-items: center; }
+.post-calendar .post-actions { flex-wrap: wrap; }
+.post-calendar [data-checked] { flex: none; accent-color: var(--accent); }
+.post-calendar ol { padding-inline-start: 24px; }
+.post-calendar li { padding-block: 8px; border-block-start: 1px solid var(--border); white-space: pre-wrap; }
+.post-calendar p:empty { display: none; }
+.post-calendar [role=alert] { border-inline-start: 3px solid var(--accent); padding-inline-start: 8px; }

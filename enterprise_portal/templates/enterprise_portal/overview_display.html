@@ -1,0 +1,40 @@
+{% load static %}
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>工作总览 · 隐私展示</title>
+  <link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}">
+  <link rel="stylesheet" href="{% static 'enterprise_portal/overview_display.css' %}">
+</head>
+<body>
+<main class="overview-display">
+  <header>
+    <h1>工作总览 · 隐私展示</h1>
+    <p>每项只说明是否存在符合条件的记录。各项可能来自不同业务，不能据此判断完成情况。</p>
+    <p class="sharing"><strong>请只分享此窗格。</strong>建议截取本页区域。其他窗口可能显示真实业务资料。切换场景、刷新工作台或返回前请先停止共享。</p>
+  </header>
+  <div class="groups">
+    {% for title, items in rows|slice:":3" %}
+    <section>
+      <h2>{{ title|force_escape }}</h2>
+      <dl>
+        {% for label, present in items|slice:":6" %}
+        <div>
+          <dt>{{ label|force_escape }}</dt>
+          <dd>{% if present %}<b>有记录</b>{% else %}暂无记录{% endif %}</dd>
+        </div>
+        {% endfor %}
+      </dl>
+    </section>
+    {% endfor %}
+  </div>
+  <details>
+    <summary>退出隐私展示</summary>
+    <p>返回工作总览后将显示真实业务资料。请先停止共享，再确认返回。</p>
+    <a href="{{ back|force_escape }}" data-tl-panel-home="1">已结束展示，返回工作总览</a>
+  </details>
+</main>
+</body>
+</html>

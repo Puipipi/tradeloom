@@ -31,6 +31,31 @@ class LivePolicyTests(EmailVerifiedTestCase):
             self.assertNotIn('"workbench_product"', query["sql"])
             self.assertNotIn('"workbench_customer"', query["sql"])
 
+    def test_desktop_role_lookups_are_bounded_and_not_shared_across_requests(self):
+        policy_url = "/enterprise/capabilities/?ui=1"
+        scope_url = "/enterprise/workbench/assistant-scope/"
+        group_table = connection.ops.quote_name(Group._meta.db_table)
+        for url, limit in ((policy_url, 1), (scope_url, 2)):
+            with self.subTest(url=url):
+                with CaptureQueriesContext(connection) as queries:
+                    response = self.client.get(url)
+                self.assertEqual(response.status_code, 200)
+                # Django also uses a nested group lookup when fetching permissions.
+                # Count direct membership reads separately from that permission query.
+                reads = sum(q["sql"].partition(" FROM ")[2].startswith(group_table + " ") for q in queries)
+                self.assertGreaterEqual(reads, 1)
+                self.assertLessEqual(reads, limit)
+
+        registrar = Group.objects.get(name="工厂登记员")
+        self.user.groups.add(registrar)
+        self.assertEqual(self.client.get(scope_url).status_code, 403)
+        restricted = self.client.get(policy_url).json()
+        self.assertTrue(restricted["configuration_conflict"])
+        self.assertFalse(restricted["capabilities"]["owner_tools"])
+        self.user.groups.remove(registrar)
+        self.assertEqual(self.client.get(scope_url).status_code, 200)
+        self.assertTrue(self.client.get(policy_url).json()["capabilities"]["owner_tools"])
+
     def test_role_and_factory_scope_changes_are_detected_without_changing_credentials(self):
         original = ui_policy_snapshot(get_user_model().objects.get(pk=self.user.pk))
         self.user.groups.add(Group.objects.get(name="工厂登记员"))
@@ -46,6 +71,23 @@ class LivePolicyTests(EmailVerifiedTestCase):
         self.user.groups.remove(group, Group.objects.get(name="工厂登记员"))
         restored = self.client.get("/enterprise/capabilities/?ui=1").json()
         self.assertEqual(original["ui_revision"], restored["ui_revision"])
+
+    def test_reused_numeric_id_does_not_restore_the_previous_account(self):
+        from datetime import timedelta
+
+        before = ui_policy_snapshot(self.user)
+        number, joined = self.user.pk, self.user.date_joined
+        self.user.delete()
+        replacement = get_user_model().objects.create_user(
+            pk=number, username="live-owner", email="live@example.invalid",
+            date_joined=joined + timedelta(days=1),
+        )
+        replacement.groups.add(Group.objects.get(name="企业老板"))
+        after = ui_policy_snapshot(replacement)
+        self.assertEqual(before["workbench"], after["workbench"])
+        self.assertEqual(before["capabilities"], after["capabilities"])
+        self.assertNotEqual(before["ui_revision"], after["ui_revision"])
+        self.assertNotIn("date_joined", after)
 
     def test_assistant_scope_is_separate_and_requires_verified_owner(self):
         from .email_login import VERIFIED

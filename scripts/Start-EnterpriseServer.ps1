@@ -16,7 +16,7 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($StartupProgressPrepared -and -not $EmitStartupStages) { throw 'Prepared startup progress requires progress reporting.' }
 function Write-StartStartupStage([string]$Stage) {
-  if ($EmitStartupStages -and $Stage -in @('postgresql', 'application', 'web-service')) {
+  if ($EmitStartupStages -and $Stage -in @('postgresql', 'application', 'business-data', 'pages-access', 'web-service')) {
     [Console]::Out.WriteLine("TL_SERVER_STAGE:$Stage")
   }
 }
@@ -137,6 +137,8 @@ $env:TRADELOOM_DB_HOST = '127.0.0.1'
 $env:TRADELOOM_DB_PORT = "$pgPort"
 
 function Ensure-EnterprisePostgres {
+  $guiStartup = ($ManagedGuiRetryDiagnostic -or $StartupProgressPrepared) -and
+    -not ($httpsEnabled -or $RecoverDatabaseOnly -or $RecoveryInvocation)
   $pgStatus = & $pgCtl -D $pgData status 2>$null
   $statusCode = $LASTEXITCODE
   if ($RecoverDatabaseOnly) {
@@ -146,7 +148,8 @@ function Ensure-EnterprisePostgres {
     }
   }
   if ($statusCode -ne 0) {
-    if (Get-NetTCPConnection -State Listen -LocalPort $pgPort -ErrorAction SilentlyContinue) {
+    $startup = if ($guiStartup) { Get-EnterpriseStartupSnapshot $pgPort }
+    if ($(if ($startup) { $startup.Rows } else { Get-NetTCPConnection -State Listen -LocalPort $pgPort -ErrorAction SilentlyContinue })) {
       throw "PostgreSQL port $pgPort is already used by another process; no existing service was changed."
     }
     $pgCtlArgs = "-D `"$pgData`" -l `"$(Join-Path $logRoot 'postgresql.log')`" -o `"-h 127.0.0.1 -p $pgPort`" -w -t 10 start"
@@ -162,7 +165,9 @@ function Ensure-EnterprisePostgres {
   $ownedPgPid = 0
   $postmasterFile = Join-Path $pgData 'postmaster.pid'
   if (-not (Test-Path -LiteralPath $postmasterFile) -or -not [int]::TryParse((Get-Content -LiteralPath $postmasterFile -TotalCount 1), [ref]$ownedPgPid)) { throw 'Cannot verify the private PostgreSQL PID; no migration was attempted.' }
-  $pgListeners = @(Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $pgPort -State Listen -ErrorAction SilentlyContinue)
+  $startup = if ($guiStartup) { Get-EnterpriseStartupSnapshot $pgPort }
+  if ($startup) { $pgListeners = @($startup.Rows | Where-Object LocalAddress -eq '127.0.0.1') }
+  else { $pgListeners = @(Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $pgPort -State Listen -ErrorAction SilentlyContinue) }
   if ($ownedPgPid -le 0 -or $pgListeners.Count -ne 1 -or $pgListeners[0].OwningProcess -ne $ownedPgPid) { throw 'PostgreSQL listener ownership does not match this installation; no migration was attempted.' }
   if ($RecoverDatabaseOnly) {
     $pg = Get-CimInstance Win32_Process -Filter "ProcessId=$ownedPgPid" -ErrorAction Stop
@@ -324,6 +329,46 @@ function Invoke-EnterpriseIntakeAndMigration([ref]$ExitCode, [ref]$MigrationPhas
   }
 }
 
+function Invoke-EnterprisePreparation([ref]$ExitCode, [ref]$PagesReady) {
+  $previousErrorActionPreference = $ErrorActionPreference
+  $migrationCount = 0
+  $pagesCount = 0
+  $outOfOrder = $false
+  try {
+    # Stream the progress boundary while collectstatic is running, not after it exits.
+    # PS5.1 wraps native stderr in ErrorRecord. Never send it to the GUI.
+    $ErrorActionPreference = 'Continue'
+    & $python -B manage.py prepare_enterprise_startup 2>&1 | ForEach-Object {
+      if ($_ -isnot [Management.Automation.ErrorRecord]) {
+        if ([string]$_ -ceq 'TL_ENTERPRISE_STARTUP_PHASE:MIGRATION') {
+          $migrationCount++
+        } elseif ([string]$_ -ceq 'TL_ENTERPRISE_STARTUP_PHASE:PAGES') {
+          $pagesCount++
+          if ($migrationCount -ne 1) { $outOfOrder = $true }
+          if (-not $outOfOrder -and $pagesCount -eq 1) { Write-StartStartupStage 'pages-access' }
+        } else { Write-Output $_ }
+      }
+    }
+    $ExitCode.Value = $LASTEXITCODE
+  } finally { $ErrorActionPreference = $previousErrorActionPreference }
+  if ($migrationCount -ne 1 -or $outOfOrder -or $pagesCount -gt 1) {
+    throw 'Enterprise private workbook storage initialization or startup sequence failed.'
+  }
+  if ($pagesCount -eq 0) {
+    if ($ExitCode.Value -eq 0) { throw 'Enterprise page setup did not start.' }
+    # A migration failure uses the existing recovery, then prepares pages separately.
+    return
+  }
+  Assert-EnterprisePagesPrepared $ExitCode.Value
+  $PagesReady.Value = $true
+}
+
+function Assert-EnterprisePagesPrepared([int]$Code) {
+  if ($Code -eq 31) { throw 'Enterprise static asset collection failed.' }
+  if ($Code -eq 32) { throw 'Enterprise group setup failed.' }
+  if ($Code -ne 0) { throw 'Enterprise static asset collection or group setup failed.' }
+}
+
 function Test-NativeAccessViolationExitCode([object]$ExitCode) {
   $numericExitCode = 0L
   if (-not [long]::TryParse([string]$ExitCode, [ref]$numericExitCode)) { return $false }
@@ -462,8 +507,13 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'Enterprise Waitress or WhiteNoise runtime dependency is missing.' }
   $migrationExitCode = 0
   $migrationPhaseStarted = $false
+  Write-StartStartupStage 'business-data'
   $combinedIntakeMigration = Join-Path $appRoot 'enterprise_portal\management\commands\prepare_enterprise_intake_and_migrate.py'
-  if (Test-Path -LiteralPath $combinedIntakeMigration -PathType Leaf) {
+  $pagesReady = $false
+  $desktopPreparation = Join-Path $appRoot 'enterprise_portal\management\commands\prepare_enterprise_startup.py'
+  if ($EmitStartupStages -and -not $httpsEnabled -and (Test-Path -LiteralPath $desktopPreparation -PathType Leaf)) {
+    Invoke-EnterprisePreparation ([ref]$migrationExitCode) ([ref]$pagesReady)
+  } elseif (Test-Path -LiteralPath $combinedIntakeMigration -PathType Leaf) {
     Invoke-EnterpriseIntakeAndMigration ([ref]$migrationExitCode) ([ref]$migrationPhaseStarted)
     if (-not $migrationPhaseStarted) { throw 'Enterprise private workbook storage initialization failed.' }
   } else {
@@ -476,29 +526,30 @@ try {
   if ($migrationExitCode -ne 0) {
     Resume-EnterpriseMigrationAfterFailure ([ref]$migrationExitCode)
   }
-  $combinedStartupCommand = Join-Path $appRoot 'enterprise_portal\management\commands\prepare_enterprise_assets_and_groups.py'
-  if (Test-Path -LiteralPath $combinedStartupCommand -PathType Leaf) {
-    $previousErrorActionPreference = $ErrorActionPreference
-    try {
-      # Capture PS5.1 native stderr locally so `$LASTEXITCODE` remains reliable
-      # and raw command errors do not escape into GUI status output.
-      $ErrorActionPreference = 'Continue'
-      $startupOutput = @(& $python -B manage.py prepare_enterprise_assets_and_groups 2>&1)
-      $startupExitCode = $LASTEXITCODE
-      foreach ($item in $startupOutput) {
-        if ($item -isnot [Management.Automation.ErrorRecord]) { Write-Output $item }
-      }
-    } finally { $ErrorActionPreference = $previousErrorActionPreference }
-    if ($startupExitCode -eq 31) { throw 'Enterprise static asset collection failed.' }
-    if ($startupExitCode -eq 32) { throw 'Enterprise group setup failed.' }
-    if ($startupExitCode -ne 0) { throw 'Enterprise static asset collection or group setup failed.' }
-  } else {
-    # A launcher-only package update may reuse an older app_root. Keep its
-    # original commands until the application files are upgraded together.
-    & $python -B manage.py collectstatic --noinput
-    if ($LASTEXITCODE -ne 0) { throw 'Enterprise static asset collection failed.' }
-    & $python -B manage.py configure_enterprise_groups
-    if ($LASTEXITCODE -ne 0) { throw 'Enterprise group setup failed.' }
+  if (-not $pagesReady) {
+    Write-StartStartupStage 'pages-access'
+    $combinedStartupCommand = Join-Path $appRoot 'enterprise_portal\management\commands\prepare_enterprise_assets_and_groups.py'
+    if (Test-Path -LiteralPath $combinedStartupCommand -PathType Leaf) {
+      $previousErrorActionPreference = $ErrorActionPreference
+      try {
+        # Capture PS5.1 native stderr locally so `$LASTEXITCODE` remains reliable
+        # and raw command errors do not escape into GUI status output.
+        $ErrorActionPreference = 'Continue'
+        $startupOutput = @(& $python -B manage.py prepare_enterprise_assets_and_groups 2>&1)
+        $startupExitCode = $LASTEXITCODE
+        foreach ($item in $startupOutput) {
+          if ($item -isnot [Management.Automation.ErrorRecord]) { Write-Output $item }
+        }
+      } finally { $ErrorActionPreference = $previousErrorActionPreference }
+      Assert-EnterprisePagesPrepared $startupExitCode
+    } else {
+      # A launcher-only package update may reuse an older app_root. Keep its
+      # original commands until the application files are upgraded together.
+      & $python -B manage.py collectstatic --noinput
+      if ($LASTEXITCODE -ne 0) { throw 'Enterprise static asset collection failed.' }
+      & $python -B manage.py configure_enterprise_groups
+      if ($LASTEXITCODE -ne 0) { throw 'Enterprise group setup failed.' }
+    }
   }
 } finally { Pop-Location }
 

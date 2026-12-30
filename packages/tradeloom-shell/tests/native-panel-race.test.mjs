@@ -11,7 +11,7 @@ function fixture(){
  const make=()=>{const attrs=new Map(),classes=new Set(),listeners=new Map();return {attrs,style:{},dataset:{},children:[],isConnected:true,classList:{add(...xs){xs.forEach(x=>classes.add(x))},remove(...xs){xs.forEach(x=>classes.delete(x))},contains:x=>classes.has(x)},setAttribute(k,v){attrs.set(k,v);if(k==='style')this.style={cssText:v}},getAttribute:k=>attrs.get(k)??null,removeAttribute(k){attrs.delete(k);if(k==='style')this.style={}},append(...xs){this.children.push(...xs)},replaceChildren(...xs){this.children=xs;this.textContent=''},addEventListener(k,fn){const ls=listeners.get(k)??new Set();ls.add(fn);listeners.set(k,ls)},removeEventListener(k,fn){listeners.get(k)?.delete(fn)},emit(k,data){for(const fn of [...(listeners.get(k)??[])])fn(data)},remove(){this.isConnected=false;this.removed=true},getBoundingClientRect:()=>({...slotRect})}}
  const panel=make(),button=make(),grid={getBoundingClientRect:()=>({...gridRect}),insertBefore(slot){this.slot=slot}},header={closest:()=>panel}
  panel.setAttribute('style','color: red');panel.closest=selector=>selector==='#grid'?grid:null;panel.querySelector=()=>button
- const document={createElement:()=>make(),createElementNS:(namespaceURI,localName)=>Object.assign(make(),{namespaceURI,localName})}
+ const document={documentElement:make(),createElement:()=>make(),createElementNS:(namespaceURI,localName)=>Object.assign(make(),{namespaceURI,localName})}
  const window=new EventTarget()
  // The source slice omits the independent geometry-reporting observer.
  const panelGeometryProof={begin:()=>()=>{}}

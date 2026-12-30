@@ -5,7 +5,8 @@ const path = require('node:path')
 const { httpsOrigin, companyInfo, validCompanyName } = require('./connection-protocol.cjs')
 
 const simple = new Set(['status', 'status-console-target', 'start', 'open', 'manage-status', 'manage-start', 'manage-stop', 'manage-restart', 'company-read'])
-const startupProgressOrder = Object.freeze(['runtime-files', 'postgresql', 'application', 'web-service'])
+const startupProgressOrder = Object.freeze(['runtime-files', 'runtime-packages', 'runtime-database',
+  'postgresql', 'application', 'business-data', 'pages-access', 'web-service'])
 const emailStates = new Set(['missing', 'inactive', 'unbound', 'pending', 'ready'])
 const boolFields = ['installed', 'running', 'database_running', 'healthy', 'has_admin', 'smtp_configured', 'admin_binding_pending', 'admin_email_verified', 'binding_confirmation_required']
 const primitive = (value, size) => typeof value === 'string' && value.length > 0 && value.length <= size && !/[\0\r\n]/.test(value)
@@ -99,7 +100,11 @@ function createStartupOutputParser(onProgress) {
         const match = /^TL_SERVER_STAGE:([a-z-]+)$/.exec(line)
         const stageIndex = match ? startupProgressOrder.indexOf(match[1]) : -1
         if (stageIndex >= 0) {
-          if (stageIndex === lastStageIndex + 1 || (lastStageIndex === -1 && stageIndex === 1)) {
+          const previous = startupProgressOrder[lastStageIndex]
+          // Warm starts skip copying. Older installers reported only runtime-files.
+          const databaseStart = match[1] === 'postgresql' && (lastStageIndex === -1 || previous === 'runtime-files')
+          const legacyStart = previous === 'application' && match[1] === 'web-service'
+          if (stageIndex === lastStageIndex + 1 || databaseStart || legacyStart) {
             lastStageIndex = stageIndex
             try { onProgress(match[1]) } catch { /* Status observers cannot disrupt the startup result pipe. */ }
           }
@@ -141,31 +146,48 @@ function backendConfig(args, root) {
   return options
 }
 
+class OwnerStartError extends Error {
+  constructor(code) {
+    super('未能确认老板版启动结果。')
+    this.code = code
+  }
+}
+
 function makeBackend(root, { ProfileRoot: _profileRoot, ...options }) {
   const system = process.env.SystemRoot
   if (!system || !path.isAbsolute(system)) throw new Error('找不到本机 PowerShell。')
   const executable = path.join(system, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-  function invoke(scriptName, args, payload, read, signal, onProgress) {
+  function invoke(scriptName, args, payload, read, signal, onProgress, ownerStart = false) {
     const script = path.join(root, 'scripts', scriptName)
     return new Promise((resolve, reject) => {
       const argv = ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File', script, ...args]
-      const child = spawn(executable, argv, { cwd: root, windowsHide: true, shell: false, stdio: ['pipe', 'pipe', 'ignore'], signal })
+      // Windows PowerShell 5.1 can fall back to the working directory when
+      // the profile's known folder is unavailable. Keep its cache out of the install.
+      const local = process.env.LOCALAPPDATA
+      const env = !process.env.PSModuleAnalysisCachePath && local && path.isAbsolute(local)
+        ? { ...process.env, PSModuleAnalysisCachePath: path.join(local, 'Microsoft', 'Windows', 'PowerShell', 'ModuleAnalysisCache') }
+        : process.env
+      const child = spawn(executable, argv, { cwd: root, env, windowsHide: true, shell: false, stdio: ['pipe', 'pipe', 'ignore'], signal })
       let output = ''
       let done = false
-      const timer = setTimeout(() => finish(null), 10 * 60 * 1000)
+      const timer = setTimeout(() => finish(null, true), 10 * 60 * 1000)
       const progressParser = typeof onProgress === 'function' ? createStartupOutputParser(onProgress) : null
-      function finish(line) {
+      function finish(line, expired = false) {
         if (done) return
         done = true
         clearTimeout(timer)
         child.stdout.destroy()
         try {
+          if (ownerStart && expired) throw new OwnerStartError('TL_OWNER_START_TIMEOUT')
           if (!line) throw new Error()
           resolve(read(line.trim()))
-        } catch { reject(new Error('未取得有效结果，请刷新确认服务器状态。')) }
+        } catch (error) {
+          reject(error instanceof OwnerStartError ? error : new Error('未取得有效结果，请刷新确认服务器状态。'))
+        }
       }
       child.stdout.setEncoding('utf8')
       child.stdout.on('data', (chunk) => {
+        if (done) return
         if (progressParser) {
           const parsed = progressParser.push(chunk)
           if (parsed.done) finish(parsed.line)
@@ -197,15 +219,20 @@ function makeBackend(root, { ProfileRoot: _profileRoot, ...options }) {
   }
   // Only called by the packaged LocalOwner main process. Never project the
   // session through publicResult or a renderer-invokable action.
-  function startOwner(upgrade) {
+  function startOwner(upgrade, onProgress) {
     const args = ['-Action', 'start', '-LocalOwnerSession']
     if (upgrade) args.push('-UpgradeLocalOwner')
+    else if (typeof onProgress === 'function') args.push('-EmitStartupStages')
     for (const [key, value] of Object.entries(options)) args.push('-' + key, value)
     return invoke('ServerGuiBackend.ps1', args, upgrade ? { confirmed: true } : null, line => {
       const result = JSON.parse(line)
       if (upgrade) {
         if (result.ok !== true || result.upgraded !== true) throw new Error()
         return { upgraded: true }
+      }
+      if (keys(result, ['ok', 'reason']) && result.ok === false) {
+        if (result.reason === 'local-owner-start-busy') throw new OwnerStartError('TL_OWNER_START_BUSY')
+        if (result.reason === 'local-owner-incomplete-data') throw new OwnerStartError('TL_OWNER_INCOMPLETE_DATA')
       }
       if (result.ok === false && result.reason === 'local-owner-upgrade-required') {
         return { upgradeRequired: true }
@@ -214,9 +241,9 @@ function makeBackend(root, { ProfileRoot: _profileRoot, ...options }) {
       if (result.ok !== true || !origin || !Number.isInteger(result.port)
           || typeof result.sessionKey !== 'string' || !/^[a-z0-9]{32}$/.test(result.sessionKey)) throw new Error()
       return { origin, sessionKey: result.sessionKey, companyId: result.companyId }
-    })
+    }, undefined, onProgress, !upgrade)
   }
-  backend.startLocalOwner = () => startOwner(false)
+  backend.startLocalOwner = onProgress => startOwner(false, onProgress)
   backend.upgradeLocalOwner = () => startOwner(true)
   // Main-process only. Never register this as a renderer command.
   backend.upgradeServer = () => {
@@ -312,6 +339,7 @@ function permitsConsoleRequest(origin, value) {
 }
 
 const isReady = (status) => status.ok === true && status.running === true && status.has_admin === true
+  && status.database_running === true && status.healthy === true
   && status.smtp_configured === true && email(status.smtp_from_email) && status.admin_email_state === 'ready'
 
 module.exports = { publicBackupResult, backendConfig, createStartupOutputParser, isStartupProgressStage, isReady, makeBackend, payloadFor, publicResult, localConsoleOrigin, configuredConsoleOrigin, permitsConsoleRequest }

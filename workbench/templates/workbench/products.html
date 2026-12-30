@@ -1,7 +1,7 @@
 {% extends "workbench/base.html" %}
 {% load business_urls %}
 {% block stylesheets %}{{ block.super }}{% if product_pane_url and caps.batch_detail %}
-<link rel="stylesheet" href="{{ '/static/workbench/sku-ledger.css?v=rc41'|business_url }}">
+<link rel="stylesheet" href="{{ '/static/workbench/sku-ledger.css?v=rc61-contrast'|business_url }}">
 {% endif %}{% endblock %}
 {% block page_eyebrow %}产品资料 / 只读总览{% endblock %}
 {% block page_title %}产品资料{% endblock %}
@@ -54,9 +54,9 @@
 </div>
 {% if product_pane_url and caps.batch_detail %}
 <link rel="stylesheet" href="{{ '/static/enterprise_portal/trade-demand.css?v=rc24-trade1'|business_url }}">
-<script src="{{ '/static/enterprise_portal/trade-demand.js?v=rc41'|business_url }}" defer></script>
-<script src="{{ '/static/workbench/sku-ledger.js?v=rc41'|business_url }}" defer></script>
-<script src="{{ '/static/workbench/products-tabs.js?v=rc41'|business_url }}" defer></script>
+<script src="{{ '/static/enterprise_portal/trade-demand.js?v=rc61-selection'|business_url }}" defer></script>
+<script src="{{ '/static/workbench/sku-ledger.js?v=rc61-estimates'|business_url }}" defer></script>
+<script src="{{ '/static/workbench/products-tabs.js?v=rc61-links'|business_url }}" defer></script>
 {% endif %}
 {% endblock %}
 {% block scripts %}{% if product_pane_url %}{% include "enterprise_portal/live_permissions.html" %}{% endif %}{% endblock %}

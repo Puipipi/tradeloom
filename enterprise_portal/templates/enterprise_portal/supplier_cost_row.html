@@ -1,0 +1,6 @@
+{% with d=row.terms %}<div class="order">
+<strong>{{ d.supplier }} · {{ row.price|default:"待核对" }}</strong><span>{{ d.source_date }} 至 {{ d.valid_until }}</span>
+<span>原价 {{ d.unit_price }} {{ d.currency }}/{{ d.unit }} · {% if d.tax_basis == "included" %}已含税{% else %}另加税率 {{ d.tax_rate }}{% endif %}</span>
+<span>运费 {{ d.freight }} · 样费 {{ d.sample_fee }} · 交期 {{ d.lead_time }}</span>
+<span><a aria-label="查看原询价，核对回复 {{ row.reply_number }}，报价编号 {{ d.reference }}" href="{% url 'enterprise-owner-quote-sourcing-detail' row.source %}">{{ d.reference }} · 查看原询价</a> · 回复 {{ row.reply_number }}</span>
+{% if row.issue %}<span>{{ row.issue }}</span>{% endif %}</div>{% endwith %}

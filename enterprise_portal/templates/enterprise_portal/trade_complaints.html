@@ -1,0 +1,21 @@
+<section id="complaint"><details {% if case_warning or complaint_form.is_bound or complaints or trace %}open{% endif %}>
+<summary>客诉与处理 · {{ complaints|length }} 条</summary>
+<p>每个箱号单独跟踪。补货和折让只记与客户约定的结果，另行办理发货和财务手续。向工厂追偿请点“查用料”，凭实际领料记录核对后再登记。</p>
+{% if trade_saved == "complaint_saved" %}<p role="status">客诉已保存，未改动发货和账款。</p>{% endif %}
+{% for row in complaint_rows %}{% with d=row.details %}
+<p><strong>{{ d.case_no }} · 第 {{ d.box }} 箱 · {{ d.item }}</strong>　{{ d.reported }}　{{ d.issue }} · {{ d.affected }} 件　{{ d.status }}　{{ d.contact }}
+{% if d.follow_up %}　{{ d.follow_up }} 跟进{% endif %}<br>
+约定补货 {{ d.replacement }} 件，折让 {{ d.credit }} {{ d.currency }}　{{ d.outcome }}
+<a href="?order={{ order.pk }}&amp;tab=pack&amp;box={{ d.box }}#trace">查用料</a>　
+<a href="?order={{ order.pk }}&amp;tab=pack&amp;case={{ row.pk }}#complaint">更新客诉</a></p>
+{% endwith %}{% endfor %}
+{% if groups.complaint %}<details><summary>历次客诉处理</summary>
+{% for row in groups.complaint reversed %}{% with d=row.details %}<p>客诉记录 #{{ row.pk }} · {{ row.created|date:"Y-m-d H:i" }}　{{ d.case_no }}　{{ d.box }} 箱　{{ d.issue }} · {{ d.status }}　受影响 {{ d.affected }} 件，约定补货 {{ d.replacement }} 件，折让 {{ d.credit }} {{ d.currency }}　{{ d.outcome }}　{{ d.change }}
+{% if d.link_ids %}　当时用料关联编号 {{ d.link_ids|join:"、" }}{% endif %}</p>{% endwith %}{% endfor %}</details>{% endif %}
+{% if case_warning %}<p role="alert">链接未能对应本单唯一的当前客诉。请核对历次记录，从上方选择“更新客诉”，或<a href="?order={{ order.pk }}&amp;tab=pack#complaint">返回客诉处理</a>。</p>
+{% else %}<form method="post" action="?order={{ order.pk }}&amp;tab=pack#complaint">
+{% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
+{% include "enterprise_portal/trade_fields.html" with form=complaint_form %}
+<button name="action" value="complaint">保存客诉</button>
+{% if complaint_form.prior.value %}<a href="?order={{ order.pk }}&amp;tab=pack#complaint">改为新增</a>{% endif %}
+</form>{% endif %}</details></section>

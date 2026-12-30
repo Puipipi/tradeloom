@@ -8,7 +8,10 @@
         <input type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" data-intake-file required{% if enterprise_sources %} name="workbook"{% if not storage_ready %} disabled{% endif %}{% endif %}>
       </label>
       <button class="button primary" type="submit"{% if enterprise_sources and not storage_ready %} disabled{% endif %}>保存来源原件</button>
-      <p class="intake-message" role="status" aria-live="polite" data-intake-upload-message></p>
+      <p class="intake-message preview-metadata" role="status" aria-live="polite" data-intake-upload-message>{% if upload_notice %}
+        {{ upload_notice }} <bdi>{{ record.display_name }}</bdi> · 首次导入时间 {{ record.created_at|date:"Y-m-d H:i:s" }}
+        <a href="{% url source_list_route %}{% if page.number > 1 %}?page={{ page.number|unlocalize }}{% endif %}">返回来源列表</a>
+      {% endif %}</p>
     </form>
     <div class="intake-columns">
       <section class="intake-subpanel" aria-labelledby="intake-sources-title">
@@ -23,9 +26,7 @@
         <div class="intake-source-list" data-testid="intake-sources" aria-live="polite">
           {% if enterprise_sources %}
             {% for item in page %}
-            <div class="intake-source-item"{% if item.pk == record.pk %} aria-current="true"{% endif %}>
-              <a href="{% url source_detail_route item.pk %}">{{ item.display_name }}</a>
-            </div>
+            <a class="intake-source-item" href="{% url source_detail_route item.pk %}"{% if item.pk == record.pk %} aria-current="true"{% endif %}>{{ item.display_name }}</a>
             {% empty %}<p class="intake-muted">还没有导入工作簿。</p>{% endfor %}
             {% if page.has_other_pages %}
             <nav aria-label="来源工作簿分页">
@@ -47,17 +48,20 @@
         {% else %}
         {% if enterprise_sources %}
           {% if sheet %}
-          <form method="get" class="intake-preview-controls" aria-label="工作表预览区域">
-            <label>工作表<select name="sheet">
-              {% for option in sheets %}
-              <option value="{{ option.sheet_index }}"{% if option.sheet_index == sheet.sheet_index %} selected{% endif %}>{{ option.title }}</option>
-              {% endfor %}
-            </select></label>
-            <label>起始行<input name="row_start" type="number" min="1" max="{{ max_row|unlocalize }}" value="{{ row_start|unlocalize }}" required></label>
-            <label>起始列<input name="col_start" type="number" min="1" max="{{ max_col|unlocalize }}" value="{{ col_start|unlocalize }}" required></label>
-            <button class="button secondary small" type="submit">查看区域</button>
-            <a class="button secondary small" href="{% url 'enterprise-workbook-download' record.pk %}">下载原件</a>
-          </form>
+          <div class="intake-region-toolbar">
+            <form method="get" class="intake-preview-controls" aria-label="工作表预览区域">
+              <label>工作表<select name="sheet">
+                {% for option in sheets %}
+                <option value="{{ option.sheet_index }}"{% if option.sheet_index == sheet.sheet_index %} selected{% endif %}>{{ option.title }}</option>
+                {% endfor %}
+              </select></label>
+              <label>起始行<input name="row_start" type="number" min="1" max="{{ max_row|unlocalize }}" value="{{ row_start|unlocalize }}" required></label>
+              <label>起始列<input name="col_start" type="number" min="1" max="{{ max_col|unlocalize }}" value="{{ col_start|unlocalize }}" required></label>
+              <button class="button secondary small" type="submit">查看区域</button>
+              <a class="button secondary small" href="{% url 'enterprise-workbook-download' record.pk %}">下载原件</a>
+            </form>
+            {% include "enterprise_portal/workbook_pictures.html" %}
+          </div>
           {% endif %}
         {% else %}
         <div class="intake-preview-controls">

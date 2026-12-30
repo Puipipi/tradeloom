@@ -1,7 +1,7 @@
 """Owner-only opt-in, status, explicit check and rebind routes for sitemaps."""
 from django.contrib.auth.decorators import login_required
 from django.http import HttpResponseBadRequest, JsonResponse
-from django.shortcuts import redirect
+from django.shortcuts import redirect, render
 from django.db import transaction
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_protect
@@ -16,6 +16,25 @@ from .policy import is_enterprise_owner
 
 def _owner_allowed(request):
     return is_verified_enterprise_session(request) and is_enterprise_owner(request.user)
+
+
+@login_required
+@never_cache
+@csrf_protect
+@require_POST
+def page_review(request):
+    if not _owner_allowed(request):
+        return JsonResponse({"detail":"仅供已验证的企业老板使用。"}, status=403)
+    from .site_page_review import inspect_page
+    context = {}
+    try:
+        if (request.GET or set(request.POST)-{"csrfmiddlewaretoken"} or set(request.FILES)!={"page"}
+                or len(request.FILES.getlist("page")) != 1):
+            raise ValueError("请一次选择一个网页文件。")
+        context["checks"] = inspect_page(request.FILES["page"])
+    except ValueError as exc:
+        context["error"] = str(exc)
+    return render(request,"enterprise_portal/page_review.html",context,status=400 if "error" in context else 200)
 
 
 @login_required

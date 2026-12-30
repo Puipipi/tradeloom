@@ -1,0 +1,78 @@
+{% load static %}
+<!doctype html>
+<html lang="zh-Hans"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>自动化与来信 · 织贸</title>
+<link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}">
+<link rel="stylesheet" href="{% static 'enterprise_portal/trade.css' %}">
+{% include "enterprise_portal/live_permissions.html" %}</head>
+<body><main class="trade" data-automation>
+<header><h1>自动化与来信</h1><a class="tl-home" href="{% url 'enterprise-workbench-overview' %}">← 返回工作总览</a></header>
+<p>保持登录并运行时生效。退出后不执行，当天重开可补一次当天到点的任务。{% if is_local_owner %}任务保存在这台电脑上。{% else %}连接同一台服务器的同一账号共用任务记录。{% endif %}</p>
+{% if error %}<p role="alert">{{ error }}</p>{% endif %}
+<section class="panel"><h2>定时唤醒助手</h2>
+<p>先打开「工作台工具」{% if not is_local_owner %}里的「服务器与账号」{% endif %}，设置 DeepSeek API Key，确认助手能回答。到点后请在所选助手的会话里查看结果。任务中不要填写口令或密钥。</p>
+<form method="post">{% csrf_token %}
+<label>交给谁<select name="role">{% for role,title in roles %}<option value="{{ role }}">{{ title }}</option>{% endfor %}</select></label>
+<label>每天几点（北京时间）<input type="time" name="clock" required></label>
+<label>要做什么<textarea name="prompt" rows="3" maxlength="1000" required placeholder="写下需要助手执行的具体任务"></textarea></label>
+<button type="submit" class="primary" name="action" value="daily">启用定时任务</button></form></section>
+<section class="panel"><h2>指定发件人来信</h2>
+{% if connected %}{% if monitor.status == "unavailable" %}<p role="alert">邮箱检查失败。请在运营管理里核对连接和 TOP 支持。</p>{% elif monitor.last_checked_at %}<p>上次检查 {{ monitor.last_checked_at|date:"m-d H:i" }}</p>{% endif %}<p>约每两分钟检查一次。读取新信的邮件头（含未匹配的来信），每次最多 20 封，余下下次继续。只保存匹配的发件人和前 120 字主题。由本地 Dot 给出建议，不读取正文，不自动回复。邮箱需支持 TOP。发件人地址不等于身份已核实。</p>
+<form method="post">{% csrf_token %}
+<label>关注的发件人<input type="email" name="sender" required maxlength="254"></label>
+<button type="submit" class="primary" name="action" value="mail">启用来信提醒</button></form>
+{% else %}
+<p>{% if is_local_owner %}打开「工作台工具」里的「服务器管理」，进入「运营管理」。{% else %}请用同一老板账号在服务端打开「运营管理」。{% endif %}在「邮箱新邮件手动检查」中验证并保存邮箱连接，再点「立即只读检查」。</p>
+<p>首次检查只记录已有邮件。回到这里重新打开本页，填写要关注的发件人。更换邮箱后需重新设置。提醒不会自动回信。</p>
+{% endif %}</section>
+<section class="panel"><h2>我的规则</h2>
+<p>“跳过今天”不影响明天。暂停会取消工作台尚未领取的任务。等待确认、已入队或结果不确定的任务无法在这里撤回，请到“最近任务与提醒”和对应会话核对。</p>
+{% for rule,title,stale,skip in rules %}<form method="post">{% csrf_token %}<input type="hidden" name="id" value="{{ rule.pk }}">
+{% if rule.kind == 'daily' %}{% if rule.enabled %}已计划{% else %}已暂停{% endif %} · 每天 {{ rule.clock|time:"H:i" }} · {{ title }} · {{ rule.prompt }}{% else %}新邮件 · {{ rule.sender }}{% endif %}
+<small>规则编号 <bdi>{{ rule.pk }}</bdi></small>
+{% if skip %}<input type="hidden" name="day" value="{{ today }}"><button name="action" value="skip_today">跳过今天</button>{% endif %}
+{% if stale %}原邮箱已断开{% elif rule.enabled %}<button name="action" value="pause">暂停</button>{% else %}<button name="action" value="resume">重新启用</button>{% endif %}</form>
+{% empty %}<p>暂无规则。选择上方一种方式开始。</p>{% endfor %}</section>
+<section class="panel" id="runs"><h2>最近任务与提醒</h2><p>“已加入助手队列”只表示工作台已确认入队。助手是否已读取或执行仍待核对。未提供对应的助手会话链接，无法据此确认执行结果。若会话提示缺少密钥，请先配置模型，再到会话里重试。超过 5 分钟未收到确认时不会自动重发。</p><a href="?runs_page={{ run_page.number }}#runs">刷新记录</a>
+<details>
+  <summary>定时任务入队后，如何核对执行结果？</summary>
+  <p>请到指定助手的会话中人工核对。同名任务或多次投递不能只凭标题、消息或时间认定是同一次执行。</p>
+  <p>如果任务生成了业务计划，且已确认本次的计划编号和记录编号，请在「运行记录」中核对这两个编号。记录可能延迟，可稍后刷新运行记录。无法唯一确认时，执行结果未知。</p>
+</details>
+{% for run,state,title,retry,cancel in runs %}
+<article id="dot-run-{{ run.pk }}" aria-labelledby="dot-state-{{ forloop.counter }}">
+<p id="dot-state-{{ forloop.counter }}">记录创建 {{ run.created|date:"Y-m-d H:i" }} ·
+{% if run.rule.kind == "daily" %}目标助手 {{ title|default:"待核对" }}（计划 {{ run.rule.clock|time:"H:i" }}）{% else %}{{ title }}{% endif %}
+{% if run.retry_receipt %} · {% if run.rule.kind == "daily" %}任务投递重试{% if run.status == "pending" and run.rule.enabled and run.event == today and not run.claimed %}（已安排，尚未领取）{% endif %}{% else %}系统提醒重试{% endif %}{% endif %}
+{% if run.claimed %} · 工作台本次领取 {{ run.claimed|date:"Y-m-d H:i" }}{% endif %}
+· <strong>{{ state }}</strong>{% if run.rule.kind == "daily" %}{% if run.status == "queued" %}（未关联助手会话，执行结果未知，未记录接收场景）{% elif run.status == "sending" or run.status == "unconfirmed" %}（未关联助手会话）{% endif %}{% endif %}</p>
+<details>
+  <summary aria-describedby="dot-state-{{ forloop.counter }}">核对规则与事件{% if run.rule.kind == "daily" %} · 计划日期 {{ run.event }}{% endif %}</summary>
+  <p>规则编号 <bdi>{{ run.rule_id }}</bdi><br>事件编号 <bdi>{{ run.pk }}</bdi>
+  {% if run.claimed %}
+    <br>{% if run.retry_receipt %}重试 · {% endif %}本次投递编号 <bdi>{{ run.retry_receipt|default:run.pk }}</bdi>
+    <br>工作台领取时间 {{ run.claimed|date:"Y-m-d H:i:s" }}
+  {% elif run.retry_receipt %}
+    <br>重试编号 <bdi>{{ run.retry_receipt }}</bdi>{% if run.status == "pending" or run.status == "cancelled" %} · 本次重试未领取{% endif %}
+  {% endif %}
+  {% if not run.claimed and run.status != "pending" and run.status != "cancelled" %}<br>未记录工作台领取时间{% endif %}
+  </p>
+</details>
+{% if run.rule.kind == "mail" %}
+<p id="dot-instruction-{{ forloop.counter }}">仅为本机提醒，未唤醒助手，未回信。<br>{{ run.summary }}</p>
+{% elif run.rule.prompt|length > 180 and run.rule.prompt|slice:":180" == run.summary %}
+<details><summary>展开核对规则中的完整任务 · {{ run.summary }}…</summary><p id="dot-instruction-{{ forloop.counter }}">{{ run.rule.prompt }}</p></details>
+{% else %}
+<p id="dot-instruction-{{ forloop.counter }}">任务内容 · {{ run.summary }}</p>
+{% endif %}
+{% if cancel %}<form method="post">{% csrf_token %}<input type="hidden" name="id" value="{{ run.rule_id }}"><input type="hidden" name="run" value="{{ run.pk }}">
+{% if run.retry_receipt %}<input type="hidden" name="attempt" value="{{ run.retry_receipt }}">{% endif %}
+{% if retry %}<button name="action" value="retry" aria-describedby="dot-state-{{ forloop.counter }} dot-instruction-{{ forloop.counter }}">{% if run.rule.kind == "mail" %}重试系统提醒{% else %}重试未送达任务{% endif %}</button>{% endif %}
+<button name="action" value="cancel_once" aria-describedby="dot-state-{{ forloop.counter }} dot-instruction-{{ forloop.counter }}">取消本次{% if run.rule.kind == "mail" %}提醒{% endif %}</button></form>{% endif %}
+</article>
+{% empty %}<p>还没有执行记录。</p>{% endfor %}
+{% if run_page.has_other_pages %}<nav aria-label="任务与提醒记录分页">
+{% if run_page.has_previous %}<a href="?runs_page={{ run_page.previous_page_number }}#runs">上一页</a>{% endif %}
+第 {{ run_page.number }} / {{ run_page.paginator.num_pages }} 页 · 共 {{ run_page.paginator.count }} 条
+{% if run_page.has_next %}<a href="?runs_page={{ run_page.next_page_number }}#runs">下一页</a>{% endif %}
+</nav>{% endif %}</section></main></body></html>

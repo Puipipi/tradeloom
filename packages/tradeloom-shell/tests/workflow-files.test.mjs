@@ -61,7 +61,11 @@ test('authorized directory cards share the existing navigation and single-file p
   const start = bridge.indexOf('  function mountWorkflowFiles(')
   const end = bridge.indexOf('  function mountFileCompanion(', start)
   assert.ok(start >= 0 && end > start)
-  const mount = runInNewContext(bridge.slice(start, end) + '\nmountWorkflowFiles', { app, window, document })
+  const mount = runInNewContext(bridge.slice(start, end) + '\nmountWorkflowFiles', {
+    app, window, document,
+    setTimeout: window.setTimeout.bind(window),
+    clearTimeout: window.clearTimeout.bind(window),
+  })
   const workflow = { panes: new Set() }
   const files = document.getElementById('files')
   const preview = document.getElementById('preview')
@@ -98,7 +102,10 @@ test('authorized directory cards share the existing navigation and single-file p
     await settle()
     assert.ok(workflowFileCalls.includes('open-directory'))
     assert.equal(preview.querySelector('.tl-workflow-directory').hidden, false)
-    button(preview, '关闭预览').click()
+    const closePreview = button(preview, '× 关闭')
+    assert.equal(closePreview.getAttribute('aria-label'), '关闭预览')
+    assert.equal(closePreview.title, '关闭预览')
+    closePreview.click()
     assert.equal(preview.querySelector('.tl-workflow-directory').hidden, true)
     assert.equal(files.querySelector('.tl-workflow-directory-path').title, child.path)
     files.querySelector('[title="预览.png"]').click()

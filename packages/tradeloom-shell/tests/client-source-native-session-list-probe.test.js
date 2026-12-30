@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
-import { resolve } from 'node:path'
+import { dirname, resolve } from 'node:path'
 import { runInNewContext } from 'node:vm'
 import test from 'node:test'
 import { createGatewayFixture } from '../../../apps/tradeloom-launcher/tests/session-list-failure-phase.test.mjs'
@@ -28,7 +28,15 @@ export async function mountSourceNative({ refresh = async () => {}, onRefresh, r
     useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
     useEffect: effect => effects.push(effect)
   }
+  const styles = new Set(), dock = new Set()
   const sandbox = {
+    document: {
+      createElement(tag) {
+        assert.equal(tag, 'style')
+        return { dataset: {}, remove() { styles.delete(this) } }
+      },
+      head: { append: style => styles.add(style) }
+    },
     window: { __ModuleLoader__: { load: value => { definition = value } } },
     console: { info: (...parts) => messages.push(parts.map(String).join(' ')) },
     fetch: async (url, request) => {
@@ -42,16 +50,36 @@ export async function mountSourceNative({ refresh = async () => {}, onRefresh, r
   }
   runInNewContext(await readFile(sourcePath, 'utf8'), sandbox, { filename: sourcePath })
   assert.equal(typeof definition?.factory, 'function')
-  const api = definition.factory(name => {
+  const dependency = name => {
     if (name === 'react') return React
     if (name === '@deepseek-ai/dsh-api-gateway/client') return gatewayApi
     assert.fail(`unexpected ModuleLoader dependency: ${name}`)
-  })
+  }
+  const chatChunks = ['./client.scene-memory.js', './client.scene-drafts.js', './client.session-audio.js', './client.mcp-runtime.js']
+  dependency.async = async name => {
+    assert.ok(chatChunks.includes(name), `unexpected native chat chunk: ${name}`)
+    const filename = resolve(dirname(sourcePath), name)
+    definition = undefined
+    runInNewContext(await readFile(filename, 'utf8'), sandbox, { filename })
+    assert.equal(definition?.id, '@tradeloom/dsh-business-shell')
+    assert.equal(definition.chunk, name.slice(2))
+    const extension = definition.factory(dependency)
+    assert.equal(typeof extension.register, 'function')
+    return extension
+  }
+  const api = definition.factory(dependency)
   const snapshot = { ids: catalogIds, byId: {}, phase: catalogPhase, projectionsBySession: {} }
   const ctx = {
     slots: {
       inject: (_slot, callback) => callback(),
-      register: (definition, component) => { if (definition.name === 'tradeloom.role.surface') Component = component; return component },
+      register: (definition, component) => {
+        if (definition.name === 'conversation.composer.dock') {
+          dock.add(definition.id)
+          return () => dock.delete(definition.id)
+        }
+        if (definition.name === 'tradeloom.role.surface') Component = component
+        return component
+      },
       registerFactory: () => () => {},
       snapshot: () => [],
       subscribeFactory: () => () => {},
@@ -85,7 +113,7 @@ export async function mountSourceNative({ refresh = async () => {}, onRefresh, r
     onNativeSurfaceChanged: () => () => {},
     nativeSurfaceMounted: async () => {}
   }
-  api.register(ctx, initialDescriptor, bridge)
+  await api.register(ctx, initialDescriptor, bridge)
   assert.equal(typeof Component, 'function')
   Component({ SessionProvider: () => null, renderFactorySlot: () => null })
   for (const effect of effects) {
@@ -100,7 +128,14 @@ export async function mountSourceNative({ refresh = async () => {}, onRefresh, r
     get catalogSnapshotCount() { return catalogSnapshotCount },
     sessionSummaries,
     get retainCount() { return retainCount },
-    cleanup: () => { for (const fn of cleanups.reverse()) fn() }
+    cleanup: () => {
+      if (initialDescriptor.surface === 'chat') {
+        assert.deepEqual([...dock].sort(), ['tradeloom-bound-draft-lifecycle', 'tradeloom-scene-memory', 'tradeloom-session-audio'])
+      }
+      for (const fn of cleanups.reverse()) fn()
+      assert.equal(dock.size, 0)
+      assert.equal(styles.size, 0)
+    }
   }
 }
 

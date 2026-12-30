@@ -12,10 +12,23 @@
     production_handoff: '生产交接',
     shipment_payments: '出货与回款记录',
   }
+  const sourceLabels = new Map([
+    ['commercial_source', '商业来源'], ['product_identity', '产品识别'], ['production_instruction', '生产指令'],
+    ['labor_analysis', '工时分析'], ['material_master', '物料资料'], ['production_instruction_line', '生产指令明细'],
+    ['purchase_plan_line', '采购计划明细'], ['stock_receipt_line', '到料明细'], ['shipment_payment_line', '出货与回款明细'],
+  ])
   const stateLabel = value => ({
     missing: '缺失', needs_confirmation: '待人工确认', confirmed: '已有确认记录',
     exact_match: '编号精确匹配', suggested: '候选待确认',
-  }[value] || value || '未知')
+    draft: '草稿', passed: '已通过', blocked: '未通过', rejected: '已否决', unconfirmed: '未确认',
+  }[value] || '状态未知')
+  const erpStatus = new Map([
+    ['not_configured', ['未配置', '上方显示本地查询结果。企业尚未配置 ERPNext，未查询外部销售订单。']],
+    ['invalid_configuration', ['配置有误', '本地查询已完成。请联系管理员检查 ERPNext 配置后重新查询。']],
+    ['unavailable', ['暂时无法读取', '本地查询已完成。暂时无法核实外部销售订单，请稍后重试。']],
+    ['no_exact_record', ['未找到匹配的销售订单', 'ERPNext 没有返回编号完全相同的销售订单，请核对订单编号。']],
+    ['matched', ['已匹配外部单据', '下方单据与查询编号相同，请核对单据类型。']],
+  ])
   const node = (tag, text, className) => {
     const element = document.createElement(tag)
     if (text !== undefined) element.textContent = text
@@ -34,7 +47,8 @@
     else {
       const list = node('ul')
       for (const candidate of order.candidates) {
-        list.append(node('li', `${candidate.candidate_type} · ${stateLabel(candidate.relation)} · ${stateLabel(candidate.review_status)}`))
+        const source = sourceLabels.get(candidate.candidate_type) || '其他来源'
+        list.append(node('li', `${source} · ${stateLabel(candidate.relation)} · ${stateLabel(candidate.review_status)}`))
       }
       candidates.append(list)
     }
@@ -71,13 +85,13 @@
     }
     const erp = order.erpnext
     const erpSection = node('section', undefined, 'order-section order-erp-section')
-    erpSection.append(node('h4', `ERPNext · ${stateLabel(erp.status)}`))
-    erpSection.append(node('p', `此读取适配器支持：${erp.supported_doctypes.join('、')}。`))
-    erpSection.append(node('p', `当前适配器不支持：${erp.unsupported_doctypes.join('、')}；不会生成跳转链接。`))
-    erpSection.append(node('p', 'Purchase Order 可读取；当前未找到可验证的同单关系，因此不会将同名采购单作为此销售订单的链接。'))
+    const [heading, description] = erpStatus.get(erp.status) ||
+      ['状态未知', '本地查询已完成，暂时无法确认外部销售订单的状态。']
+    erpSection.append(node('h4', `ERPNext · ${heading}`), node('p', description))
+    erpSection.append(node('p', '本页不按同名关联采购单，也不提供工单、送货单或付款单的跳转链接。'))
     for (const record of erp.records) {
       if (record.name !== order.order_key || !['Sales Order', 'Purchase Order'].includes(record.doctype)) continue
-      const link = node('a', `${record.doctype} · ${record.name}`)
+      const link = node('a', `${record.doctype === 'Sales Order' ? '销售订单' : '采购订单'} · ${record.name}`)
       link.href = record.url
       link.target = '_blank'
       link.rel = 'noopener noreferrer'
@@ -95,12 +109,19 @@
         : globalThis.TradeLoomBusiness?.businessUrl(`/api/orders${query}`) || `/api/orders${query}`
       const response = await fetch(apiUrl, { headers: { Accept: 'application/json' }, credentials: 'same-origin', cache: 'no-store' })
       const body = await response.json()
-      if (!response.ok || body.ok !== true || body.order?.order_key !== key) throw new Error(body.error_code || 'invalid_order_followup')
+      if (!response.ok || body.ok !== true || body.order?.order_key !== key) {
+        status.textContent = ({
+          enterprise_session_required: '登录已失效，请重新登录后查询。',
+          permission_denied: '当前账号没有查看订单的权限。',
+          invalid_arguments: '请核对完整订单编号后再查询。',
+        })[body.error_code] || '暂时无法读取订单跟进记录，请稍后重试。'
+        return
+      }
       showOrder(body.order)
       status.textContent = '订单跟进读取完成。'
       history.replaceState(null, '', `${form.dataset.historyPath || '/business/orders'}?order_key=${encodeURIComponent(key)}`)
-    } catch (error) {
-      status.textContent = `读取失败：${error.message || 'request_failed'}`
+    } catch {
+      status.textContent = '暂时无法读取订单跟进记录，请稍后重试。'
     }
   }
   form.addEventListener('submit', event => {

@@ -1,26 +1,74 @@
 {% extends "workbench/base.html" %}
 {% load business_urls %}
-{% block stylesheets %}<link rel="stylesheet" href="{{ '/static/workbench/styles.css?v=business-ui-density8'|business_url }}">{% endblock %}
+{% block stylesheets %}<link rel="stylesheet" href="{{ '/static/workbench/styles.css?v=business-ui-density8'|business_url }}">{% if enterprise_business_pane %}
+<style>
+  .agent-center-page .plan-draft,
+  .agent-center-page details:not([open]) .plan-collapse { display: none; }
+  .agent-center-page details:has(select:valid, textarea:not(:placeholder-shown)) .plan-draft { display: inline; }
+  .agent-center-page .plan-collapse { flex: none; white-space: nowrap; }
+  html[data-business-iframe="true"] .agent-center-page .state-card > .panel-heading {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px;
+    align-items: start;
+  }
+  .agent-center-page .state-card .count-badge { color: var(--ink); }
+  .agent-center-page .plan-number { overflow-wrap: anywhere; }
+  .agent-center-page .plan-attempt > summary {
+    cursor: pointer;
+    color: var(--tl-link, var(--ink));
+    min-height: 24px;
+    line-height: 1.75;
+    width: fit-content;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+  .agent-center-page .plan-attempt > summary:is(:focus-visible, :hover) { text-decoration: underline; }
+  .agent-center-page .plan-attempt > div {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 1em;
+    padding-block: 4px;
+    font-variant-numeric: tabular-nums;
+  }
+</style>
+{% endif %}{% endblock %}
 {% block page_eyebrow %}工作流 / 业务计划{% endblock %}
 {% block page_title %}工作流{% endblock %}
 {% block content %}
 <div class="page-stack agent-center-page">
+  {% if enterprise_business_pane %}
+  {% url 'enterprise-workflows' as plan_root %}
+  <nav class="workflow-page-navigation" aria-label="业务计划导航">
+    <a class="button secondary small" href="{% url 'enterprise-workbench-workflow-canvas' %}">返回工作流画布</a>
+  </nav>
+  {% else %}
   <nav class="workflow-page-navigation" aria-label="工作流导航">
     <a class="button secondary small" href="#workflow-list-heading">已保存计划</a>
-    <a class="button secondary small" href="{% if enterprise_business_pane %}?batches=1#enterprise-workflow-batches{% else %}#workflow-create-form{% endif %}">创建计划</a>
-    <a class="button secondary small" href="{% if enterprise_business_pane %}{% url 'enterprise-workbench-runs' %}{% else %}{% business_path '/runs' %}{% endif %}">运行记录</a>
+    <a class="button secondary small" href="#workflow-create-form">创建计划</a>
+    <a class="button secondary small" href="{% business_path '/runs' %}">运行记录</a>
   </nav>
   <p class="muted-text">选择已保存计划查看节点图、当前步骤与人工确认；文件和助手保留在独立面板中。</p>
+  {% endif %}
   <section class="panel workflow-create-panel">
+    {% if enterprise_business_pane and not batch_options %}
+    <div id="enterprise-workflow-batches" class="panel-heading">
+      <div><h2>创建业务计划</h2><p>还没有可选产品批次。请先导入产品资料，再来创建计划。</p></div>
+    </div>
+    {% else %}
     <details class="workflow-create-disclosure" id="workflow-create-disclosure"{% if enterprise_business_pane and request.GET.batches %} open{% endif %}>
       <summary class="workflow-create-summary">
+        {% if enterprise_business_pane %}
+        <span><strong>创建业务计划<span class="plan-draft"> · 草稿未保存</span></strong><small>选择批次并填写目标。解析后需确认保存，不会立即运行子任务。</small></span>
+        <span class="plan-collapse muted-text" aria-hidden="true">收起表单</span>
+        {% else %}
         <span><strong>创建业务计划</strong><small>解析并确认后保存计划；不会立即运行子任务。</small></span>
+        {% endif %}
         <span class="button secondary small" aria-hidden="true">展开表单</span>
       </summary>
       <div class="workflow-create-body">
         {% if enterprise_business_pane %}
         <div id="enterprise-workflow-batches">
-          {% if batch_options %}
           <form class="workflow-form" method="post" action="{% url 'enterprise-workbench-workflow-plan' %}"
                 data-testid="enterprise-workflow-goal-form">
             {% csrf_token %}
@@ -54,7 +102,6 @@
             {% if batch_options.has_next %}<a class="button secondary small" href="?batches={{ batch_options.next_page_number }}#enterprise-workflow-batches">下一页</a>{% endif %}
           </nav>
           {% endif %}
-          {% else %}<p class="empty-state compact">还没有可选产品批次。</p>{% endif %}
         </div>
         {% elif batch_options %}
         <p class="muted-text workflow-create-explainer">先解析目标与只读资料来源，再确认保存计划和执行模式。确认后只保存计划并排队，尚未运行子任务。</p>
@@ -105,15 +152,17 @@
         {% endif %}
       </div>
     </details>
+    {% endif %}
   </section>
 
+  {% if not enterprise_business_pane %}
   <section class="panel">
     <div class="panel-heading">
       <div>
         <h2>工作流概览</h2>
         <p>这里查看已保存的业务任务、角色分工和人审状态；不会触发任务执行。</p>
       </div>
-      {% if not enterprise_business_pane %}<span class="tag demo-tag mono">{{ planning_mode }}</span>{% endif %}
+      <span class="tag demo-tag mono">{{ planning_mode }}</span>
     </div>
     <div class="stat-grid stat-grid-three">
       <article class="stat-card">
@@ -133,21 +182,23 @@
       </article>
     </div>
   </section>
+  {% endif %}
 
   <div class="state-grid">
     <section class="panel state-card">
       <div class="panel-heading">
         <div><h2 id="workflow-list-heading">已保存计划</h2><p>已保存的业务任务与当前步骤。</p></div>
-        <span class="mono count-badge">{{ workflow_count }}</span>
+        <span class="mono count-badge"{% if enterprise_business_pane %} data-testid="agent-workflow-count"{% endif %}>{{ workflow_count }}</span>
       </div>
       {% if workflow_tasks %}
       <div class="compact-list">
         {% for workflow in workflow_tasks %}
         <article class="compact-row">
-          <strong><a href="{{ workflow.detail_url|business_url }}{% if not enterprise_business_pane %}#workflow-plan{% endif %}">{{ workflow.batch.title }}</a></strong>
+          <strong><a href="{{ workflow.detail_url|business_url }}{% if not enterprise_business_pane %}#workflow-plan{% endif %}"{% if enterprise_business_pane %} aria-describedby="workflow-plan-{{ forloop.counter }}"{% endif %}>{{ workflow.batch.title }}</a></strong>
+          {% if enterprise_business_pane %}<span class="plan-number" id="workflow-plan-{{ forloop.counter }}">计划编号 <bdi>{{ workflow.detail_url|cut:plan_root|cut:"/" }}</bdi></span>{% endif %}
           <span>{{ workflow.task_type_label }} · <span class="status-pill {{ workflow.status }}">{{ workflow.status_label }}</span></span>
-          <span class="muted-text">{{ workflow.current_step_label }}</span>
-          {% if workflow.execution_summary %}<span class="muted-text">{{ workflow.execution_summary }}</span>{% endif %}
+          <span class="muted-text">{% if workflow.status == "cancelled" %}取消时的步骤 · {% endif %}{{ workflow.current_step_label }}{% if enterprise_business_pane and workflow.status == "completed" %} · 请在原计划核对交付回执{% endif %}</span>
+          {% if workflow.execution_summary and workflow.status != "cancelled" %}<span class="muted-text">{{ workflow.execution_summary }}</span>{% endif %}
           {% if workflow.error_summary %}<span class="muted-text">错误：{{ workflow.error_summary }}</span>{% endif %}
         </article>
         {% endfor %}
@@ -163,20 +214,53 @@
 
     <section class="panel state-card">
       <div class="panel-heading">
-        <div><h2>子任务</h2><p>角色分工与执行状态。</p></div>
-        <span class="mono count-badge">{{ subtask_count }}</span>
+        <div><h2>子任务</h2><p>{% if enterprise_business_pane %}子任务记录。当前进度请查看原计划。{% else %}角色分工与执行状态。{% endif %}</p></div>
+        <span class="mono count-badge"{% if enterprise_business_pane %} data-testid="agent-subtask-count"{% endif %}>{{ subtask_count }}</span>
       </div>
       {% if subtasks %}
       <div class="compact-list">
         {% for subtask in subtasks %}
         <article class="compact-row">
-          <strong><a href="{{ subtask.detail_url|business_url }}">{{ subtask.agent_role_label }}</a></strong>
-          <span><span class="status-pill {{ subtask.status }}">{{ subtask.status_label }}</span> · 已用错误重试 {{ subtask.retry_count }}</span>
+          <strong><a href="{{ subtask.detail_url|business_url }}"{% if enterprise_business_pane %} aria-describedby="subtask-plan-{{ forloop.counter }}"{% endif %}>{% if enterprise_business_pane %}任务 {{ subtask.task_number }} · {% endif %}{{ subtask.agent_role_label }}</a></strong>
+          {% if enterprise_business_pane %}<span class="plan-number" id="subtask-plan-{{ forloop.counter }}">计划编号 <bdi>{% if subtask.task_id %}{{ subtask.task_id }}{% else %}{{ subtask.detail_url|cut:plan_root|cut:"/" }}{% endif %}</bdi></span>{% endif %}
           {% if enterprise_business_pane %}
+            {% for parent in workflow_tasks %}
+              {% if subtask.detail_url and parent.detail_url == subtask.detail_url and parent.status == "cancelled" %}
+              <span class="muted-text">计划已取消，以下为历史记录。</span>
+              {% endif %}
+            {% endfor %}
+          {% elif subtask.task.status == "cancelled" %}
+          <span class="muted-text">计划已取消，以下为历史记录。</span>
+          {% endif %}
+          {% if enterprise_business_pane and subtask.latest_attempt and subtask.latest_attempt.status != subtask.status %}
+          <span>当前 <span class="status-pill {{ subtask.status }}">{{ subtask.status_label }}</span> · 已用错误重试 {{ subtask.retry_count }}</span>
+          {% else %}
+          <span>{% if enterprise_business_pane %}任务状态 {% endif %}<span class="status-pill {{ subtask.status }}">{{ subtask.status_label }}</span> · 已用错误重试 {{ subtask.retry_count }}</span>
+          {% endif %}
+          {% if enterprise_business_pane %}
+          {% with run=subtask.latest_attempt %}
+          {% if run.started_at or run.finished_at %}
+          <details class="plan-attempt">
+            <summary aria-describedby="subtask-plan-{{ forloop.counter }}{% if subtask.task_id and subtask.latest_step_id %} subtask-record-{{ forloop.counter }}{% endif %}">{% if run.status != subtask.status %}最近运行记录 · 第 {{ run.attempt }} 次尝试 · {{ run.status_label }}{% else %}第 {{ run.attempt }} 次尝试 · 运行时间{% endif %}{% if not run.finished_at %}{% if run.status == "completed" or run.status == "succeeded" %} · 未记录结束时间，结果待核对{% endif %}{% endif %}</summary>
+            <div class="muted-text">
+              {% if run.started_at %}<span>开始 <time datetime="{{ run.started_at|date:'c' }}">{{ run.started_at|date:"Y-m-d H:i:s" }}</time></span>{% endif %}
+              {% if run.finished_at %}<span>结束 <time datetime="{{ run.finished_at|date:'c' }}">{{ run.finished_at|date:"Y-m-d H:i:s" }}</time></span>{% endif %}
+            </div>
+            {% if subtask.task_id and subtask.latest_step_id %}
+            <span class="plan-number" id="subtask-record-{{ forloop.counter }}">记录编号 <bdi>{{ subtask.latest_step_id }}</bdi></span>
+            <a href="{% url 'enterprise-workbench-runs' %}?task_id={{ subtask.task_id|urlencode }}&amp;step_id={{ subtask.latest_step_id|urlencode }}#run-{{ subtask.latest_step_id }}" aria-describedby="subtask-plan-{{ forloop.counter }} subtask-record-{{ forloop.counter }}">查看本次记录</a>
+            {% endif %}
+          </details>
+          {% else %}
+          <span class="muted-text">暂无带时间的运行记录</span>
+          {% endif %}
+          {% endwith %}
           <span class="muted-text">{{ subtask.batch_title }}</span>
           {% else %}
           <span class="muted-text">{{ subtask.task.batch.title }} · {{ subtask.source_summary }}</span>
+          {% if subtask.task.status != "cancelled" or subtask.output_refs.result %}
           <span class="muted-text">{{ subtask.result_summary }}</span>
+          {% endif %}
           {% if subtask.error_summary %}<span class="muted-text">错误：{{ subtask.error_summary }}</span>{% endif %}
           {% endif %}
         </article>
@@ -190,14 +274,24 @@
 
     <section class="panel state-card">
       <div class="panel-heading">
-        <div><h2>人工确认</h2><p>需要人工补齐或决策的项目。</p></div>
-        <span class="mono count-badge">{{ pending_review_count }}</span>
+        <div><h2>人工确认</h2><p>{% if enterprise_business_pane %}按保存状态统计，含已取消计划的记录。{% else %}需要人工补齐或决策的项目。{% endif %}</p></div>
+        <span class="mono count-badge">{% if enterprise_business_pane %}待填写 <span data-testid="agent-review-count">{{ pending_review_count }}</span>{% else %}{{ pending_review_count }}{% endif %}</span>
       </div>
       {% if workflow_reviews %}
       <div class="compact-list">
         {% for review in workflow_reviews %}
         <article class="compact-row">
-          <strong class="mono"><a href="{{ review.workflow_url|business_url }}">{% if enterprise_business_pane %}查看人工确认{% else %}{{ review.item_ref }}{% endif %}</a></strong>
+          <strong class="mono"><a href="{{ review.workflow_url|business_url }}"{% if enterprise_business_pane %} aria-describedby="review-plan-{{ forloop.counter }}"{% endif %}>{% if enterprise_business_pane %}查看人工确认{% else %}{{ review.item_ref }}{% endif %}</a></strong>
+          {% if enterprise_business_pane %}<span class="plan-number" id="review-plan-{{ forloop.counter }}">计划编号 <bdi>{{ review.workflow_url|cut:plan_root|cut:"/" }}</bdi></span>{% endif %}
+          {% if enterprise_business_pane %}
+            {% for parent in workflow_tasks %}
+              {% if review.workflow_url and parent.detail_url == review.workflow_url and parent.status == "cancelled" %}
+              <span class="muted-text">计划已取消，仅保留确认记录。</span>
+              {% endif %}
+            {% endfor %}
+          {% elif review.task.status == "cancelled" %}
+          <span class="muted-text">计划已取消，仅保留确认记录。</span>
+          {% endif %}
           <span class="status-pill {% if review.status == 'pending' %}waiting_human{% else %}needs_review{% endif %}">{% if review.status == "pending" %}待填写{% else %}已提交待核验{% endif %}</span>
           <span class="muted-text">{% if enterprise_business_pane %}{{ review.batch_title }}{% else %}{{ review.task.batch.title }}{% endif %}</span>
         </article>

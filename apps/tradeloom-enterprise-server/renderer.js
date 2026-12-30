@@ -4,8 +4,12 @@ const $ = (id) => document.getElementById(id)
 const panels = ['overview', 'mail', 'admin', 'binding']
 const startupProgressMessages = Object.freeze({
   'runtime-files': '正在准备本机运行文件…',
+  'runtime-packages': '正在复制工作台所需的组件…',
+  'runtime-database': '正在复制数据库运行文件…',
   postgresql: '正在准备本机数据库…',
   application: '正在准备业务数据并检查服务配置…',
+  'business-data': '正在准备工作簿存储并检查业务数据表…',
+  'pages-access': '正在准备工作台页面和用户组权限…',
   'web-service': '正在启动网页服务并检查就绪状态…',
 })
 let state = {}
@@ -15,25 +19,64 @@ let pendingAction = ''
 let bindingStarted = false
 let bindingPendingUsername = ''
 const smtpReady = () => state.smtp_configured === true && Boolean(state.smtp_from_email)
-const ready = () => state.running === true && state.has_admin === true && smtpReady() && state.admin_email_state === 'ready'
+const healthy = () => state.running === true && state.healthy === true && state.database_running === true
+const ready = () => state.ok === true && healthy() && state.has_admin === true && smtpReady() && state.admin_email_state === 'ready'
 
 function notice(message) { $('notice').textContent = message || '' }
 function show(id, value) { $(id).hidden = !value }
 function formFields(form) { return Object.fromEntries(new FormData(form).entries()) }
 function stage() {
-  if (state.running !== true || ready()) return 'overview'
+  if (state.running !== true || state.healthy === false || state.database_running === false || ready()) return 'overview'
+  if (state.has_admin === true && smtpReady() && state.admin_email_state === 'ready') return 'overview'
   if (viewingMail || !smtpReady()) return 'mail'
   if (!state.has_admin) return 'admin'
   return 'binding'
 }
 
+let startupTimer = null
+const startupMotion = $('startup-motion')
+const startupToggle = $('startup-toggle')
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
+function resetStartupMotion() {
+  delete startupMotion.dataset.animate
+  startupToggle.hidden = startupTimer === null || !reducedMotion.matches
+  startupToggle.textContent = '开启动画'
+}
+reducedMotion.addEventListener('change', resetStartupMotion)
+startupToggle.addEventListener('click', () => {
+  if (startupTimer === null || !reducedMotion.matches) return
+  if (startupMotion.dataset.animate) delete startupMotion.dataset.animate
+  else startupMotion.dataset.animate = 'true'
+  startupToggle.textContent = startupMotion.dataset.animate ? '减少动画' : '开启动画'
+})
+
+function showStartup(active) {
+  show('startup-motion', active)
+  show('startup-elapsed', active)
+  if (!active && startupTimer !== null) {
+    clearInterval(startupTimer)
+    startupTimer = null
+    delete startupMotion.dataset.phase
+    resetStartupMotion()
+  } else if (active && startupTimer === null) {
+    const start = performance.now()
+    const tick = () => {
+      $('startup-elapsed').textContent = '已等待 ' + Math.floor((performance.now() - start) / 1000) + ' 秒'
+    }
+    tick()
+    startupTimer = setInterval(tick, 1000)
+    resetStartupMotion()
+  }
+}
+
 function paint() {
   const visible = stage()
-  show('startup-motion', pendingAction === 'start')
+  showStartup(pendingAction === 'start')
   for (const id of panels) show(id, id === visible)
   $('server-state').textContent = state.running === true ? '运行中' : state.running === false ? '未启动' : '待检查'
   $('database-state').textContent = state.database_running === true ? '运行中' : state.database_running === false ? '已停止' : '待检查'
-  $('health-state').textContent = state.healthy === true ? '通过' : state.healthy === false ? '未通过' : '待检查'
+  $('health-state').textContent = healthy() ? '通过'
+    : state.healthy === false || state.database_running === false ? '未通过' : '待检查'
   show('start', state.ok === true && !state.running)
   show('install-note', state.installed === false)
   show('open-console', ready())
@@ -122,14 +165,22 @@ function bindingUsernameMatchesPending() {
   return false
 }
 
+function showOpenResult(result) {
+  // A failed recheck invalidates the earlier status. A page load failure can be retried.
+  if (result.stage === 'status' && !result.ok) state = { ok: false }
+  notice(result.message)
+}
+
 async function run(action, payload, success, autoPrepare = false) {
   if (pendingAction) return
   const request = requestDetails(action, payload)
+  let opening = action === 'open'
   let stopStartupProgress = () => {}
   const watchStartupProgress = () => {
     if (typeof window.tradeLoomServer.onStartupProgress !== 'function') return
     stopStartupProgress = window.tradeLoomServer.onStartupProgress(stageName => {
       if (pendingAction === 'start' && Object.hasOwn(startupProgressMessages, stageName)) {
+        startupMotion.dataset.phase = stageName
         notice(startupProgressMessages[stageName])
       }
     })
@@ -162,16 +213,19 @@ async function run(action, payload, success, autoPrepare = false) {
         return
       }
     }
+    if (action === 'open') return showOpenResult(result)
     notice(result.message)
-    if (action === 'open') return
-    if (typeof result.running === 'boolean') state = { ...state, ...result }
-    else if (action === 'status') state = { ok: false }
+    if (action === 'status' || action === 'start') state = typeof result.running === 'boolean' ? result : { ok: false }
+    else if (typeof result.running === 'boolean') state = { ...state, ...result }
     if (result.ok) success?.()
-    if (ready()) {
-      const opened = await window.tradeLoomServer.invoke('open')
-      notice(opened.message)
+    if (result.ok && ready()) {
+      opening = true
+      showOpenResult(await window.tradeLoomServer.invoke('open'))
     }
-  } catch { notice('无法确认操作结果，请刷新状态。') }
+  } catch {
+    if (opening || action === 'status' || action === 'start') state = { ok: false }
+    notice('无法确认操作结果，请刷新状态。')
+  }
   finally { stopStartupProgress(); pendingAction = ''; paint() }
 }
 

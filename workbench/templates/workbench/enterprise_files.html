@@ -1,5 +1,21 @@
 {% extends "workbench/base.html" %}
 {% load static %}
-{% block stylesheets %}<link rel="stylesheet" href="{% static 'workbench/styles.css' %}?v=deliverables-split-scroll1">{% endblock %}
-{% block content %}<div class="page-stack">{% include "workbench/file_browser.html" %}</div>{% endblock %}
-{% block scripts %}<script src="{% static 'workbench/artifact-browser.js' %}?v=enterprise-files1" defer></script>{% endblock %}
+{% block stylesheets %}<link rel="stylesheet" href="{% static 'workbench/styles.css' %}?v=enterprise-files2">{% endblock %}
+{% block content %}<div class="page-stack" data-delivery-pane data-delivery-policy="{{ enterprise_policy_revision }}">{% include "enterprise_portal/_delivery_pages.html" %}
+  <section class="panel" data-delivery-fallback>
+    <h2>交付版本</h2>
+    <p>“已批准”仅表示本版本通过内部审核。</p>
+    <ul>
+      {% for row in file_browser_rows %}
+      <li>
+        <strong>{{ row.name }} · {{ row.status_label }}</strong> · {{ row.task_title }}
+        <p>版本编号 {{ row.id }} · {{ row.filename }} · {{ row.byte_size }} 字节 · {{ row.timestamp }}</p>
+        {% if row.preview_url %}<a href="{{ row.preview_url }}" target="_blank" rel="noopener">安全预览</a>{% endif %}
+        {% if row.download_url %}<a href="{{ row.download_url }}">下载</a>{% else %}文件暂时无法读取{% endif %}
+      </li>
+      {% empty %}<li>本页没有可读取的登记版本。</li>{% endfor %}
+    </ul>
+  </section>
+  <div data-delivery-interactive hidden>{% include "workbench/file_browser.html" %}</div>
+</div>{% endblock %}
+{% block scripts %}<script src="{% static 'workbench/delivery-return.js' %}?v=1" defer></script><script src="{% static 'workbench/artifact-browser.js' %}?v=enterprise-files5" defer></script>{% endblock %}

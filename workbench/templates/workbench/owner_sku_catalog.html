@@ -12,6 +12,8 @@
     <a class="button primary" href="#owner-sku-add-heading">登记 SKU</a>
     <a class="button secondary" href="#owner-sku-import-heading">导入 CSV</a>
     <a class="button secondary" href="#existing-product-catalog">查看批次商品</a>
+    {% url 'enterprise-catalog-images' as catalog_images_url %}
+    {% if catalog_images_url and product_pane_url %}<a class="button secondary" href="{{ catalog_images_url }}">批量处理产品图</a>{% endif %}
     {% if not dashboard.all %}<span class="sku-sub">还没有 SKU，可逐条登记或从清单导入。</span>{% endif %}
   </nav>
   <div id="sku-dashboard">{% include "workbench/owner_sku_dashboard.html" %}</div>
@@ -20,7 +22,7 @@
   {% if owner_sku_error %}<p class="form-error" role="alert">{{ owner_sku_error }}</p>{% endif %}
   {% if owner_sku_success %}<p class="form-success" role="status">{{ owner_sku_success }}</p>{% endif %}
 
-  <details id="sku-body" class="sku-body"{% if owner_sku_cost_sku_id or owner_sku_period_sku_id or owner_sku_filters.q or owner_sku_filters.active != "all" or owner_sku_page.number > 1 or filters.q or filters.state or filters.batch or product_page.number > 1 or owner_sku_error %} open{% endif %}>
+  <details id="sku-body" class="sku-body"{% if owner_sku_cost_sku_id or owner_sku_period_sku_id or owner_sku_filters.q or owner_sku_filters.active != "all" or owner_sku_page.number > 1 or filters.q or filters.state or filters.batch or product_page.number > 1 or owner_sku_error or product_import_error %} open{% endif %}>
     <summary class="sku-toggle" id="sku-collapse" data-testid="sku-collapse"><span class="when-closed">展开表格</span><span class="when-open">收起表格</span><span class="sku-toggle-count">{{ owner_sku_page.paginator.count }} 行</span></summary>
   <details class="sku-shortcuts"><summary>分区导航</summary>
   <nav class="customer-context-nav" aria-label="产品资料分区">
@@ -53,7 +55,7 @@
     {% include "workbench/owner_sku_table.html" %}
     {% if owner_sku_rows %}
       {% if owner_sku_page.has_other_pages %}
-      <nav class="pagination" aria-label="SKU 清单分页">
+      <nav class="pagination" aria-label="SKU 清单分页" data-sku-pagination>
         {% if owner_sku_page.has_previous %}<a rel="prev" href="{{ product_pane_url }}?{{ owner_sku_prev_query }}">上一页</a>{% endif %}
         <span>第 {{ owner_sku_page.number }} / {{ owner_sku_page.paginator.num_pages }} 页</span>
         {% if owner_sku_page.has_next %}<a rel="next" href="{{ product_pane_url }}?{{ owner_sku_next_query }}">下一页</a>{% endif %}
@@ -88,6 +90,17 @@
       <label class="owner-sku-field">在售
         <select name="active" required><option value="yes" selected>是</option><option value="no">否</option></select>
       </label>
+      {% if product_pane_url %}
+      <details class="owner-sku-pricing-details">
+        <summary>按带宽和色号生成子码（选填）</summary>
+        <p>在上方 SKU 栏填主款号。填写带宽和色号后，保存时会组合成新编号，例如 RLX2610-W63-CR01。三栏都留空则按原编号登记。</p>
+        <div class="owner-sku-pricing-grid">
+          <label class="owner-sku-field">带宽（毫米）<input name="variant_mm" inputmode="decimal" maxlength="9" placeholder="63"></label>
+          <label class="owner-sku-field">色号<input name="variant_color" maxlength="24" placeholder="R01"></label>
+          <label class="owner-sku-field">工艺代号（选填）<input name="variant_process" maxlength="24" placeholder="植绒"></label>
+        </div>
+      </details>
+      {% endif %}
       <details class="owner-sku-pricing-details">
         <summary>同时登记成本 / 售价（留空表示未提供）</summary>
         <div class="owner-sku-pricing-grid">
@@ -96,7 +109,7 @@
           <label class="owner-sku-field">采购价 CNY <input name="cost_cny" inputmode="decimal"></label>
           <label class="owner-sku-field">头程 CNY <input name="freight_cny" inputmode="decimal"></label>
           <label class="owner-sku-field">预估月销 <input name="units" inputmode="decimal"></label>
-          <label class="owner-sku-field">佣金率（15、0.15 或 15%） <input name="commission" inputmode="decimal"></label>
+          <label class="owner-sku-field">佣金率（示例 15%，单填 1 表示 100%） <input name="commission" inputmode="decimal"></label>
           <label class="owner-sku-field">符合条件的不含税基数 CNY / 件 <input name="export_rebate_basis_cny" inputmode="decimal"></label>
           <label class="owner-sku-field">出口退税估算率（15、0.15 或 15%） <input name="export_rebate_rate" inputmode="decimal"></label>
           <p>两项成对填写。预计退税用于抵减经营成本，关税仍沿用现有计税基数。留空不作抵减。</p>

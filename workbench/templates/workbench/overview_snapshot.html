@@ -1,6 +1,6 @@
 {% load business_urls %}
 {% if journey %}{% include "enterprise_portal/journey.html" %}
-<details class="panel" {% if batch_count %}open{% endif %}><summary>导入批次与任务 · {{ batch_count }} 批</summary>{% endif %}
+<details class="panel" {% if batch_count %}data-overview-batches open{% endif %}><summary>导入批次与任务 · {{ batch_count }} 批</summary>{% endif %}
   <section class="panel intro-panel">
     <div class="panel-heading">
       <div>
@@ -56,9 +56,9 @@
     <div class="panel-heading">
       <div>
         <h2>{% if enterprise_business_pane %}资料齐全的待确认批次{% else %}可立即确认的产品资料{% endif %}</h2>
-        <p>{% if enterprise_business_pane and not caps.batch_confirm %}查看已备齐产品资料的批次。{% else %}资料齐全的批次可直接打开并由你确认。{% endif %}</p>
+        {% if enterprise_business_pane and actionable_count %}<p>已计入待确认总数。{% if actionable_count > actionable_batches|length %}按创建时间从新到旧排列。{% endif %}</p>{% elif not enterprise_business_pane %}<p>资料齐全的批次可直接打开并由你确认。</p>{% endif %}
       </div>
-      <span class="status-pill confirmed">{{ actionable_count }} 个{% if enterprise_business_pane %}资料齐全{% else %}可操作{% endif %}</span>
+      <span class="status-pill confirmed">{% if enterprise_business_pane and actionable_count > actionable_batches|length %}显示 {{ actionable_batches|length }} / {{ actionable_count }} 批{% else %}{{ actionable_count }} 个{% if enterprise_business_pane %}资料齐全{% else %}可操作{% endif %}{% endif %}</span>
     </div>
     {% if actionable_batches %}
     <div class="action-list" data-testid="actionable-batches">
@@ -83,30 +83,37 @@
     <div class="panel-heading">
       <div>
         <h2>待确认批次</h2>
-        <p>{% if enterprise_business_pane %}查看待确认批次的产品数量、缺项和更新时间。{% else %}显示最近更新的待确认批次；缺项批次需要先进入详情补齐。{% endif %}</p>
+        <p>{% if enterprise_business_pane and pending_more %}共 {{ pending_count }} 批，先列最近创建的 {{ pending_batches|length }} 批。{% elif enterprise_business_pane %}查看待确认批次的产品数量、缺项和更新时间。{% else %}显示最近更新的待确认批次；缺项批次需要先进入详情补齐。{% endif %}</p>
       </div>
-      {% if enterprise_business_pane %}<a class="text-button" href="{% url 'enterprise-products' %}">查看批次与商品</a>{% else %}<a class="text-button" href="{% business_path '/' %}">查看全部任务</a>{% endif %}
+      {% if enterprise_business_pane %}<a class="text-button" href="{% url 'enterprise-products' %}">近期批次与商品（不限状态）</a>{% else %}<a class="text-button" href="{% business_path '/' %}">查看全部任务</a>{% endif %}
     </div>
     {% if pending_batches %}
     <div class="table-wrap" data-testid="pending-batches">
       <table aria-label="待确认批次">
-        <thead><tr><th>批次</th><th>产品</th><th>缺项</th><th>更新时间</th><th>状态</th></tr></thead>
+        <thead><tr><th>批次</th>{% if enterprise_business_pane %}<th>状态</th>{% endif %}<th>产品</th><th>{% if enterprise_business_pane %}待核对产品{% else %}缺项{% endif %}</th><th>更新时间</th>{% if not enterprise_business_pane %}<th>状态</th>{% endif %}</tr></thead>
         <tbody>
           {% for batch in pending_batches %}
           <tr data-testid="pending-batch-{{ batch.id }}">
             <td><a class="task-link" href="{% if enterprise_business_pane %}{% url 'enterprise-batch-detail' batch.id %}{% else %}{% business_path '/tasks/' batch.id %}{% endif %}">{{ batch.title }}</a></td>
+            {% if not enterprise_business_pane %}
             <td class="mono">{{ batch.product_count }}</td>
             <td class="mono">{{ batch.missing_count }}</td>
             <td class="mono">{{ batch.updated_at_display }}</td>
+            {% endif %}
             <td>
               {% if batch.product_count == 0 %}
               <span class="status-pill draft">尚未导入产品</span>
               {% elif batch.can_confirm %}
-              <span class="status-pill confirmed">可确认</span>
+              <span class="status-pill confirmed">{% if enterprise_business_pane and not caps.batch_confirm %}资料齐全{% else %}可确认{% endif %}</span>
               {% else %}
-              <span class="status-pill awaiting_confirmation">待补 {{ batch.missing_count }} 项</span>
+              <span class="status-pill awaiting_confirmation">{% if enterprise_business_pane %}待核对 {{ batch.missing_count }} 个产品{% else %}待补 {{ batch.missing_count }} 项{% endif %}</span>
               {% endif %}
             </td>
+            {% if enterprise_business_pane %}
+            <td class="mono">{{ batch.product_count }}</td>
+            <td class="mono">{{ batch.missing_count }}</td>
+            <td class="mono">{{ batch.updated_at_display }}</td>
+            {% endif %}
           </tr>
           {% endfor %}
         </tbody>
@@ -114,7 +121,11 @@
     </div>
     <p class="scroll-hint">表格可横向滚动查看完整列。</p>
     {% if pending_more %}
-    <p class="count-note">还有 {{ pending_more }} 个待确认批次，前往 {% if enterprise_business_pane %}<a href="{% url 'enterprise-products' %}">批次与商品</a>{% else %}<a href="{% business_path '/' %}">任务列表</a>{% endif %} 查看。</p>
+    {% if enterprise_business_pane %}
+    <p class="count-note">还有 {{ pending_more }} 个待确认批次。{% if caps.batch_detail and product_count %}已导入产品的批次可在 <a href="{% url 'enterprise-workbench-products' %}#existing-product-catalog">产品资料库</a> 按批次筛选，再点批次名查看。未导入产品的批次无法筛选。{% endif %}</p>
+    {% else %}
+    <p class="count-note">还有 {{ pending_more }} 个待确认批次，前往 <a href="{% business_path '/' %}">任务列表</a> 查看。</p>
+    {% endif %}
     {% endif %}
     {% else %}
     <div class="empty-state compact">

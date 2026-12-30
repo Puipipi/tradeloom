@@ -18,7 +18,8 @@ from enterprise_portal.models import (
 )
 from enterprise_portal.testing import EmailVerifiedClient, EmailVerifiedTestCase
 from enterprise_portal.workbook_plan_sources import plan_source_choices
-from workbench.intake.schemas import FIELD_SCHEMAS
+from workbench.intake.mapping import build_mapping
+from workbench.intake.schemas import FIELD_SCHEMAS, MappingError
 from workbench.models import (
     ErpNextDraftOperation, IntakeCandidate, IntakeMappingRevision, IntakeSourceVersion, Product, ProductRevision,
     ProductionRequirementDraft, PurchasePlan, WorkbookSnapshot,
@@ -127,6 +128,41 @@ class EnterpriseSourceFieldTests(EmailVerifiedTestCase):
             **{f"field_{name}": fields.get(name, "") for name in FIELD_SCHEMAS[candidate_type]},
         }
 
+    def test_mapping_reads_once_per_selected_sheet_and_preserves_reference_order(self):
+        self.upload()
+        snapshot = WorkbookSnapshot.objects.select_related("source").get(status="ready")
+        first = {"sheet_index": 1, "coordinate": "a1"}
+        second = {"sheet_index": 2, "coordinate": "A1"}
+        payload = {
+            "schema_version": 1, "candidate_type": "production_instruction",
+            "source_sha256": snapshot.source.sha256, "expected_revision": 0,
+            "fields": {
+                "description": {"cells": [second, first, second]},
+                "color": {"cells": [second]},
+                "quantity": {"cells": [{"sheet_index": 1, "coordinate": "B1"}]},
+            },
+        }
+        # One sheet list, one image list and one cell query per selected sheet.
+        with self.assertNumQueries(4):
+            candidate, sources = build_mapping(snapshot, payload)
+        self.assertEqual([v["value"] for v in candidate["fields"]["description"]],
+                         ["蓝色样件", "合成来源单号", "蓝色样件"])
+        self.assertEqual(candidate["fields"]["color"][0]["value"], "蓝色样件")
+        self.assertEqual(candidate["fields"]["quantity"][0]["value"], "12.5")
+        self.assertEqual([(r["sheet_index"], r["coordinate"]) for r in sources["description"]],
+                         [(2, "A1"), (1, "A1"), (2, "A1")])
+        payload["fields"] = {"description": {"cells": [first] * 50}}
+        with self.assertNumQueries(3):
+            candidate, sources = build_mapping(snapshot, payload)
+        self.assertEqual(len(sources["description"]), 50)
+        missing = {"sheet_index": 1, "coordinate": "Z99"}
+        invalid = {"sheet_index": 1, "coordinate": "A0"}
+        for points, code in (([missing, invalid], "source_cell_not_found"), ([invalid, missing], "invalid_source_cell")):
+            with self.subTest(code=code), self.assertRaises(MappingError) as error:
+                payload["fields"] = {"description": {"cells": points}}
+                build_mapping(snapshot, payload)
+            self.assertEqual(error.exception.code, code)
+
     def test_link_saved_workbook_candidates_privately_with_append_only_history(self):
         def candidate(client, name):
             path = self.upload(client, name)
@@ -148,6 +184,9 @@ class EnterpriseSourceFieldTests(EmailVerifiedTestCase):
         client.force_login(self.owner)
         page = client.get(url)
         self.assertContains(page, "对照.xlsx")
+        self.assertContains(page, 'data-business-iframe="true"')
+        self.assertNotContains(page, 'class="sidebar"')
+        self.assertNotContains(page, "产品资料整理由本地程序执行")
         self.assertNotContains(page, "另一账号.xlsx")
         self.assertNotContains(page, "合成来源单号")
         post = {"left": left, "right": right, "decision": "suggested", "reason": "对照理由", "request_id": uuid4()}
@@ -188,6 +227,24 @@ class EnterpriseSourceFieldTests(EmailVerifiedTestCase):
             }).status_code, 302)
         self.assertNotContains(client.get(url), "对照理由")
         self.assertContains(client.get(url + "&history_page=2"), "对照理由")
+        self.assertNotContains(client.get(url + "&history_page=2"), "重新核对这两条候选")
+        review = client.get(reverse_url)
+        self.assertContains(review, "本组最新判断 · 否决此关联", count=1)
+        self.assertContains(review, "重新核对这两条候选", count=1)
+        latest = review.context["history"][0]
+        self.assertEqual((latest["source"].pk, latest["target"].pk), (right, left))
+        for path in (latest["source_url"], latest["target_url"]):
+            self.assertContains(client.get(path), "A1")
+        recheck = {**post, "left": right, "right": left, "request_id": latest["request_id"],
+                   "decision": "confirmed", "reason": "已核对双方原表"}
+        for attempt in range(2):
+            self.assertRedirects(client.post(reverse_url, recheck), reverse_url)
+        self.assertEqual(WorkbookCandidateLink.objects.count(), 23)
+        reopened = client.get(url)
+        self.assertContains(reopened, "本组最新判断 · 确认关联判断", count=1)
+        self.assertContains(reopened, "已核对双方原表", count=1)
+        self.assertContains(reopened, "历史判断 · 否决此关联", count=19)
+        self.assertContains(reopened, "历史记录 19", count=1)
 
     def test_owner_upload_choose_cells_save_reload_generate_and_reopen(self):
         client = EmailVerifiedClient(enforce_csrf_checks=True)
@@ -202,6 +259,8 @@ class EnterpriseSourceFieldTests(EmailVerifiedTestCase):
         review = client.get(fields_path)
         self.assertContains(review, 'data-intake-map-cell="1:A1"')
         self.assertContains(review, "enterprise-source-fields.js")
+        for action in ("start", "apply", "cancel"):
+            self.assertContains(review, f"data-intake-range-{action}", count=1)
         self.assertContains(client.get(fields_path + "&sheet=2"), "蓝色样件")
         self.assertContains(client.get(fields_path + "&row=21&column=13"), 'data-intake-map-cell="1:M21"')
         self.assertNotContains(review, "/api/intake/")
@@ -350,6 +409,8 @@ class EnterpriseSourceFieldTests(EmailVerifiedTestCase):
         old = self.client.get(fields + "&mapping=1")
         self.assertContains(old, "正在查看历史映射 v1")
         self.assertNotContains(old, "保存字段映射")
+        self.assertNotContains(old, "data-intake-range-")
+        self.assertNotContains(old, "data-intake-map-cell")
         self.assertEqual(self.client.post(fields, {"action": "candidate", "revision": "1"}).status_code, 409)
         self.assertEqual(self.client.post(fields, {"action": "candidate", "revision": "2"}).status_code, 302)
         self.assertEqual(WorkbookProductionCandidate.objects.count(), 1)

@@ -1,12 +1,18 @@
 from django.urls import path
 
-from . import portable_canvas, source_fields, views, workbooks
+from . import catalog_images, deadlines
+from . import assistant_records, dot_views, portable_canvas, source_fields, views, workbooks
 from . import owner_dns_monitor_views
 from . import owner_mailbox_monitor_views
 from . import owner_sitemap_monitor_views
 from . import owner_sitemap_delivery_views
 
 urlpatterns = [
+    path("business/deadlines/", deadlines.board, name="enterprise-deadlines"),
+    path("workbench/panes/products/catalog/images/", catalog_images.catalog_images, name="enterprise-catalog-images"),
+    path("business/automation/", dot_views.automation, name="enterprise-dot"),
+    path("workbench/assistant/dot/", dot_views.desktop, name="enterprise-dot-desktop"),
+    path("workbench/assistant/records/", assistant_records.records, name="enterprise-assistant-records"),
     path("workbench/panes/sources/", workbooks.workbook_list, {"embedded": True}, name="enterprise-workbench-sources"),
     path("workbench/panes/sources/<uuid:import_id>/", source_fields.source_detail, name="enterprise-workbench-source-detail"),
     path("workbench/panes/run-reference/", workbooks.workbook_list, {"embedded": True, "reference": True},
@@ -28,6 +34,8 @@ urlpatterns = [
          name="enterprise-owner-dns-monitor-rebind"),
     path("workbench/assistant/sitemap-monitors/", owner_sitemap_monitor_views.monitors,
          name="enterprise-owner-sitemap-monitors"),
+    path("workbench/assistant/sitemap-monitors/page-review/", owner_sitemap_monitor_views.page_review,
+         name="enterprise-owner-page-review"),
     path("workbench/assistant/sitemap-monitors/register/", owner_sitemap_monitor_views.register_monitor,
          name="enterprise-owner-sitemap-monitor-register"),
     path("workbench/assistant/sitemap-monitors/<str:monitor_id>/check/", owner_sitemap_monitor_views.check_monitor,

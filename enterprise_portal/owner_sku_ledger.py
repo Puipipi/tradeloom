@@ -88,6 +88,8 @@ def ledger_action(request, action):
         required = common | filters | {"revisions"}
     if action in {"ledger_market", "ledger_rate", "ledger_fx"}:
         required = common | {"visible"}
+        if action == "ledger_market" and "trial_hs" in data:
+            required |= {"trial_hs", "trial_points"}
         if action == "ledger_rate":
             required |= {"kind", "hs_code", "rate", "rate_revision"}
     if (request.content_type != "application/x-www-form-urlencoded" or request.GET or request.FILES
@@ -106,7 +108,8 @@ def ledger_action(request, action):
                 note = "已保存当前市场的测算设置，历史快照和已登记估算不变。"
             elif action == "ledger_fx":
                 note = refresh_rates(request, revision)
-            dashboard = market_dashboard(request.user, market, month, visible)
+            trial = (data["trial_hs"], data["trial_points"]) if "trial_hs" in data else None
+            dashboard = market_dashboard(request.user, market, month, visible, trial=trial)
             return JsonResponse({"html": _fragment(request, "dashboard", {"dashboard": dashboard}),
                                  "results": dashboard["results"], "note": note})
         if action == "ledger_groups":
@@ -239,6 +242,8 @@ def _refresh(request, selection, page, market, month):
 
 def _row_context(row, selection, page, market, month):
     return {"row": row, "product_pane_url": reverse("enterprise-workbench-products"),
+            # Unit preview always has a displayed market, even before expense selection.
+            "dashboard": {"market": market or "US"},
             "owner_sku_period": {"market": market, "month": month}, "owner_sku_filters": selection,
             "owner_sku_page": {"number": page}}
 

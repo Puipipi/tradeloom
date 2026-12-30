@@ -1,0 +1,12 @@
+TradeLoom optional offline receipt text recognition, bundle v1
+
+Tesseract.js-core 6.1.2, tesseract-core-lstm.wasm.js, unmodified.
+https://registry.npmjs.org/tesseract.js-core/-/tesseract.js-core-6.1.2.tgz
+https://github.com/naptha/tesseract.js-core
+Apache License 2.0, see LICENSE-core.txt.
+
+Tesseract tessdata_fast Simplified Chinese, chi_sim.traineddata, unmodified.
+https://github.com/tesseract-ocr/tessdata_fast/tree/87416418657359cb625c412a48b6e1d6d41c29bd
+Apache License 2.0, see LICENSE-data.txt.
+
+The application loads only the bundled files above. No external OCR service is used.

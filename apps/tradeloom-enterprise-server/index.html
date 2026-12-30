@@ -15,12 +15,16 @@
     </header>
     <p id="notice" role="status" aria-live="polite"></p>
     <div id="startup-motion" hidden class="startup-track" role="progressbar" aria-label="正在准备本机服务"></div>
+    <div class="startup-time">
+      <p id="startup-elapsed" hidden role="timer"></p>
+      <button id="startup-toggle" type="button" hidden>开启动画</button>
+    </div>
     <section id="overview" aria-labelledby="overview-title">
-      <h2 id="overview-title">服务状态</h2>
+      <h2 id="overview-title">本机服务状态</h2>
       <dl class="state">
         <div><dt>网页服务</dt><dd id="server-state">检查中</dd></div>
         <div><dt>数据库</dt><dd id="database-state">检查中</dd></div>
-        <div><dt>健康检查</dt><dd id="health-state">检查中</dd></div>
+        <div><dt>本机检查</dt><dd id="health-state">检查中</dd></div>
       </dl>
       <p id="install-note" hidden>首次启动会准备本机服务和数据库。</p>
       <div class="actions">

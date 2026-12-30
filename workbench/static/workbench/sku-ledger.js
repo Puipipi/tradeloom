@@ -10,6 +10,8 @@
   const output = document.querySelector('#sku-advice-output')
   const field = name => period.elements.namedItem(name).defaultValue
   let currentMarket = period.elements.period_market.value
+  // Row estimates follow the dashboard even when the expense editor stays closed.
+  let rowMarket = currentMarket
   let currentMonth = field('period_month')
 
   const policy = document.querySelector('meta[name="enterprise-policy-revision"]')?.content
@@ -79,6 +81,36 @@
   let dashboardVersion = 0
   let writeRate = false
   let recalcTimer
+  function clearDutyReference(form) {
+    const result = form.closest('article')?.querySelector('.duty-reference')
+    if (!result || result.hidden) return
+    result.hidden = true
+    const note = form.querySelector('[data-duty-changed]')
+    if (note) note.hidden = false
+  }
+  panel.addEventListener('input', event => {
+    if (event.target.matches('[data-unit-origin] input[name="origin"]')) clearDutyReference(event.target.form)
+  })
+  // Update only after the selected market's response has been accepted.
+  // The expense editor may still contain an unsaved, different period.
+  function syncUnitMarket(market) {
+    for (const form of panel.querySelectorAll('.unit-cost-preview form')) {
+      if (form.elements.period_month.value !== currentMonth) clearDutyReference(form)
+      form.elements.period_month.value = currentMonth
+      if (form.elements.period_market.value === market) continue
+      form.elements.period_market.value = market
+      const label = form.querySelector('[data-unit-market]')
+      if (label) label.textContent = market
+      const origin = form.querySelector('[data-unit-origin]')
+      if (origin) {
+        origin.hidden = market !== 'EU'
+        form.elements.origin.disabled = origin.hidden
+      }
+      const article = form.closest('article')
+      for (const result of article.querySelectorAll('[data-unit-result]')) result.hidden = true
+      form.parentElement.querySelector('[data-market-changed]').hidden = false
+    }
+  }
   function applyProjection(results) {
     for (const row of rows) {
       const result = results[row.dataset.id]
@@ -133,7 +165,22 @@
         adviceKey = ''
         output.textContent = '市场或月份已变化，请重新查看建议。'
       }
+      const refreshEstimates = market !== selected && market !== rowMarket
+      if (refreshEstimates) {
+        rowMarket = market
+        refresh?.abort()
+        refresh = null
+      }
       selected = market
+      // The expense panel can remain closed while the dashboard changes markets.
+      // Keep server pagination in step even when the initial URL omitted a market.
+      for (const link of panel.querySelectorAll('[data-sku-pagination] a[href]')) {
+        const target = new URL(link.href)
+        target.searchParams.set('period_market', selected)
+        target.searchParams.set('period_month', currentMonth)
+        link.href = target.href
+      }
+      syncUnitMarket(selected)
       applyProjection(data.results)
       notice.textContent = data.note
       if (reopen) {
@@ -152,6 +199,7 @@
         dashboard.querySelector('[aria-pressed="true"]').focus({ preventScroll: true })
       }
       if (periodBox.open && market !== currentMarket && !period.dataset.edited) loadExpenses(market, currentMonth)
+      else if (refreshEstimates && rows.length && untouched()) refreshRows()
       if (!period.dataset.edited) {
         period.elements.period_market.value = market
       }
@@ -188,9 +236,17 @@
     }
     if (event.target.closest('[data-rate-close]')) dialog.close()
   })
+  dashboard.addEventListener('input', event => {
+    if (event.target.closest('[data-duty-trial]')) dashboard.querySelector('[data-duty-result]')?.remove()
+  })
   dashboard.addEventListener('submit', event => {
     event.preventDefault()
     const form = event.target
+    if (form.matches('[data-duty-trial]')) {
+      clearTimeout(recalcTimer)
+      calculate(selected, 'ledger_market', { trial_hs: form.elements.trial_hs.value, trial_points: form.elements.trial_points.value })
+      return
+    }
     if (!form.dataset.kind) return
     calculate(selected, 'ledger_rate', { kind: form.dataset.kind, hs_code: form.dataset.code,
       rate_revision: form.dataset.revision, rate: form.elements.rate.value })
@@ -262,7 +318,7 @@
       }
       expenses.innerHTML = data.html
       currentMonth = monthInput.value = period.elements.period_month.value = month
-      currentMarket = period.elements.period_market.value = market
+      rowMarket = currentMarket = period.elements.period_market.value = market
       delete period.dataset.edited
       expenseNote.textContent = market + ' · ' + month + ' 费用修改后自动保存。'
       const filters = panel.querySelector('form[aria-label="筛选当前账号 SKU"]')
@@ -356,8 +412,9 @@
   function stamps() {
     return rows.map(row => row.dataset.id + ':' + row.dataset.revision + ':' + row.dataset.estimate).join(',')
   }
-  window.addEventListener('tradeloom:resume', async () => {
+  window.addEventListener('tradeloom:resume', async event => {
     paused = false
+    if (event.detail?.preserveEdits) return
     if (document.documentElement.dataset.tradeloomDesktop !== '1' || !untouched()) return
     await refreshRows()
   })
@@ -415,7 +472,7 @@
     }
   }
   function scope() {
-    return { period_market: currentMarket, period_month: currentMonth,
+    return { period_market: rowMarket, period_month: currentMonth,
       owner_sku_q: field('owner_sku_q'), owner_sku_page: field('owner_sku_page'), owner_sku_active: field('owner_sku_active') }
   }
   function updateHS(row, value) {
@@ -472,6 +529,7 @@
       if (input.value === value) input.value = data.value
       changed(input)
       details.querySelector('article').outerHTML = data.details
+      syncUnitMarket(selected)
       row.dataset.status = 'pend'
       row.dataset.loss = '0'
       for (const result of row.querySelectorAll('[data-c]')) result.textContent = result.dataset.c === 'status' ? '待核 · 明细' : '—'
@@ -513,6 +571,17 @@
   document.addEventListener('submit', event => {
     if (event.target === advice || event.target.dataset.kind || event.target === bulkForm || event.target === period ||
         expenses.contains(event.target)) return
+    // A draft, open details, delayed response or failed refresh can leave an old form.
+    // Never send it to another period or silently overwrite its original estimate.
+    const fields = event.target.elements
+    if (fields?.owner_sku_action?.value === 'period_estimate_save' &&
+        (fields.period_market.value !== selected || fields.period_month.value !== currentMonth)) {
+      event.preventDefault()
+      warn('估算仍属于 ' + fields.period_market.value + ' · ' + fields.period_month.value +
+        '。请切回原市场和月份保存草稿，或刷新清单后重新填写。')
+      status.scrollIntoView({ block: 'nearest' })
+      return
+    }
     if (expenseDirty() || saving) {
       event.preventDefault()
       periodBox.open = true

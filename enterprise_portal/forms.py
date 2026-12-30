@@ -1,49 +1,48 @@
 from django import forms
 from django.forms import formset_factory
 
-from workbench.erpnext.service import MAX_PURCHASE_ORDER_ITEMS
+from workbench.erpnext.service import MAX_PURCHASE_ORDER_ITEMS, valid_purchase_reference
+
+
+class PurchaseReferenceField(forms.CharField):
+    def __init__(self, **kwargs):
+        super().__init__(max_length=140, **kwargs)
+
+    def validate(self, value):
+        super().validate(value)
+        if value and not valid_purchase_reference(value):
+            raise forms.ValidationError("请填写不超过 140 个字符的单行内容，不含制表符等特殊字符。")
 
 
 class PurchaseOrderDraftForm(forms.Form):
-    supplier = forms.CharField(label="供应商", max_length=255)
-    company = forms.CharField(label="公司", max_length=255)
+    supplier = PurchaseReferenceField(label="供应商")
+    company = PurchaseReferenceField(label="公司")
     transaction_date = forms.DateField(label="订单日期", required=False, widget=forms.DateInput(attrs={"type": "date"}))
-    schedule_date = forms.DateField(label="计划交期", required=False, widget=forms.DateInput(attrs={"type": "date"}))
+    schedule_date = forms.DateField(label="计划交期", required=False, widget=forms.DateInput(attrs={"type": "date"}),
+                                    help_text="分批到货时填最早的明细交期。未单独填写交期的明细会沿用最早交期。")
     currency = forms.RegexField(label="币种", regex=r"[A-Z]{3}", max_length=3, required=False,
                                 help_text="填写三个大写英文字母，例如 USD。")
     idempotency_key = forms.CharField(widget=forms.HiddenInput, max_length=200)
     expected_modified = forms.CharField(widget=forms.HiddenInput, max_length=64, required=False)
 
-    def clean(self):
-        cleaned = super().clean()
-        for field in ("supplier", "company"):
-            value = cleaned.get(field)
-            if value is not None and value != value.strip():
-                self.add_error(field, "请删除首尾空格后重试。")
-        return cleaned
-
 
 class PurchaseOrderItemForm(forms.Form):
-    item_code = forms.CharField(label="商品编号", max_length=255, required=False)
+    item_code = PurchaseReferenceField(label="商品编号", required=False)
     qty = forms.DecimalField(label="数量", max_digits=20, decimal_places=8, required=False, min_value=0)
     rate = forms.DecimalField(label="单价", max_digits=20, decimal_places=8, required=False, min_value=0)
-    uom = forms.CharField(label="单位", max_length=140, required=False)
+    uom = PurchaseReferenceField(label="单位", required=False)
     schedule_date = forms.DateField(label="明细交期", required=False, widget=forms.DateInput(attrs={"type": "date"}))
-    warehouse = forms.CharField(label="仓库", max_length=255, required=False)
+    warehouse = PurchaseReferenceField(label="仓库", required=False)
     DELETE = forms.BooleanField(label="移除此明细", required=False)
 
     def clean(self):
         cleaned = super().clean()
         if cleaned.get("DELETE") or not self.has_changed():
             return cleaned
-        if not cleaned.get("item_code"):
+        if "item_code" in cleaned and not cleaned["item_code"]:
             self.add_error("item_code", "请填写商品编号。")
-        if cleaned.get("qty") is None or cleaned.get("qty") <= 0:
+        if "qty" in cleaned and (cleaned["qty"] is None or cleaned["qty"] <= 0):
             self.add_error("qty", "数量必须大于 0。")
-        for field in ("item_code", "uom", "warehouse"):
-            value = cleaned.get(field)
-            if value and value != value.strip():
-                self.add_error(field, "请删除首尾空格后重试。")
         return cleaned
 
 

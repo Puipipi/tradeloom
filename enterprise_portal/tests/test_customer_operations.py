@@ -161,6 +161,22 @@ class EnterpriseCustomerOperationsTests(EmailVerifiedTestCase):
         self.assertEqual(CustomerEvent.objects.get(source_candidate=self.candidate).customer_id, self.root.pk)
         self.assertEqual(client.post(self.record_url(), {**self.event_fields(-1), "csrfmiddlewaretoken": csrf}).status_code, 409)
 
+    def test_pending_alias_can_find_namesakes_beyond_first_fifty(self):
+        self.client.force_login(self.owner)
+        self.assertEqual(self.client.post(self.record_url(), self.event_fields()).status_code, 302)
+        Customer.objects.bulk_create([Customer(display_name="测试同名主体") for _ in range(51)])
+        target = Customer.objects.filter(display_name="测试同名主体").order_by("pk").last()
+        CustomerAlias.objects.create(customer=target, raw_text="别名乙", normalized_text="别名乙", decision="confirmed")
+        def find(q, page=1):
+            return self.client.get(reverse("enterprise-workbench-customer-candidates"),
+                                   {"candidate": self.candidate.pk, "page": page, "q": q})
+        self.assertContains(find("测试同名主体"), "下一页")
+        for response in (find("测试同名主体", 2), find("别名乙"), find(target.pk[-8:].upper())):
+            self.assertContains(response, "测试同名主体 · " + target.pk[-8:])
+        detail = self.client.get(reverse("enterprise-workbench-customer-detail", args=[self.root.pk]))
+        self.assertContains(detail, "测试同名主体 · " + target.pk[-8:])
+        self.assertContains(detail, "当前客户编号末 8 位为 " + self.root.pk[-8:])
+
     def test_event_permission_does_not_grant_new_alias(self):
         self.client.force_login(self.owner)
         self.owner.user_permissions.remove(self.grants["add_customeralias"])

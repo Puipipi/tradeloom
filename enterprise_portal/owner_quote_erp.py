@@ -13,6 +13,8 @@ from workbench.erpnext.drafts import DraftOperationError, create_quotation_draft
 from workbench.models import OwnerQuoteErpDraftLink
 
 from .models import BusinessQuoteDraft, BusinessQuoteRevision
+from .owner_quotes import quote_date_status, quote_snapshot_digest
+from .policy import capability_policy, is_enterprise_owner
 
 
 class OwnerQuoteErpError(ValueError):
@@ -41,16 +43,22 @@ def _tier(snapshot: dict, quantity: str):
     raise OwnerQuoteErpError("所选数量档不属于此已保存报价版本。", status=422)
 
 
+def _check_validity(snapshot):
+    if quote_date_status(snapshot, timezone.localdate()) != "current":
+        raise OwnerQuoteErpError("此报价已过期、日期无效或尚未生效。", status=409)
+
+
 def _payload(revision: BusinessQuoteRevision, tier: dict, mapping: dict[str, str]) -> dict:
     snapshot = revision.snapshot
+    if quote_snapshot_digest(snapshot) != revision.payload_digest:
+        raise OwnerQuoteErpError("报价内容与保存凭据不一致，请核对原始依据后保存新版本。")
     quote_unit = snapshot.get("quote_unit")
     currency = snapshot.get("quote_currency")
     valid_until = snapshot.get("valid_until")
     quote_date = snapshot.get("quote_date")
     if not all(isinstance(value, str) and value for value in (quote_unit, currency, valid_until, quote_date)):
         raise OwnerQuoteErpError("已保存报价缺少日期、币种或单位。")
-    if valid_until < timezone.localdate().isoformat() or quote_date > timezone.localdate().isoformat():
-        raise OwnerQuoteErpError("此报价已过期或报价日期晚于今天。", status=409)
+    _check_validity(snapshot)
 
     client = erpnext_api._client_from_settings()
     if client is None:
@@ -67,6 +75,16 @@ def _payload(revision: BusinessQuoteRevision, tier: dict, mapping: dict[str, str
         raise OwnerQuoteErpError("报价币种与所选 ERP 公司默认币种不一致；此流程不做汇率换算。", status=422)
     if company.get("is_group") not in (False, 0):
         raise OwnerQuoteErpError("所选 ERP 公司不是已核实的可交易公司记录。", status=422)
+
+    # Mapping reads can outlive the request's cached permissions, revision and local day.
+    current = BusinessQuoteDraft.objects.select_related("owner").filter(
+        pk=revision.draft_id, owner_id=revision.owner_id,
+    ).first()
+    if not current or not is_enterprise_owner(current.owner) or not capability_policy(current.owner)["quotation_data"]:
+        raise OwnerQuoteErpError("报价权限已变化，请返回工作总览重新核对。", status=403)
+    if current.latest_revision != revision.revision:
+        raise OwnerQuoteErpError("所选报价版本已过时，请先选择当前版本。", status=409)
+    _check_validity(snapshot)
 
     return client, {
         "company": mapping["company_code"],
@@ -88,29 +106,23 @@ def _key(instance_id: str, owner_id: int, revision: BusinessQuoteRevision, tier_
     return "owner-quote-" + hashlib.sha256(identity.encode("utf-8")).hexdigest()
 
 
-def _result_for_link(link: OwnerQuoteErpDraftLink, *, retry: bool):
+def _result_for_link(link: OwnerQuoteErpDraftLink):
     if link.operation_id:
         from workbench.erpnext.drafts import get_quotation_draft_operation
         client = erpnext_api._client_from_settings()
-        result = get_quotation_draft_operation(client, link.operation_id)
-        # Existing uncertain operations are reconciled with the same stable key. The service
-        # only reads existing operations on replay; it never creates a second operation.
-        if client is not None and retry and result.operation.status in {"outcome_unknown", "reserved"}:
-            # request_payload stores the ERP-side discriminator alongside the fields
-            # accepted by normalize_quotation_payload; pass only that normalized input.
-            retry_payload = dict(result.operation.request_payload)
-            retry_payload.pop("quotation_to", None)
-            result = create_quotation_draft(client, idempotency_key=link.idempotency_key,
-                                            payload=retry_payload)
-    else:
-        revision = link.revision
-        if revision.revision != revision.draft.latest_revision:
-            raise OwnerQuoteErpError("此报价版本已过时，尚无 ERP 操作可恢复；请先选择当前版本。")
-        _, tier = _tier(revision.snapshot, link.mapping["quantity"])
-        client, payload = _payload(revision, tier, link.mapping)
-        result = create_quotation_draft(client, idempotency_key=link.idempotency_key, payload=payload)
-        link.operation = result.operation
-        link.save(update_fields=["operation", "updated_at"])
+        if client is not None and client.instance_id != link.operation.instance_id:
+            raise OwnerQuoteErpError("ERPNext 实例已变化，请在原实例核对这次操作。")
+        # The existing operation lookup already reconciles matching remote records.
+        # A create key is scoped to one instance and must not be replayed elsewhere.
+        return get_quotation_draft_operation(client, link.operation_id)
+    revision = link.revision
+    if revision.revision != revision.draft.latest_revision:
+        raise OwnerQuoteErpError("此报价版本已过时，尚无 ERP 操作可恢复；请先选择当前版本。")
+    _, tier = _tier(revision.snapshot, link.mapping["quantity"])
+    client, payload = _payload(revision, tier, link.mapping)
+    result = create_quotation_draft(client, idempotency_key=link.idempotency_key, payload=payload)
+    link.operation = result.operation
+    link.save(update_fields=["operation", "updated_at"])
     return result
 
 
@@ -119,7 +131,7 @@ def reconcile_owner_quote_link(owner, link_id):
         link = OwnerQuoteErpDraftLink.objects.select_related("revision__draft").get(pk=link_id, owner=owner)
     except OwnerQuoteErpDraftLink.DoesNotExist:
         raise OwnerQuoteErpError("找不到此用户的 ERP 草稿操作。", status=404) from None
-    return _result_for_link(link, retry=True)
+    return _result_for_link(link)
 
 
 def create_or_reconcile_owner_quote_draft(owner, revision_id, quantity, mapping, *, retry=False):
@@ -149,7 +161,7 @@ def create_or_reconcile_owner_quote_draft(owner, revision_id, quantity, mapping,
                                                        tier_key=hashlib.sha256(f"{index}:{tier['quantity']}".encode()).hexdigest())
         except OwnerQuoteErpDraftLink.DoesNotExist:
             raise OwnerQuoteErpError("找不到此报价档位的 ERP 操作记录。", status=404) from None
-        return _result_for_link(link, retry=True)
+        return _result_for_link(link)
 
     client, payload = _payload(revision, tier, canonical_mapping)
     if client.instance_id is None:
@@ -176,4 +188,4 @@ def create_or_reconcile_owner_quote_draft(owner, revision_id, quantity, mapping,
             )
             if {key: link.mapping.get(key) for key in mapping_fingerprint} != mapping_fingerprint:
                 raise OwnerQuoteErpError("此报价档位已绑定其他 ERP 编号，不能替换映射。", status=409) from None
-    return _result_for_link(link, retry=True)
+    return _result_for_link(link)

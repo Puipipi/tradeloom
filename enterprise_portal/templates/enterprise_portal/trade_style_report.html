@@ -1,0 +1,53 @@
+{% include "enterprise_portal/trade_market_sample.html" %}
+<section>
+<div class="bar"><h2>按实际订单查同类款</h2><a href="?report=retail">查看或记录卖场零售价 →</a></div>
+<p>每单每款只看最新版本。选多道工艺时需同时满足，卷长在米和码之间换算。未分类的旧款可按款号查。选择“底布与颜色”可分开比较同色不同底布的成交价。</p>
+<form method="get"><input type="hidden" name="report" value="styles">
+{% include "enterprise_portal/trade_fields.html" with form=style_form %}
+<div class="bar"><button>查找款式</button><a href="?report=styles">清空条件</a></div></form></section>
+{% if style_page != None %}
+{% if trend_page != None %}
+<section id="trend"><h2>本账号各市场的年度成交分布</h2>
+<p>按核对稿开票年统计，份额只在筛选后同年、同市场、同币种内计算。每条成交款式取一次单价，满 4 行才显示中间一半的价位。只反映已登记的订单，不能据此判断整个市场的偏好或最高接受价。</p>
+<p>每单每款只计一行。订单和客户在各组内分别去重，不能跨组相加。{% if show_customers %}客户仅计签约前明确关联且可核实的档案，合并档案只计一次。同名不合并，未确认客户的订单另列。{% endif %}</p>
+<p>件数按订单登记，不按卷长折算，不能据此按米比价。市场或规格未填时无法确认可比性。本表不核算撤单或退货后的净销量。</p>
+<div class="scroll"><table><thead><tr><th>开票年</th><th>市场 / 币种</th><th>分类</th><th>款式行</th><th>订单数</th>{% if show_customers %}<th>已关联客户数</th><th>未确认客户的订单</th>{% endif %}<th>件数 / 占比</th><th>上年件数</th><th>单价中位数</th><th>中间一半的单价</th></tr></thead>
+<tbody>{% for g in trend_page %}
+<tr><td>{{ g.year|stringformat:"d" }}</td><td>{{ g.market|default:"市场未填" }} / {{ g.currency }}</td>
+<td>{{ g.group|default:"未分类" }}{% if g.incomplete %}<small>属性缺失</small>{% endif %}</td><td><a href="?{{ style_query }}&amp;groups_page={{ trend_page.number }}&amp;page={{ style_origin }}&amp;style_group={{ g.key|urlencode:'' }}#style-detail" aria-label="查看{{ g.year|stringformat:'d' }}年 {{ g.market|default:'市场未填' }} {{ g.currency }} {{ g.group|default:'未分类' }}{% if g.incomplete %}（属性缺失）{% endif %} 的 {{ g.n }} 行明细">{{ g.n }}</a></td>
+<td>{{ g.order_count|default_if_none:"—" }}</td>{% if show_customers %}<td>{{ g.customer_count|default_if_none:"—" }}</td><td>{{ g.unresolved|default_if_none:"—" }}</td>{% endif %}<td>{{ g.qty }} / {{ g.share|floatformat:1 }}%</td>
+<td>{{ g.previous|default_if_none:"无记录" }}</td><td>{{ g.middle|floatformat:"-6" }}</td>
+<td>{% if g.low != None %}{{ g.low|floatformat:"-6" }} 至 {{ g.high|floatformat:"-6" }}{% else %}样本少于 4 行{% endif %}</td></tr>
+{% empty %}<tr><td colspan="{% if show_customers %}11{% else %}9{% endif %}">还没有与合同金额相符的发票记录。</td></tr>{% endfor %}</tbody></table></div>
+{% if trend_page.has_other_pages %}<nav class="bar">
+{% if trend_page.has_previous %}<a href="?{{ style_query }}&amp;groups_page={{ trend_page.previous_page_number }}&amp;page={{ style_origin }}#trend">上一组</a>{% endif %}
+第 {{ trend_page.number }} / {{ trend_page.paginator.num_pages }} 页
+{% if trend_page.has_next %}<a href="?{{ style_query }}&amp;groups_page={{ trend_page.next_page_number }}&amp;page={{ style_origin }}#trend">下一组</a>{% endif %}</nav>{% endif %}
+</section>{% endif %}
+<section id="style-detail">
+{% if style_detail %}
+<a href="?{{ style_query }}&amp;groups_page={{ trend_page.number }}&amp;page={{ style_origin }}#trend">返回成交分布</a>
+{% if style_selected %}{% with g=style_selected %}
+<h2>本组明细 · {{ g.year|stringformat:"d" }} 年 {{ g.market|default:"市场未填" }} / {{ g.currency }} · {{ g.group|default:"未分类" }}{% if g.incomplete %}（属性缺失）{% endif %}</h2>
+<p>{{ g.n }} 行 · {{ g.qty }} 件 · {{ g.order_count }} 单{% if show_customers %} · 已关联 {{ g.customer_count }} 位客户 · {{ g.unresolved }} 单未确认客户。客户编号仅用于本组核对。{% endif %}</p>
+{% endwith %}{% else %}<p role="status">本组已不可用，请按当前条件重新选择。</p>{% endif %}
+{% else %}<h2>匹配 {{ style_page.paginator.count }} 行</h2>{% endif %}
+{% if not style_detail or style_selected %}
+<p>建议价取本款最近一次有效工厂实报测算，未代表客户接受。成交价取与最新订舱、款式和合同金额相符的发票核对记录。未计单列费用与折扣，未核对时留空。</p>
+{% if averages %}<p>以下均价按市场和币种分别计算，包含筛选结果中的所有开票年份。</p>{% endif %}
+{% for market,currency,qty,avg in averages %}<p><strong>{{ market|default:"市场未填" }} / {{ currency }}</strong> · 已核对 {{ qty }} 件 · 按件数加权均价 {{ avg|floatformat:"-6" }} {{ currency }}/件</p>{% endfor %}
+<div class="scroll"><table>
+<thead><tr><th>单号 / 市场</th><th>款号 / 品名</th><th>底布 / 主题 / 工艺</th><th>带宽 / 卷长 / 颜色</th><th>件数</th><th>币种</th><th>内部建议价</th><th>核对成交价</th></tr></thead>
+<tbody>{% for row in style_page %}{% with d=row.design %}
+<tr><td><a href="?order={{ row.order.pk }}&amp;tab=design">{{ row.order.number }}</a><small>{{ row.order.market }}</small>{% if style_detail and show_customers %}<small>{% if row.customer_number %}客户 {{ row.customer_number }}{% else %}客户未确认{% endif %}</small>{% endif %}</td>
+<td>{{ d.item }} · {{ d.name }}<small>{{ d.customer_part }}</small></td>
+<td>{{ d.fabric|default:"—" }} / {{ d.theme|default:"—" }}<small>{{ d.motif }} {{ d.finishes|join:"、" }}</small></td>
+<td>{% if d.width_mm %}{{ d.width_mm }} mm{% else %}{{ d.width|default:"—" }}{% endif %} / {{ d.length|default:"—" }}<small>{{ d.color }}</small></td>
+<td>{{ d.qty }}</td><td>{{ row.order.currency }}</td><td>{{ row.suggested|default_if_none:"—" }}</td>
+<td>{{ row.sale|default_if_none:"—" }}<small>{{ row.issued|default:"" }}</small></td></tr>{% endwith %}
+{% empty %}<tr><td colspan="8">没有符合条件的款式。可以去掉部分限制再查。</td></tr>{% endfor %}</tbody></table></div>
+<nav class="bar">{% if style_page.has_previous %}<a href="?{{ style_page_query }}={{ style_page.previous_page_number }}#style-detail">上一页</a>{% endif %}
+第 {{ style_page.number }} / {{ style_page.paginator.num_pages }} 页
+{% if style_page.has_next %}<a href="?{{ style_page_query }}={{ style_page.next_page_number }}#style-detail">下一页</a>{% endif %}</nav>
+{% endif %}
+</section>{% endif %}

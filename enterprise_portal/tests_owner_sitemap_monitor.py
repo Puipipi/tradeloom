@@ -63,6 +63,35 @@ class OwnerSitemapMonitorTests(EmailVerifiedTestCase):
         self.monitor, _ = sitemap.register(self.owner, ORIGIN)
         self.assertFalse(self.monitor.automatic_checks_enabled)
 
+    def test_review_saved_public_page_is_owner_only_never_fetches_or_echoes_content(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from django.urls import reverse
+        url = reverse("enterprise-owner-page-review")
+        self.assertContains(self.client.get("/enterprise/console/panes/operations/"),url)
+        def submit(html, name="public.html"):
+            return self.client.post(url,{"page":SimpleUploadedFile(name,html)})
+        page = b"""<html><head><title>PrivateSample</title><meta NAME=googlebot content="follow,NOINDEX">
+          <link rel="canonical" href="https://example.invalid/PrivateSample">
+          <script src="https://example.invalid/secret"></script></head>
+          <body><img src="x"><img alt=""><img alt="red"><template><img></template></body></html>"""
+        with patch.object(sitemap,"_resolve_public",side_effect=AssertionError), patch("socket.getaddrinfo",side_effect=AssertionError):
+            result = submit(page)
+        self.assertContains(result,"发现禁止收录标记")
+        self.assertContains(result,"共 3 张，缺少说明属性 1 张，说明留空 1 张")
+        self.assertContains(result,"返回运营管理")
+        self.assertNotContains(result,"PrivateSample")
+        self.assertNotContains(result,"example.invalid/secret")
+        self.assertIn("no-store",result["Cache-Control"])
+        self.assertContains(submit(b'<head><meta name="robots" content="none"></head>'),"发现禁止收录标记")
+        self.assertContains(submit(b'<html><head><meta name="robots" content="nofollow"></head></html>'),"未发现禁止收录标记")
+        for body in (b"",b"not html",b"\xff",b"X"*(1024*1024+1)):
+            self.assertContains(submit(body),"返回运营管理",status_code=400)
+        self.assertEqual(submit(page,"unrelated.pdf").status_code,400)
+        self.assertEqual(self.client.get(url).status_code,405)
+        self.assertFalse(EnterpriseOwnerSitemapChangeEvent.objects.exists())
+        self.client.force_login(self.registrar)
+        self.assertEqual(submit(page).status_code,403)
+
     def direct_responses(self, entries, *, robots_status=200, gzip_xml=False):
         body = xml_urlset(entries)
         headers = {"content-type": "application/xml", "content-encoding": "identity"}
@@ -81,6 +110,46 @@ class OwnerSitemapMonitorTests(EmailVerifiedTestCase):
                                    transport=fake, resolver=resolver)
         resolver.assert_called_once_with("www.example.com", sitemap.MAX_DNS_SECONDS)
         return result
+
+    @patch.object(sitemap, "_resolve_public", return_value=PUBLIC)
+    @patch.object(sitemap, "_pinned_https_get")
+    def test_checked_banner_requires_a_successful_check_for_the_current_site(self, fetch, resolve):
+        self.client = EmailVerifiedClient(enforce_csrf_checks=True)
+        self.client.force_login(self.owner)
+        route = f"/enterprise/workbench/assistant/sitemap-monitors/{self.monitor.pk}/"
+        checked = "/enterprise/console/panes/operations/?sitemap_result=checked"
+        message = "检查已完成；请查看站点状态和变更摘要。"
+
+        def assert_no_completion(state):
+            with self.subTest(state=state):
+                self.assertNotContains(self.client.get(checked), message)
+
+        assert_no_completion("registered")
+        fake = self.direct_responses([(ORIGIN + "/product/a", "2026-01-01")])
+        fetch.side_effect = lambda url, *_: fake.responses[url]
+        csrf = {"csrfmiddlewaretoken": self.client.cookies["csrftoken"].value}
+        success = self.client.post(route + "check/", csrf)
+        self.assertRedirects(success, checked, fetch_redirect_response=False)
+        self.assertContains(self.client.get(success.url), message)
+
+        self.monitor.refresh_from_db()
+        for field, empty in (("baseline_fingerprint", ""), ("last_checked_at", None)):
+            EnterpriseOwnerSitemapMonitor.objects.filter(pk=self.monitor.pk).update(**{field: empty})
+            assert_no_completion(field)
+            self.monitor.save(update_fields=[field])
+
+        resolve.side_effect = sitemap.SitemapFailure("site_dns_timeout")
+        failure = self.client.post(route + "check/", csrf)
+        self.assertContains(self.client.get(failure.url), "站点 DNS 检查超时，未保存快照。")
+        assert_no_completion("unavailable")
+
+        rebound = self.client.post(route + "rebind/", {
+            **csrf, "site_origin": "https://new.example.com", "confirm": "yes",
+        })
+        self.assertContains(self.client.get(rebound.url), "新站点已绑定；请明确检查并建立新基线。")
+        assert_no_completion("rebound")
+        self.client.force_login(self.other)
+        assert_no_completion("no monitor")
 
     def test_robots_sitemapindex_baseline_diff_order_and_idempotence(self):
         index_url = ORIGIN + "/index.xml"

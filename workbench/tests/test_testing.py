@@ -12,6 +12,21 @@ from django.test.utils import get_runner
 from workbench.agents.schema_validation import validate_json_contract
 
 
+class WorkbenchSchemaTests(SimpleTestCase):
+    def test_local_schema_loads_owner_and_quote_models_without_enterprise_routes(self):
+        from django.apps import apps
+        from django.urls import Resolver404, resolve
+        from config import settings as local
+
+        self.assertIn("django.contrib.auth", local.INSTALLED_APPS)
+        self.assertIn("enterprise_portal", local.INSTALLED_APPS)
+        self.assertEqual(apps.get_model("workbench", "ProductVariant")._meta.get_field("owner").related_model,
+                         apps.get_model("auth", "User"))
+        self.assertIsNotNone(apps.get_model("enterprise_portal", "BusinessQuoteRevision"))
+        with self.assertRaises(Resolver404):
+            resolve("/enterprise/", urlconf=local.ROOT_URLCONF)
+
+
 class TestDatabaseGuardTests(SimpleTestCase):
     def make_runner(self, *, keepdb=True):
         return get_runner(settings)(verbosity=0, interactive=False, keepdb=keepdb)

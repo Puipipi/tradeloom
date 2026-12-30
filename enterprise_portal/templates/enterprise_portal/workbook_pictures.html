@@ -1,0 +1,28 @@
+{% load l10n %}
+<a class="button secondary small" href="?sheet={{ sheet.sheet_index }}&amp;row_start={{ row_start|unlocalize }}&amp;col_start={{ col_start|unlocalize }}&amp;export=xlsx" download>导出本区域 Excel</a>
+<a class="button secondary small" href="?sheet={{ sheet.sheet_index }}&amp;row_start={{ row_start|unlocalize }}&amp;col_start={{ col_start|unlocalize }}&amp;export=print">打印预览</a>
+{% if has_pictures %}
+  <section aria-label="本表图片" id="workbook-pictures">
+    {% if picture_page %}
+      <nav aria-label="图片翻页">
+        {% if wps_truncated %}WPS 图片仅列出前 100 处，更多请查看原件。{% else %}本表共 {{ picture_page.paginator.count }} 处图片{% endif %} · 第 {{ picture_page.number }} / {{ picture_page.paginator.num_pages }} 页
+        {% if picture_page.has_previous %}<a class="button secondary small" href="?sheet={{ sheet.sheet_index }}&amp;row_start={{ row_start|unlocalize }}&amp;col_start={{ col_start|unlocalize }}&amp;pictures={{ picture_page.previous_page_number }}#workbook-pictures">上一页</a>{% endif %}
+        {% if picture_page.has_next %}<a class="button secondary small" href="?sheet={{ sheet.sheet_index }}&amp;row_start={{ row_start|unlocalize }}&amp;col_start={{ col_start|unlocalize }}&amp;pictures={{ picture_page.next_page_number }}#workbook-pictures">下一页</a>{% endif %}
+        <a class="button secondary small" href="?sheet={{ sheet.sheet_index }}&amp;row_start={{ row_start|unlocalize }}&amp;col_start={{ col_start|unlocalize }}">收起图片</a>
+      </nav>
+      <div class="intake-image-list">
+        {% for picture in picture_page %}
+          <figure>
+            {% if picture.jpeg %}<img src="data:image/jpeg;base64,{{ picture.jpeg }}" alt="{{ picture.coordinate }} {{ picture.kind }}">{% else %}无法预览，请查看原件。{% endif %}
+            <figcaption>
+              {{ picture.kind }}
+              {% if picture.row %}<a href="?sheet={{ sheet.sheet_index }}&amp;row_start={{ picture.row|unlocalize }}&amp;col_start={{ picture.col|unlocalize }}">查看 {{ picture.coordinate }}</a>{% else %}未标位置{% endif %}
+            </figcaption>
+          </figure>
+        {% endfor %}
+      </div>
+    {% else %}
+      <a class="button secondary small" href="?sheet={{ sheet.sheet_index }}&amp;row_start={{ row_start|unlocalize }}&amp;col_start={{ col_start|unlocalize }}&amp;pictures=1#workbook-pictures">查看本表图片</a>
+    {% endif %}
+  </section>
+{% endif %}

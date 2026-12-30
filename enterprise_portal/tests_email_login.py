@@ -47,7 +47,10 @@ class EmailLoginTests(TestCase):
         self.assertEqual(self.verify().status_code, 400)
 
     def test_fresh_password_resumes_same_unconsumed_challenge_without_claiming_a_new_email(self):
-        self.assertEqual(self.password().status_code, 202)
+        first = self.password()
+        self.assertEqual(first.status_code, 202)
+        self.assertNotIn("resumed", first.json())
+        self.assertIs(self.password(Client()).json()["resumed"], True)
         challenge = EmailLoginChallenge.objects.get(user=self.user)
         original_token = challenge.token
         original_code = self.code()
@@ -101,6 +104,49 @@ class EmailLoginTests(TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertTrue(response.url.startswith("/accounts/login/"))
         self.assertNotIn("_auth_user_id", self.client.session)
+
+    def test_expired_pending_code_returns_to_password_on_reload_and_resend(self):
+        self.password()
+        reopened = Client()
+        self.password(reopened)
+        EmailLoginChallenge.objects.filter(user=self.user).update(expires_at=timezone.now()-timedelta(seconds=1))
+        for response, client in [(self.client.get("/accounts/login/"), self.client),
+                                 (reopened.post("/accounts/login/", {"action": "resend"}), reopened)]:
+            self.assertContains(response, "已失效")
+            self.assertContains(response, 'name="password"')
+            self.assertNotContains(response, 'id="email-code"')
+            self.assertNotIn("enterprise_email_pending", client.session)
+            self.assertNotIn("enterprise_email_next", client.session)
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_wrong_code_keeps_step_only_until_final_attempt(self):
+        self.password()
+        self.assertContains(self.client.get("/accounts/login/"), 'id="email-code"')
+        wrong = "000000" if self.code() != "000000" else "111111"
+        EmailLoginChallenge.objects.filter(user=self.user).update(attempts_left=2)
+        data = {"action": "verify", "code": wrong}
+        self.assertContains(self.client.post("/accounts/login/", data), 'id="email-code"')
+        final = self.client.post("/accounts/login/", data)
+        self.assertContains(final, "验证码已失效")
+        self.assertContains(final, 'name="password"')
+        self.assertNotIn("enterprise_email_pending", self.client.session)
+        self.assertNotIn("_auth_user_id", self.client.session)
+        self.assertEqual(EmailLoginChallenge.objects.get(user=self.user).attempts_left, 0)
+        self.assertIn("冷却", self.password().json()["error"])
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_another_session_consuming_code_and_restart_clear_pending_destination(self):
+        self.password()
+        other = Client()
+        self.password(other)
+        restarted = Client()
+        self.password(restarted)
+        self.assertContains(restarted.post("/accounts/login/", {"action": "restart"}), 'name="password"')
+        self.assertNotIn("enterprise_email_next", restarted.session)
+        self.assertEqual(self.verify().status_code, 302)
+        self.assertContains(other.get("/accounts/login/"), 'name="password"')
+        self.assertNotIn("_auth_user_id", other.session)
+        self.assertEqual(len(mail.outbox), 1)
 
     def test_five_attempts_expiry_and_cross_session_replay(self):
         self.password(); correct = self.code()

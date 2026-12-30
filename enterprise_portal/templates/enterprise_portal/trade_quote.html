@@ -1,0 +1,9 @@
+{% if order.quote_revision_id and not source %}
+<p role="alert">原报价无法核对，未带入价格、款式或供应商。请先核实原单，已有生产记录可继续查看。</p>
+{% endif %}
+{% if source %}
+<section aria-label="本单报价依据"><h3><a href="{% url 'enterprise-owner-quote-drafts' %}?draft={{ source.revision.draft_id }}&amp;revision={{ source.revision.revision }}">查看报价版本 {{ source.revision.revision }} · 第 {{ source.tier_number }} 档</a></h3>
+<p>{{ source.quote.customer_label }} · {{ source.quote.item_label }} · {{ source.tier.quantity }} {{ source.quote.quote_unit }} × {{ source.tier.unit_price }} = {{ source.tier.tier_total }} {{ source.quote.quote_currency }} · 报价有效至 {{ source.quote.valid_until }}</p>
+{% if source.terms %}<p><a href="{% url 'enterprise-owner-quote-sourcing-detail' source.quote.supplier_basis.sourcing_id %}">{{ source.terms.supplier }} · {{ source.terms.reference }}</a> · {{ source.terms.specification }} · {{ source.terms.unit_price }} {{ source.terms.currency }}/{{ source.terms.unit }} · 交期 {{ source.terms.lead_time }}</p>{% endif %}
+{% if tab == 'material' %}<p>按报价档和件数试算用量。请核对实际耗用、备品、税运、样费和采购币种，不能精确换算的数值需人工填写。</p>{% elif tab == 'design' %}<p>请核对款号、颜色和每箱件数。长度报价需另填实际生产件数。</p>{% endif %}
+</section>{% endif %}

@@ -8,7 +8,7 @@ from workbench.models import HumanReview, Product, ProductRevision, WorkflowStep
 from workbench.workflow_views import FACT_FIELD_LABELS
 from workbench.workflows.fact_application import REVISION_LITERAL_FIELDS
 from workbench.workflows.review_images import ReviewImageConflict, is_missing_image_signal, validate_upload_credential
-from workbench.workflows.validation import frozen_image_candidates_for_review
+from workbench.workflows.validation import frozen_image_candidates_for_review, matches_review_image
 
 APPLY_SALT = "enterprise.english-name-review.v1"
 FIELDS = {
@@ -172,6 +172,8 @@ def review_panel(user, workflow_id, batch_id, status):
         }
         if field == IMAGE_FIELD:
             row.update(label="选择商品图片", image_choice=True, value="")
+            if status == "waiting_human" and item.status != "approved":
+                row["review_batch_id"] = batch_id
             try:
                 candidates = frozen_image_candidates_for_review(item.task, item)
             except ValueError:
@@ -179,12 +181,12 @@ def review_panel(user, workflow_id, batch_id, status):
             row["candidates"] = [
                 {"id": candidate["task_file_id"], "name": candidate["original_name"], "number": index}
                 for index, candidate in enumerate(candidates, 1)
-                if can_submit or candidate["task_file_id"] == value
+                if (can_submit or candidate["task_file_id"] == value) and matches_review_image(item, candidate)
             ]
-            if not row["candidates"]:
-                row.update(can_submit=False, unavailable=item.status != "approved")
-                value = ""
-                desktop_required |= item.status != "approved"
+            if not row["candidates"] or (can_submit and len(row["candidates"]) != len(candidates)):
+                row.update(can_submit=False, unavailable=True, candidates=[])
+                rows.append(row)
+                continue
         elif field == UPLOAD_FIELD:
             uploads = upload_rows(item, can_submit, value)
             row.update(label="补充商品图片", image_upload=True, value="", uploads=uploads)

@@ -173,3 +173,62 @@ test('assistant uses a separate ephemeral partition and grants only its exact ma
   assert.equal(guest.isDestroyed(), true)
   assert.equal(themeListeners.size, 0)
 })
+
+test('both queues recheck the role binding after the native grant and before forwarding', async t => {
+  const lifetime = new AbortController()
+  t.after(() => lifetime.abort())
+  const handlers = new Map()
+  const noop = () => {}
+  let workflow, scheduled, guest, forwards = 0, grants = 0
+  let current = true, changeDuringGrant = false
+  class View {
+    webContents = Object.assign(new EventEmitter(), {
+      id: 42, mainFrame: {}, ipc: { handle: (name, handler) => handlers.set(name, handler) },
+      setWindowOpenHandler: noop, isDestroyed: () => false, close: noop,
+      async loadURL(url) { this.mainFrame.url = url },
+    })
+    setVisible() {}
+  }
+  const transport = {
+    signal: lifetime.signal,
+    async issueSceneMemoryOriginGrant() {
+      grants++
+      if (changeDuringGrant) current = false
+      return { token: 'fixture', expiresAt: Date.now() + 10000 }
+    },
+    async forward(request) {
+      forwards++
+      const { rpcId } = await request.json()
+      return Response.json({ type: 'server-response', rpcId, result: { ok: true, value: { accepted: true } } })
+    },
+  }
+  await attachAssistantGuest({
+    WebContentsView: View, signal: lifetime.signal,
+    sessionFromPartition: () => ({
+      setPermissionRequestHandler: noop, setPermissionCheckHandler: noop, on: noop,
+      protocol: { handle: noop, unhandle: noop },
+      webRequest: { onBeforeRequest: noop, onBeforeSendHeaders: noop },
+    }),
+    nativeAssistant: { open: async () => ({
+      sessionId: 'materials', bindingRevision: '1', frontendRoot: __dirname, preloadPath: __filename,
+      transport, isCurrent: () => true, verifyWorkflowBinding: async () => current,
+    }) },
+    binding: { sceneId: 'center', panelId: 'assistant-user-profile', roleId: 'user-profile', generation: 1 },
+    current: () => true, authorize: async () => true, addView: view => { guest = view.webContents },
+    bounds: () => ({ width: 600, height: 400 }),
+    mounted(_settings, start, _navigation, deliver) { workflow = start; scheduled = deliver },
+    failed: () => assert.fail('unexpected mount failure'),
+  })
+  const event = { sender: guest, senderFrame: guest.mainFrame }
+  const call = (name, ...args) => handlers.get('dsh-desktop:' + name)(event, ...args)
+  await call('native-surface-mounted', await call('native-surface-descriptor'))
+  const args = [() => true, lifetime.signal]
+  assert.equal(await scheduled('read', 'a'.repeat(32), ...args), 'queued')
+  assert.equal(await workflow('read', ...args), true)
+  changeDuringGrant = true
+  assert.equal(await scheduled('read', 'b'.repeat(32), ...args), 'not_sent')
+  current = true
+  assert.equal(await workflow('read', ...args), false)
+  assert.equal(grants, 4)
+  assert.equal(forwards, 2)
+})

@@ -44,11 +44,11 @@ class OwnerSupplierQuoteTests(EmailVerifiedTestCase):
     def post(client, route, fields):
         return client.post(route, urlencode(fields, doseq=True), content_type="application/x-www-form-urlencoded")
 
-    def create_sourcing(self, client, csrf, *, quantity="91.44", owner=None):
+    def create_sourcing(self, client, csrf, *, quantity="91.44", owner=None, mode="stock", second=""):
         fields = {"csrfmiddlewaretoken": csrf, "action": "create_sourcing", "request_key": uuid4().hex,
             "customer_label": "测试客户 A", "item_label": "38mm 罗纹带", "quote_unit": "m",
-            "specification": "38mm 酒红", "mode": "stock", "quantity_1": quantity,
-            "quantity_2": "", "quantity_3": "", "quantity_4": "", "quantity_5": ""}
+            "specification": "38mm 酒红", "mode": mode, "quantity_1": quantity,
+            "quantity_2": second, "quantity_3": "", "quantity_4": "", "quantity_5": ""}
         response = self.post(client, reverse("enterprise-owner-quote-sourcing"), fields)
         self.assertEqual(response.status_code, 302, response.content[:1000])
         sourcing = OwnerQuoteSourcing.objects.get(owner=owner or self.owner, request_key=fields["request_key"])
@@ -73,6 +73,165 @@ class OwnerSupplierQuoteTests(EmailVerifiedTestCase):
         response = self.post(client, reverse("enterprise-owner-quote-sourcing-detail", args=[sourcing.pk]), fields)
         self.assertEqual(response.status_code, 302, response.content[:1000])
         return OwnerSupplierReply.objects.get(owner=self.owner, sourcing=sourcing, request_key=fields["request_key"])
+
+    def test_older_sourcing_requests_are_reachable_and_private(self):
+        client, csrf = self.verified_client()
+        first, detail = self.create_sourcing(client, csrf)
+        url = reverse("enterprise-owner-quote-sourcing")
+        self.assertNotContains(client.get(url), "询价记录翻页")
+        for index in range(51):
+            OwnerQuoteSourcing.objects.create(
+                owner=self.other_owner if index == 0 else self.owner,
+                request_key=uuid4().hex, payload_digest=first.payload_digest,
+                requirements=dict(first.requirements, item_label=f"其他款式-{index:02d}"),
+                rfq_text="仅用于分页核对",
+            )
+        recent = client.get(url)
+        self.assertContains(recent, "?sourcing_page=2#my-inquiries")
+        self.assertNotContains(recent, detail)
+        previous = client.get(url, {"sourcing_page": "2"})
+        self.assertContains(previous, detail)
+        self.assertContains(previous, "?sourcing_page=1#my-inquiries")
+        self.assertNotContains(previous, "其他款式-00")
+        self.assertNotContains(previous, "其他款式-50")
+        self.assertContains(client.get(detail), "第 2 页，共 2 页")
+        self.assertContains(client.get(url, {"sourcing_page": 99}), detail)
+        self.assertEqual(OwnerQuoteSourcing.objects.filter(owner=self.owner).count(), 51)
+
+    def test_sourcing_pagination_does_not_relax_source_checks(self):
+        client, csrf = self.verified_client()
+        _, detail = self.create_sourcing(client, csrf)
+        url = reverse("enterprise-owner-quote-sourcing")
+        for query in ("sourcing_page=0", "sourcing_page=-1", "sourcing_page=1&sourcing_page=2",
+                      "sourcing_page=1&design=1", "sourcing_page=1&review=bad", "sourcing_page=1e2"):
+            with self.subTest(query=query):
+                self.assertEqual(client.get(url + "?" + query).status_code, 400)
+        self.assertEqual(client.get(detail + "?sourcing_page=1&history=1").status_code, 400)
+        self.assertEqual(self.post(client, url + "?sourcing_page=2", {"csrfmiddlewaretoken": csrf}).status_code, 400)
+        registrar = EmailVerifiedClient()
+        registrar.force_login(self.registrar)
+        self.assertEqual(registrar.get(url + "?sourcing_page=2").status_code, 403)
+
+    def test_saved_inquiry_prioritizes_the_draft_and_uses_business_labels(self):
+        client, csrf = self.verified_client()
+        sourcing, url = self.create_sourcing(client, csrf)
+        page = client.get(url)
+        self.assertContains(page, "<h2>38mm 罗纹带 · 询价草稿</h2>")
+        self.assertContains(page, "38mm 酒红 · 现货 · 91.44 m")
+        self.assertContains(page, "<details><summary>另建一份询价</summary>")
+        self.assertNotContains(page, f"询价 {sourcing.pk}</h2>")
+        self.assertNotContains(client.get(reverse("enterprise-owner-quote-sourcing")), "另建一份询价")
+        self.add_reply(client, csrf, sourcing, freight="0")
+        page = client.get(url)
+        self.assertContains(page, "单色起订量")
+        self.assertNotContains(page, " · stock · ")
+
+    def test_saved_reply_returns_to_comparison_with_private_one_time_confirmation(self):
+        client, csrf = self.verified_client()
+        sourcing, url = self.create_sourcing(client, csrf)
+        fields = self.reply_fields(csrf, sourcing)
+        message = "供应商回复已保存"
+        for _ in range(2):
+            response = self.post(client, url, fields)
+            self.assertEqual(response.status_code, 302)
+            self.assertRegex(response.url, "^" + re.escape(url) + r"\?save_receipt=[0-9a-f]{32}#supplier-comparison$")
+            target = response.url.split("#")[0]
+            other, _ = self.verified_client(self.other_owner)
+            self.assertEqual(other.get(target).status_code, 404)
+            self.assertNotContains(client.get(url + "?save_receipt=" + "a" * 32), message)
+            page = client.get(target)
+            self.assertContains(page, message, count=1)
+            self.assertContains(page, 'id="supplier-comparison" tabindex="-1"', count=1)
+            self.assertContains(page, "继续追加回复")
+            self.assertContains(page, "合成供应商甲")
+            self.assertNotContains(client.get(target), message)
+            self.assertEqual(sourcing.replies.count(), 1)
+        for suffix in ("&history=1", "&save_receipt=" + "b" * 32):
+            self.assertEqual(client.get(target + suffix).status_code, 400)
+        self.assertEqual(client.get(url + "?save_receipt=bad").status_code, 400)
+        self.assertEqual(self.post(client, target, fields).status_code, 400)
+        self.assertNotContains(self.post(client, url, dict(fields, freight="")), message, status_code=400)
+        self.assertEqual(sourcing.replies.count(), 1)
+
+    def test_tier_price_instructions_only_when_choosing_between_quantities(self):
+        client, csrf = self.verified_client()
+        _, one = self.create_sourcing(client, csrf)
+        single = client.get(one)
+        self.assertNotContains(single, "reply-tier-help")
+        self.assertContains(single, 'name="applies_to" value="91.44" checked')
+        sourcing, multiple = self.create_sourcing(client, csrf, second="270")
+        missing = self.reply_fields(csrf, sourcing, applies_to=[])
+        failed = self.post(client, multiple, missing)
+        self.assertContains(failed, "请在「适用数量档」中至少勾选一档", status_code=400)
+        self.assertFalse(sourcing.replies.exists())
+        for count in range(3):
+            page = client.get(multiple)
+            self.assertNotRegex(page.content.decode(), r'name="applies_to"[^>]*checked')
+            self.assertContains(page, 'id="reply-tier-help"', count=1)
+            self.assertContains(page, 'aria-describedby="reply-tier-help"', count=1)
+            self.assertContains(page, "单价不同，请分次追加回复")
+            self.assertContains(page, "只勾选本次单价适用的数量档")
+            self.assertContains(page, 'id="supplier-comparison"', count=int(bool(count)))
+            self.assertContains(page, "enterprise_portal/trade-section-links.js", count=1)
+            self.assertContains(page, 'href="#supplier-comparison"', count=int(bool(count)))
+            if count:
+                self.assertContains(page, f"已登记 {count} 条回复，查看比较")
+            if count < 2:
+                self.add_reply(client, csrf, sourcing, reference=f"Q-{count}", quantity=("91.44", "270")[count])
+
+    def test_missing_reply_link_only_identifies_tiers_without_eligible_offers(self):
+        client, csrf = self.verified_client()
+        sourcing, url = self.create_sourcing(client, csrf, second="270")
+        self.add_reply(client, csrf, sourcing)
+        page = client.get(url)
+        self.assertContains(page, '270 m 暂无可选回复。', count=1)
+        self.assertNotContains(page, '91.44 m 暂无可选回复。')
+        self.assertContains(page, '按凭据追加供应商回复</a>', count=1)
+        self.add_reply(client, csrf, sourcing, quantity="270", reference="Q-02")
+        complete = client.get(url)
+        self.assertNotContains(complete, '暂无可选回复。')
+        self.assertNotContains(complete, '按凭据追加供应商回复</a>')
+
+    def test_reply_numbers_match_comparison_even_when_a_reply_is_ineligible(self):
+        client, csrf = self.verified_client()
+        sourcing, url = self.create_sourcing(client, csrf)
+        for freight in ("8", "9", "10"):
+            self.add_reply(client, csrf, sourcing, freight=freight)
+        self.add_reply(client, csrf, sourcing, min_quantity="200")
+        page = client.get(url)
+        replies = page.context["replies"]
+        self.assertEqual(len(replies), 4)
+        self.assertContains(page, 'aria-labelledby="tier-1 tier-reply-1"', count=1)
+        self.assertContains(page, 'aria-labelledby="tier-1 tier-margin-1"', count=1)
+        self.assertContains(page, 'id="reply-until"', count=1)
+        self.assertContains(page, 'id="quote-until"', count=1)
+        self.assertContains(page, 'id="quote-expiry"', count=1)
+        self.assertContains(page, 'data-valid-until="', count=3)
+        self.assertContains(page, 'name="valid_until" required aria-describedby=', count=2)
+        self.assertContains(page, " · 有效至 ", count=3)
+        for index, reply in enumerate(replies, 1):
+            self.assertContains(page, f"<td>回复 {index} · 合成供应商甲 · Q-20261211-01", count=1)
+            if reply.terms["min_quantity"] == "200":
+                self.assertNotContains(page, f'<option value="{reply.pk}"')
+            else:
+                expiry = reply.terms["valid_until"]
+                self.assertContains(page, f'<option value="{reply.pk}" data-valid-until="{expiry}">回复 {index} · 有效至 {expiry} · ', count=1)
+
+    def test_reply_starts_with_the_saved_dye_requirement(self):
+        client, csrf = self.verified_client()
+        sourcing, url = self.create_sourcing(client, csrf, mode="dye")
+        page = client.get(url)
+        self.assertContains(page, '<option value="dye" selected>按确认规格染色</option>', count=1)
+        self.assertContains(page, "38mm 酒红 · 按确认规格染色 · 91.44 m")
+        self.assertEqual(sourcing.requirements["mode"], "dye")
+
+    def test_supplier_reply_form_includes_required_freight(self):
+        client, csrf = self.verified_client()
+        sourcing, url = self.create_sourcing(client, csrf)
+        page = client.get(url)
+        self.assertContains(page, '<input name="freight" inputmode="decimal" required>', html=True)
+        reply = self.add_reply(client, csrf, sourcing, freight="0")
+        self.assertEqual(reply.terms["freight"], "0")
 
     def quote_fields(self, csrf, sourcing, reply, *, valid_days=5):
         return {"csrfmiddlewaretoken": csrf, "action": "create_customer_quote", "request_key": uuid4().hex,
@@ -112,6 +271,43 @@ class OwnerSupplierQuoteTests(EmailVerifiedTestCase):
         self.assertContains(readback, "供应商成本来源（不可变快照）")
         self.assertContains(readback, "明确分摊至本报价成本")
         self.assertEqual(OwnerSupplierReply.objects.filter(sourcing=sourcing).count(), 1)
+
+    def test_history_prices_group_by_quantity_and_currency_and_keep_old_replies_out(self):
+        client, csrf = self.verified_client()
+        older, _ = self.create_sourcing(client, csrf, quantity="91.440")
+        self.add_reply(client, csrf, older, quantity="91.440", reference="旧价",
+            source_date=(timezone.localdate()-timedelta(days=12)).isoformat(),
+            valid_until=(timezone.localdate()-timedelta(days=1)).isoformat(), unit_price="1")
+        larger, _ = self.create_sourcing(client, csrf, quantity="120")
+        self.add_reply(client, csrf, larger, quantity="120", reference="不同数量")
+        sourcing, url = self.create_sourcing(client, csrf)
+        self.add_reply(client, csrf, sourcing)
+        self.add_reply(client, csrf, sourcing, supplier="乙厂", reference="含税单价",
+                       tax_basis="included", unit="m", min_quantity="1", moq_per_color="1",
+                       sample_fee="0", freight="0")
+        blocked = self.add_reply(client, csrf, sourcing, supplier="丙厂", reference="起订不足", min_quantity="101")
+        self.add_reply(client, csrf, sourcing, currency="USD")
+        selection = client.get(url)
+        self.assertContains(selection, "看同规格历史报价")
+        self.assertNotContains(selection, f'<option value="{blocked.pk}">')
+        self.assertContains(selection, "各数量档均不适用")
+        result = client.get(url+"?history=1")
+        self.assertContains(result, "旧价")
+        self.assertNotContains(result, "不同数量")
+        self.assertContains(result, "起订量")
+        self.assertContains(result, "<polyline", count=1)
+        cny, usd = result.context["groups"]
+        self.assertEqual(usd["currency"], "USD")
+        self.assertEqual(len(usd["offered"]), 1)
+        self.assertEqual([r["terms"]["supplier"] for r in cny["offered"]], ["乙厂", "合成供应商甲"])
+        self.assertEqual(cny["offered"][0]["price"], "2.000000")
+        self.assertEqual(cny["offered"][1]["price"], str((Decimal(235) / Decimal("91.44")).quantize(
+            Decimal("0.000001"), rounding=ROUND_CEILING)))
+        self.assertEqual(cny["trends"][0]["count"], 2)
+        self.assertFalse(BusinessQuoteDraft.objects.exists())
+        other, _ = self.verified_client(self.other_owner)
+        self.assertEqual(other.get(url+"?history=1").status_code, 404)
+        self.assertEqual(client.get(url+"?history=1&history=1").status_code, 400)
 
     def test_precision_moq_boundary_and_ineligible_quantity(self):
         client, csrf = self.verified_client()

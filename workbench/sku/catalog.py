@@ -11,6 +11,8 @@ import io
 import re
 from decimal import Decimal, InvalidOperation
 
+LEDGER_ESCAPES = "织贸文本转义_v1"
+
 CATALOG_COLS = [
     ("sku", "SKU"),
     ("name", "商品名称"),
@@ -37,6 +39,9 @@ COST_ALIASES = {
     "freight_cny": "freight_cny", "头程CNY": "freight_cny", "头程运费CNY": "freight_cny",
     "units": "units", "预估月销": "units", "commission": "commission", "佣金%": "commission",
     "hs_code": "hs_code", "HS编码": "hs_code", "HS代码": "hs_code",
+    "export_rebate_basis_cny": "export_rebate_basis_cny", "退税基数CNY": "export_rebate_basis_cny",
+    "export_rebate_rate": "export_rebate_rate", "退税估算率": "export_rebate_rate",
+    "出口退税估算率": "export_rebate_rate", "退税率": "export_rebate_rate",
 }
 
 TEXT_FIELDS = ("name", "series", "sub_category", "size", "material")
@@ -76,7 +81,7 @@ def truthy_active(value) -> bool | None:
     raise CatalogError("在售列仅接受 是/否、1/0、true/false 或 yes/no。")
 
 
-def parse_csv(text: str) -> tuple[list[dict], int]:
+def parse_csv(text: str, *, include_line=False) -> tuple[list[dict], int]:
     text = (text or "").lstrip("\ufeff")
     if not text.strip():
         raise CatalogError("CSV 内容为空。")
@@ -87,6 +92,8 @@ def parse_csv(text: str) -> tuple[list[dict], int]:
         if not rows.fieldnames:
             raise CatalogError("CSV 首行必须包含 SKU 表头。")
         headers = [mapping.get(str(name or "").strip().lstrip("\ufeff")) for name in rows.fieldnames]
+        if rows.fieldnames.count(LEDGER_ESCAPES) > 1:
+            raise CatalogError("CSV 文本转义列重复。")
         if "sku" not in headers:
             raise CatalogError("CSV 首行必须包含 SKU 列。")
         mapped_headers = [header for header in headers if header is not None]
@@ -106,6 +113,15 @@ def parse_csv(text: str) -> tuple[list[dict], int]:
                 key = mapping.get(str(column or "").strip().lstrip("\ufeff"))
                 if key:
                     record[key] = value
+            # Only reverse explicitly marked spreadsheet escapes, never literal apostrophes.
+            marker = raw.get(LEDGER_ESCAPES)
+            if marker:
+                for key in marker.split("|"):
+                    value = record.get(key) or ""
+                    if (key not in ("sku", *TEXT_FIELDS, "hs_code") or not value.startswith("'")
+                            or not value[1:].lstrip().startswith(("=", "+", "-", "@"))):
+                        raise CatalogError(f"CSV 第 {rows.line_num} 行文本转义标记与内容不匹配。")
+                    record[key] = value[1:]
             if clean_sku(record.get("sku")):
                 price = record.get("price")
                 explicit_currency = str(record.get("price_currency") or "").strip()
@@ -115,6 +131,9 @@ def parse_csv(text: str) -> tuple[list[dict], int]:
                             raise CatalogError(f"CSV 第 {rows.line_num} 行显式币种与售价列币种表头冲突。")
                     elif not explicit_currency:
                         record["price_currency"] = price_header_currency
+                if include_line:
+                    # Use the same physical line as currency and column-count diagnostics.
+                    record["_csv_line"] = rows.line_num
                 records.append(record)
             else:
                 skipped += 1

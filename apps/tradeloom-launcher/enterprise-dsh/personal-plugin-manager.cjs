@@ -21,17 +21,16 @@ const applications = new Set(['applied', 'restart-required', 'overridden', 'fail
 const typedErrors = new Set(['invalid-spec', 'not-bundle', 'unexpected-package', 'incompatible-version', 'operation-error'])
 
 const packageName = value => typeof value === 'string' && value.length <= 214 && namePattern.test(value)
+const prereleaseParts = value => value.split('+', 1)[0].split('-').slice(1).join('-').split('.').filter(Boolean)
 const versionName = value => typeof value === 'string' && value.length <= 128 && semver.test(value)
+  && !prereleaseParts(value).some(part => /^0[0-9]+$/.test(part))
 const rowKey = value => typeof value === 'string' && value.length <= 256 && value
   ? createHash('sha256').update(value).digest('hex') : undefined
 const arrays = value => Array.isArray(value) ? value : []
 const validResult = value => value && typeof value === 'object' && !Array.isArray(value)
 
 function newerVersion(candidate, installed) {
-  const parts = value => {
-    const [core, ...suffix] = value.split('+')[0].split('-')
-    return [core.split('.').map(BigInt), suffix.join('-').split('.').filter(Boolean)]
-  }
+  const parts = value => [value.split(/[-+]/, 1)[0].split('.').map(BigInt), prereleaseParts(value)]
   const [version, prerelease] = parts(candidate)
   const [previous, previousPrerelease] = parts(installed)
   for (let index = 0; index < version.length; index++) {
@@ -100,9 +99,14 @@ function projectVersions(value, installed, resolvedRegistry) {
   const versions = value.versions.filter(row => versionName(row?.version) && newerVersion(row.version, installed)
     && row.bundle === true && row.incompatible === undefined).map(row => ({
     version: row.version, tags: arrays(row.tags).filter(tag => ['latest', 'next', 'beta', 'alpha', 'rc'].includes(tag)),
-    prerelease: row.prerelease === true, bundle: true,
+    prerelease: row.prerelease === true || prereleaseParts(row.version).length > 0, bundle: true,
     ...(typeof row.deprecated === 'string' ? { deprecated: '此版本已弃用。' } : {}),
   }))
+  // The bundled client calls an empty listing "latest". Keep blocked versions out of updateOffers.
+  if (!versions.length && value.versions.some(row => versionName(row?.version) && newerVersion(row.version, installed)
+      && row.bundle === true && row.incompatible?.version === row.version && versionName(row.incompatible.runtimeVersion))) {
+    return { ...refusal, problem: 'not-updatable', reason: '检测到新版插件，但与当前 DSH 不兼容。请继续使用已安装的版本。' }
+  }
   return {
     status: 'listed', installed, registry, versions, attempts: [],
     omitted: (Number.isSafeInteger(value.omitted) && value.omitted >= 0 ? value.omitted : 0) + value.versions.length - versions.length,
@@ -117,6 +121,16 @@ function projectChange(value, name) {
     ...(restartReasons.has(value.restartReason) ? { restartReason: value.restartReason } : {}),
     ...(value.error ? { error: { code: typedErrors.has(value.error.code) ? value.error.code : 'operation-error' } } : {}),
   }
+}
+
+// The update dialog names the requested version (or the previous one on restore).
+// Do not confirm that label when the host reports a different bundle or manifest version.
+function projectUpdateChange(value, name, version) {
+  const change = projectChange(value, name)
+  if (!change || change.application === 'failed' || change.application === 'cancelled') return change
+  if ((value.bundle !== undefined && value.bundle !== name)
+      || (value.version !== undefined && value.version !== version)) return null
+  return change
 }
 
 function projectInstall(value, { spec, options: { expected } }) {
@@ -139,8 +153,15 @@ function createPersonalPluginManager() {
   let registryUpdateVersions = new Map()
   let catalogInstallTargets = new Map()
   const updateOffers = new Map()
+  const latestReads = new Map()
+
+  function remember(ticket, key = ticket.path) {
+    latestReads.set(key, ticket)
+    return ticket
+  }
 
   function resetOffers() {
+    latestReads.clear()
     registryUpdateVersions.clear()
     catalogInstallTargets.clear()
     updateOffers.clear()
@@ -158,16 +179,16 @@ function createPersonalPluginManager() {
     if (!exactKeys(envelope, ['type', 'rpcId', 'method', 'payload']) || !exactKeys(envelope.payload, ['args'])) return null
     const { args } = envelope.payload
     const ticket = { path, generation, args }
-    if (path === pluginInventoryPath) return exactKeys(args, []) ? ticket : null
+    if (path === pluginInventoryPath) return exactKeys(args, []) ? remember(ticket) : null
     if (!managementAvailable || mutationPending) return null
-    if (path === listBundles || path === listPlugins) return exactKeys(args, []) ? ticket : null
+    if (path === listBundles || path === listPlugins) return exactKeys(args, []) ? remember(ticket) : null
     if (mutationOutcomeUnknown) return null
     if (path === registryPath) return catalogInstallTargets.size && exactKeys(args, []) ? ticket : null
     if (path === listVersions) {
       if (!exactKeys(args, ['name', 'options']) || !exactKeys(args.options, []) || !registryUpdateVersions.has(args.name)) return null
       updateOffers.delete(args.name)
-      return { ...ticket, installed: registryUpdateVersions.get(args.name), needsRegistryPlan: true,
-        args: { name: args.name, options: { registry: npmRegistry } } }
+      return remember({ ...ticket, installed: registryUpdateVersions.get(args.name), needsRegistryPlan: true,
+        args: { name: args.name, options: { registry: npmRegistry } } }, args.name)
     }
     if (path === installBundle) {
       if (!exactKeys(args, ['spec', 'options']) || !exactKeys(args.options, ['requestId', 'registry', 'saveExact', 'enabled'])) return null
@@ -196,6 +217,12 @@ function createPersonalPluginManager() {
 
   function project(ticket, value, resolvedRegistry) {
     if (ticket.generation !== generation) return null
+    // Package names cannot start with '/', unlike inventory and catalog paths.
+    if (!ticket.mutation && ticket.path !== registryPath) {
+      const key = ticket.path === listVersions ? ticket.args.name : ticket.path
+      if (latestReads.get(key) !== ticket) return null
+      latestReads.delete(key)
+    }
     if (ticket.path === pluginInventoryPath) {
       if (!Array.isArray(value?.entries)) return null
       managementAvailable = value.managementAvailable === true
@@ -223,6 +250,9 @@ function createPersonalPluginManager() {
       }).filter(Boolean)
       registryUpdateVersions = eligible
       catalogInstallTargets = targets
+      for (const [key, read] of latestReads) {
+        if (read.path === listVersions && eligible.get(key) !== read.installed) latestReads.delete(key)
+      }
       for (const [name, offer] of updateOffers) if (registryUpdateVersions.get(name) !== offer.installed) updateOffers.delete(name)
       return result
     }
@@ -235,14 +265,18 @@ function createPersonalPluginManager() {
     if (ticket.path === installBundle) return projectInstall(value, ticket.args)
     const { name, version } = ticket.args
     if (value?.from !== ticket.installed || value.to !== version || !['check', 'remove', 'install'].includes(value.step)) return null
-    const result = projectChange(value.result, name)
-    const restore = value.restore === undefined ? undefined : projectChange(value.restore, name)
+    const result = projectUpdateChange(value.result, name, version)
+    const restore = value.restore === undefined ? undefined : projectUpdateChange(value.restore, name, ticket.installed)
     if (!result || restore === null) return null
     return { from: value.from, to: value.to, step: value.step, result, ...(restore ? { restore } : {}) }
   }
 
   function finish(ticket, dispatched, settled) {
-    if (!ticket.mutation) return
+    if (!ticket.mutation) {
+      const key = ticket.path === listVersions ? ticket.args.name : ticket.path
+      if (latestReads.get(key) === ticket) latestReads.delete(key)
+      return
+    }
     mutationPending = false
     mutationOutcomeUnknown ||= dispatched && !settled
     generation++

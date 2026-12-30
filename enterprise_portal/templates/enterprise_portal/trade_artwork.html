@@ -1,0 +1,49 @@
+<details id="artwork" {% if print_result or print_notice or print_form.is_bound or request.GET.print_saved %}open{% endif %}>
+  <summary>翻单 · 核对客户图稿和包装印版</summary>
+  {% if not print_scope %}
+  <p>请先建立本人名下的有效客户档案，签约前在「客户跟进」中核实并选择获客统计用的客户档案。不按同名客户推断。</p>
+  {% else %}
+  <p>本单关联的客户档案尾号 {{ print_customer_suffix }} · 市场 {{ order.market }}。仅供本账号核对编号，不读取原件、不填入生产单，也不代替本单封样确认。</p>
+  {% if print_saved and not print_form.is_bound %}<p role="status">档案已更新，请按款号核对。</p>{% endif %}
+  <form method="post" action="?order={{ order.pk }}&amp;tab=design#artwork">
+    {% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
+    <input type="hidden" name="print_scope" value="{{ print_scope }}">
+    <label>准确款号<input name="ref_sku" maxlength="120" required autocomplete="off"></label>
+    <label><input type="checkbox" name="confirm" required autocomplete="off"> 已核对本单与原单属于同一客户，且可查阅该款</label>
+    <button name="action" value="print_lookup">核对已登记的图稿与印版编号</button>
+  </form>
+  {% if print_notice %}<p role="status">{{ print_notice }}</p>{% endif %}
+  {% if print_result %}
+    <div role="status">
+      <p><strong>{{ print_result.item }} · 本单产前样 · {{ print_sample }}</strong></p>
+      <p>仅供核对的登记编号 · 图稿 {{ print_result.artwork_code }} · 包装印版 {{ print_result.print_code }} · 登记依据为封样记录 #{{ print_result.proof }} · 核对许可有效至 {{ print_result.valid_until }}</p>
+      <p>此处显示当前有效登记。编号未绑定图稿原件，请对照原单封样记录和授权凭据另行核验原件。</p>
+      <p>核对许可不代表推荐沿用该版本，也不代表客户已认可供应商或同意生产。</p>
+    </div>
+  {% endif %}
+  {% if print_result or print_notice %}
+    <p>外发专供款或样品图前，请逐款确认收件单位、用途和授权期限，并<a href="{% url 'enterprise-deadlines' %}?order={{ order.pk }}">核对本单供应商的保密约定</a>。核对许可、合同回签和水印都不能代替图片外发授权。</p>
+  {% endif %}
+  {% if print_form %}
+  <details {% if print_form.is_bound %}open{% endif %}><summary>从本单已封样款式登记核对许可</summary>
+    <p>编号只用英文字母、数字、短横线和下划线。按同一客户、市场和款号替换旧登记。请勿填写路径、链接或客户信息。</p>
+    <form method="post" action="?order={{ order.pk }}&amp;tab=design#artwork">
+      {% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
+      <input type="hidden" name="print_scope" value="{{ print_scope }}">
+      {% include "enterprise_portal/trade_fields.html" with form=print_form %}
+      <label><input type="checkbox" name="confirm" required autocomplete="off"> 已核对本单客户、封样及客户允许翻单核对上述两项编号的凭据</label>
+      <button name="action" value="print_register">登记核对许可</button>
+    </form>
+  </details>
+  {% else %}<p>请在原单依次关联客户档案、保存含印刷要求的款式并确认产前样，再登记许可。</p>{% endif %}
+  <details><summary>撤回本客户在本市场的核对许可</summary>
+    <form method="post" action="?order={{ order.pk }}&amp;tab=design#artwork">
+      {% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
+      <input type="hidden" name="print_scope" value="{{ print_scope }}">
+      <label>要撤回的准确款号<input name="ref_sku" maxlength="120" required autocomplete="off"></label>
+      <label><input type="checkbox" name="confirm" required autocomplete="off"> 确认停止此款核对。再次登记需重新确认封样。</label>
+      <button name="action" value="print_withdraw">撤回此款许可</button>
+    </form>
+  </details>
+  {% endif %}
+</details>

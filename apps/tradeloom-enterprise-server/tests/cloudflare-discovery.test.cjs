@@ -105,12 +105,12 @@ test('token changes discard stale domains, selection builds the URL, progress st
   assert.equal(get('publish').disabled, true)
 })
 
-test('editor enforces local permissions before discovery and on return, sends safe progress before confirmation', async t => {
+async function openTestEditor(t, overrides = {}) {
   const { EventEmitter } = require('node:events')
   const { pathToFileURL } = require('node:url')
   const { createClientEndpoint } = require('../client-endpoint.cjs')
   const dataRoot = root(t)
-  let invoke, authorized = true, revoke = false, calls = 0, writes = 0, prompts = 0
+  let invoke
   const messages = []
   class Window extends EventEmitter {
     constructor() {
@@ -132,6 +132,19 @@ test('editor enforces local permissions before discovery and on return, sends sa
   const parent = new EventEmitter()
   parent.isDestroyed = () => false
   const company = { companyId: 'eeeeeeee-cccc-4000-8000-aaaaaaaaaaaa', companyName: 'Fixture', product: 'tradeloom-enterprise', protocol: 1 }
+  const { authorize, ...options } = overrides
+  const editor = createClientEndpoint({
+    dataRoot, BrowserWindow: Window,
+    backend: async () => ({ ok: true, company, healthy: true, running: true, console_target: origin }),
+    configuredConsoleOrigin: x => x,
+    ...options,
+  })
+  assert.equal(await editor({ parent, origin, authorize, onActivationResult() {} }), true)
+  return { invoke, messages, editor }
+}
+
+test('editor enforces local permissions before discovery and on return, sends safe progress before confirmation', async t => {
+  let authorized = true, revoke = false, calls = 0, writes = 0, prompts = 0
   const fetch = async (url, options) => {
     calls++
     if (options.method !== 'GET') writes++
@@ -139,14 +152,11 @@ test('editor enforces local permissions before discovery and on return, sends sa
     const result = url.includes('/zones?') ? [zone('example.test')] : url.includes('/tokens/verify') ? { status: 'active' } : []
     return Response.json({ success: true, result })
   }
-  const editor = createClientEndpoint({
-    dataRoot, BrowserWindow: Window, session: { fromPartition: () => ({ fetch }) },
-    backend: async () => ({ ok: true, company, healthy: true, running: true, console_target: origin }),
-    configuredConsoleOrigin: x => x,
+  const { invoke, messages } = await openTestEditor(t, {
+    session: { fromPartition: () => ({ fetch }) }, authorize: async () => authorized,
     dialog: { async showMessageBox() { prompts++; return { response: 0 } } },
     acquirePublishLock() { writes++; throw new Error('unexpected lock') },
   })
-  assert.equal(await editor({ parent, origin, authorize: async () => authorized, onActivationResult() {} }), true)
   assert.equal((await invoke('zones', token)).ok, false)
   assert.equal((await invoke('read')).ok, true)
   authorized = false
@@ -169,3 +179,28 @@ test('editor enforces local permissions before discovery and on return, sends sa
   assert.ok(messages.some(([,text]) => text.includes('DNS')))
   assert.match(messages.at(-1)[1], /确认/)
 })
+
+for (const action of ['publish', 'activate']) {
+  test(action + ' cannot restart the installation if tray exit began during the final check', async t => {
+    let closing = false, confirmed = false, writeAttempts = 0
+    const target = 'https://workbench.example.test'
+    const { invoke, editor } = await openTestEditor(t, {
+      session: { fromPartition: () => ({ fetch: assert.fail }) },
+      isClosing: () => closing,
+      authorize: async () => {
+        if (confirmed) closing = true
+        return true
+      },
+      dialog: { async showMessageBox() { confirmed = true; return { response: 1 } } },
+      resolvePublish: async () => ({ target }),
+      acquirePublishLock() { writeAttempts++; throw new Error('unexpected lock') },
+    })
+    assert.equal((await invoke('read')).ok, true)
+    const result = await invoke(action, action === 'publish' ? {} : target)
+    assert.equal(confirmed && closing, true)
+    assert.equal(result.ok, false)
+    assert.match(result.message, /正在退出/)
+    assert.equal(writeAttempts, 0)
+    assert.equal(editor.isActivating(), false)
+  })
+}

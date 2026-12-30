@@ -23,6 +23,7 @@ from workbench.models import (
     WorkflowStep,
     WorkflowTask,
 )
+from workbench.products.versions import reviewed_images
 from workbench.workflows.events import record_workflow_event
 from workbench.workflows.states import transition_workflow
 
@@ -235,6 +236,7 @@ def _lock_sources(workflow: WorkflowTask) -> SourceBundle:
 
     file_snapshots = []
     products_snapshot = []
+    decisions = reviewed_images(products)
     for product in sorted(products, key=lambda item: (item.position, item.id)):
         revision = revisions[product.id]
         source_snapshot = revision.snapshot if isinstance(revision.snapshot, dict) else {}
@@ -282,8 +284,12 @@ def _lock_sources(workflow: WorkflowTask) -> SourceBundle:
                 "stored_name": task_file.stored_name,
             }
         )
+        decision = decisions.get(product.id)
+        if product.id in decisions and (not decision or decision.file_id != task_file.id):
+            raise DeliveryConflict("已确认图片与审核来源不一致，请重新核对")
         products_snapshot.append(
             {
+                "review_sha256": decision.sha256 if decision else None,
                 "workflow_task_id": workflow.id,
                 "batch_id": batch.id,
                 "product_id": product.id,
@@ -318,6 +324,8 @@ def _load_product_images(source: SourceBundle) -> list[dict[str, Any]]:
             content, mime_type, sha256 = read_task_image(item["stored_name"], item["filename"])
         except (OSError, DeliveryStorageError) as exc:
             raise DeliveryGenerationError("已确认图片缺失或格式不受支持") from exc
+        if item.get("review_sha256") and item["review_sha256"] != sha256:
+            raise DeliveryConflict("已确认图片与审核内容不一致，请重新核对")
         result.append(
             {
                 "product_id": item["product_id"],
@@ -792,12 +800,20 @@ def _generation_result(step: WorkflowStep, *, replayed: bool) -> dict[str, Any]:
     }
 
 
+def _generation_ids(step: WorkflowStep) -> list[str]:
+    # An IN lookup alone silently drops surplus foreign or repeated references.
+    ids = step.output_refs.get("artifact_version_ids") if isinstance(step.output_refs, dict) else None
+    if not isinstance(ids, list) or len(ids) != len(DELIVERY_FILES) or any(not isinstance(pk, str) for pk in ids):
+        raise DeliveryConflict("交付版本未完整登记")
+    return ids
+
+
 def _step_versions(workflow: WorkflowTask, step_id: str) -> dict[str, ArtifactVersion]:
     try:
         step = WorkflowStep.objects.get(pk=step_id, task=workflow, step_key="generate_deliverables")
     except WorkflowStep.DoesNotExist as exc:
         raise DeliveryNotFound("交付版本不存在") from exc
-    ids = step.output_refs.get("artifact_version_ids", []) if isinstance(step.output_refs, dict) else []
+    ids = _generation_ids(step)
     versions = list(
         ArtifactVersion.objects.select_related("artifact")
         .filter(id__in=ids, artifact__task=workflow)
@@ -894,6 +910,20 @@ def _bundle_decision_event(workflow: WorkflowTask, step_id: str) -> EventLog | N
     ).order_by("created_at", "id").first()
 
 
+def _review_matches_versions(workflow: WorkflowTask, step_id: str, refs: dict[str, Any]) -> bool:
+    # A rejected historical generation can be replayed after regeneration.
+    # Check its own files' registered identities, not the latest file contents.
+    try:
+        versions = _step_versions(workflow, step_id)
+    except (DeliveryNotFound, DeliveryConflict):
+        return False
+    status = "approved" if refs.get("decision") == "approve" else "rejected"
+    return (
+        refs.get("artifact_version_ids") == sorted(item.id for item in versions.values())
+        and all(item.status == status for item in versions.values())
+    )
+
+
 def _delivery_review_summary(workflow: WorkflowTask, step: WorkflowStep | None) -> dict[str, Any] | None:
     if step is None or step.status != "completed":
         return None
@@ -906,10 +936,9 @@ def _delivery_review_summary(workflow: WorkflowTask, step: WorkflowStep | None) 
     decision = refs.get("decision")
     reviewer = refs.get("reviewer")
     if (
-        decision not in {"approve", "reject"}
+        decision not in ("approve", "reject")
         or not isinstance(reviewer, str)
-        or not isinstance(version_ids, list)
-        or any(not isinstance(version_id, str) for version_id in version_ids)
+        or not _review_matches_versions(workflow, step.id, refs)
     ):
         return None
     return {
@@ -940,21 +969,20 @@ def review_delivery_bundle(
     payload = {"decision": decision, "reviewer": reviewer.strip(), "note": note.strip()}
     fingerprint = _fingerprint(payload)
 
+    def replay(workflow: WorkflowTask, event: EventLog) -> dict[str, Any]:
+        refs = event.payload_summary["refs"]
+        if (refs.get("request_fingerprint") != fingerprint or refs.get("decision") != decision
+                or not _review_matches_versions(workflow, step_id, refs)):
+            raise DeliveryConflict("交付包已审核，不能覆盖原决定")
+        return {"workflow_task_id": workflow_id, "step_id": step_id, "decision": decision, "replayed": True}
+
     try:
         prior_workflow = WorkflowTask.objects.get(pk=workflow_id)
     except WorkflowTask.DoesNotExist as exc:
         raise DeliveryNotFound("工作流不存在") from exc
     prior_event = _bundle_decision_event(prior_workflow, step_id)
     if prior_event:
-        refs = prior_event.payload_summary.get("refs", {})
-        if refs.get("request_fingerprint") == fingerprint:
-            return {
-                "workflow_task_id": workflow_id,
-                "step_id": step_id,
-                "decision": refs.get("decision"),
-                "replayed": True,
-            }
-        raise DeliveryConflict("交付包已审核，不能覆盖原决定")
+        return replay(prior_workflow, prior_event)
 
     workflow, step, versions, _report = verify_current_bundle(
         workflow_id, expected_status="pending_review"
@@ -966,16 +994,15 @@ def review_delivery_bundle(
         locked_workflow = WorkflowTask.objects.select_for_update().get(pk=workflow_id)
         prior = _bundle_decision_event(locked_workflow, step_id)
         if prior:
-            refs = prior.payload_summary.get("refs", {})
-            if refs.get("request_fingerprint") == fingerprint:
-                return {"workflow_task_id": workflow_id, "step_id": step_id, "decision": refs.get("decision"), "replayed": True}
-            raise DeliveryConflict("交付包已审核，不能覆盖原决定")
+            return replay(locked_workflow, prior)
         if locked_workflow.status != "waiting_human" or locked_workflow.current_step != "review_deliverables":
             raise DeliveryConflict("工作流当前不处于交付审核阶段")
         if HumanReview.objects.filter(task=locked_workflow, status__in=["pending", "submitted"]).exists():
             raise DeliveryConflict("存在业务审核事项，交付审核不能批准事实或恢复该阶段")
         current_step = _step_for_bundle(locked_workflow, step_id)
         _assert_current_sources_locked(locked_workflow, current_step)
+        if sorted(_generation_ids(current_step)) != sorted(item.id for item in versions.values()):
+            raise DeliveryConflict("交付包已变化")
         locked_versions = list(
             ArtifactVersion.objects.select_for_update()
             .filter(id__in=current_step.output_refs.get("artifact_version_ids", []), artifact__task=locked_workflow)
@@ -1036,9 +1063,10 @@ def completion_bundle_is_current(workflow: WorkflowTask, step_id: str) -> None:
     if step is None:
         raise DeliveryConflict("当前交付 QA 证据不存在")
     _assert_current_sources_locked(workflow, step)
+    ids = _generation_ids(step)
     versions = list(
         ArtifactVersion.objects.select_for_update()
-        .filter(id__in=step.output_refs.get("artifact_version_ids", []), artifact__task=workflow)
+        .filter(id__in=ids, artifact__task=workflow)
         .select_related("artifact")
         .order_by("artifact__artifact_type", "id")
     )
@@ -1055,9 +1083,28 @@ def completion_bundle_is_current(workflow: WorkflowTask, step_id: str) -> None:
         receipt is None
         or refs.get("decision") != "approve"
         or refs.get("artifact_version_ids") != expected_ids
-        or set(step.output_refs.get("artifact_version_ids", [])) != set(expected_ids)
+        or sorted(ids) != expected_ids
     ):
         raise DeliveryConflict("当前交付包缺少绑定精确版本的批准回执")
+
+
+def _replay_completion(workflow: WorkflowTask) -> dict[str, Any]:
+    receipt = EventLog.objects.filter(task=workflow, event_type="workflow_delivery_completed").first()
+    if receipt is None:
+        raise DeliveryConflict("工作流已完成，但缺少交付完成回执")
+    step = _latest_step(workflow)
+    review = _delivery_review_summary(workflow, step)
+    payload = receipt.payload_summary
+    refs = payload.get("refs") if isinstance(payload, dict) else None
+    ids = refs.get("artifact_version_ids") if isinstance(refs, dict) else None
+    if (
+        not review or review["decision"] != "approve"
+        or not isinstance(ids, list) or any(not isinstance(pk, str) for pk in ids)
+        or refs.get("workflow_step_id") != review["generation_step_id"]
+        or sorted(ids) != review["artifact_version_ids"]
+    ):
+        raise DeliveryConflict("交付完成回执与批准版本不一致")
+    return {"workflow_task_id": workflow.id, "status": workflow.status, "replayed": True}
 
 
 def complete_workflow_with_deliverables(workflow_id: str) -> dict[str, Any]:
@@ -1066,13 +1113,7 @@ def complete_workflow_with_deliverables(workflow_id: str) -> dict[str, Any]:
     except WorkflowTask.DoesNotExist as exc:
         raise DeliveryNotFound("工作流不存在") from exc
     if historical.status == "completed":
-        receipt = EventLog.objects.filter(
-            task=historical,
-            event_type="workflow_delivery_completed",
-        ).first()
-        if receipt:
-            return {"workflow_task_id": historical.id, "status": historical.status, "replayed": True}
-        raise DeliveryConflict("工作流已完成，但缺少交付完成回执")
+        return _replay_completion(historical)
     if historical.status != "running":
         raise DeliveryConflict(f"完成前要求 running 状态，当前为 {historical.status}")
     if historical.subtasks.exclude(status="completed").exists():
@@ -1090,10 +1131,7 @@ def complete_workflow_with_deliverables(workflow_id: str) -> dict[str, Any]:
     with transaction.atomic():
         locked = WorkflowTask.objects.select_for_update().get(pk=workflow_id)
         if locked.status == "completed":
-            receipt = EventLog.objects.filter(task=locked, event_type="workflow_delivery_completed").first()
-            if receipt:
-                return {"workflow_task_id": locked.id, "status": locked.status, "replayed": True}
-            raise DeliveryConflict("工作流已完成，但缺少交付完成回执")
+            return _replay_completion(locked)
         if locked.status != "running" or locked.current_step != "complete_workflow":
             raise DeliveryConflict("工作流尚未获准显式完成")
         if locked.subtasks.exclude(status="completed").exists():
@@ -1177,13 +1215,17 @@ def list_workflow_deliverables(workflow_id: str) -> dict[str, Any]:
     }
 
 
-def get_artifact_version(workflow_id: str, version_id: str) -> tuple[ArtifactVersion, Path]:
+def _registered_version(workflow_id: str, version_id: str) -> ArtifactVersion:
     try:
-        version = ArtifactVersion.objects.select_related("artifact").get(
+        return ArtifactVersion.objects.select_related("artifact").get(
             pk=version_id, artifact__task_id=workflow_id
         )
     except ArtifactVersion.DoesNotExist as exc:
         raise DeliveryNotFound("交付版本不存在") from exc
+
+
+def get_artifact_version(workflow_id: str, version_id: str) -> tuple[ArtifactVersion, Path]:
+    version = _registered_version(workflow_id, version_id)
     path, _ = _verified_artifact_file(version)
     return version, path
 
@@ -1214,8 +1256,18 @@ def get_artifact_byte_size(version: ArtifactVersion) -> int | None:
     return len(content)
 
 
+def read_verified_download(workflow_id: str, version_id: str) -> tuple[ArtifactVersion, bytes, str]:
+    """Return the exact checked bytes so callers do not need to reopen the path."""
+    version = _registered_version(workflow_id, version_id)
+    filename = DELIVERY_FILES.get(version.artifact.artifact_type)
+    if filename is None:
+        raise DeliveryNotFound("交付版本格式不存在")
+    _, content = _verified_artifact_file(version)
+    return version, content, filename
+
+
 def get_artifact_preview(workflow_id: str, version_id: str) -> tuple[ArtifactVersion, bytes, str]:
-    version, path = get_artifact_version(workflow_id, version_id)
+    version, content, _ = read_verified_download(workflow_id, version_id)
     mime_type = {
         "catalog_html": "text/html; charset=utf-8",
         "catalog_markdown": "text/markdown; charset=utf-8",
@@ -1223,12 +1275,6 @@ def get_artifact_preview(workflow_id: str, version_id: str) -> tuple[ArtifactVer
     }.get(version.artifact.artifact_type)
     if mime_type is None:
         raise DeliveryConflict("此交付格式不提供在线预览")
-    try:
-        content = path.read_bytes()
-    except OSError as exc:
-        raise DeliveryNotFound("登记的交付文件不可用") from exc
-    if hashlib.sha256(content).hexdigest() != version.sha256:
-        raise DeliveryConflict("登记的交付文件哈希不匹配")
     return version, content, mime_type
 
 

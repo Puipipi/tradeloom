@@ -1,0 +1,29 @@
+{% load static %}<!doctype html><html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>本单工钱核对 · 织贸工作台</title>
+<link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}">
+<link rel="stylesheet" href="{% static 'enterprise_portal/trade.css' %}">
+{% include "enterprise_portal/live_permissions.html" %}</head><body><main class="trade">
+<header><div><small>订单 {{ order.number }} · 仅老板可见</small><h1>本单工钱核对</h1></div>
+<a href="?order={{ order.pk }}&amp;tab=report">← 返回生产日报</a>
+<a class="tl-home" href="{% url 'enterprise-workbench-overview' %}">返回工作总览</a></header>
+{% if saved and not form.is_bound and not benchmark_form.is_bound %}<p role="status">工价已登记。</p>{% endif %}
+<section><h2>已核算 {{ subtotal|floatformat:2 }} 元 · {{ remaining }} 份日报待核对</h2>
+<p>一份日报只按一种方式计价，按投入总人时或合格件数乘单价，每条四舍五入到分。混合班次或多人分开计价时请分开报工。班组只计总额。这里未计其他津贴、加班或扣项，也不会登记付款。</p>
+{% if lines %}<form method="post">{% csrf_token %}
+<input type="hidden" name="revision" value="{{ order.revision }}">
+{% include "enterprise_portal/trade_fields.html" %}
+<button name="action" class="primary" value="work_rate">确认本条工价</button></form>
+{% else %}<p>请先回到生产日报登记产量与工时。</p>{% endif %}</section>
+{% if weekly or benchmark_form.is_bound %}{% include "enterprise_portal/trade_benchmark.html" %}{% endif %}
+{% if weekly %}<section><h2>按周核对 · 周一起</h2>
+{% for key,amount in weekly %}<div class="order"><strong>{{ key.0|date:"Y-m-d" }} 起 · {{ key.1 }}</strong>{{ amount|floatformat:2 }} 元</div>{% endfor %}
+<details><summary>展开每日班次</summary>
+{% for key,amount in daily %}<div class="order">{{ key.0|date:"Y-m-d" }} · {{ key.1 }} · {{ key.2 }} · {{ key.3 }} · {{ amount|floatformat:2 }} 元</div>{% endfor %}
+</details></section>{% endif %}
+{% if lines %}<section><h2>逐条核对</h2>
+{% for row in lines %}<div class="order"><strong>{{ row.label }}</strong>
+{% if row.current %}{% with d=row.current %}{{ d.payee }} · {{ d.shift }} · {{ d.method }} · {{ d.quantity }} × {{ d.wage_rate }} = {{ d.amount }} 元{% endwith %}
+{% else %}待核对 · {{ row.report.hours }} 人时 · 合格 {{ row.report.good }} 件{% endif %}
+{% if row.versions %}<details><summary>计价依据与旧版</summary>{% for v in row.versions %}<p>第 {{ forloop.counter }} 版 · {{ v.payee }} · {{ v.shift }} · {{ v.method }} · {{ v.quantity }} × {{ v.wage_rate }} = {{ v.amount }} 元 · {{ v.evidence }}</p>{% endfor %}</details>{% endif %}</div>{% endfor %}</section>{% endif %}
+</main></body></html>

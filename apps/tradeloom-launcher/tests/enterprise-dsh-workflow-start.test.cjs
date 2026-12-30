@@ -53,7 +53,7 @@ test('a Personal canvas without AI mounts its scoped folder bridge only for the 
   const root = path.join(scratch, 'Synthetic Folder')
   await mkdir(root)
   const choice = { canceled: false, filePaths: [root] }
-  let guest, modal, requested, status = 200
+  let guest, modal, requested, status = 200, graph, delayTicket
   const messages = []
   const makeContents = () => Object.assign(new EventEmitter(), {
     ipc: Object.assign(new EventEmitter(), { handlers: new Map(), handle(key, fn) { this.handlers.set(key, fn) } }),
@@ -90,6 +90,8 @@ test('a Personal canvas without AI mounts its scoped folder bridge only for the 
       assert.equal(url, source + '&ticket=1&revision=3')
       assert.equal(options.redirect, 'error')
       assert.equal(options.credentials, 'include')
+      if (delayTicket) await delayTicket.promise
+      if (graph && status === 200) return Response.json(graph)
       return new Response(null, { status })
     } },
     async workflowFolderPath(canvas, revision) {
@@ -128,6 +130,32 @@ test('a Personal canvas without AI mounts its scoped folder bridge only for the 
   assert.deepEqual(await stale, { status: 'denied' })
   assert.deepEqual(await invoke('read'), { status: 'ready', name: 'Synthetic Folder' })
   assert.deepEqual(await invoke('open'), { status: 'opened', name: 'Synthetic Folder' })
+  const nodeFile = guest.ipc.handlers.get('enterprise-dsh:workflow-node-file')
+  const choose = (index, frame = guest.mainFrame) =>
+    nodeFile({ sender: guest, senderFrame: frame }, { id, revision: '3' }, index)
+  const signals = () => messages.filter(([name]) => name === 'enterprise-dsh:workflow-node-file')
+  graph = { title: '交付核查', nodes: [
+    { kind: 'input', title: '原料清单', description: '保留在服务端' },
+    { kind: 'review', title: '复核', description: '' },
+    { kind: 'output', title: '装箱表', description: '' },
+  ], edges: [[0, 1], [1, 2]] }
+  for (const i of [-1, 1, 3, 40, '0', null]) assert.equal(await choose(i), false)
+  assert.equal(await choose(0, { url: source }), false)
+  status = 409
+  assert.equal(await choose(0), false)
+  status = 200
+  assert.equal(signals().length, 0)
+  assert.equal(await choose(2), true)
+  assert.deepEqual(signals(), [['enterprise-dsh:workflow-node-file', 'agent-center',
+    { id, revision: '3', index: 2, title: '装箱表' }]])
+  delayTicket = Promise.withResolvers()
+  const late = choose(0)
+  await new Promise(resolve => setImmediate(resolve))
+  guest.ipc.emit('enterprise-dsh:workflow-node-clear', { sender: guest, senderFrame: guest.mainFrame })
+  delayTicket.resolve()
+  assert.equal(await late, false)
+  assert.deepEqual(signals().at(-1), ['enterprise-dsh:workflow-node-file', 'agent-center', null])
+  assert.equal(signals().length, 2)
 })
 
 test('canvas preload restores the folder card after one readiness race and keeps writes user-initiated', async () => {
@@ -144,6 +172,7 @@ test('canvas preload restores the folder card after one readiness race and keeps
   card.querySelector = () => name
   let busy = false
   const pane = {
+    ...controls(),
     dataset: { canvasId: id, revision: '3' }, isConnected: true,
     getAttribute: () => String(busy),
     querySelector: key => ({ 'button[data-workflow-start]': start, '[data-node-message]': status,
@@ -152,6 +181,7 @@ test('canvas preload restores the folder card after one readiness race and keeps
   let ready
   const calls = []
   runInNewContext(source, {
+    MutationObserver: class { observe() {} },
     process: { isMainFrame: true, argv: ['--tradeloom-workflow-project-folder', '--tradeloom-workflow-folder-only'] },
     window: { addEventListener(_event, callback) { ready = callback },
       history: { replaceState(_state, _title, value) { location.search = new URL('https://fixture.test' + value).search } } },
@@ -165,12 +195,13 @@ test('canvas preload restores the folder card after one readiness race and keeps
     } } }),
   })
   ready()
+  assert.equal(menu.hidden, false, 'a folder can be chosen before a binding exists')
   await new Promise(resolve => setImmediate(resolve))
   await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(calls, [['read', id, '3'], ['read', id, '3']])
   assert.equal(location.search, '?canvas=' + id)
   assert.equal(start.hidden, true)
-  assert.equal(menu.hidden, false)
+  assert.equal(menu.hidden, true, 'a connected folder has one change action')
   assert.equal(group.hidden, false)
   assert.equal(name.textContent, 'Synthetic Folder')
   assert.equal(card['aria-label'], '打开项目文件夹 Synthetic Folder')
@@ -337,4 +368,157 @@ test('local scrollable preview gates the full ticket and confirmation to its exa
   signal.abort()
   assert.equal(await aborted, false)
   assert.equal(preview.isDestroyed(), true)
+})
+test('workflow preview centers on the visible owner and stays within the work area in DIP', async () => {
+  const cases = [
+    [[2050, 20, 1200, 800], [1920, 0, 1440, 860], [2330, 180, 640, 480]],
+    [[-1510, -270, 1260, 780], [-1600, -300, 1600, 900], [-1200, -120, 640, 480]],
+    [[-90, -300, 1100, 810], [0, 28, 1400, 850], [185, 29, 640, 480]],
+    [[2000, 640, 130, 100], [900, 0, 1200, 750], [1460, 270, 640, 480]],
+    [[11, 40, 500, 420], [0, 40, 560, 400], [0, 40, 560, 400]],
+    [[0, 0, 860, 600], [2200, 10, 960, 700], [2360, 120, 640, 480]],
+    [[0, 0, 860, 600], [0, 0, 0, 0], [undefined, undefined, 640, 480]],
+  ]
+  const rect = ([x, y, width, height]) => ({ x, y, width, height })
+  for (const [pane, area, expected] of cases) {
+    const bounds = rect(pane)
+    const owner = { isDestroyed: () => false, getBounds: () => bounds }
+    let seen, options
+    const screen = { getDisplayMatching(r) { seen = r; return { workArea: rect(area), scaleFactor: 1.5 } } }
+    class Dialog extends EventEmitter {
+      constructor(value) {
+        super()
+        options = value
+        this.webContents = Object.assign(new EventEmitter(), {
+          ipc: Object.assign(new EventEmitter(), { handle() {} }),
+          setWindowOpenHandler() {},
+          loadURL: async () => {},
+        })
+      }
+      isDestroyed() { return false }
+      destroy() { this.emit('closed') }
+    }
+    const controller = new AbortController()
+    const result = previewWorkflowTicket({ BrowserWindow: Dialog, owner, screen, text: 'test', signal: controller.signal })
+    controller.abort()
+    assert.equal(await result, false)
+    assert.equal(options.parent, owner)
+    assert.equal(options.modal, true)
+    assert.deepEqual([options.x, options.y, options.width, options.height], expected)
+    assert.deepEqual(seen, bounds)
+  }
+})
+
+const { readWorkflowStatus } = require('../enterprise-dsh/workflow-start.cjs')
+
+const ticketId = 'canvas-12345678-1234-4123-abcd-123456789012'
+const completed = [
+  { type: 'turn/start', data: { turn: 7 } },
+  { type: 'user/message', data: { source: { kind: 'user', rpcId: ticketId } } },
+  { type: 'assistant/message', data: { turn: 7, step: 11, message: { content: [{ type: 'text', text: 'synthetic answer' }] } } },
+  { type: 'turn/end', data: { turn: 7, reason: { kind: 'completed' } } },
+]
+function replay(events, modify = () => {}, maxPage = 50) {
+  let valid = true
+  const calls = [], grants = []
+  const args = {
+    requestId: ticketId, sessionId: 'bound-session', frameEvent: {}, isCurrent: () => valid,
+    signal: new AbortController().signal,
+    transport: {
+      async issueSceneMemoryOriginGrant(event, { endpoint, httpMethod, bodyBytes }) {
+        grants.push({ endpoint, httpMethod, bodyBytes })
+        return { token: 'synthetic-' + grants.length }
+      },
+      async forward(request) {
+        const body = await request.text()
+        const { rpcId, method, payload } = JSON.parse(body)
+        const query = payload.args.request
+        calls.push({ rpcId, method, query, bytes: body === grants.at(-1).bodyBytes.toString(),
+          header: request.headers.get('x-tradeloom-origin-grant') })
+        const limit = query.beforeSeq ?? events.length
+        const records = events.map((event, seq) => ({ type: 'event', event: { ...event, seq } }))
+          .slice(Math.max(0, limit - maxPage), limit)
+        const page = { records, hasMore: limit > maxPage, cursor: events.length - 1 }
+        const envelope = { type: 'server-response', rpcId, result: { ok: true, value: page } }
+        modify(envelope, page, calls.length, () => { valid = false })
+        return Response.json(envelope)
+      },
+    },
+  }
+  return { check: () => readWorkflowStatus(args), calls, grants, args }
+}
+test('history checks use one exact request across fixed-cut pages with fresh read grants', async () => {
+  const fixture = replay(completed, undefined, 2)
+  assert.equal(await fixture.check(), 'reply')
+  assert.equal(fixture.calls.length, 2)
+  assert.notEqual(fixture.calls[0].rpcId, fixture.calls[1].rpcId)
+  for (const [i, call] of fixture.calls.entries()) {
+    assert.equal(call.method, 'session/page')
+    assert.equal(call.header, 'synthetic-' + (i + 1))
+    assert.equal(call.bytes, true)
+    assert.equal(fixture.grants[i].endpoint, 'session/page')
+    assert.equal(fixture.grants[i].httpMethod, 'POST')
+    assert.deepEqual(call.query, { address: { kind: 'session', sessionId: 'bound-session' },
+      maxMessages: 24, ...(i ? { throughSeq: 3, beforeSeq: 2 } : {}) })
+  }
+})
+const [start, input, answer, end] = completed
+const other = { type: 'user/message', data: { source: { kind: 'user', rpcId: 'another' } } }
+const tools = { type: 'assistant/message', data: { turn: 7, message: { content: [
+  { type: 'text', text: 'pending tool' }, { type: 'tool-call' },
+] } } }
+const context = { type: 'user/message', data: { source: { kind: 'runtime-context' } } }
+for (const [label, events, expected] of [
+  ['inbox admission alone', [{ type: 'agent/inbox/spliced', data: { inserted: [input.data] } }], 'unknown'],
+  ['unrelated reply', [start,other,answer,end], 'unknown'],
+  ['duplicate input', [start,input,input,answer,end], 'unknown'],
+  ['combined turn', [start,other,input,answer,end], 'mixed'],
+  ['context and tool activity before a final text', [start,input,context,tools,answer,end], 'reply'],
+  ['missing start', [input,answer,end], 'unknown'],
+  ['missing end', [start,input,answer], 'unfinished'],
+  ['tool-only final step', [start,input,tools,end], 'unknown'],
+  ['interrupted reply', [start,input,answer,{type:'turn/end',data:{turn:7,reason:{kind:'aborted'}}}], 'stopped'],
+  ['different turn', [start,input,answer,{type:'turn/end',data:{turn:8,reason:{kind:'completed'}}}], 'unknown'],
+  ['unrelated turn after this one', [...completed,{type:'turn/start',data:{turn:8}},other], 'reply'],
+]) test('ticket receipt: ' + label, async () => {
+  assert.equal(await replay(events).check(), expected)
+})
+for (const [label, change] of [
+  ['wrong response', reply => { reply.rpcId = 'different' }],
+  ['changed cut', (_, page, count) => { if (count === 2) page.cursor++ }],
+  ['sequence gap', (_, page) => { page.records[0].event.seq++ }],
+  ['response after revocation', (_reply, _page, _count, revoke) => revoke()],
+  ['oversize', reply => { reply.padding = 'x'.repeat(1024*1024) }],
+]) test('ambiguous read cannot confirm a reply: ' + label, async () => {
+  assert.equal(await replay(completed, change, 2).check(), 'unknown')
+})
+test('conflicting ends of one ticket turn are ambiguous in either order, including across pages', async () => {
+  const cancelled = { type: 'turn/end', data: { turn: 7, reason: { kind: 'cancelled' } } }
+  for (const pair of [[end, cancelled], [cancelled, end]]) {
+    assert.equal(await replay([start, input, answer, ...pair], undefined, 2).check(), 'unknown')
+  }
+})
+test('an identical end or a later turn ending independently preserves a completed reply', async () => {
+  assert.equal(await replay([...completed, end]).check(), 'reply')
+  const later = [{ type: 'turn/start', data: { turn: 8 } }, other,
+    { type: 'turn/end', data: { turn: 8, reason: { kind: 'cancelled' } } }]
+  assert.equal(await replay([...completed, ...later]).check(), 'reply')
+})
+test('a model-only compaction checkpoint is not a second workflow input', async () => {
+  const previous = [{ type: 'turn/start', data: { turn: 6 } }, other,
+    { type: 'turn/end', data: { turn: 6, reason: { kind: 'completed' } } }]
+  const checkpoint = { type: 'user/message', data: { source: { kind: 'compact-checkpoint', compactionId: 'c1' } },
+    surfaceOp: { op: 'replace', startSeq: 1, endSeq: 1 }, sourceEventSeqs: [1] }
+  const check = (...events) => replay([...previous, start, ...events]).check()
+  assert.equal(await check(checkpoint, input, answer, end), 'reply')
+  assert.equal(await check(input, checkpoint, answer, end), 'reply')
+  assert.equal(await check(checkpoint, input), 'unfinished')
+  assert.equal(await check(checkpoint, input, other, answer, end), 'mixed')
+  assert.equal(await check({ ...checkpoint, surfaceOp: 'append' }, input, answer, end), 'mixed')
+  assert.equal(await check({ ...checkpoint, data: other.data }, input, answer, end), 'mixed')
+})
+test('a read never scans unbounded history', async () => {
+  const f = replay([...completed,...Array(8).fill(other)], undefined, 2)
+  assert.equal(await f.check(), 'unknown')
+  assert.equal(f.calls.length, 3)
 })

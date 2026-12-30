@@ -7,8 +7,9 @@
   </div>
   {% if owner_market_trial_error %}<p class="form-error" role="alert">{{ owner_market_trial_error }}</p>{% endif %}
   {% if owner_market_trial_success %}<p class="form-success" role="status">{{ owner_market_trial_success }}</p>{% endif %}
-  <form method="post" action="{{ product_pane_url }}" class="filter-form market-trial-create-form" data-testid="market-trial-create">
+  <form method="post" action="{{ product_pane_url }}#owner-market-trials" class="filter-form market-trial-create-form" data-testid="market-trial-create">
     {% csrf_token %}
+    {% if owner_market_trial_filters %}<input type="hidden" name="market_trial_filters" value="{{ owner_market_trial_filters }}">{% endif %}
     <input type="hidden" name="owner_sku_action" value="market_trial_create">
     <input type="hidden" name="request_key" value="{{ owner_market_trial_request_key }}">
     <fieldset class="market-trial-form-group">
@@ -47,6 +48,16 @@
     </div>
   </form>
   {% if owner_market_trial_rows %}
+  {% if owner_market_trial_rows.has_other_pages %}
+  {% with page=owner_market_trial_rows %}
+  <nav class="pagination" aria-label="市场试验分页">
+    {% if page.has_previous %}<a rel="prev" href="{{ product_pane_url }}?{{ owner_market_trial_query }}&amp;market_trial_page={{ page.previous_page_number }}#owner-market-trials">上一页</a>{% endif %}
+    <span>共 {{ page.paginator.count }} 项 · 第 {{ page.number }} / {{ page.paginator.num_pages }} 页</span>
+    {% if page.has_next %}<a rel="next" href="{{ product_pane_url }}?{{ owner_market_trial_query }}&amp;market_trial_page={{ page.next_page_number }}#owner-market-trials">下一页</a>{% endif %}
+  </nav>
+  <p class="muted-text">同组比较仅使用最近 50 项试验。历史试验仍可查看和追加进展。</p>
+  {% endwith %}
+  {% endif %}
   <div class="page-stack">
     {% for trial in owner_market_trial_rows %}
     <article class="panel" id="market-trial-{{ trial.pk }}" data-testid="market-trial-{{ trial.pk }}">
@@ -72,6 +83,15 @@
         {% if trial.market_trial_comparison %}<section aria-label="同组市场试验比较"><h4>同组 SKU 比较</h4><p>{{ trial.market_trial_recommendation }}</p><ul>{% for peer in trial.market_trial_comparison %}<li>{{ peer.sku }} · {% if peer.margin_month %}{{ peer.margin_month }} 毛利率 {% if peer.gross_margin_percent is not None %}{{ peer.gross_margin_percent|floatformat:2 }}%{% else %}缺失{% endif %}{% else %}毛利月份未选择{% endif %} · 起订量 {{ peer.moq|default:"未确认" }} · 已关联核验的询盘买家 {% if peer.inquiry_buyers is None %}不可用{% else %}{{ peer.inquiry_buyers }}{% endif %} · 原始依据 CNY 成本 {{ peer.cost_cny|default_if_none:"未知" }}，售价 {{ peer.price|default_if_none:"未知" }} {{ peer.price_currency|default:"" }}{% if peer.trade_year %} · HS6 {{ peer.hs6|default:"未知" }} {{ peer.trade_year }} 年{% if peer.trade_coverage_complete %}完整覆盖市场进口额{% else %}已覆盖报告方进口额之和{% endif %} {{ peer.import_value|default_if_none:"未知" }}{% endif %}{% if peer.trade_growth_percent is not None %} · 分类背景同比 {{ peer.trade_growth_percent }}%{% endif %}</li>{% endfor %}</ul></section>{% endif %}
       </section>
       {% endif %}
+      {% if caps.customer_insights and trial.buyer_conversion %}
+      {% with c=trial.buyer_conversion %}
+      <h4>询盘后的下单情况</h4>
+      <p>已核对询盘 {{ c.buyers }} 家 · 后续下单 {{ c.later }} 家 · 询盘转化率 {% if c.percent is not None %}{{ c.percent|floatformat:1 }}%{% else %}—{% endif %}</p>
+      <p class="muted-text">仅统计本次试验期内已关联的客户记录。按买家去重，首次询盘后另一天有订单才计入转化，报价草稿和手填进展不计。
+        {% if c.same_day %}有 {{ c.same_day }} 家同日询盘和下单，先后待核对。{% endif %}
+        {% if c.unmatched %}有 {{ c.unmatched }} 家下单前未找到对应询盘。{% endif %}</p>
+      {% endwith %}
+      {% endif %}
       <h4>与此试验来源绑定的报价草稿</h4>
       {% if trial.market_quote_drafts %}<ul>{% for quote in trial.market_quote_drafts %}<li><a href="{% url 'enterprise-owner-quote-drafts' %}?draft={{ quote.draft_id }}&amp;revision={{ quote.revision }}">报价已准备</a>（草稿，未证明已发送或成交） · {{ quote.candidate_label }} · {{ quote.customer_label }} · 第 {{ quote.revision }} 版 · 初次创建 {{ quote.draft_created_at|date:"Y-m-d" }}{% if not quote.window_eligible %} · 初次创建日期在试验窗口外，不计入窗口结果{% endif %}</li>{% endfor %}</ul>
       {% else %}<p>尚无可核验关联的报价草稿。</p>{% endif %}
@@ -87,14 +107,23 @@
       {% if trial.market_outcomes %}
       <ol>
         {% for outcome in trial.market_outcomes %}
-        <li>{{ outcome.get_stage_display }} · {{ outcome.occurred_on|date:"Y-m-d" }} · {{ outcome.source_note }} {% if outcome.customer_event_id %}<span class="muted-text">（关联已核验的 {{ outcome.customer_event.customer.display_name }}；关联理由由老板填写，不代表已证明此试验产生该事件）</span>{% else %}<span class="muted-text">（老板填写；未关联核验客户事件）</span>{% endif %}</li>
+        <li>{{ outcome.get_stage_display }} · {{ outcome.occurred_on|date:"Y-m-d" }} · {{ outcome.source_note }}
+          {% if outcome.event_in_conversion %}
+            <span class="muted-text">（关联已核验的 {{ outcome.customer_event.customer.display_name }}；关联理由由老板填写，不代表已证明此试验产生该事件）</span>
+          {% elif outcome.customer_event_id %}
+            <span class="muted-text">（历史关联待复核，未计入询盘转化统计）</span>
+          {% else %}
+            <span class="muted-text">（老板填写；未关联核验客户事件）</span>
+          {% endif %}
+        </li>
         {% endfor %}
       </ol>
       {% else %}<p>尚无进展记录。</p>{% endif %}
-      {% if owner_market_trial_event_access %}<p><a class="button secondary" href="{% url 'enterprise-owner-market-trial-events' trial.pk %}">关联已有核验客户事件</a></p>{% endif %}
+      {% if owner_market_trial_event_access %}<p><a class="button secondary" href="{% url 'enterprise-owner-market-trial-events' trial.pk %}{% if owner_market_trial_filters %}?market_trial_filters={{ owner_market_trial_filters|urlencode }}{% endif %}">关联已有核验客户事件</a></p>{% endif %}
       <h4>老板填写的试验进展</h4>
-      <form method="post" action="{{ product_pane_url }}" class="filter-form" data-testid="market-trial-outcome">
+      <form method="post" action="{{ product_pane_url }}#owner-market-trials" class="filter-form" data-testid="market-trial-outcome">
         {% csrf_token %}
+        {% if owner_market_trial_filters %}<input type="hidden" name="market_trial_filters" value="{{ owner_market_trial_filters }}">{% endif %}
         <input type="hidden" name="owner_sku_action" value="market_trial_outcome">
         <input type="hidden" name="request_key" value="{{ trial.outcome_request_key }}">
         <input type="hidden" name="trial_id" value="{{ trial.pk }}">
@@ -109,4 +138,17 @@
     {% endfor %}
   </div>
   {% else %}<p>还没有市场试验记录。</p>{% endif %}
+  {% if owner_market_trial_follow_anchor and owner_market_trial_rows.has_other_pages %}
+  <script>
+    // Resolve a missing anchor once for legacy links carrying only a fragment.
+    (() => {
+      const match = /^#market-trial-([0-9a-f]{32})$/.exec(location.hash)
+      if (!match || document.getElementById(match[0].slice(1))) return
+      const target = new URL(location.href)
+      target.searchParams.delete('market_trial_page')
+      target.searchParams.set('market_trial_id', match[1])
+      location.replace(target.href)
+    })()
+  </script>
+  {% endif %}
 </section>

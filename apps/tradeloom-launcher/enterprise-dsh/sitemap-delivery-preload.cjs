@@ -1,5 +1,15 @@
 const { ipcRenderer } = require('electron')
 
+// Report only that the document has an edit. No field value leaves this guest.
+const noteEdit = event => {
+  if (!event.isTrusted || !event.target?.closest?.('input:not([type="password"]),textarea,select,[contenteditable="true"]')) return
+  ipcRenderer.send('tradeloom:document-edited')
+  document.removeEventListener('input', noteEdit, true)
+  document.removeEventListener('change', noteEdit, true)
+}
+document.addEventListener('input', noteEdit, true)
+document.addEventListener('change', noteEdit, true)
+
 const statuses = {
   ready: '待交付', sending: '等待本地工作台确认', queued: '已加入助手队列',
   unconfirmed: '发送结果未确认', not_sent: '确认未发送，可重新尝试',

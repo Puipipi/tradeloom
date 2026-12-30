@@ -9,6 +9,18 @@
   border: 0;
   background: var(--bg-panel);
 }
+/* Enterprise canvas and assistant share this live region. Docking clears
+   the assistant text while canvas readiness hides its paragraph. */
+#grid .panel-content p.reserved-copy[role="status"]:empty {
+  padding: 0;
+}
+#grid .panel-content p.reserved-copy[role="status"]:not([hidden]):not(:empty) {
+  margin-block: auto;
+  color: var(--text-2);
+  font-size: var(--ui-font-size, 13px);
+  overflow-wrap: anywhere;
+  text-align: center;
+}
 .business-runtime-state {
   display: flex;
   flex: 1 1 auto;

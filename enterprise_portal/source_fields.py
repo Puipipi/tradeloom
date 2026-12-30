@@ -7,7 +7,7 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.http import HttpResponseBadRequest
+from django.http import Http404, HttpResponseBadRequest
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse
 from django.views.decorators.cache import never_cache
@@ -24,6 +24,7 @@ from .workbook_customer_sources import COMMERCIAL, can_send, send_to_customers
 from .workbooks import UNAVAILABLE, own_imports, render_workbooks, workbook_cells, workbook_detail
 
 TYPE = "production_instruction"
+STALE_MAPPING = "字段映射已更新或版本不一致，本次操作未提交。下方显示已保存的映射，请核对最新版本。"
 PRODUCT_IDENTITY = "product_identity"
 FIELD_LABELS = {
     "source_order_reference": "来源订单编号", "description": "品名描述", "specification": "规格",
@@ -57,6 +58,21 @@ VALUE_STATES = {
     "present": "有值", "empty": "空值", "type_mismatch": "类型不匹配", "formula_error": "公式错误",
     "formula_cache_empty": "公式缓存为空", "formula_cache_missing": "无公式缓存",
 }
+# Display only. Keep the original state labels used by frozen plan revisions.
+FORMULA_NOTICE = "这是上次保存的公式结果，未重新计算。请核对原表。"
+CACHE_WARNINGS = {
+    state: VALUE_STATES[state] + "，请核对原表。"
+    for state in ("formula_cache_missing", "formula_cache_empty")
+}
+
+
+def formula_notice(ref, state="present"):
+    if state != "present":
+        return CACHE_WARNINGS.get(state, "") if isinstance(state, str) else ""
+    # The intake parser records a formula as unsupported because it never executes it.
+    return FORMULA_NOTICE if isinstance(ref, dict) and ref.get("formula_status") == "unsupported" else ""
+
+
 COMMERCIAL_ROLE_LABELS = {
     "unknown": "待确认（未知）",
     "procurement": "采购单据（供应商侧）",
@@ -98,11 +114,12 @@ def _column_label(index):
     return label
 
 
-def _mapping_url(record, revision, candidate_type=TYPE):
+def _mapping_url(record, revision, candidate_type=TYPE, *, region=None):
     url = reverse("enterprise-workbench-source-detail", args=[record.pk])
     query = {"tab": "fields", "mapping": revision}
     if candidate_type != TYPE:
         query["type"] = candidate_type
+    query.update(region or {})
     return url + "?" + urlencode(query)
 
 
@@ -132,8 +149,15 @@ def _field_context(snapshot, params, mapping, values, candidate_type, semantics=
     columns = [_column_label(number) for number in range(params["column"], min(params["column"] + 12, 16385))]
     numbers = range(params["row"], min(params["row"] + 20, 1048577))
     sheet, coordinates, labels = workbook_cells(snapshot, params["sheet"], columns, numbers)
+    # Generation uses the saved revision even when invalid edits are redisplayed.
+    saved = mapping.mapping["fields"] if mapping else {}
+    price_unit_notice = None
+    if candidate_type == COMMERCIAL:
+        prices = len(saved.get("unit_price", {}).get("cells", []))
+        units = len(saved.get("unit", {}).get("cells", []))
+        if prices and units and (prices > 1 or units > 1):
+            price_unit_notice = {"prices": prices, "units": units}
     if values is None:
-        saved = mapping.mapping["fields"] if mapping else {}
         values = {
             name: "\n".join(f'{cell["sheet_index"]}:{cell["coordinate"]}' for cell in saved.get(name, {}).get("cells", []))
             for name in schema
@@ -154,6 +178,7 @@ def _field_context(snapshot, params, mapping, values, candidate_type, semantics=
         "columns": columns, "field_rows": rows, "preview_row": params["row"], "preview_column": params["column"],
         "field_inputs": [(name, field_labels[name], VALUE_LABELS[schema[name]], values[name]) for name in schema],
         "commercial_semantics": semantics if candidate_type == COMMERCIAL else None,
+        "price_unit_notice": price_unit_notice,
         "commercial_role_choices": tuple(COMMERCIAL_ROLE_LABELS.items()) if candidate_type == COMMERCIAL else (),
         "price_nature_choices": tuple(PRICE_NATURE_LABELS.items()) if candidate_type == COMMERCIAL else (),
     }
@@ -181,7 +206,7 @@ def _candidate_rows(candidate, candidate_type):
             "name": TYPE_FIELDS[candidate_type][name], "kind": VALUE_LABELS[schema[name]],
             "values": [
                 {"value": value["value"] if value["state"] == "present" else None,
-                 "state": VALUE_STATES[value["state"]], "source": source}
+                 "state": formula_notice(source, value["state"]) or VALUE_STATES[value["state"]], "source": source}
                 for value, source in zip(fields[name], candidate.provenance[name])
             ],
         }
@@ -266,10 +291,12 @@ def source_detail(request, import_id):
     except ValueError:
         return HttpResponseBadRequest("工作表或映射版本参数无效。")
 
+    region = {key: params[key] for key in ("sheet", "row", "column") if params[key] != 1}
     candidate_type = request.GET.get("type", TYPE)
     if candidate_type not in TYPE_LABELS:
         return HttpResponseBadRequest("候选类型无效。")
-    can_handoff = candidate_type == COMMERCIAL and capability_policy(request.user)["customer_event_create"]
+    caps = capability_policy(request.user)
+    can_handoff = candidate_type == COMMERCIAL and caps["customer_event_create"]
     schema = FIELD_SCHEMAS[candidate_type]
     # Private source records also hold product identity staging. Plan and
     # customer consumers separately restrict which candidate types they accept.
@@ -315,13 +342,18 @@ def source_detail(request, import_id):
                 mappings = record.field_mappings.filter(candidate_type=candidate_type)
                 latest = mappings.select_related("snapshot__source").order_by("-revision").first()
                 snapshot = _source_snapshot(record, latest)
+                # Match the GET preview before committing from a stale or missing sheet.
+                if not snapshot.sheets.filter(sheet_index=params["sheet"]).exists():
+                    raise Http404
+                if params["mapping"] not in {0, expected}:
+                    raise MappingError("stale_mapping")
                 if action == "send_customer":
-                    if latest is None or expected != latest.revision or params["mapping"] not in {0, expected}:
+                    if latest is None or expected != latest.revision:
                         raise MappingError("stale_mapping")
                     source = get_object_or_404(WorkbookPlanSourceCandidate, mapping=latest)
                     send_to_customers(record, snapshot, latest, source)
                     messages.success(request, "已送往客户候选。请在客户 → 处理商业候选中确认别名并登记。")
-                    return redirect(_mapping_url(record, latest.revision, candidate_type))
+                    return redirect(_mapping_url(record, latest.revision, candidate_type, region=region))
                 if action == "save":
                     mapping, message = _save_mapping(record, snapshot, latest, expected, values, candidate_type, semantics)
                 else:
@@ -330,7 +362,7 @@ def source_detail(request, import_id):
             error, status = UNAVAILABLE, 503
         except MappingError as exc:
             labels = {
-                "stale_mapping": "字段映射已更新，请打开最新版本再操作。",
+                "stale_mapping": STALE_MAPPING,
                 "customer_source_changed": "客户候选来源或映射已变化，请重新核对。",
                 "customer_party_missing": "请先映射一个有效的往来方文本。",
                 "procurement_not_customer": "已确认属于采购单据（供应商侧），不能送往客户候选。",
@@ -345,12 +377,21 @@ def source_detail(request, import_id):
             error, status = labels.get(exc.code, "无法保存该字段映射。"), 409 if exc.code in {"stale_mapping", "customer_source_changed"} else 422
         else:
             messages.success(request, message)
-            return redirect(_mapping_url(record, mapping.revision, candidate_type))
+            return redirect(_mapping_url(record, mapping.revision, candidate_type, region=region))
 
     record = get_object_or_404(imports, pk=import_id)
     mappings = record.field_mappings.filter(candidate_type=candidate_type).select_related("snapshot__source").order_by("-revision")
     latest = mappings.first()
     selected_revision = params["mapping"]
+    if request.method == "POST" and status in {409, 422}:
+        # A competing commit can also land between validation and rendering the error.
+        # Never label rejected edits as a saved revision or give them the winner's revision token.
+        current = latest.revision if latest else 0
+        if expected != current or selected_revision not in {0, expected}:
+            error, status = STALE_MAPPING, 409
+            values = semantics = None
+            if not selected_revision and 0 < expected < current:
+                selected_revision = expected
     mapping = get_object_or_404(mappings, revision=selected_revision) if selected_revision else latest
     try:
         snapshot = _source_snapshot(record, mapping)
@@ -358,19 +399,25 @@ def source_detail(request, import_id):
         return render_workbooks(request, imports, True, {"record": record, "error": UNAVAILABLE}, status=503)
     candidate = model.objects.filter(mapping=mapping).first() if mapping else None
     customer_handoff_review = can_handoff and mapping == latest
-    customer_candidate_sent = (
-        customer_handoff_review and candidate is not None
-        and WorkbookCustomerCandidate.objects.filter(source=candidate).exists()
-    )
+    handoff_id = None
+    if customer_handoff_review and candidate is not None:
+        handoff_id = WorkbookCustomerCandidate.objects.filter(source=candidate).values_list("candidate_id", flat=True).first()
+    customer_candidate_sent = handoff_id is not None
+    review_url = ""
+    if customer_candidate_sent and not error:
+        from .customer_operations import workbook_candidate_url
+        review_url = workbook_candidate_url(request.user.pk, caps, handoff_id)
     send_customer = customer_handoff_review and not customer_candidate_sent and can_send(candidate)
     return render_workbooks(request, imports, True, {
         "record": record, "storage_ready": True, "field_mode": True, "show_field_link": True,
+        "field_region": urlencode(region),
         "error": error, "mapping": mapping, "latest_mapping": latest, "mapping_history": mappings[:50],
         "candidate_type": candidate_type, "candidate_type_label": TYPE_LABELS[candidate_type],
         "candidate_types": TYPE_LABELS.items(),
         "historical_mapping": mapping != latest, "candidate": candidate, "candidate_rows": _candidate_rows(candidate, candidate_type),
         "candidate_semantics": _candidate_semantics(candidate, candidate_type),
         "send_customer": send_customer, "customer_candidate_sent": customer_candidate_sent,
+        "customer_candidate_url": review_url,
         "customer_handoff_review": customer_handoff_review,
         **_field_context(snapshot, params, mapping, values, candidate_type, semantics),
     }, status=status)

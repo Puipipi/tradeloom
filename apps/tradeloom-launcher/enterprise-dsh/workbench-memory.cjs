@@ -33,6 +33,9 @@ const { TextDecoder } = require('node:util');
 const HANDOFF_FIELDS = ['previous', 'activeProjects', 'changes', 'next', 'blockers', 'responsible', 'deliverable', 'reviewer', 'approval'];
 const PROJECT_FIELDS = ['title', 'status', 'summary', 'evidence', 'next', 'risks', 'artifacts'];
 const RULES_LIMIT = 1024;
+// Match the account-memory-prompt reader. A larger store silently loses
+// global rules when a new prompt is assembled.
+const STORE_LIMIT = 16 * 1024 * 1024;
 const pendingUpdates = new Map();
 
 function sec0Bytes(txt) {
@@ -120,12 +123,16 @@ function ordinary(value) {
 
 function applyCommand(data, scene, command, updatedAt) {
   switch (command.type) {
-    case 'set-rules':
-      data.rules = limit(text(command.text), RULES_LIMIT, 10);
+    case 'set-rules': {
+      const rules = limit(text(command.text), RULES_LIMIT, 10);
+      if (data.rules === rules) return false;
+      data.rules = rules;
       break;
+    }
     case 'save-handoff': {
       const handoff = fields(command, HANDOFF_FIELDS);
       limit(Object.values(handoff).filter(Boolean).join('\n'), 2048, 10);
+      if (HANDOFF_FIELDS.every(key => handoff[key] === (scene.handoff[key] ?? ''))) return false;
       if (scene.updatedAt) {
         scene.archive.push({
           id: randomUUID(),
@@ -266,11 +273,15 @@ function createWorkbenchMemoryStore(profileRoot, { authorize = () => false, now 
     if (after.health.handoffBytes > after.health.handoffLimit) {
       throw memoryError('MEMORY_LIMIT', '当前交接超过 4096 字节。');
     }
+    const encoded = JSON.stringify(data);
+    if (Buffer.byteLength(encoded) > STORE_LIMIT) {
+      throw memoryError('MEMORY_STORAGE_LIMIT', '本次保存会超过工作台记忆容量，原记录未改变。');
+    }
     const tmp = path.join(profileRoot, '.workbench-memory-' + randomUUID() + '.tmp');
     const fileHandle = await fs.open(tmp, 'wx', 0o600);
     try {
       try {
-        await fileHandle.writeFile(JSON.stringify(data), 'utf8');
+        await fileHandle.writeFile(encoded, 'utf8');
         await fileHandle.sync();
       } finally {
         await fileHandle.close();

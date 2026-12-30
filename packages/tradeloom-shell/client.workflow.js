@@ -522,12 +522,23 @@ window.__ModuleLoader__.load({
         if (child && !child.closed) child.close()
       }, [])
 
-      const refreshList = React.useCallback(async () => {
+      const refreshList = React.useCallback(async mayApply => {
         const value = await api('GET')
+        if (mayApply && !mayApply()) return []
         setCatalog(value.catalog)
         setList(value.workflows)
         return value.workflows
       }, [])
+
+      // The document version describes the schema. Compare the entire displayed
+      // definition on refresh, including edits that reuse a node ID.
+      const displayedDefinition = React.useRef(nativeSignature)
+      displayedDefinition.current = nativeSignature
+      function reconcileSelection(id, next) {
+        const unchanged = id === currentDoc.current && next?.id === id
+          && JSON.stringify(next) === displayedDefinition.current
+        setSelected(key => unchanged && key && next.nodes.filter(node => node.id === key).length === 1 ? key : null)
+      }
 
       const open = React.useCallback(async (id, mayApply) => {
         const generation = ++openGeneration.current
@@ -537,8 +548,13 @@ window.__ModuleLoader__.load({
           if (generation !== openGeneration.current) return
           opening.current = false
           if (mayApply && !mayApply()) return
+          const mismatch = '返回的工作流与请求不一致，请重新打开。'
+          if (value.workflow?.id !== id) { show(mismatch); return }
+          setMessage(current => current.text === mismatch ? { ...current, text: '' } : current)
+          if (mayApply) reconcileSelection(id, value.workflow)
+          else setSelected(null)
           currentDoc.current = value.workflow?.id ?? null; currentRun.current = value.run?.id ?? null
-          closeEditor(); setDoc(value.workflow); setRun(value.run); setDirty(false); setSelected(null)
+          closeEditor(); setDoc(value.workflow); setRun(value.run); setDirty(false)
         } catch (error) {
           if (generation !== openGeneration.current) return
           opening.current = false
@@ -577,20 +593,30 @@ window.__ModuleLoader__.load({
       const active = run && !run.finishedAt
       React.useEffect(() => {
         let disposed = false
+        // Slow reads may overlap. An older reply cannot replace a newer accepted snapshot.
+        let issued = 0, applied = 0
         const timer = setInterval(async () => {
+          const sequence = ++issued
           const generation = openGeneration.current, docId = doc?.id ?? null, runId = run?.id ?? null
-          const isCurrent = () => !disposed && !opening.current && generation === openGeneration.current && currentDoc.current === docId && currentRun.current === runId
+          const isCurrent = () => !disposed && sequence > applied && !opening.current && generation === openGeneration.current && currentDoc.current === docId && currentRun.current === runId
           try {
             if (!isCurrent()) return
             if (active) {
               const value = await api('GET', null, `?run=${runId}`)
-              if (isCurrent()) setRun(value.run)
+              if (isCurrent() && (!value.run || value.run.id === runId)) {
+                applied = sequence
+                setRun(value.run)
+              }
               return
             }
-            const items = await refreshList()
+            const items = await refreshList(isCurrent)
             if (isCurrent() && docId && !dirtyRef.current && !draftRef.current && items.some(item => item.id === docId)) {
               const value = await api('GET', null, `?id=${encodeURIComponent(docId)}`)
-              if (isCurrent() && !dirtyRef.current && !draftRef.current) { setDoc(value.workflow); setRun(value.run) }
+              if (isCurrent() && value.workflow?.id === docId && !dirtyRef.current && !draftRef.current) {
+                applied = sequence
+                reconcileSelection(docId, value.workflow)
+                setDoc(value.workflow); setRun(value.run)
+              }
             }
           } catch { /* 下次轮询重试 */ }
         }, active ? 800 : 4000)
@@ -790,7 +816,25 @@ window.__ModuleLoader__.load({
         const rect = surface.current.getBoundingClientRect()
         return { x: (event.clientX - rect.left - view.x) / view.scale, y: (event.clientY - rect.top - view.y) / view.scale }
       }
+      function otherPointer(event) {
+        const id = drag.current?.type === 'node' ? drag.current.pointerId : linking?.pointerId
+        return id != null && event.pointerId !== id
+      }
+      function onPointerCancel(event) {
+        if (otherPointer(event)) return
+        if (linking) setLinking(null)
+        const state = drag.current
+        if (state?.type !== 'node') return
+        drag.current = null
+        if (state.workflow !== currentDoc.current) return
+        // Discard only this gesture's preview, retaining edits made before the drag.
+        if (state.moved) setDoc(current => current?.id !== state.workflow ? current : {
+          ...current, nodes: current.nodes.map(node => node.id === state.id ? { ...node, position: state.origin } : node),
+        })
+        setSelected(current => current === state.id ? state.previous : current)
+      }
       function onPointerMove(event) {
+        if (otherPointer(event)) return
         const state = drag.current
         if (state?.type === 'node') {
           const point = toCanvas(event)
@@ -801,7 +845,8 @@ window.__ModuleLoader__.load({
           setView(current => ({ ...current, x: state.vx + event.clientX - state.sx, y: state.vy + event.clientY - state.sy }))
         } else if (linking) setLinking({ ...linking, point: toCanvas(event) })
       }
-      function onPointerUp() {
+      function onPointerUp(event) {
+        if (otherPointer(event)) return
         if (drag.current?.type === 'node' && drag.current.moved) {
           dirtyRef.current = true
           setDirty(true)
@@ -845,11 +890,12 @@ window.__ModuleLoader__.load({
       const editingRun = Boolean(active)
       const nativeBusy = ['preparing', 'submitting', 'listing', 'cancelling', 'preparing-resume', 'resuming'].includes(native.phase)
       const savedCanvas = list.some(item => item.id === doc?.id)
+      const projectFolderDisabled = message.projectFolderBusy || editingRun
       async function projectFolderAction(operation) {
         const bridge = window.dshDesktop?.workflowProjectFolder
         if (typeof bridge !== 'function') { show('当前工作流场景的项目文件夹入口不可用。'); return }
         if (!savedCanvas || dirty || draft) { show('请先保存当前工作流并关闭节点草稿，再关联项目文件夹。'); return }
-        if (message.projectFolderBusy || actionsPending.current > 0) return
+        if (projectFolderDisabled || actionsPending.current > 0) return
         const workflowId = doc.id
         actionsPending.current++
         setMessage(current => ({ ...current, projectFolderBusy: true }))
@@ -922,9 +968,13 @@ window.__ModuleLoader__.load({
           && drag.current?.type !== 'node' && currentRun.current === runId && currentDoc.current === doc.id
           && (!nativeFlight.current || nativeFlight.current === 'get')
         if (refreshDisabled || opening.current || !canRefresh()) return
-        await open(doc.id, canRefresh)
-        try { await refreshList() }
-        catch (error) { show(`刷新画布列表失败：${error.message}`) }
+        const pending = open(doc.id, canRefresh)
+        const generation = openGeneration.current
+        const sameCanvas = () => generation === openGeneration.current && currentDoc.current === doc.id
+        await pending
+        if (!sameCanvas()) return
+        try { await refreshList(sameCanvas) }
+        catch (error) { if (sameCanvas()) show(`刷新画布列表失败：${error.message}`) }
       }
 
       React.useEffect(() => {
@@ -1194,7 +1244,7 @@ window.__ModuleLoader__.load({
               onKeyDown: event => { if (event.key !== 'Escape' || !event.currentTarget.open) return; event.preventDefault(); event.stopPropagation(); event.currentTarget.open = false; event.currentTarget.querySelector('summary')?.focus() },
             }, h('summary', { title: '项目文件夹', 'aria-label': '添加位置节点' }, `＋ ${group.label} ▾`),
             h('div', { className: 'tl-wf-kind-menu', role: 'group', 'aria-label': '位置节点' },
-              h('button', { type: 'button', disabled: message.projectFolderBusy || editingRun,
+              h('button', { type: 'button', disabled: projectFolderDisabled,
                 onClick: event => { event.currentTarget.closest('details').open = false; void projectFolderAction('pick') },
                 title: '关联当前已保存工作流的项目文件夹' }, '📁 项目文件夹')))
             if (kinds.length === 0) return h('button', {
@@ -1230,13 +1280,15 @@ window.__ModuleLoader__.load({
             h('div', { className: 'tl-wf-kind-menu', role: 'group', 'aria-label': group.label }, entries))
           })),
         message.projectFolder.saved && h('div', { className: 'tl-wf-project-folder', role: 'group', 'aria-label': '当前工作流项目文件夹' },
-          h('div', { className: 'tl-wf-project-folder-card', role: 'button', tabIndex: 0,
+          h('div', { className: 'tl-wf-project-folder-card', role: 'button',
+            tabIndex: projectFolderDisabled ? -1 : 0, 'aria-disabled': projectFolderDisabled,
+            style: projectFolderDisabled ? { cursor: 'default', opacity: .45 } : undefined,
             'aria-label': `项目文件夹 ${message.projectFolder.name}`, title: `双击打开项目文件夹：${message.projectFolder.name}`,
             onDoubleClick: () => void projectFolderAction('open'),
             onKeyDown: event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); void projectFolderAction('open') } },
           }, `📁 ${message.projectFolder.name}`),
-          h('button', { type: 'button', disabled: message.projectFolderBusy || editingRun, onClick: () => void projectFolderAction('open'), title: '使用当前中心授权打开已关联目录' }, '打开'),
-          h('button', { type: 'button', disabled: message.projectFolderBusy || editingRun, onClick: () => void projectFolderAction('pick'), title: '更换项目文件夹' }, '更改')),
+          h('button', { type: 'button', disabled: projectFolderDisabled, onClick: () => void projectFolderAction('open'), title: '使用当前中心授权打开已关联目录' }, '打开'),
+          h('button', { type: 'button', disabled: projectFolderDisabled, onClick: () => void projectFolderAction('pick'), title: '更换项目文件夹' }, '更改')),
         h('div', { className: 'tl-wf-view-tools', role: 'group', 'aria-label': '画布视图与操作' },
           h('button', { type: 'button', className: 'tl-wf-view-action', onClick: fit, title: '适应全部节点（主动缩放）', 'aria-label': '适应全部节点' }, '⤢ 适应'),
           h('button', { type: 'button', className: 'tl-wf-view-action', onClick: arrange, disabled: editingRun, title: '按现有连线整理节点；保存后持久化', 'aria-label': '整理节点' }, '⇥ 整理'),
@@ -1311,12 +1363,16 @@ window.__ModuleLoader__.load({
           onPointerDown: event => {
             if (event.button !== 0) return
             event.stopPropagation()
+            if (otherPointer(event)) return
             setSelected(node.id)
             if (editingRun) return
             const point = toCanvas(event)
-            drag.current = { type: 'node', id: node.id, dx: point.x - node.position.x, dy: point.y - node.position.y }
+            drag.current = {
+              type: 'node', id: node.id, pointerId: event.pointerId, workflow: doc.id,
+              origin: node.position, previous: selected, dx: point.x - node.position.x, dy: point.y - node.position.y,
+            }
           },
-          onPointerUp: () => { if (linking && linking.from !== node.id) connect(linking.from, node.id) },
+          onPointerUp: event => { if (linking && !otherPointer(event) && linking.from !== node.id) connect(linking.from, node.id) },
         },
           h('span', { className: 'tl-wf-node-category-bar', 'aria-hidden': true }),
           node.kind !== 'input' && h('span', { className: 'tl-wf-port is-in', 'aria-hidden': true }),
@@ -1328,7 +1384,10 @@ window.__ModuleLoader__.load({
           status && h('span', { className: 'tl-wf-badge' }, h('i', { 'aria-hidden': true }, ({ pending: '○', running: '◌', waiting: '◇', done: '✓', failed: '×', skipped: '–', interrupted: '!', cancelled: '■', unknown: '?' })[status]), STATUS_LABEL[status]),
           node.kind !== 'output' && !editingRun && h('span', {
             className: 'tl-wf-port is-out', title: '拖到另一个节点上连线',
-            onPointerDown: event => { event.stopPropagation(); setLinking({ from: node.id, point: toCanvas(event) }) },
+            onPointerDown: event => {
+              event.stopPropagation()
+              if (!otherPointer(event)) setLinking({ from: node.id, pointerId: event.pointerId, point: toCanvas(event) })
+            },
           }))
       })
 
@@ -1411,11 +1470,11 @@ window.__ModuleLoader__.load({
             ref: surface, className: 'tl-wf-surface',
             id: `${tabPrefix}-canvas`, role: 'tabpanel', 'aria-labelledby': `${tabPrefix}-tab-${activeTab}`,
             onPointerDown: event => {
-              if (event.button !== 0) return
+              if (event.button !== 0 || otherPointer(event)) return
               setSelected(null)
               drag.current = { type: 'pan', sx: event.clientX, sy: event.clientY, vx: view.x, vy: view.y }
             },
-            onPointerMove, onPointerUp, onPointerLeave: onPointerUp, onWheel,
+            onPointerMove, onPointerUp, onPointerCancel, onPointerLeave: onPointerUp, onWheel,
           },
             h('div', { className: 'tl-wf-layer', style: { transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` } }, edges, nodes, quickDecisions),
             h('span', { className: 'tl-wf-canvas-hint' }, '拖动空白处平移 · 滚轮缩放 · 拖动节点端口连线'),

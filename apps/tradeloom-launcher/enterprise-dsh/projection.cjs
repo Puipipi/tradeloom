@@ -93,6 +93,11 @@ const SERVER = {
 }
 
 
+function sceneTitleOverrides(registrar) {
+  return { 'user-profile': '资料导入与核对', deliverables: '交付管理', 'agent-center': '工作流',
+    'order-production': '订单跟进', ...(registrar ? { center: '工厂登记' } : {}) }
+}
+
 function projectWorkbench(policy, mode, localOwner = false, mainWindow = true) {
   const authenticated = localOwner
     ? policy?.role === 'owner' && policy.authentication?.windows_local_owner === true
@@ -229,7 +234,15 @@ function projectWorkbench(policy, mode, localOwner = false, mainWindow = true) {
       }
     }
   }
-  return scenes.length ? { mode, revision: policy.ui_revision, scenes, routes, assistantSeats, owner, registrar, erpnextStatus } : null
+  if (mode === 'personal') {
+    const titles = sceneTitleOverrides(registrar)
+    scenes = scenes.map(scene => Object.hasOwn(titles, scene.id) ? { ...scene, name: titles[scene.id] } : scene)
+  }
+  // Reuse an authorized owner seat. ERP is not a new assistant identity.
+  const center = assistantSeats.get('center/native-chat')
+  const erpnextCenter = erpnextStatus && center?.fixed === true && center.roleId === 'center'
+    && ['owner_tools', 'local_workbench', 'business_data', 'order_followup'].every(key => policy.capabilities[key] === true)
+  return scenes.length ? { mode, revision: policy.ui_revision, scenes, routes, assistantSeats, owner, registrar, erpnextStatus, erpnextCenter } : null
 }
 
-module.exports = { projectWorkbench, originalPaneRoutes, customerSceneTemplate }
+module.exports = { projectWorkbench, originalPaneRoutes, customerSceneTemplate, sceneTitleOverrides }

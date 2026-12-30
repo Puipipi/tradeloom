@@ -7,35 +7,71 @@
 <link rel="stylesheet" href="{% static 'enterprise_portal/trade.css' %}">
 {% include "enterprise_portal/live_permissions.html" %}</head><body><main class="trade">
 {% url 'enterprise-trade-operations' as ops %}
-<header><div><small>业务总览　/　{{ label }}名录</small><h1>{{ title }}</h1></div>
+<header><div><small>{% if book == 'buyers' %}<a href="{{ ops }}?report=risks">经营总览</a>{% else %}业务总览{% endif %}　/　{{ label }}名录</small><h1>{{ title }}</h1></div>
 <a class="tl-home" href="{% url 'enterprise-workbench-overview' %}"><span aria-hidden="true">←</span> 返回工作总览</a><a href="{{ ops }}">生产与采购</a>
 {% if book == 'buyers' %}<a href="{% url 'enterprise-prospect-discovery' %}">按目标市场寻找新客户 →</a>
 {% elif book == 'suppliers' %}<a href="{% url 'enterprise-owner-quote-sourcing' %}">询价与回复 →</a>{% endif %}</header>
-{% if saved %}<p class="ok" role="status">已保存。可以在下方名录里继续跟进。</p>{% endif %}
+{% if saved %}<p class="ok" role="status">已保存。可以在下方名录里继续跟进。{% if book == 'buyers' %}这里保存的是线索，不会自动建立客户档案。{% endif %}</p>{% endif %}
 {% if target %}<p>正在为 {{ target.number }} 选择供应商。核对后可带回本单比价。</p>{% endif %}
+{% if staffing %}<section><details {% if staffing.is_bound %}open{% endif %}><summary>按旺季日期和技能估算缺口</summary>
+<p>按全名录的岗位与技能文字匹配。班组、未注明用工类型、日期不全的临时工和暑期工需另核。候选人不计入在岗人数。还需人工核实技能和其他班次占用。</p>
+<form method="get"><input type="hidden" name="directory" value="staff">
+{% include 'enterprise_portal/trade_fields.html' with form=staffing %}
+<button name="staffing" value="1">估算缺口</button></form>
+{% if estimate %}<p role="status">需要 {{ estimate.needed }} 人 · 全程在岗 {{ estimate.active }} 人 · 缺口 {{ estimate.gap }} 人</p>
+{% for title,names in estimate.groups %}{% if names %}<div class="bar"><strong>{{ title }} · {{ names|length }} 条</strong>
+{% for pk,name in names %}<a href="?directory=staff&amp;edit={{ pk }}#card">{{ name }}</a>{% endfor %}</div>{% endif %}{% endfor %}
+{% endif %}</details></section>{% endif %}
 <section>
 <form method="get" class="bar"><input type="hidden" name="directory" value="{{ book }}">{% if target %}<input type="hidden" name="order" value="{{ target.pk }}">{% endif %}
 <input name="q" type="search" aria-label="搜索名录" value="{{ q }}" placeholder="{% if book == 'staff' %}搜姓名、岗位或工位{% else %}搜名称、产品或地区{% endif %}" size="32"><button>查找</button>
-{% if q %}<a href="?directory={{ book }}{{ suffix }}">清除</a>{% endif %}<small>已保存 {{ page.paginator.count }} 条{% if book != 'staff' %}　·　公开线索 {{ links|length }} 条{% endif %}</small></form>
-{% if book == 'staff' %}<p>在这里记录岗位、排班人选和交接事项。给同事开账号请点顶部「服务器管理」里的「账号与权限」，再回到订单里「分配工作」。只记名字不会授予权限。</p>{% endif %}
+{% if q or material %}<a href="?directory={{ book }}{{ suffix }}">清除</a>{% endif %}<small>已保存 {{ page.paginator.count }} 条{% if book != 'staff' and not material %}　·　公开线索 {{ links|length }} 条{% endif %}</small></form>
+{% if material %}<p role="status"><strong>{{ material }}</strong> · {{ supply_note }} 不会自动换厂或修改订单。</p>{% endif %}
+{% if book == 'staff' %}<p>这里登记岗位、排班和交接事项，不会自动开通账号。合并版请从右上角「工作台工具」进入「服务器管理」，分离版请联系服务端管理员。在「账号与权限」开通账号后，再回到订单里「分配工作」。</p>{% endif %}
 <details id="card" {% if expanded %}open{% endif %}><summary>{% if selected %}编辑资料{% else %}＋ 登记{{ label }}{% endif %}</summary>
 <form method="post">{% csrf_token %}<input type="hidden" name="version" value="{{ selected.version }}">
 {% include 'enterprise_portal/trade_fields.html' %}
-<button class="primary">保存资料</button>　<a href="?directory={{ book }}{{ suffix }}">取消</a></form></details></section>
+{% if period %}{% include 'enterprise_portal/trade_fields.html' with form=period %}
+<p>候选和待到岗人员不会计入在岗人数。到岗后请手动确认在岗。排班按登记的姓名或班组全名核对起止日，未录日期不限制。</p>{% endif %}
+{% if supply %}<details {% if supply.errors %}open{% endif %}><summary>联系人、账期与主备材料</summary>
+<p>相同规格请用相同名称。保存后点材料名称，可查看同种材料的其他厂家。暂停合作的厂家仍留档，不计入可用名单。</p>
+{% include 'enterprise_portal/trade_fields.html' with form=supply %}</details>{% endif %}
+<button class="primary">保存资料</button>　<a href="?directory={{ book }}{{ edit_suffix }}">取消</a></form></details></section>
 {% if page %}<section><h2>我的{{ label }}</h2>
 {% for row in page %}<div class="order"><strong>{{ row.label }}　{{ row.area }}</strong>
 <span>{{ row.specialty }}</span><span>{{ row.status }}</span>
+{% if period %}<span>{{ row.period.employment }} {% if row.period.first_day %}{{ row.period.first_day|date:"Y-m-d" }} 到岗{% endif %}
+{% if row.period.last_day %}至 {{ row.period.last_day|date:"Y-m-d" }}{% endif %}</span>
+{% if row.unavailable %}<small>今天不可选 · {{ row.unavailable }}</small>{% endif %}{% endif %}
+{% if supply %}{% for item in row.supplies.all %}
+<a href="?directory=suppliers&amp;material={{ item.material|urlencode }}{{ suffix }}">{% if item.primary %}主供{% else %}备供{% endif %} · {{ item.material }}</a>
+{% endfor %}{% endif %}
 {% if row.next_day %}<span>{% if row.next_day <= today %}今天需处理 · {% endif %}{{ row.next_day|date:"Y-m-d" }}</span>{% endif %}
-<a href="?directory={{ book }}&edit={{ row.pk }}{{ suffix }}">查看与更新</a>
-{% if row.status not in inactive %}
+<a href="?directory={{ book }}&edit={{ row.pk }}{{ edit_suffix }}">查看与更新</a>
+{% if book == "suppliers" %}<a href="?directory=suppliers&amp;quality_history={{ row.pk }}{{ suffix }}">品质记录</a>{% endif %}
+{% if row.status not in inactive and not row.unavailable %}
 {% if book == 'buyers' %}<a href="{{ ops }}?buyer={{ row.pk }}">带入新单 →</a>
 {% elif book == 'suppliers' %}{% if target %}<a href="?order={{ target.pk }}&tab=offer&vendor={{ row.pk }}">带回比价 →</a>{% else %}<a href="{{ ops }}?vendor={{ row.pk }}">选单比价 →</a>{% endif %}
 {% else %}<a href="{{ ops }}?staff={{ row.pk }}">选单排班 →</a>{% endif %}{% endif %}</div>{% endfor %}
-<div class="bar">{% if page.has_previous %}<a href="?directory={{ book }}&q={{ q|urlencode }}{{ suffix }}&page={{ page.previous_page_number }}">上一页</a>{% endif %}
-{% if page.has_next %}<a href="?directory={{ book }}&q={{ q|urlencode }}{{ suffix }}&page={{ page.next_page_number }}">下一页</a>{% endif %}</div></section>{% endif %}
+{% if book == 'staff' %}
+{% if page.has_other_pages %}<nav class="bar" aria-label="人员名录分页">
+{% if page.has_previous %}<a href="{% querystring staff_query page=page.previous_page_number %}">上一页</a>{% endif %}
+{% if page.has_next %}<a href="{% querystring staff_query page=page.next_page_number %}">下一页</a>{% endif %}
+</nav>{% endif %}
+{% else %}
+<div class="bar">{% if page.has_previous %}<a href="?directory={{ book }}&q={{ q|urlencode }}{{ suffix }}{% if material %}&amp;material={{ material|urlencode }}{% endif %}&page={{ page.previous_page_number }}">上一页</a>{% endif %}
+{% if page.has_next %}<a href="?directory={{ book }}&q={{ q|urlencode }}{{ suffix }}{% if material %}&amp;material={{ material|urlencode }}{% endif %}&page={{ page.next_page_number }}">下一页</a>{% endif %}</div>
+{% endif %}</section>{% endif %}
 {% if links %}<section><h2>{% if book == 'buyers' %}潜在销售渠道{% else %}候选供应商{% endif %} · 丝带与包装</h2>
 <p>来自公开商品页，未核实合作意愿。可复制网址在浏览器核对，也可以自行登记展会、转介绍等来源。保存到名录后不会自动联系对方。</p>
 {% for id,row in links %}<div class="order"><strong>{{ row.0 }}　{{ row.1 }}</strong>{{ row.2 }}<input readonly aria-label="{{ row.0 }} 来源网址" value="{{ row.3 }}" size="36"><a href="?directory={{ book }}&ref={{ id }}{{ suffix }}">核对并登记 →</a></div>{% endfor %}</section>
 {% elif book != 'staff' and not page %}<p>没有匹配的记录。可换个词，或点「登记{{ label }}」添加自己的线索。</p>{% endif %}
-{% if book == 'staff' %}<section><h2>已分配的订单工作</h2>{% for order,member,duty in jobs %}<a class="order" href="{{ ops }}?order={{ order.pk }}&tab=assign"><strong>{{ member }}</strong>{{ order.number }}　{{ duty }}</a>{% empty %}<p>还没有分配工作。先选一张订单，再按岗位分配。</p>{% endfor %}</section>{% endif %}
+{% if book == 'staff' %}<section id="assigned-work" tabindex="-1"><h2>已分配的订单工作</h2>
+{% if jobs %}<p>共 {{ jobs_page.paginator.count }} 项，搜索名录不会筛选订单分工。</p>{% endif %}
+{% for order,member,duty in jobs %}<a class="order" href="{{ ops }}?order={{ order.pk }}&amp;tab=assign"><strong>{{ member }}</strong> {{ order.number }}　{{ duty }}</a>{% empty %}<p>还没有分配工作。先选一张订单，再按岗位分配。</p>{% endfor %}
+{% if jobs_page.has_other_pages %}<nav class="bar" aria-label="订单分工分页">
+{% if jobs_page.has_previous %}<a href="{% querystring staff_query jobs_page=jobs_page.previous_page_number %}#assigned-work">上一页分工</a>{% endif %}
+<span aria-current="page">第 {{ jobs_page.number }} / {{ jobs_page.paginator.num_pages }} 页</span>
+{% if jobs_page.has_next %}<a href="{% querystring staff_query jobs_page=jobs_page.next_page_number %}#assigned-work">下一页分工</a>{% endif %}
+</nav>{% endif %}</section>{% endif %}
 </main></body></html>

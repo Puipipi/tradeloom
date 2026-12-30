@@ -113,21 +113,24 @@ class CredentialStore:
             kernel.LocalFree.argtypes = [ctypes.c_void_p]
             kernel.LocalFree(ctypes.cast(result.data, ctypes.c_void_p))
 
-    def set(self, slot, secret, *, verify=False):
+    def set(self, slot, secret, *, verify=True):
         path = self._path(slot)
         if slot == "cloudflare_zone_id" and (not isinstance(secret, str) or not re.fullmatch(r"[0-9a-fA-F]{32}", secret)):
             raise ValueError("Zone ID must contain exactly 32 hexadecimal characters")
         if not isinstance(secret, str) or not 1 <= len(secret.encode("utf-8")) <= 16384:
             raise ValueError("Secret must contain 1 to 16384 UTF-8 bytes")
         protected = _protect(secret)
-        if verify and self._unprotect(protected) != secret:
-            raise StoreUnavailable("Protected credential verification failed")
         fd, temporary = tempfile.mkstemp(prefix=".vault-", dir=self.root)
         try:
             with os.fdopen(fd, "wb") as stream:
                 stream.write(protected)
                 stream.flush()
                 os.fsync(stream.fileno())
+            # Verify the bytes on disk before replacing a working configuration.
+            if verify:
+                saved = Path(temporary).read_bytes()
+                if saved != protected or self._unprotect(saved) != secret:
+                    raise StoreUnavailable("Protected credential verification failed")
             os.replace(temporary, path)
         finally:
             Path(temporary).unlink(missing_ok=True)

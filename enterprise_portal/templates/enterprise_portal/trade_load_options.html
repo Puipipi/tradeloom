@@ -1,0 +1,40 @@
+<section id="load-options"><details {% if options.pricing.is_bound %}open{% endif %}>
+<summary>整柜与拼箱比较 · 20GP、40GP、40HQ、LCL</summary>
+<p>直接比较可看样柜参考。整柜规格全留空时使用 Hapag-Lloyd 样柜的标称体积、最大载重和尺寸，实际设备及航线限制可能不同。自填规格须提供体积和载重，缺少的尺寸不套用样柜。</p>
+{% if unpacked %}<aside>仅含已登记的箱子。还有 {{ unpacked }} 款未装箱，暂不计费。</aside>{% endif %}
+<form method="post" action="#load-options">{% csrf_token %}
+<input type="hidden" name="revision" value="{{ order.revision }}">
+{% include "enterprise_portal/trade_fields.html" with form=options.pricing %}
+{% for form in options.full %}
+<details {% if form.errors %}open{% endif %}><summary>{{ form.prefix }} · 自填规格或每柜报价</summary>
+{% include "enterprise_portal/trade_fields.html" %}</details>
+{% endfor %}
+<details {% if options.loose.errors %}open{% endif %}><summary>LCL · 拼箱限额与报价</summary>
+<p>仅适用于整票按体积或重量择大计费的报价。计费吨取体积（m³）、毛重（kg）除以约定折算公斤数、最低计费吨三者中的最大值。请按航线填单件和整票限制。</p>
+{% include "enterprise_portal/trade_fields.html" with form=options.loose %}</details>
+<button name="action" value="compare_loads">比较四种方案</button></form>
+{% if options.rows %}
+<p>按装箱记录试算 {{ options.boxes }} 箱 · {{ options.volume }} m³ · {{ options.weight }} kg。直立时底面长边、短边、高度各自最大值为 {{ options.maxima.0 }}、{{ options.maxima.1 }}、{{ options.maxima.2 }} cm，可能来自不同箱。最重单箱 {{ options.maxima.3 }} kg。</p>
+<div class="scroll"><table><thead><tr><th>方案与依据</th><th>柜数下限或拼箱计费量</th><th>自填报价与费用参考</th><th>限制与待核实项</th></tr></thead>
+<tbody>{% for row in options.rows %}<tr>
+<td><b>{{ row.code }}</b><br>{% if row.spec %}{% if row.custom %}自填规格{% else %}Hapag-Lloyd 样柜参考{% endif %}<br>{{ row.spec.capacity }} m³ · {{ row.spec.payload }} kg
+{% if row.dimensions %}<br>内 {{ row.spec.inside_length }} × {{ row.spec.inside_width }} × {{ row.spec.inside_height }} cm{% endif %}
+{% if row.door %}<br>门 {{ row.spec.door_width }} × {{ row.spec.door_height }} cm{% endif %}{% else %}拼箱 · 按自填条件核对
+{% with caps=options.loose.cleaned_data %}
+{% if caps.factor %}<br>折算 {{ caps.factor }} kg/计费吨{% endif %}
+{% if caps.minimum != None %}<br>最低 {{ caps.minimum }} 计费吨{% endif %}
+{% if caps.max_length %}<br>单件上限 {{ caps.max_length }} × {{ caps.max_width }} × {{ caps.max_height }} cm{% endif %}
+{% if caps.max_gross %}<br>单件限重 {{ caps.max_gross }} kg{% endif %}
+{% if caps.max_volume %}<br>整票限容 {{ caps.max_volume }} m³{% endif %}
+{% if caps.max_weight %}<br>整票限重 {{ caps.max_weight }} kg{% endif %}
+{% endwith %}{% endif %}</td>
+<td>{% if row.spec %}{% if row.minimum %}下限 {{ row.minimum }} 柜{% else %}见限制说明{% endif %}<br>一柜体积占 {{ row.volume_pct }}% · 载重占 {{ row.weight_pct }}%
+{% elif row.tiny %}不足 0.000001 计费吨{% elif row.units %}约 {{ row.units|floatformat:"-6" }} 计费吨{% else %}缺折算依据或最低计费量{% endif %}</td>
+<td>{% if row.rate %}{{ row.rate }} {{ options.currency }}/{% if row.spec %}柜{% else %}计费吨{% endif %}<br>{% if row.fee %}{% if row.spec %}按柜数下限{% else %}按计费量{% endif %} {{ row.fee }} {{ options.currency }}{% else %}暂不计费{% endif %}{% else %}未填报价{% endif %}</td>
+<td>{% for warning in row.warnings %}<aside>{{ warning }}</aside>{% endfor %}
+{% if row.spec %}{% if not row.dimensions %}未核对柜内尺寸。{% endif %}{% if not row.door %}未核对柜门。{% endif %}{% endif %}
+{% for missing in row.missing %}{{ missing }}。{% endfor %}请与货代核实。</td>
+</tr>{% endfor %}</tbody></table></div>
+<p>只检查直立放置与水平转向。柜数下限不保证装得下，请核对实柜、垫料、转向、堆码及加固空间。费用仅按同币种自填单价估算，金额四舍五入到两位小数，未加其他费用或计费进位。请核对航线和费用范围，不自动订舱、分摊或修改报价。</p>
+{% endif %}
+</details></section>

@@ -210,11 +210,51 @@ test('Workbench refocus revalidates the directory once for File and Preview', as
   await settle()
   assert.ok(showsSelection())
   assert.deepEqual(operations.splice(0), ['pick', 'preview'])
+  const previewTitle = () => preview.find(node => node.className === 'tl-workflow-directory-path')
+  assert.equal(previewTitle().textContent, 'hello.txt')
+  assert.equal(previewTitle().title, path.join(directory, 'hello.txt'))
+  const toggleActions = () => click(preview, node => node.textContent === '文件操作')
+  const pathBar = () => preview.find(node => node.className === 'tl-workflow-directory-pathbar')
+  assert.equal(pathBar().dataset.expanded, 'false')
+  toggleActions()
+  assert.equal(pathBar().dataset.expanded, 'true')
 
   focus()
   await settle()
   assert.deepEqual(operations.splice(0), ['current'])
   assert.ok(showsSelection())
+
+  // An in-place edit can leave the folder's identity and modified time intact.
+  await writeFile(path.join(directory, 'hello.txt'), 'Revised preview content')
+  focus()
+  await settle()
+  await settle()
+  assert.equal(showsSelection(), undefined)
+  assert.equal(previewBody().dataset.listView, 'cards')
+  assert.ok(!previewTitle().textContent.includes('hello.txt'))
+  assert.equal(preview.find(node => node.textContent === '文件操作'), undefined)
+  assert.deepEqual(operations.splice(0), ['current', 'refresh'])
+  click(files, node => node.className === 'tl-workflow-directory-row')
+  await settle()
+  assert.equal(pathBar().dataset.expanded, 'false')
+  assert.ok(preview.find(node => node.textContent === 'Revised preview content'))
+  await rename(path.join(directory, 'hello.txt'), path.join(scratch, 'previous.txt'))
+  await writeFile(path.join(directory, 'hello.txt'), 'Replacement')
+  focus()
+  await settle()
+  await settle()
+  assert.equal(preview.find(node => node.textContent === 'Revised preview content'), undefined)
+  assert.deepEqual(operations.splice(0), ['preview', 'current', 'refresh'])
+  click(files, node => node.className === 'tl-workflow-directory-row')
+  await settle()
+  assert.ok(preview.find(node => node.textContent === 'Replacement'))
+  await rm(path.join(directory, 'hello.txt'))
+  focus()
+  await settle()
+  await settle()
+  assert.equal(preview.find(node => node.textContent === 'Replacement'), undefined)
+  assert.ok(preview.find(node => node.textContent === '此目录没有可浏览的条目。'))
+  assert.deepEqual(operations.splice(0), ['preview', 'current', 'refresh'])
 
   let releaseCurrent
   waitForCurrent = new Promise(resolve => { releaseCurrent = resolve })
@@ -251,4 +291,72 @@ test('Workbench refocus revalidates the directory once for File and Preview', as
   await settle()
   assert.deepEqual(operations, ['current', 'current'])
   disposePreview()
+})
+
+test('File header gives narrow tabs and the path their own space', async () => {
+  const css = await readFile(path.join(__dirname, '../enterprise-dsh/local-files-ui.css'), 'utf8')
+  const split = css.match(/@container \(max-width:230px\)\s*\{[^@]+?\n\}/)?.[0] || ''
+  assert.match(split, /\.tl-workflow-file-header > \.pi-component-tabs\s*\{[^}]*grid-row:2;/)
+  assert.match(split, /\.tl-workflow-file-head-actions\s*\{[^}]*grid-row:3;/)
+  assert.match(css, /\.tl-workflow-file-head-actions:has\(\.enterprise-local-route\)\s*\{[^}]*flex-wrap:wrap;/)
+  assert.match(css, /\.tl-workflow-file-path-badge\[tabindex="0"\]:focus\s*\{[^}]*overflow-x:auto;/)
+})
+
+test('File path follows the grant and resizing reveals the active tab without moving focus', async () => {
+  class Element extends EventTarget {
+    children = []
+    classList = { add() {}, remove() {} }
+    dataset = {}
+    isConnected = true
+    append(...nodes) { this.children.push(...nodes) }
+    prepend(node) { this.children.unshift(node) }
+    replaceChildren(...nodes) { this.children = nodes }
+    closest(selector) { return selector === '.panel' ? panel : null }
+    setAttribute() {}
+    remove() { this.isConnected = false }
+  }
+  const panel = new Element()
+  const header = new Element()
+  const title = new Element()
+  const bar = { clientWidth: 132, scrollLeft: 0 }
+  const selected = { offsetParent: bar, offsetLeft: 136, offsetWidth: 54 }
+  bar.querySelector = selector => selector === '[aria-selected="true"]' ? selected : null
+  panel.querySelector = selector => selector === '.panel-header' ? header : null
+  header.querySelector = selector => ({ '.panel-title': title, '.pi-component-tabs': bar })[selector]
+  header.insertBefore = node => header.append(node)
+  let resize
+  class ResizeObserver {
+    constructor(callback) { this.callback = callback }
+    observe(target) { assert.equal(target, header); resize = this.callback }
+    disconnect() { resize = undefined }
+  }
+  let grant = null
+  const window = new EventTarget()
+  window.enterprisePanelRenderers = {}
+  window.enterpriseWorkbench = {
+    onWorkflowFolderChanged: () => () => {},
+    localFiles: async () => grant,
+  }
+  const source = await readFile(path.join(__dirname, '../enterprise-dsh/local-files-ui.js'), 'utf8')
+  runInNewContext(source, { window, document: { createElement: () => new Element() }, ResizeObserver, setTimeout, clearTimeout })
+  const mount = window.enterprisePanelRenderers['enterprise-local-files']
+  const dispose = mount({ sceneId: 'products', hostPanelId: 'files' }, new Element())
+  await new Promise(resolve => setImmediate(resolve))
+  const badge = header.children[0].children[0]
+  assert.equal(badge.tabIndex, -1)
+  grant = { path: 'C:\\Synthetic\\商品文件', entries: [], canGoUp: true }
+  window.dispatchEvent(new Event('focus'))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(badge.tabIndex, 0)
+  assert.equal(badge.title, grant.path)
+  resize()
+  assert.equal(bar.scrollLeft, 58)
+  selected.offsetLeft = 10
+  resize()
+  assert.equal(bar.scrollLeft, 10)
+  selected.offsetLeft = 40
+  resize()
+  assert.equal(bar.scrollLeft, 10)
+  dispose()
+  assert.equal(resize, undefined)
 })

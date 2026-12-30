@@ -1,6 +1,14 @@
 <section class="panel" data-testid="{% if saved_at %}owner-inquiry-assessment-saved{% else %}owner-inquiry-assessment-preview{% endif %}" aria-label="{% if saved_at %}最近保存的询盘评估{% else %}本次询盘分析预览{% endif %}">
   <h4>{% if saved_at %}最近保存的询盘评估{% else %}本次询盘分析预览{% endif %} · {{ analysis.topic }}</h4>
   {% if saved_at %}<p>保存于 {{ saved_at|date:"Y-m-d H:i" }}。报价、提醒和正式复核仍须单独确认。</p>{% else %}<p>{{ analysis.review_note }}</p>{% endif %}
+  {% if analysis.axes.project.brief %}
+  <h5>买方需求速览 · {{ analysis.topic }}</h5>
+  <p>只看买方提到的条件。多种说法并列显示，报价前请核对币种、单位及交货地点。</p>
+  <ul>{% for row in analysis.axes.project.brief %}
+    <li><strong>{{ row.name }}</strong> · {% for cite in row.quotes %}{{ cite.quote }}（第 {{ cite.line }} 行）{% if not forloop.last %}、{% endif %}{% empty %}待确认{% endfor %}
+      {% if row.extra %}另有 {{ row.extra }} 条，请对照原文{% endif %}</li>
+  {% endfor %}</ul>
+  {% endif %}
   <h5>买方项目需求 · {{ analysis.axes.project.status_label }}</h5>
   <ul>{% for finding in analysis.axes.project.findings %}<li>{{ finding.label }} · 摘录第 {{ finding.citation.line }} 行：“{{ finding.citation.quote }}”</li>{% empty %}<li>摘录中没有可引用的买方需求。</li>{% endfor %}</ul>
   {% if analysis.axes.project.unknowns %}<p>仍待确认：{{ analysis.axes.project.unknowns|join:"、" }}</p>{% endif %}

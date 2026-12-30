@@ -11,7 +11,7 @@
   <header class="portal-header">
     <h1>来源工作簿</h1>
     {% if record %}
-      <a href="{% url 'enterprise-workbooks' %}">返回我的工作簿</a>
+      <a href="{% url 'enterprise-workbooks' %}{% if page.number > 1 %}?page={{ page.number|unlocalize }}{% endif %}">返回我的工作簿</a>
     {% else %}
       <a href="{% url 'enterprise-home' %}">返回企业首页</a>
     {% endif %}
@@ -21,6 +21,9 @@
     {% if record %}
       <section>
         <h2>{{ record.display_name }}</h2>
+        {% if upload_notice %}
+          <p role="status">{{ upload_notice }} 首次导入时间 {{ record.created_at|date:"Y-m-d H:i:s" }}</p>
+        {% endif %}
         {% if sheet %}
           <a href="{% url 'enterprise-workbook-download' record.pk %}">下载原件</a>
           <form method="get" class="workbook-form" aria-label="工作表预览区域">
@@ -37,6 +40,7 @@
             <button type="submit">查看区域</button>
           </form>
           <p>每次最多预览 20 行、12 列。公式在这里不会计算。</p>
+          {% include "enterprise_portal/workbook_pictures.html" %}
           <div class="table-wrap" tabindex="0" aria-label="工作表预览">
             <table>
               <thead><tr><th scope="col">行</th>{% for column in columns %}<th scope="col">{{ column }}</th>{% endfor %}</tr></thead>

@@ -1,0 +1,19 @@
+{% load static %}<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>请核对工作流状态 · 织贸企业服务</title>
+  <link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}">
+  <link rel="stylesheet" href="{% static 'enterprise_portal/portal.css' %}">
+</head>
+<body class="portal">
+  <main class="portal-content">
+    <section>
+      <h1>请核对工作流状态</h1>
+      <p>{{ reason }}</p>
+      <a href="{% url 'enterprise-workflow-detail' workflow_id %}">查看当前工作流</a>
+    </section>
+  </main>
+</body>
+</html>

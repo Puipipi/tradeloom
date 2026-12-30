@@ -9,11 +9,11 @@ from django.contrib import messages
 from django.contrib.auth import get_user_model
 from django.contrib.auth.views import redirect_to_login
 from django.core.exceptions import PermissionDenied
-from django.core.paginator import Paginator
+from django.core.paginator import InvalidPage, Paginator
 from django.db import connection, transaction
-from django.db.models import F
+from django.db.models import Exists, F, OuterRef, Q
 from django.http import Http404, HttpResponse, JsonResponse
-from django.shortcuts import redirect, render
+from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
@@ -32,22 +32,23 @@ from workbench.models import Customer, CustomerAlias, CustomerMerge, CustomerPre
 
 from .customer_insights import (
     CUSTOMER_ID, EVENT_LABELS, OUTCOME_LABELS, PREDICTION_LABELS, _family_ids, _filters, _projection_context, _query_string,
-    detail, render_detail,
+    _alias_matches, _detail_filters, _inquiry_navigation, detail, render_detail,
 )
 from .customer_evidence import (
     CustomerEvidenceError, _owned_inquiry_source, create_owner_customer_inquiry_followup, save_owner_customer_review,
-    owner_inquiry_save_token, save_owner_customer_profile_evidence, save_owner_inquiry_assessment,
+    owner_inquiry_page, owner_inquiry_save_token, save_owner_customer_profile_evidence, save_owner_inquiry_assessment,
     transition_owner_customer_inquiry_followup,
 )
 from .owner_inquiry_analysis import InquiryAnalysisError, analyze_owner_inquiry_excerpt
 from .customer_followups import (
-    evaluate_owner_silence_followup, owner_followup_backtest,
+    evaluate_owner_silence_followup, owner_followup_backtest, reassigned_followup_ids,
     reconcile_owner_followup_outcomes, transition_owner_followup_action,
 )
 from .email_login import is_verified_enterprise_session
 from .policy import capability_policy
 from .models import WorkbookCustomerCandidate, WorkbookImport
-from .workbook_customer_sources import PRIVATE, customer_eligibility, customer_party, source_url
+from .source_fields import formula_notice
+from .workbook_customer_sources import PRIVATE, can_send, customer_eligibility, customer_party, source_url
 
 audit = logging.getLogger("tradeloom.operations.audit")
 CANDIDATES_ROUTE = "enterprise-workbench-customer-candidates"
@@ -84,11 +85,20 @@ def _party(candidate):
 
 
 def _candidate_projection(candidate, party_name):
+    def note(name):
+        values = candidate.typed_payload["fields"].get(name)
+        refs = candidate.provenance.get(name) if isinstance(candidate.provenance, dict) else None
+        if not (isinstance(values, list) and len(values) == 1 and isinstance(values[0], dict)
+                and isinstance(refs, list) and len(refs) == 1):
+            return ""
+        return formula_notice(refs[0], values[0].get("state"))
+
     return {
         "id": candidate.pk,
         "created_at": candidate.created_at,
         "url": _candidate_url(candidate.pk),
         "party_name": party_name,
+        "party_notice": note("party_text"), "document_notice": note("document_reference"),
         "document_reference": _single_text(candidate.typed_payload.get("fields"), "document_reference"),
     }
 
@@ -120,6 +130,35 @@ def _locked_candidate(candidate_id, user):
 def _candidate_url(candidate_id=None):
     url = reverse(CANDIDATES_ROUTE)
     return url + ("?" + urlencode({"candidate": candidate_id}) if candidate_id else "")
+
+
+def _registered_customer_id(candidate, normalized):
+    # Alias moves can leave events on different customers. Never choose one of them.
+    if candidate.candidate_type != PRIVATE or not can_send(candidate):
+        return None
+    conflicts = candidate.customer_events.exclude(customer_id=OuterRef("customer_id"))
+    registered = candidate.customer_events.filter(
+        ~Exists(conflicts),
+        alias__normalized_text=normalized, alias__decision=CustomerAlias.Decision.CONFIRMED,
+        alias__customer_id=F("customer_id"), customer__merged_into__isnull=True,
+        event_type__in=EVENT_LABELS, occurred_on__lte=timezone.localdate(),
+    ).values_list("customer_id", flat=True).first()
+    return registered if registered and CUSTOMER_ID.fullmatch(registered) else None
+
+
+def workbook_candidate_url(user_id, caps, candidate_id, *, customer_id=None):
+    if not CUSTOMER_ID.fullmatch(candidate_id) or not (caps["customer_event_create"] or caps["customer_alias_decide"]):
+        return ""
+    candidate = _current_candidates(user_id).filter(pk=candidate_id, candidate_type=PRIVATE).first()
+    if not candidate or not can_send(candidate):
+        return ""
+    normalized = _party(candidate)[1]
+    if customer_id is not None:
+        if _registered_customer_id(candidate, normalized) != customer_id:
+            return ""
+    elif CustomerAlias.objects.filter(normalized_text=normalized, decision=CustomerAlias.Decision.REJECTED).exists():
+        return ""
+    return _candidate_url(candidate.pk)
 
 
 def _post_caps(request, capability):
@@ -183,7 +222,8 @@ def _error(request, exc, back_url):
         "inquiry_assessment_preview_expired": "评估预览无法验证或已过期，请重新预览。",
         "inquiry_assessment_request_reused": "这次保存请求已用于其他评估，请刷新后重试。",
         "invalid_inquiry_excerpt": "请提供不超过 12000 字、200 行的摘录。",
-        "invalid_inquiry_selection": "请填写不同的买方与卖方标签及本次主题。",
+        "invalid_inquiry_selection": "请核对买方标签和主题。有卖方发言时请填写不同的卖方标签。",
+        "inquiry_buyer_lines_required": "仅核对买方时，每行须标明同一买方且属于所选主题。有卖方发言请填写卖方标签。",
         "inquiry_buyer_seller_topic_required": "所选主题中须包含明确的买方和卖方发言。",
         "invalid_customer_review": "复核字段、评估状态或说明无效。",
         "customer_review_fields_required": "请至少选择一个已复核字段。",
@@ -216,7 +256,9 @@ def candidates(request):
     query = request.GET.get("q", "").strip()
     if not re.fullmatch(r"[0-9]{1,9}", page_number) or int(page_number) < 1 or len(query) > 200:
         raise Http404
-    eligible = _current_candidates(request.user.pk).only("id", "candidate_type", "typed_payload", "created_at").order_by("-created_at", "id")
+    eligible = _current_candidates(request.user.pk).only(
+        "id", "candidate_type", "typed_payload", "provenance", "created_at",
+    ).order_by("-created_at", "id")
     candidate_id = request.GET.get("candidate")
     context = _projection_context(caps)
     if candidate_id is None:
@@ -250,13 +292,23 @@ def candidates(request):
             event_types=EVENT_LABELS.items(), today=timezone.localdate(),
             candidate_source_url=source_url(candidate_id) if candidate.candidate_type == PRIVATE else "",
         )
+        if caps["customer_alias_data"] and alias and alias.decision == CustomerAlias.Decision.CONFIRMED:
+            customer_id = _registered_customer_id(candidate, normalized)
+            if customer_id:
+                context["registered_customer_url"] = reverse(
+                    "enterprise-workbench-customer-detail", args=[customer_id], query={"from_candidate": candidate_id},
+                )
         if alias and alias.decision == CustomerAlias.Decision.SUGGESTED:
             context["pending_alias"] = {"id": alias.pk, "name": alias.raw_text}
             if caps["customer_alias_decide"]:
                 customers = Customer.objects.filter(merged_into__isnull=True).order_by("display_name", "id")
                 if query:
-                    customers = customers.filter(display_name__icontains=query)
-                context.update(customers=list(customers.values("id", "display_name")[:50]), query=query)
+                    matching = Q(display_name__icontains=query) | Q(pk__in=_alias_matches(query))
+                    if re.fullmatch(r"[0-9a-fA-F]{8,32}", query):
+                        matching |= Q(pk__iendswith=query)
+                    customers = customers.filter(matching)
+                choices = Paginator(customers.values("id", "display_name"), 50).get_page(int(page_number))
+                context.update(customers=choices, query=query)
         elif alias and alias.decision == CustomerAlias.Decision.REJECTED:
             context["alias_rejected"] = True
         context["can_record"] = caps["customer_event_create"] and (alias is not None or caps["customer_alias_create"])
@@ -465,14 +517,19 @@ def _history_followup(request, customer_id, operation):
                 raise CustomerError("customer_changed", 409)
             summary = result["summary"]
             hit_rate = summary["hit_rate"]
+            # Match the row labels. A disputed order can censor a fully observed window.
+            review_count = sum(1 for row in result["rows"] if row.get("needs_review"))
             return render_detail(request, customer_id, backtest={
                 "summary": summary,
+                "review_count": review_count,
+                "short_count": summary["censored_count"] - review_count,
                 "hit_rate": f"{Decimal(hit_rate) * 100:.1f}%" if hit_rate is not None else "—",
                 "rows": [{
                     "as_of": row["as_of"], "order_count": row["order_count"],
                     "silence_days": row["silence_days"], "threshold_days": row["threshold_days"],
                     "result": PREDICTION_LABELS.get(row["result"], "—"),
-                    "outcome": {"order_placed": "观察窗内有已核实订单记录",
+                    "outcome": "订单来源、单号或日期待核对，暂不计入命中率" if row.get("needs_review") else {
+                                "order_placed": "观察窗内有已核实订单记录",
                                 "no_order": "观察窗内未发现已核实订单记录"}.get(
                                     row["outcome"], OUTCOME_LABELS.get(row["outcome"], "—"),
                                 ),
@@ -499,6 +556,14 @@ def _history_followup(request, customer_id, operation):
         return _error(request, exc, detail_url)
 
 
+def _contact_conflict(request, customer_id):
+    response = render_detail(request, customer_id, profile_ui={
+        "tab": "profile", "crm_error": "档案、联系时段或停联设置已变化，请核对当前资料后再安排联系。"})
+    if response.status_code == 200:
+        response.status_code = 409
+    return response
+
+
 @never_cache
 @require_http_methods(["GET", "POST"])
 @csrf_protect
@@ -507,7 +572,49 @@ def customer_detail(request, customer_id):
         return detail(request, customer_id)
 
     operation = request.POST.get("operation")
-    from .customer_profiles import OPERATIONS, change_profile
+    from .customer_profiles import OPERATIONS, change_profile, remember_followup_receipt
+    if operation == "preview_update":
+        from .customer_drafts import UpdateDraftForm
+        from .customer_outreach import paused, pending_stops, waiting_until
+        from .models import OwnerCustomerProfile
+        caps = _fresh_post_caps(request, "owner_tools")
+        if not caps["customer_insights"] or not caps["batch_detail"] or not CUSTOMER_ID.fullmatch(customer_id):
+            raise PermissionDenied
+        try:
+            _values(request, ("operation", "revision"), UpdateDraftForm.base_fields)
+        except CustomerError:
+            return HttpResponse("请从客户跟进页重新填写。", status=400)
+        with transaction.atomic():
+            profile = get_object_or_404(OwnerCustomerProfile.objects.select_for_update(),
+                owner=request.user, customer_id=customer_id, customer__merged_into__isnull=True)
+            if (str(profile.revision) != request.POST["revision"] or paused(profile)
+                    or waiting_until(profile) or pending_stops(request.user, customer_id, profile)):
+                return _contact_conflict(request, customer_id)
+            form = UpdateDraftForm(request.user, request.POST)
+            preview = form.preview() if form.is_valid() else None
+            response = render_detail(request, customer_id, profile_ui={
+                "tab":"overview", "update_form":form, "update_preview":preview})
+            if not preview and response.status_code == 200:
+                response.status_code = 400
+            return response
+    if operation=="calendar_followup":
+        from .customer_outreach import calendar_file, pending_stops
+        from .models import OwnerCustomerProfile,OwnerCustomerCommunication
+        if not _fresh_post_caps(request,"owner_tools")["customer_insights"] or not CUSTOMER_ID.fullmatch(customer_id):
+            raise PermissionDenied
+        try:
+            params=_values(request,("operation","revision","slot"))
+        except CustomerError:
+            return HttpResponse("请重新选择时段。",status=400)
+        with transaction.atomic():
+            profile=get_object_or_404(OwnerCustomerProfile.objects.select_for_update(),
+                owner=request.user,customer_id=customer_id,customer__merged_into__isnull=True)
+            if str(profile.revision)!=params["revision"] or pending_stops(request.user,customer_id,profile):
+                return _contact_conflict(request, customer_id)
+            latest=OwnerCustomerCommunication.objects.filter(profile__owner=request.user,
+                profile__customer_id__in=_family_ids(customer_id)).first()
+            result = calendar_file(profile,latest,params["slot"],timezone.now())
+            return _contact_conflict(request, customer_id) if result.status_code == 409 else result
     if operation in OPERATIONS:
         return change_profile(request, customer_id)
     if operation in ("owner_auto_followup", "owner_followup_action"):
@@ -517,9 +624,11 @@ def customer_detail(request, customer_id):
             raise Http404
         detail_url = reverse("enterprise-workbench-customer-detail", args=[customer_id])
         try:
-            _fresh_post_caps(request, "owner_tools")
+            caps = _fresh_post_caps(request, "owner_tools")
             if operation == "owner_auto_followup":
                 _values(request, ("operation",))
+                json_refresh = request.headers.get("Accept", "").startswith("application/json")
+                profile_state = {}
                 with transaction.atomic():
                     canonical = Customer.objects.select_for_update().filter(
                         pk=customer_id, merged_into__isnull=True,
@@ -527,14 +636,30 @@ def customer_detail(request, customer_id):
                     if canonical is None:
                         raise CustomerError("customer_changed", 409)
                     prediction, action = evaluate_owner_silence_followup(request.user, canonical.pk)
+                    if json_refresh and caps["customer_insights"]:
+                        from .customer_outreach import customer_paused
+                        from .models import OwnerCustomerProfile
+                        revision = OwnerCustomerProfile.objects.filter(
+                            owner=request.user, customer=canonical,
+                        ).values_list("revision", flat=True).first()
+                        moved = reassigned_followup_ids(request.user, [canonical.pk])
+                        profile_state = {"profile_revision": str(revision or 0),
+                                         "reassigned_actions": sorted(map(str, moved)),
+                                         "followup_paused": customer_paused(request.user, canonical.pk)}
                 audit.info("owner_customer_followup_evaluated actor_id=%s target_id=%s result=%s",
                            request.user.pk, prediction.pk, prediction.result)
-                if request.headers.get("Accept", "").startswith("application/json"):
-                    return JsonResponse({"ok": True, "prediction": str(prediction.pk),
+                if json_refresh:
+                    # The immutable action records its initial state. Decisions are append-only.
+                    action_status = ""
+                    if action is not None:
+                        action_status = (action.decisions.filter(owner=request.user)
+                                         .order_by("-created_at", "-id")
+                                         .values_list("status", flat=True).first() or action.status)
+                    return JsonResponse({"ok": True, **profile_state, "prediction": str(prediction.pk),
                                          "result": prediction.result, "action": str(action.pk) if action else None,
                                          "suggestion": action.suggestion if action else "",
                                          "due_on": action.due_on.isoformat() if action and action.due_on else "",
-                                         "action_status": action.status if action else "",
+                                         "action_status": action_status,
                                          "rule_id": prediction.rule_id,
                                          "rule_version": prediction.rule_version,
                                          "predicted_on": prediction.predicted_on.isoformat(),
@@ -549,7 +674,7 @@ def customer_detail(request, customer_id):
             )
             audit.info("owner_customer_followup_decided actor_id=%s action_id=%s status=%s",
                        request.user.pk, action.pk, revision.status)
-            messages.success(request, "负责人跟进建议状态已追加记录。")
+            remember_followup_receipt(request, customer_id, "负责人跟进建议状态已追加记录。")
             return redirect(detail_url)
         except CustomerError as exc:
             if request.headers.get("Accept", "").startswith("application/json"):
@@ -564,11 +689,27 @@ def customer_detail(request, customer_id):
                 response.status_code = exc.status
                 return response
             return _error(request, exc, detail_url)
-    if operation == "save_owner_customer_profile_evidence":
-        _post_caps(request, "owner_tools")
+    if operation in ("save_owner_customer_profile_evidence", "preview_owner_inquiry_assessment",
+                     "save_owner_inquiry_assessment", "save_customer_review",
+                     "create_owner_inquiry_followup", "complete_owner_inquiry_followup", "dismiss_owner_inquiry_followup"):
+        caps = _post_caps(request, "owner_tools")
         if not CUSTOMER_ID.fullmatch(customer_id):
             raise Http404
         detail_url = reverse("enterprise-workbench-customer-detail", args=[customer_id])
+        if request.GET:
+            try:
+                _, pages, origin = _detail_filters(request.GET)
+            except ValueError:
+                return JsonResponse({"detail": "客户筛选参数无效。"}, status=400)
+            if "inquiry_page" in request.GET:
+                try:
+                    owner_inquiry_page(request.user, customer_id, pages["inquiry_page"])
+                except InvalidPage:
+                    raise Http404 from None
+            params, _ = _inquiry_navigation(request, customer_id, caps, origin)
+            if params:
+                detail_url += "?" + params.urlencode()
+    if operation == "save_owner_customer_profile_evidence":
         params = request.POST
         fields = {"operation", "event_id", "dimension", "signal", "basis", "note", "status", "stance",
                   "source_fields", "request_key", "expected_revision"}
@@ -592,10 +733,6 @@ def customer_detail(request, customer_id):
         messages.success(request, "客户画像证据版本已保存；只有负责人确认的记录进入当前画像。")
         return redirect(detail_url)
     if operation in ("preview_owner_inquiry_assessment", "save_owner_inquiry_assessment"):
-        _post_caps(request, "owner_tools")
-        if not CUSTOMER_ID.fullmatch(customer_id):
-            raise Http404
-        detail_url = reverse("enterprise-workbench-customer-detail", args=[customer_id])
         try:
             caps = _fresh_post_caps(request, "owner_tools")
             if not (caps["customer_insights"] and caps["workbook_requirement_read"]):
@@ -625,10 +762,6 @@ def customer_detail(request, customer_id):
             return _error(request, CustomerEvidenceError(exc.code), detail_url)
     if operation in ("create_owner_inquiry_followup", "complete_owner_inquiry_followup",
                      "dismiss_owner_inquiry_followup"):
-        _post_caps(request, "owner_tools")
-        if not CUSTOMER_ID.fullmatch(customer_id):
-            raise Http404
-        detail_url = reverse("enterprise-workbench-customer-detail", args=[customer_id])
         params = request.POST
         if operation == "create_owner_inquiry_followup":
             fields = {"operation", "review_id", "reminder_text", "due_on"}
@@ -670,10 +803,6 @@ def customer_detail(request, customer_id):
         messages.success(request, "个人询盘提醒状态已更新。")
         return redirect(detail_url)
     if operation == "save_customer_review":
-        _post_caps(request, "owner_tools")
-        if not CUSTOMER_ID.fullmatch(customer_id):
-            raise Http404
-        detail_url = reverse("enterprise-workbench-customer-detail", args=[customer_id])
         params = request.POST
         scalar_fields = {"operation", "event_id", "assessment", "note"}
         repeated_fields = {"reviewed_fields", "unsupported_fields"}

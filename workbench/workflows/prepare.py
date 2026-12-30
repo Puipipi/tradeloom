@@ -73,6 +73,46 @@ def create_prepared_workflow(
     return get_prepared_workflow(workflow.id)
 
 
+def _replay_creation(workflow: WorkflowTask, fingerprint: str) -> tuple[WorkflowTask, dict[str, Any]]:
+    receipt = workflow.creation_receipt
+    if workflow.creation_request_fingerprint != fingerprint or not isinstance(receipt, dict):
+        raise WorkflowCreationIdempotencyConflict
+
+    # Compare with the original plan, never with the live status or later review inputs.
+    step = workflow.steps.filter(step_key="center_plan", attempt=1).first()
+    if step is None:
+        raise WorkflowCreationIdempotencyConflict
+    try:
+        plan = step.output_refs["plan"]
+        saved, = receipt["steps"]
+        if (
+            receipt["id"] != workflow.pk or receipt["batch_id"] != workflow.batch_id
+            or receipt["result_refs"]["plan_step_id"] != step.pk
+            or saved["id"] != step.pk or saved["step_key"] != step.step_key
+            or saved["input_refs"] != step.input_refs or saved["output_refs"] != _public_step_output_refs(step)
+            or receipt["plan"] != plan
+        ):
+            raise WorkflowCreationIdempotencyConflict
+
+        # The creator stores IDs in plan order. The public rows may be ordered by timestamp and ID.
+        planned = plan["subtasks"]
+        ids = dict(zip((row["key"] for row in planned), step.output_refs["subtask_ids"], strict=True))
+        rows = {row["agent_role"]: row for row in receipt["subtasks"]}
+        if len(rows) != len(receipt["subtasks"]) or rows.keys() != ids.keys():
+            raise WorkflowCreationIdempotencyConflict
+        for role in planned:
+            row = rows[role["key"]]
+            if (
+                row["id"] != ids[role["key"]]
+                or row["input_refs"] != role["input_refs"]
+                or row["depends_on"] != sorted(ids[key] for key in role.get("depends_on", []))
+            ):
+                raise WorkflowCreationIdempotencyConflict
+    except (KeyError, TypeError, ValueError) as exc:
+        raise WorkflowCreationIdempotencyConflict from exc
+    return workflow, receipt
+
+
 @transaction.atomic
 def create_idempotent_prepared_workflow(
     *,
@@ -100,11 +140,7 @@ def create_idempotent_prepared_workflow(
         creation_idempotency_key=idempotency_key
     ).first()
     if existing is not None:
-        if existing.creation_request_fingerprint != fingerprint:
-            raise WorkflowCreationIdempotencyConflict
-        if not isinstance(existing.creation_receipt, dict):
-            raise RuntimeError("工作流创建回执缺失")
-        return existing, existing.creation_receipt
+        return _replay_creation(existing, fingerprint)
 
     try:
         batch = Task.objects.get(pk=batch_id)
@@ -122,11 +158,7 @@ def create_idempotent_prepared_workflow(
         },
     )
     if not created:
-        if workflow.creation_request_fingerprint != fingerprint:
-            raise WorkflowCreationIdempotencyConflict
-        if not isinstance(workflow.creation_receipt, dict):
-            raise RuntimeError("工作流创建回执缺失")
-        return workflow, workflow.creation_receipt
+        return _replay_creation(workflow, fingerprint)
 
     # Verify only after this transaction has won the unique-key insert. A
     # competing request that loses must replay the winner's frozen receipt

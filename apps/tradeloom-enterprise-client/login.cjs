@@ -94,6 +94,7 @@ async function submitLogin(ses, rawOrigin, fields, post = postForm) {
       if (response.status !== 202) throw new Error('服务器返回了非预期登录结果，请使用支持邮箱验证的服务器。')
       const result = JSON.parse(await response.text())
       if (result.step !== 'email_code') throw new Error('服务器返回了非预期登录结果。')
+      if (fields.action === 'password' && result.resumed === true) return { step: 'email_code', resumed: true }
       return { step: 'email_code' }
     }
     const location = response.headers.get('location')

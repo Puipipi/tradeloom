@@ -1,0 +1,27 @@
+<section id="workshop-images">
+<h2>车间确认样图</h2>
+<p>仅上传本单生产日报人员可以查看的专用图片。请先去除客户信息和无关内容。仅保存预览图。替换或撤回后旧链接失效，已另存的副本无法收回。</p>
+{% for row in sample_images %}
+<details><summary>{{ row.item }}{% if row.proof %} · 封样 {{ row.proof.details.version }}{% endif %} · {% if row.active %}已共享{% elif row.current %}已失效{% else %}未共享{% endif %}</summary>
+{% if row.proof %}
+<form method="post" enctype="multipart/form-data" action="?order={{ order.pk }}&amp;tab=plan#workshop-images">{% csrf_token %}
+<input type="hidden" name="revision" value="{{ order.revision }}">
+<input type="hidden" name="plan_id" value="{{ row.plan }}">
+<input type="hidden" name="seal_id" value="{{ row.proof.pk }}">
+<input type="hidden" name="current" value="{{ row.current }}">
+<label>车间专用图片（静态 JPG 或 PNG，最多 2 MB、400 万像素，长边不超过 4096）<input type="file" name="photo" accept="image/jpeg,image/png" required></label>
+<label><input type="checkbox" name="confirm_share" required>已核对当前封样，允许本单生产日报人员查看这张图</label>
+<button name="action" value="share_sample_image">{% if row.current %}替换并共享{% else %}共享样图{% endif %}</button>
+</form>
+{% endif %}
+{% if row.current %}
+<form method="post" action="?order={{ order.pk }}&amp;tab=plan#workshop-images">{% csrf_token %}
+<input type="hidden" name="revision" value="{{ order.revision }}">
+<input type="hidden" name="plan_id" value="{{ row.plan }}">
+<input type="hidden" name="current" value="{{ row.current }}">
+<button name="action" value="withdraw_sample_image">撤回共享</button>
+</form>
+{% endif %}
+</details>
+{% endfor %}
+</section>
