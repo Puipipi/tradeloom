@@ -33,6 +33,7 @@
     const type = response.headers.get('content-type') || ''
     if (!type.toLowerCase().includes('application/json')) throw new Error('服务器没有返回 JSON')
     const payload = await response.json()
+    if (payload.error_code === 'no_valid_hs6') throw new Error('所选 SKU 均缺少可用编码，请为每个 SKU 填写一个至少六位的 HS 编码')
     if (!response.ok || payload.ok !== true) throw new Error(payload.error_code || `HTTP ${response.status}`)
     return payload
   }
@@ -50,18 +51,19 @@
 
   function cellText(cell, attempt) {
     if (!cell) return ['需求未知', attemptNote(attempt, false) || '尚未读回该市场的数据']
+    const source = cell.sources?.length ? ' · 进口记录来源：' + cell.sources.join('、') : ''
     if (cell.import_value === null) {
-      return [`金额缺失 · ${cell.reporter_count}/${cell.reporter_expected}`,
-        `${cell.source_year} 年报告行金额不可用 · ${attemptNote(attempt, true)}`]
+      return [`金额缺失 · 已收到 ${cell.reporter_count}/${cell.reporter_expected} 个报告国记录`,
+        `${cell.source_year} 年报告行金额不可用${source}${attempt ? ` · ${attemptNote(attempt, true)}` : ''}`]
     }
     const label = cell.coverage_complete ? cell.import_value_text : `部分合计 ${cell.import_value_text}`
-    const coverage = `${cell.reporter_count}/${cell.reporter_expected} 个报告国${cell.coverage_complete ? '' : ' · 不可视为完整市场容量'}`
+    const coverage = `${cell.valued_count ?? cell.reporter_count}/${cell.reporter_expected} 个报告国有金额${cell.coverage_complete ? '' : ' · 不可视为完整市场容量'}`
     const china = cell.cn_share_text === '—'
-      ? ` · 中国数据 ${cell.china_reporter_count || 0}/${cell.china_reporter_expected || 0}`
+      ? ` · 来自中国的进口额有 ${cell.china_valued_count ?? cell.china_reporter_count ?? 0}/${cell.china_reporter_expected || 0} 国提供，占比待核对`
       : ` · 中国 ${cell.cn_share_text}`
     const growth = cell.growth_text === '—' ? '' : ` · 同比 ${cell.growth_text}`
     const price = cell.unit_price_text === '—' ? '' : ` · ${cell.unit_price_text}`
-    return [`${cell.source_year} 年 ${label}`, `${coverage}${china}${growth}${price}${attempt ? ` · ${attemptNote(attempt, true)}` : ''}`]
+    return [`${cell.source_year} 年 ${label}`, `${coverage}${source}${china}${growth}${price}${attempt ? ` · ${attemptNote(attempt, true)}` : ''}`]
   }
 
   function updateState(payload) {
@@ -70,8 +72,8 @@
     for (const [label, value] of [
       ['HS6 覆盖', [coverage.hs6_with_data || 0, coverage.hs6_total || 0].join('/')],
       ['部分市场覆盖', coverage.partial_market_cells || 0],
-      ['保存原始观测', payload.snapshot_count || 0],
-      ['最近读回', payload.synced_at ? new Date(payload.synced_at).toLocaleDateString() : '尚无同步记录'],
+      ['账号原始观测', payload.snapshot_count || 0],
+      ['账号最近读回', payload.synced_at ? new Date(payload.synced_at).toLocaleDateString() : '尚无同步记录'],
     ]) {
       const stat = document.createElement('div')
       stat.className = 'sku-stat'
@@ -89,7 +91,9 @@
       const list = document.createElement('ul')
       for (const item of payload.invalid) {
         const entry = document.createElement('li')
-        entry.textContent = `${item.sku} · ${item.name || '未命名'} · ${item.reason === 'hs6_missing' ? '未登记 HS 编码' : '编码不足六位'}`
+        const reason = item.reason === 'hs6_missing' ? '未登记 HS 编码'
+          : item.reason === 'hs6_too_short' ? '编码不足六位' : '请仅填写一个 HS 编码，例如 5806.32'
+        entry.textContent = `${item.sku} · ${item.name || '未命名'} · ${reason}`
         list.append(entry)
       }
       invalidBox.append(heading, list)
@@ -109,9 +113,20 @@
       const skuCell = document.createElement('th')
       skuCell.scope = 'row'
       skuCell.textContent = item.hs6
-      const labels = (item.skus || []).map(sku => sku.name ? `${sku.sku} · ${sku.name}` : sku.sku)
       const skuNote = document.createElement('small')
-      skuNote.textContent = labels.join('、')
+      for (const sku of item.skus || []) {
+        if (skuNote.childNodes.length) skuNote.append('、')
+        const label = sku.name ? `${sku.sku} · ${sku.name}` : sku.sku
+        const id = 'sku-details-' + sku.id
+        if (document.getElementById(id)) {
+          const link = document.createElement('a')
+          link.href = '#' + id
+          link.textContent = label
+          skuNote.append(link)
+        } else {
+          skuNote.append(label)
+        }
+      }
       skuCell.append(skuNote)
       if (item.normalized) {
         const normalized = document.createElement('small')
@@ -212,7 +227,7 @@
     if (!selectedMarkets.length) return openSettings('请至少明确选择一个市场；系统不会替你猜目的市场。')
     const lookback = Number(root.querySelector('[data-trade-lookback]').value)
     const base = { sku_ids: skuIds, markets: selectedMarkets, lookback_years: lookback }
-    ++readVersion
+    const version = ++readVersion
     if (settings.open) settings.close()
     refreshButton.disabled = true
     settingsButton.disabled = true
@@ -222,12 +237,16 @@
     for (const input of root.querySelectorAll('[data-trade-sku], [data-trade-market], [data-trade-lookback]')) input.disabled = true
     try {
       let result = await sendSync(base)
+      if (version !== readVersion) return
+      savedSelection = skuIds
+      dirty = false
       updateState(result.state)
       while (!result.done) {
         progress.max = result.total
         progress.value = result.cursor
         status(`正在同步 ${result.cursor}/${result.total}，本轮读回 ${result.observations} 条…`, 'working')
         result = await sendSync({ ...base, run_id: result.run_id, cursor: result.cursor })
+        if (version !== readVersion) return
         updateState(result.state)
       }
       const run = result.state.runs?.find(item => item.id === result.run_id)
@@ -247,6 +266,8 @@
     }
   })
 
+  // Keep the last accepted query separate from unsubmitted choices in the dialog.
+  let savedSelection = []
   let dirty = true
   let readVersion = 0
   async function readSaved() {
@@ -254,7 +275,7 @@
     const version = ++readVersion
     dirty = false
     try {
-      const payload = await loadState()
+      const payload = await loadState(savedSelection)
       if (version !== readVersion) return
       updateState(payload)
       status(payload.snapshot_count ? '已读回当前账号保存的贸易快照；选择市场后可显式刷新。' : '尚无贸易快照；选择 SKU 和市场后可显式查询。')
@@ -267,6 +288,8 @@
   document.addEventListener('sku:hs-updated', () => {
     ++readVersion
     dirty = true
+    for (const box of [coverageBox, invalidBox, matrixBody, adviceList]) box.replaceChildren()
+    status('HS 编码已更新，正在重新核对已保存的需求数据…')
     if (!root.closest('[hidden]')) readSaved()
   })
   document.addEventListener('pd:show', event => {

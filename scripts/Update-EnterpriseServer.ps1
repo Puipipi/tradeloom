@@ -77,12 +77,17 @@ try {
   Copy-Item -LiteralPath (Join-Path $root 'server-config.json') -Destination $recovery
   'prepared: old app and cold database must be recovered together; never restore code alone after migration.' | Set-Content -LiteralPath (Join-Path $recovery 'state.txt')
   Move-Item -LiteralPath $app -Destination (Join-Path $recovery 'app')
-  try { Move-Item -LiteralPath $staged -Destination $app } catch {
-    # No database migration has started; restore the old application only here.
+  $activated = $false
+  try {
+    Move-Item -LiteralPath $staged -Destination $app
+    $activated = $true
+    'migration-starting: retain new app on failure; inspect private logs and recover old app/database together only while stopped.' | Set-Content -LiteralPath (Join-Path $recovery 'state.txt')
+  } catch {
+    # No migration has started. Put the staged copy back if the journal write failed.
+    if ($activated) { Move-Item -LiteralPath $app -Destination $staged }
     Move-Item -LiteralPath (Join-Path $recovery 'app') -Destination $app
     throw
   }
-  'migration-starting: retain new app on failure; inspect private logs and recover old app/database together only while stopped.' | Set-Content -LiteralPath (Join-Path $recovery 'state.txt')
   try {
     & (Join-Path $PSScriptRoot 'Start-EnterpriseServer.ps1') -DataRoot $root
     'completed: new application started; pre-upgrade app/database retained.' | Set-Content -LiteralPath (Join-Path $recovery 'state.txt')

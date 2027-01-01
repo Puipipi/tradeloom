@@ -1,0 +1,7 @@
+<p>在浏览器中将公开商品页另存为 HTML（仅网页），选择该文件即可检查。文件交给当前企业服务分析，不保留副本，不访问或修改网站。请勿上传登录后的页面。</p>
+<form method="post" action="{% url 'enterprise-owner-page-review' %}" enctype="multipart/form-data">
+  {% csrf_token %}
+  <label>公开网页文件（不超过 1 MB）<input type="file" name="page" accept=".html,.htm" required></label>
+  <button type="submit">检查页面内容</button>
+</form>
+{% include "enterprise_portal/product_post_calendar.html" %}

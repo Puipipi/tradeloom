@@ -1,29 +1,180 @@
 {% load static %}<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>个人报价草稿</title><link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}"><link rel="stylesheet" href="{% static 'enterprise_portal/portal.css' %}"></head><body class="portal business-page quote-page">
-<header class="portal-header"><a class="tl-home" href="{% url 'enterprise-workbench-overview' %}"><span aria-hidden="true">←</span> 返回工作总览</a><h1>个人报价草稿</h1><a href="/enterprise/business/quotation-sourcing/">供应商询价与回复</a></header><main class="portal-content">
+<header class="portal-header"><a class="tl-home" href="{% url 'enterprise-workbench-overview' %}"><span aria-hidden="true">←</span> 返回工作总览</a><h1>个人报价草稿</h1>{% if not access_lost %}<a href="/enterprise/business/quotation-sourcing/">供应商询价与回复</a>{% endif %}</header><main class="portal-content">
+{% if draft_list_retry %}
+<section role="alert"><p>报价草稿列表暂时无法读取，请重试。</p>
+<a href="?{{ draft_list_retry }}">重新读取</a></section>
+{% elif access_lost %}<p role="alert">{{ error }}</p>{% else %}
+{% if list_reloaded %}<p role="status">已重新读取报价草稿列表。</p>{% endif %}
+{% if not drafts and not source_error %}<p>当前没有报价草稿。</p>{% endif %}
 <p>只有你能查看和修改自己的草稿。保存后不会通知客户，也不会自动写入 ERP。</p>
+{% if draft and selected_revision %}<p role="note"><strong>整页打印仅供内部核对。</strong>本页含成本和毛利，请勿将整页交给客户。</p>{% endif %}
 {% if error %}<p role="alert">{{ error }}</p>{% endif %}
-{% if source_error %}<section><h2>报价来源需要重新选择</h2><p>本次没有保存报价。请从对应来源记录重新打开报价草稿表单。</p><a href="{% url 'enterprise-workbench-customers' %}">返回客户名录</a> · <a href="{% url 'enterprise-workbench-products' %}">返回市场试验</a></section>{% else %}<section><details {% if not drafts or error or market_origin or inquiry_origin %}open{% endif %}><summary>＋ 新建一份报价草稿</summary>{% if market_origin %}<p>原始来源：{{ market_origin.candidate_label }} · {{ market_origin.search_product }} / {{ market_origin.search_market }} · {{ market_origin.sku_code }} · {{ market_origin.country }} · {{ market_origin.window_start }} 至 {{ market_origin.window_end }}。来源标记为潜在客户。</p>{% endif %}{% if inquiry_origin %}<section aria-label="客户询盘来源"><h3>客户询盘复核来源</h3><details><summary>查看客户复核与工作簿定位</summary><p>客户记录 {{ inquiry_origin.customer_id }} · 询盘事件 {{ inquiry_origin.event_id }} · 复核 {{ inquiry_origin.review_id }} / 版本 {{ inquiry_origin.review_revision }} · 工作簿 {{ inquiry_origin.workbook_id }} · 映射版本 {{ inquiry_origin.mapping_revision }} · 快照 {{ inquiry_origin.snapshot_id }} · SHA-256 {{ inquiry_origin.source_sha256 }}</p><ul>{% for field, refs in inquiry_origin.field_sources.items %}<li>{% if field == 'party_text' %}客户称呼{% elif field == 'item_description' %}商品描述{% elif field == 'unit' %}单位{% else %}{{ field }}{% endif %}：{% for ref in refs %}来源 {{ ref.source_id }} / 快照 {{ ref.snapshot_id }} / 工作表 {{ ref.sheet_index }} / 单元格 {{ ref.coordinate }}{% if not forloop.last %}；{% endif %}{% endfor %}</li>{% endfor %}</ul></details><p>报价日期、有效期、价格依据和档位由你确认填写。</p></section>{% endif %}{% include "enterprise_portal/_owner_quote_form.html" with form_action="create" form_request_key=new_request_key initial=new_initial tier_rows=new_tier_rows source_token=source_token %}</details></section>{% endif %}
-{% if drafts %}<section><details {% if not draft %}open{% endif %}><summary>我创建的草稿 · 最近 {{ drafts|length }} 份</summary><ul>{% for item in drafts %}<li><a href="?draft={{ item.pk }}">{{ item.display_customer }} · {{ item.display_product }} · 版本 {{ item.latest_revision }} · 更新于 {{ item.updated_at|date:"Y-m-d H:i" }}</a></li>{% endfor %}</ul></details></section>{% endif %}
+{% if unfinished %}
+<section aria-label="未完成报价"><details {% if not working and not source_token and not draft %}open{% endif %}>
+  <summary>未完成报价 · {{ unfinished|length }} 份</summary>
+  <p>只保留最近 7 天的手工输入，最多 20 份。继续填写前请核对价格和日期。暂存不生成报价版本。</p>
+  <ul>{% for unfinished_quote in unfinished %}
+    <li><a href="?resume={{ unfinished_quote.pk }}">
+      {% if unfinished_quote.draft_id %}修订版本 {{ unfinished_quote.base_revision }}{% else %}新报价{% endif %} ·
+      {{ unfinished_quote.fields.customer_label|default:"客户待填" }} · {{ unfinished_quote.fields.item_label|default:"商品待填" }} ·
+      {{ unfinished_quote.touched|date:"m-d H:i" }} · 继续填写
+    </a>
+    <details><summary>丢弃</summary><form method="post" action="{% url 'enterprise-owner-quote-drafts' %}">
+      {% csrf_token %}<input type="hidden" name="action" value="discard_input">
+      <input type="hidden" name="request_key" value="{{ unfinished_quote.key }}">
+      <input type="hidden" name="copy_version" value="{{ unfinished_quote.version }}">
+      <button type="submit">确认丢弃这份暂存</button>
+    </form></details></li>
+  {% endfor %}</ul>
+</details></section>
+{% endif %}
+{% if quote_reread %}
+<section id="quote-reread" aria-label="内部档位核对">
+  <h2>核对数量档位</h2>
+  <p>按商品、数量和单位逐档对照。保存后空档会跳过，档号可能变化。各档金额不相加。</p>
+  {% if quote_reread.copy %}
+    <p>基于报价版本 {{ draft.latest_revision }}{% if request.POST.copy_version and request.POST.copy_version != "0" %}，本页暂存版本 {{ request.POST.copy_version }}{% endif %}。暂存不生成报价版本。
+      <a href="?resume={{ quote_reread.copy.pk }}">重新打开最新暂存</a></p>
+  {% endif %}
+  {% for group in quote_reread.groups %}
+    {% if group.rows == None %}<p>无法核对{{ group.label }}，请查看报价记录。</p>{% else %}
+    <h3>{{ group.label }} {{ group.version }} · {% if quote_reread.copy %}已填写 {% endif %}{{ group.rows|length }} 档</h3>
+    <p>{{ group.quote.customer_label|default:"客户待填" }} · {{ group.quote.item_label|default:"商品待填" }} · 报价币种 {{ group.quote.quote_currency|default:"待填" }} · 成本币种 {{ group.quote.basis_currency|default:"待填" }}</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>档位</th><th>数量及单位</th><th>单位成本</th><th>目标毛利 %</th>{% if not quote_reread.copy %}<th>该档金额</th>{% endif %}</tr></thead>
+      <tbody>{% for tier in group.rows %}
+        <tr>
+          <th scope="row">{{ tier.number|default:forloop.counter }}</th>
+          <td>{{ tier.quantity|default:"待填" }} {{ group.quote.quote_unit|default:"单位待填" }}</td>
+          <td>{{ tier.unit_cost|default:"待填" }}</td><td>{{ tier.target_margin_percent|default:"待填" }}</td>
+          {% if not quote_reread.copy %}<td>{{ tier.tier_total|default:"未记录" }}</td>{% endif %}
+        </tr>
+      {% endfor %}</tbody>
+    </table></div>
+    {% endif %}
+  {% endfor %}
+  <h3>本次输入 · 已填写 {{ quote_reread.entered }} 档</h3>
+  <p>已填写的档数含未填完整的档位。重新打开不会自动带入下方输入，请先记下要保留的修改，再到最新版本手动填写。</p>
+</section>
+{% endif %}
+{% if revision_conflict %}
+<section><h2>本次输入尚未保存</h2>
+<p>原页面的报价版本与当前版本不一致。下方保留本次输入供核对，不能直接覆盖新报价。</p>
+<a href="?draft={{ draft.pk }}">查看最新版本 {{ draft.latest_revision }}</a>
+{% include "enterprise_portal/_owner_quote_form.html" with form_action="review" %}
+</section>
+{% endif %}
+{% if source_error %}<section><h2>报价来源需要重新选择</h2><p>本次没有保存报价。请从对应来源记录重新打开报价草稿表单。</p><a href="{% url 'enterprise-workbench-customers' %}">返回客户名录</a> · <a href="{% url 'enterprise-workbench-products' %}">返回市场试验</a></section>{% else %}<section><details {% if not drafts or error and not draft or market_origin or inquiry_origin or working and not draft %}open{% endif %}><summary>＋ 新建一份报价草稿</summary>{% if market_origin %}<p>原始来源：{{ market_origin.candidate_label }} · {{ market_origin.search_product }} / {{ market_origin.search_market }} · {{ market_origin.sku_code }} · {{ market_origin.country }} · {{ market_origin.window_start }} 至 {{ market_origin.window_end }}。来源标记为潜在客户。</p>{% endif %}{% if inquiry_origin %}<section aria-label="客户询盘来源"><h3>客户询盘复核来源</h3><details><summary>查看客户复核与工作簿定位</summary><p>客户记录 {{ inquiry_origin.customer_id }} · 询盘事件 {{ inquiry_origin.event_id }} · 复核 {{ inquiry_origin.review_id }} / 版本 {{ inquiry_origin.review_revision }} · 工作簿 {{ inquiry_origin.workbook_id }} · 映射版本 {{ inquiry_origin.mapping_revision }} · 快照 {{ inquiry_origin.snapshot_id }} · SHA-256 {{ inquiry_origin.source_sha256 }}</p><ul>{% for field, refs in inquiry_origin.field_sources.items %}<li>{% if field == 'party_text' %}客户称呼{% elif field == 'item_description' %}商品描述{% elif field == 'unit' %}单位{% else %}{{ field }}{% endif %}：{% for ref in refs %}来源 {{ ref.source_id }} / 快照 {{ ref.snapshot_id }} / 工作表 {{ ref.sheet_index }} / 单元格 {{ ref.coordinate }}{% if not forloop.last %}；{% endif %}{% endfor %}</li>{% endfor %}</ul></details><p>报价日期、有效期、价格依据和档位由你确认填写。</p></section>{% endif %}{% include "enterprise_portal/_owner_quote_form.html" with form_action="create" form_request_key=new_request_key initial=new_initial tier_rows=new_tier_rows source_token=source_token %}</details></section>{% endif %}
+{% if drafts %}<section><details {% if not draft %}open{% endif %}>
+  <summary>我创建的草稿 · 共 {{ draft_page.paginator.count }} 份</summary>
+  <ul>{% for item in drafts %}<li>
+    <a href="?draft={{ item.pk }}&amp;quotes_page={{ draft_page.number }}">{{ item.display_customer }} · {{ item.display_product }} · 版本 {{ item.latest_revision }} · 更新于 {{ item.updated_at|date:"Y-m-d H:i" }} · 编号 {{ item.pk|stringformat:"s"|slice:":8" }}</a>
+  </li>{% endfor %}</ul>
+  {% if draft_page.has_other_pages %}<nav aria-label="个人报价草稿翻页">
+    {% if draft_page.has_previous %}<a href="?quotes_page={{ draft_page.previous_page_number }}">上一页</a>{% endif %}
+    第 {{ draft_page.number }} / {{ draft_page.paginator.num_pages }} 页
+    {% if draft_page.has_next %}<a href="?quotes_page={{ draft_page.next_page_number }}">下一页</a>{% endif %}
+  </nav>{% endif %}
+</details></section>{% endif %}
 {% if draft and selected_revision %}
 {% with quote=selected_revision.snapshot %}
-<section><h2>给客户的报价</h2><p>只列售价。复制前请确认品名、税运条件和有效期，复制下框文字即可。下方成本明细请留作内部核对。</p>
+{% if trade_copy_issue %}
+<p role="alert">原测算依据待核对，暂不提供给客户的报价文字。{{ trade_copy_issue }} 请核对下方原始依据，重新测算后再报价。</p>
+{% endif %}
+{% if selected_revision.revision != draft.latest_revision %}
+<p role="status">历史报价仅供内部核对。<a href="?draft={{ draft.pk }}">查看最新版本 {{ draft.latest_revision }}</a></p>
+{% elif quote_snapshot_mismatch %}
+<p role="alert">报价内容与保存凭据不一致，暂不能复制或转单。请核对原始依据后保存新版本。</p>
+{% elif quote_date_status == 'expired' %}
+<p role="status">报价已过期。请核对成本和有效期，保存新版本后再复制给客户。</p>
+{% elif missing_quote_values %}
+<p role="alert">报价档位或计价信息不完整，暂不能复制或转单。请核对数量、单位、币种、单价和金额后保存新版本。</p>
+{% elif not can_handoff %}
+<p role="status">报价日期或有效期缺失、无效或尚未生效。请核对原始依据后保存新版本。</p>
+{% elif not trade_copy_issue %}
+<section><h2>给客户的报价</h2><p>以下为已保存的版本 {{ selected_revision.revision }}，只列售价。复制前请确认品名、税运条件和有效期，复制下框文字即可。下方成本明细请留作内部核对。</p>
 <textarea aria-label="给客户的报价文字" readonly rows="6" style="width:100%">{{ quote.customer_label }} · {{ quote.item_label }}
 {% for tier in quote.calculation.tiers %}{{ tier.quantity }} {{ quote.quote_unit }}　单价 {{ tier.unit_price }} {{ quote.quote_currency }} / {{ quote.quote_unit }}　合计 {{ tier.tier_total }} {{ quote.quote_currency }}
 {% endfor %}有效至 {{ quote.valid_until }}</textarea></section>
-{% endwith %}<section><h2>内部核算 · 版本 {{ selected_revision.revision }}</h2>
-  <p>{{ selected_revision.snapshot.customer_label }} · {{ selected_revision.snapshot.item_label }} · {{ selected_revision.snapshot.quote_currency }}/{{ selected_revision.snapshot.quote_unit }} · 有效至 {{ selected_revision.snapshot.valid_until }}</p>
+{% endif %}
+{% if can_start_order and can_handoff %}
+<section><h3>客户确认后转生产与采购</h3>
+{% if order_currency_issue %}<p role="status">{{ order_currency_issue }}</p>{% else %}
+{% for tier in quote.calculation.tiers %}<p><a class="button" href="{% url 'enterprise-trade-operations' %}?new=1&amp;quote={{ draft.pk }}&amp;version={{ selected_revision.revision }}&amp;tier={{ forloop.counter }}">按 {{ tier.quantity }} {{ quote.quote_unit }} · {{ tier.tier_total }} {{ quote.quote_currency }} 建单 →</a></p>{% endfor %}
+<p>先核对交期和每箱限重。建单不代表合同、采购或收款已登记。</p>{% endif %}</section>{% endif %}
+<section><h2>内部核算 · 版本 {{ selected_revision.revision }}</h2>
+  {% if trade_sheet_notice %}
+  <p role="note"><strong>原稿测算来源</strong>　{{ trade_sheet_notice.warning }}
+    <a href="{% url 'enterprise-trade-operations' %}?order={{ trade_sheet_notice.order_id }}&amp;tab=cost&amp;sheet_ref={{ trade_sheet_notice.step }}">回看测算 #{{ trade_sheet_notice.step }} 的表格来源</a></p>
+  {% endif %}
+  <p>{{ quote.customer_label }} · {{ quote.item_label }} · {{ quote.quote_currency }}/{{ quote.quote_unit }} · 有效至 {{ quote.valid_until }}</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>数量</th><th>单位成本</th><th>目标毛利率</th><th>报价单价</th><th>档位金额</th><th>舍入后毛利率</th></tr></thead>
+    <tbody>{% for tier in review_tiers %}<tr>
+      <td>{{ tier.quantity }} {{ quote.quote_unit }}</td><td>{{ tier.cost_label }} {{ quote.quote_currency }}</td>
+      <td>{{ tier.target_margin_percent }}%</td><td>{{ tier.unit_price }} {{ quote.quote_currency }} / {{ quote.quote_unit }}</td>
+      <td>{{ tier.tier_total }} {{ quote.quote_currency }}</td><td>{{ tier.realized_margin_percent }}%</td>
+    </tr>{% endfor %}</tbody>
+  </table></div>
+  {% if quote.pricing_basis.type == 'manual_after_supplier.v1' %}
+    <p role="status">本版本由老板明确切换为手工成本依据。先前的供应商来源可在历史报价版本中核对。</p>
+  {% endif %}
+  {% for tier in quote.supplier_basis.tiers %}
+    <p>第 {{ forloop.counter }} 档 · {{ tier.terms.supplier }} · 进价 {{ tier.terms.unit_price }} {{ tier.terms.currency }}/{{ tier.terms.unit }}
+      {% if tier.terms.tax_basis == "included" %}（含税）{% elif tier.terms.tax_basis == "excluded" %}（未含税）{% endif %}
+      {% if tier.budget_yards_per_metre %} · 预算系数 {{ tier.budget_yards_per_metre }} 码/米，备料和起订量按实际长度核对{% endif %}</p>
+  {% endfor %}
+  <p>成本依据有效期 {{ quote.basis_date }} 至 {{ quote.basis_valid_until }} · {{ quote.basis_currency }}。请核对税费、汇率和计量单位。</p>
   {% if selected_revision.snapshot.origin.type == 'owner_market_trial_selected_prospect.v1' %}<section aria-label="报价原始来源"><h3>原始来源：已选择的潜在客户</h3><p>{{ selected_revision.snapshot.origin.sku_code }} · {{ selected_revision.snapshot.origin.country }} · {{ selected_revision.snapshot.origin.window_start }} 至 {{ selected_revision.snapshot.origin.window_end }}</p><p>{{ selected_revision.snapshot.origin.candidate_label }} · 搜索：{{ selected_revision.snapshot.origin.search_product }} / {{ selected_revision.snapshot.origin.search_market }}</p><p>这里保留创建时选择的潜客来源，报价字段可继续修改。</p></section>{% endif %}
   {% if selected_revision.snapshot.origin.type == 'owner_customer_inquiry_review.v1' %}<section aria-label="报价原始来源"><h3>原始来源：客户询盘复核</h3><details><summary>查看客户复核与工作簿定位</summary><p>客户记录 {{ selected_revision.snapshot.origin.customer_id }} · 询盘事件 {{ selected_revision.snapshot.origin.event_id }} · 复核 {{ selected_revision.snapshot.origin.review_id }} / 版本 {{ selected_revision.snapshot.origin.review_revision }} · 工作簿 {{ selected_revision.snapshot.origin.workbook_id }} · 映射版本 {{ selected_revision.snapshot.origin.mapping_revision }} · 快照 {{ selected_revision.snapshot.origin.snapshot_id }} · SHA-256 {{ selected_revision.snapshot.origin.source_sha256 }}</p><ul>{% for field, refs in selected_revision.snapshot.origin.field_sources.items %}<li>{% if field == 'party_text' %}客户称呼{% elif field == 'item_description' %}商品描述{% elif field == 'unit' %}单位{% else %}{{ field }}{% endif %}：{% for ref in refs %}来源 {{ ref.source_id }} / 快照 {{ ref.snapshot_id }} / 工作表 {{ ref.sheet_index }} / 单元格 {{ ref.coordinate }}{% if not forloop.last %}；{% endif %}{% endfor %}</li>{% endfor %}</ul></details></section>{% endif %}
-  <p>依据：{{ selected_revision.snapshot.basis_evidence }}（{{ selected_revision.snapshot.basis_date }} 至 {{ selected_revision.snapshot.basis_valid_until }}；币种 {{ selected_revision.snapshot.basis_currency }}）</p>
-  {% if selected_revision.snapshot.supplier_basis %}<section aria-label="供应商成本依据"><h3>供应商成本来源（不可变快照）</h3><p>询价 {{ selected_revision.snapshot.supplier_basis.sourcing_id }} · {{ selected_revision.snapshot.supplier_basis.currency }}/{{ selected_revision.snapshot.supplier_basis.unit }} · 样费处理：{{ selected_revision.snapshot.supplier_basis.sample_fee_policy }} · 单位成本舍入：{{ selected_revision.snapshot.supplier_basis.cost_rounding }}</p><ul>{% for tier in selected_revision.snapshot.supplier_basis.tiers %}<li>{{ tier.quantity }}：回复 {{ tier.terms.supplier }} / {{ tier.terms.reference }}（{{ tier.reply_id }}，SHA-256 {{ tier.reply_digest }}）；供应商原始依据 {{ tier.terms.source }}；报价 {{ tier.terms.source_date }}，有效至 {{ tier.terms.valid_until }}；{{ tier.terms.unit_price }} {{ tier.terms.currency }}/{{ tier.terms.unit }}，数量门槛 {{ tier.terms.min_quantity }}，单色起订量 {{ tier.terms.moq_per_color }}；税费 {{ tier.terms.tax_basis }}{% if tier.terms.tax_rate %} {{ tier.terms.tax_rate }}{% endif %}，本档运费 {{ tier.terms.freight }}，另收样费 {{ tier.terms.sample_fee }}（{% if tier.terms.sample_fee_included_in_quote %}已明确分摊至本报价成本{% else %}未分摊；正数会阻止核价{% endif %}：{{ tier.terms.sample_terms }}），交期 {{ tier.terms.lead_time }}；核算单位成本 {{ tier.unit_cost }}</li>{% endfor %}</ul></section>{% endif %}
-  {% if selected_revision.snapshot.pricing_basis.type == 'manual_after_supplier.v1' %}<p role="status">本版本由老板明确切换为手工成本依据；先前供应商来源仅保留在历史报价版本。先前来源摘要 SHA-256 {{ selected_revision.snapshot.pricing_basis.prior_supplier_basis_sha256 }}。</p>{% endif %}
-  <p>客户身份：仅由企业老板输入的未关联标签。价格依据按原文记录；不代表系统已独立核实依据真伪。</p>
-  <div class="table-wrap"><table><thead><tr><th>数量</th><th>单位成本</th><th>输入目标毛利 %</th><th>核算单位售价</th><th>档位金额</th><th>舍入后毛利 %</th></tr></thead><tbody>{% for tier in selected_revision.snapshot.calculation.tiers %}<tr><td>{{ tier.quantity }} {{ selected_revision.snapshot.quote_unit }}</td><td>{{ tier.unit_cost }} {{ selected_revision.snapshot.quote_currency }}</td><td>{{ tier.target_margin_percent }}%</td><td>{{ tier.unit_price }} {{ selected_revision.snapshot.quote_currency }}/{{ selected_revision.snapshot.quote_unit }}</td><td>{{ tier.tier_total }} {{ selected_revision.snapshot.quote_currency }}</td><td>{{ tier.realized_margin_percent }}%</td></tr>{% endfor %}</tbody></table></div>
-  <p>用单位成本除以（1 − 目标毛利率），单价向上保留 {{ selected_revision.snapshot.calculation.precision }} 位小数。请另行核对税费、汇率和计量单位。</p>
-  {% if selected_revision.revision == draft.latest_revision %}<details><summary>基于当前版本填写并保存新版本</summary>{% include "enterprise_portal/_owner_quote_form.html" with form_action="revise" form_request_key=revision_request_key %}</details>{% endif %}
+  <details style="overflow-wrap:anywhere"{% if trade_copy_issue %} open{% endif %}>
+    <summary>核对成本原值、计算规则和报价依据</summary>
+    <p>用单位成本除以（1 − 目标毛利率），单价向上保留 {{ quote.calculation.precision }} 位小数。表中的省略号表示还有后续小数位。</p>
+    <ul>{% for tier in quote.calculation.tiers %}<li>第 {{ forloop.counter }} 档 · {{ tier.quantity }} {{ quote.quote_unit }} · 单位成本原值 {{ tier.unit_cost }} {{ quote.quote_currency }}</li>{% endfor %}</ul>
+    <p>依据：{{ quote.basis_evidence }}</p>
+    {% if quote.pricing_basis.type == 'manual_after_supplier.v1' %}<p>先前来源摘要 SHA-256 {{ quote.pricing_basis.prior_supplier_basis_sha256 }}</p>{% endif %}
+    {% if quote.supplier_basis %}<section aria-label="供应商成本依据"><h3>供应商成本来源（不可变快照）</h3>
+      <p>询价 {{ quote.supplier_basis.sourcing_id }} · {{ quote.supplier_basis.currency }}/{{ quote.supplier_basis.unit }}</p>
+      {% for tier in quote.supplier_basis.tiers %}
+        <h4>第 {{ forloop.counter }} 档 · {{ tier.quantity }} {{ quote.supplier_basis.unit }} · {{ tier.terms.supplier }} / {{ tier.terms.reference }}</h4>
+        <p>回复规格与颜色：{{ tier.terms.specification|default:"未记录" }}</p>
+        {% if tier.terms.yards_per_kg %}<p>实测依据 · {{ tier.terms.yield_width_mm }} mm · 每公斤 {{ tier.terms.yards_per_kg }} 码 · {{ tier.terms.yield_source }} · {{ tier.terms.yield_date }}。米码按实际长度换算，1 码 = 0.9144 米。</p>{% endif %}
+        {% if tier.worksheet_yards_per_metre %}<p>按表内近似 {{ tier.worksheet_yards_per_metre }} 码/米估价，实际长度口径每米成本 {{ tier.physical_unit_cost }} {{ tier.terms.currency }}。起订量和备料仍按实际长度核对。</p>{% endif %}
+        <p>供应商原始依据 {{ tier.terms.source }} · 报价 {{ tier.terms.source_date }}，有效至 {{ tier.terms.valid_until }} · 交期 {{ tier.terms.lead_time }}</p>
+        <p>进价 {{ tier.terms.unit_price }} {{ tier.terms.currency }}/{{ tier.terms.unit }} · 数量门槛 {{ tier.terms.min_quantity }} · 单色起订量 {{ tier.terms.moq_per_color }} · 税费 {{ tier.terms.tax_basis }}{% if tier.terms.tax_rate %} {{ tier.terms.tax_rate }}{% endif %}</p>
+        <p>本档运费 {{ tier.terms.freight }} · 另收样费 {{ tier.terms.sample_fee }}（{% if tier.terms.sample_fee_included_in_quote %}已明确分摊至本报价成本{% else %}未分摊，正数会阻止核价{% endif %}，{{ tier.terms.sample_terms }}）</p>
+        {% if tier.budget_yards_per_metre %}
+          <p>按 1 码 = 0.9144 米精确换算，每米成本为 {{ tier.physical_unit_cost }} {{ tier.terms.currency }}。
+            按预算计算材料和相应税额后，每米成本为 {{ tier.unit_cost }} {{ tier.terms.currency }}。运费和样费按原额分摊。</p>
+        {% else %}
+          <p>核算单位成本 {{ tier.unit_cost }} {{ quote.supplier_basis.currency }}/{{ quote.supplier_basis.unit }}</p>
+        {% endif %}
+        <p>回复 {{ tier.reply_id }} · SHA-256 {{ tier.reply_digest }}</p>
+      {% endfor %}
+      <p>样费处理原文：{{ quote.supplier_basis.sample_fee_policy }}</p>
+      <p>单位成本舍入原文：{{ quote.supplier_basis.cost_rounding }}</p>
+    </section>{% endif %}
+    <p>客户称呼由企业老板填写，尚未关联客户。价格依据按原文记录，请自行核实。</p>
+  </details>
+  {% endwith %}
+  {% if selected_revision.snapshot.negotiation and not quote_snapshot_mismatch %}
+  {% with n=selected_revision.snapshot.negotiation %}
+  <details><summary>本轮议价 · {{ n.date }} · {{ n.quantity }} {{ selected_revision.snapshot.quote_unit }} · {{ n.previous_price }} → {{ n.price }}</summary>
+  <p>内部核对 · <a href="?draft={{ draft.pk }}&amp;revision={{ n.parent }}">上版 {{ n.parent }}</a> · {{ selected_revision.snapshot.quote_currency }}/{{ selected_revision.snapshot.quote_unit }}。客户还价 {{ n.buyer_price|default:"未登记" }}，我方变动 {{ n.difference }}。{{ n.comparison }}。记录不表示已发送或成交。</p>
+  <p>{{ n.reason }}</p>
+  <p>历史成交 {{ n.evidence.history }} · {{ n.evidence.history_source }}。{% if n.evidence.peer_kind == "factory" %}工厂成品对客价{% else %}同行对客价{% endif %} {{ n.evidence.peer }} · {{ n.evidence.peer_source }}。</p>
+  <p>反推 {{ n.evidence.retail_low }} 至 {{ n.evidence.retail_high }} · {{ n.evidence.retail_source }}。完整保本 {{ n.evidence.break_even }} · {{ n.evidence.break_even_source }}，硬底线 {{ n.reference.floor }}。</p>
+  {% if n.reference.first %}<p>首报参考 {{ n.reference.first }}，让步至 {{ n.reference.lower }}，空间 {{ n.reference.room }}。</p>{% else %}<p>暂无共同可报价格。</p>{% endif %}
+  </details>{% endwith %}{% endif %}
+  {% if can_handoff and can_negotiate and not working and not error %}
+  <p><a href="?negotiation={{ selected_revision.pk }}">首报与让步试算 · 仅供内部复核 · 记录议价</a></p>
+  {% endif %}
+  {% if selected_revision.revision == draft.latest_revision %}<details{% if error or working %} open{% endif %}><summary>基于当前版本填写并保存新版本</summary>
+  {% if selected_revision.snapshot.supplier_basis %}<p>手工单位成本最多填 8 位小数。若原值超出，请核对后自行填写，系统不会自动舍入成本。</p>{% endif %}
+  {% include "enterprise_portal/_owner_quote_form.html" with form_action="revise" form_request_key=revision_request_key %}</details>{% endif %}
   <section><h3>ERPNext 报价草稿</h3>
     <p>只对当前报价版本创建未提交的 Quotation 草稿。请填写 ERP 中的精确 Company、Customer、Item 编号；不会从客户称呼或商品名称猜测身份。服务器会用只读适配器逐条核实记录和币种。数量与单价从所选已保存档位读取，表单不接受改价。报价单位必须与该 ERP Item 的库存单位完全相同；此处不做单位换算。不会提交、发送邮件或创建第二份报价。</p>
-    {% if selected_revision.revision == draft.latest_revision %}
+    {% if can_handoff %}
       <form method="post" action="{% url 'enterprise-owner-quote-drafts' %}">{% csrf_token %}
         <input type="hidden" name="action" value="erpnext_create_draft">
         <input type="hidden" name="revision_id" value="{{ selected_revision.pk }}">
@@ -34,15 +185,19 @@
         <label><input type="checkbox" name="mapping_confirmed" value="yes" required>我已在 ERPNext 中核对以上精确记录编号及其含义。</label>
         <button type="submit">创建 ERPNext 报价草稿</button>
       </form>
-    {% else %}<p role="status">此版本已过时，不能创建新的 ERP 草稿。</p>{% endif %}
+    {% elif selected_revision.revision != draft.latest_revision %}<p role="status">此版本已过时，不能创建新的 ERP 草稿。</p>
+    {% elif quote_snapshot_mismatch %}<p role="status">报价内容待核对，不能创建新的 ERP 草稿。</p>
+    {% else %}<p role="status">当前不在报价有效期内，不能创建新的 ERP 草稿。</p>{% endif %}
     {% if erp_links %}<h4>此版本已有 ERP 操作</h4><ul>{% for link in erp_links %}<li>
       数量档 {{ link.mapping.quantity }}：
       {% if link.operation %}{{ link.operation.get_status_display }}{% else %}操作准备尚未确认{% endif %}
       {% if link.operation.remote_name %} · ERP 草稿 {{ link.operation.remote_name }}{% endif %}
       {% if link.operation.error_code %} · 错误代码 {{ link.operation.error_code }}{% endif %}
-      {% if link.operation.status != "succeeded" %}<form method="post" action="{% url 'enterprise-owner-quote-drafts' %}">{% csrf_token %}<input type="hidden" name="action" value="erpnext_reconcile"><input type="hidden" name="link_id" value="{{ link.pk }}"><button type="submit">读取并调和同一操作</button></form>{% endif %}
+      {% if link.operation and link.operation.status != "succeeded" or not link.operation and can_handoff %}<form method="post" action="{% url 'enterprise-owner-quote-drafts' %}">{% csrf_token %}<input type="hidden" name="action" value="erpnext_reconcile"><input type="hidden" name="link_id" value="{{ link.pk }}"><button type="submit">读取并调和同一操作</button></form>{% endif %}
     </li>{% endfor %}</ul>{% endif %}
   </section>
 </section>
-<section><h2>追加式版本记录</h2><ol>{% for version in history %}<li><a href="?draft={{ draft.pk }}&amp;revision={{ version.revision }}">版本 {{ version.revision }}</a> · {{ version.created_at|date:"Y-m-d H:i:s" }} · {{ version.snapshot.item_label }} · {{ version.snapshot.valid_until }}</li>{% endfor %}</ol></section>{% endif %}
-</main>{% include "enterprise_portal/live_permissions.html" %}</body></html>
+<section><h2>追加式版本记录</h2><ol>{% for version in history %}<li><a href="?draft={{ draft.pk }}&amp;revision={{ version.revision }}&amp;quotes_page={{ draft_page.number }}">版本 {{ version.revision }}</a> · {{ version.created_at|date:"Y-m-d H:i:s" }} · {{ version.snapshot.item_label }} · {{ version.snapshot.valid_until }}{% if version.snapshot.negotiation %} · 议价 {{ version.snapshot.negotiation.date }} · {{ version.snapshot.negotiation.quantity }} {{ version.snapshot.quote_unit }} · {{ version.snapshot.negotiation.previous_price }} → {{ version.snapshot.negotiation.price }} {{ version.snapshot.quote_currency }}{% endif %}</li>{% endfor %}</ol></section>{% endif %}
+{% endif %}
+</main>{% include "enterprise_portal/live_permissions.html" %}
+<script defer src="{% static 'enterprise_portal/quote-working.js' %}"></script></body></html>

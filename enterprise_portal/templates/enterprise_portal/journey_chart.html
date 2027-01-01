@@ -1,0 +1,34 @@
+{% load l10n %}
+{% with total=first|add:second %}
+  {% if metric %}<a class="jr-metric" id="jr-{{ metric }}" href="{{ ops }}?report=risks&amp;reminder={{ metric }}&amp;asof={{ asof|date:'Y-m-d' }}">{% endif %}
+  <span class="jr-title">
+    <svg class="jr-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      {% if icon == "truck" %}
+        <path d="M3 17H2V5h12v12H8m6-9h4l4 5v4h-1m-5 0h-2"/><circle cx="5.5" cy="17" r="2.5"/><circle cx="18.5" cy="17" r="2.5"/>
+      {% elif icon == "people" %}
+        <circle cx="9" cy="7" r="4"/><path d="M2 21v-2a6 6 0 0 1 6-6h2a6 6 0 0 1 6 6v2M16 4a4 4 0 0 1 0 7m2 3a6 6 0 0 1 4 6v1"/>
+      {% else %}
+        <rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18M9 15l2 2 4-4"/>
+      {% endif %}
+    </svg>
+    <b>{{ title }}</b>
+    <span><strong class="jr-value">{{ total }}</strong> {{ unit }}</span>
+  </span>
+  {% if metric %}</a>{% endif %}
+  <span class="jr-chart" role="{% if metric %}group{% else %}img{% endif %}" aria-label="{{ first_label }} {{ first }} · {{ second_label }} {{ second }}">
+    {% if metric %}<a class="jr-subtotal" id="jr-{{ metric }}-{{ first_scope }}" href="{{ ops }}?report=risks&amp;reminder={{ metric }}&amp;segment={{ first_scope }}&amp;asof={{ asof|date:'Y-m-d' }}">{% endif %}
+    <span>{{ first_label }}</span>
+    <svg aria-hidden="true" viewBox="0 0 {{ total|default:1|unlocalize }} 1" preserveAspectRatio="none">
+      {% if first %}<rect class="jr-fill" width="{{ first|unlocalize }}" height="1"/>{% endif %}
+    </svg>
+    <b>{{ first }}</b>
+    {% if metric %}</a>{% endif %}
+    {% if metric %}<a class="jr-subtotal" id="jr-{{ metric }}-{{ second_scope }}" href="{{ ops }}?report=risks&amp;reminder={{ metric }}&amp;segment={{ second_scope }}&amp;asof={{ asof|date:'Y-m-d' }}">{% endif %}
+    <span>{{ second_label }}</span>
+    <svg aria-hidden="true" viewBox="0 0 {{ total|default:1|unlocalize }} 1" preserveAspectRatio="none">
+      {% if second %}<rect class="jr-fill" width="{{ second|unlocalize }}" height="1"/>{% endif %}
+    </svg>
+    <b>{{ second }}</b>
+    {% if metric %}</a>{% endif %}
+  </span>
+{% endwith %}

@@ -1,0 +1,5 @@
+{% if joint_count %}
+<aside role="alert">齐出交期风险 · {{ joint_count }} 单部分齐套，需优先核对。
+<a href="?report=readiness&amp;page={{ joint_page }}#ready-{{ joint_first.pk }}">{{ joint_first.number }} · 交期 {{ joint_first.due|date:"Y-m-d" }} · {{ joint_first.missing.0 }} → 核对整单</a>
+<small>请核对缺料款与已齐款能否一起交货，勿仅按到料先后开工。</small></aside>
+{% elif ready_summary %}<small>当前没有需优先核对的部分齐套订单，其他缺料请查看齐套与排产。</small>{% endif %}

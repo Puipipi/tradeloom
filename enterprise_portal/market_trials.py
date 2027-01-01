@@ -8,8 +8,9 @@ import json
 import re
 from uuid import uuid4
 
+from django.core.paginator import Paginator
 from django.db import IntegrityError, transaction
-from django.db.models import F, OuterRef, Prefetch, Subquery, Window
+from django.db.models import F, OuterRef, Prefetch, Q, Subquery, Window
 from django.db.models.functions import RowNumber
 from django.utils import timezone
 
@@ -536,14 +537,34 @@ def link_customer_event(owner, trial_id, raw):
             raise MarketTrialError("客户事件关联未保存，请刷新后重试。") from None
 
 
-def trial_rows(owner, *, include_customer_events=True):
+def _buyer_conversion(inquiries, orders):
+    # Per buyer, compare first inquiry with last order. Dates don't establish
+    # the sequence of two events recorded on the same day.
+    paired = inquiries.keys() & orders.keys()
+    later = sum(orders[buyer] > inquiries[buyer] for buyer in paired)
+    same_day = sum(orders[buyer] == inquiries[buyer] for buyer in paired)
+    return {"buyers": len(inquiries), "later": later, "same_day": same_day,
+            "unmatched": len(orders) - later - same_day,
+            "percent": Decimal(later) * 100 / len(inquiries) if inquiries else None}
+
+
+def trial_rows(owner, *, include_customer_events=True, page=1, focus_id=None):
     outcomes = OwnerMarketTrialOutcome.objects.filter(owner=owner)
     if not include_customer_events:
         outcomes = outcomes.filter(customer_event__isnull=True)
-    rows = list(OwnerMarketTrial.objects.filter(owner=owner, sku__owner=owner).select_related("sku")
+    owned = OwnerMarketTrial.objects.filter(owner=owner, sku__owner=owner)
+    paginator = Paginator(owned.select_related("sku")
         .prefetch_related(Prefetch("outcomes", queryset=outcomes.select_related("customer_event__customer",
                                                                               "customer_event__alias")))
-        .order_by("-created_at", "id")[:50])
+        .order_by("-created_at", "id"), 50)
+    if focus_id:
+        # Earlier inserts can move the trial between opening and saving an outcome.
+        stamp = owned.filter(pk=focus_id).values_list("created_at", flat=True).first()
+        if stamp is not None:
+            ahead = owned.filter(Q(created_at__gt=stamp) | Q(created_at=stamp, id__lt=focus_id)).count()
+            page = 1 + ahead // paginator.per_page
+    result = paginator.get_page(page)
+    rows = result.object_list
     _annotate_product_reviews(rows)
     for row in rows:
         row.outcome_request_key = new_request_key()
@@ -585,14 +606,17 @@ def trial_rows(owner, *, include_customer_events=True):
         row.market_trial_recommendation = "比较只使用同市场、同分组、同时间窗且各 SKU 最新的老板记录；贸易数据仅作背景。"
 
     # Revalidate only the exact private candidate ids already immutably linked to
-    # inquiry outcomes. This is a single batched access check; narratives are unused.
+    # inquiry and order outcomes. One batched access check, no private narratives.
     inquiry_counts = {row.pk: None for row in rows}
     if include_customer_events:
+        event_kinds = {OwnerMarketTrialOutcome.Stage.INQUIRY: CustomerEvent.Kind.INQUIRY,
+                       OwnerMarketTrialOutcome.Stage.ORDERED: CustomerEvent.Kind.ORDER}
+        today = timezone.localdate()
         candidate_ids = set()
         for row in rows:
             for outcome in row.market_outcomes:
                 ref = outcome.source_reference or {}
-                if outcome.provenance == "customer_event_link" and outcome.stage == OwnerMarketTrialOutcome.Stage.INQUIRY:
+                if outcome.provenance == "customer_event_link" and outcome.stage in event_kinds:
                     candidate_id = (ref.get("candidate_id") if ref.get("schema") == "owner-market-trial-customer-event.v1" else None)
                     if candidate_id:
                         candidate_ids.add(candidate_id)
@@ -600,23 +624,35 @@ def trial_rows(owner, *, include_customer_events=True):
             customer_eligibility(owner.pk), pk__in=candidate_ids, candidate_type=PRIVATE,
         ).values_list("pk", flat=True)) if candidate_ids else set()
         for row in rows:
-            customer_ids = set()
+            inquiries, orders = {}, {}
             for outcome in row.market_outcomes:
+                outcome.event_in_conversion = False
                 event = outcome.customer_event
                 ref = outcome.source_reference or {}
                 if (outcome.provenance != "customer_event_link"
-                        or outcome.stage != OwnerMarketTrialOutcome.Stage.INQUIRY
-                        or event is None or event.event_type != CustomerEvent.Kind.INQUIRY
+                        or outcome.stage not in event_kinds
+                        or event is None or event.event_type != event_kinds[outcome.stage]
                         or event.source_candidate_id not in eligible_ids
                         or event.alias.decision != "confirmed" or event.alias.customer_id != event.customer_id
                         or ref.get("schema") != "owner-market-trial-customer-event.v1"
                         or ref.get("event_id") != event.pk or ref.get("customer_id") != event.customer_id
                         or ref.get("candidate_id") != event.source_candidate_id
-                        or not row.window_start <= event.occurred_on <= row.window_end):
+                        or event.occurred_on != outcome.occurred_on
+                        or not row.window_start <= event.occurred_on <= min(today, row.window_end)):
                     continue
-                customer_ids.add(event.customer_id)
-            inquiry_counts[row.pk] = len(customer_ids)
+                outcome.event_in_conversion = True
+                buyer, day = event.customer_id, event.occurred_on
+                if event.event_type == CustomerEvent.Kind.INQUIRY:
+                    inquiries[buyer] = min(day, inquiries.get(buyer, day))
+                else:
+                    orders[buyer] = max(day, orders.get(buyer, day))
+            inquiry_counts[row.pk] = len(inquiries)
+            row.buyer_conversion = _buyer_conversion(inquiries, orders)
 
+    # A previous page can contain a later observation for the same SKU and cohort.
+    # Keep the existing comparison window on the most recent 50 trials only.
+    if result.number > 1:
+        return result
     groups = {}
     for row in rows:  # already newest-first
         if not row.sku.active:
@@ -678,4 +714,4 @@ def trial_rows(owner, *, include_customer_events=True):
                               else "同组指标存在持平或取舍，没有 SKU 严格优于所有其他项。")
         peers[0].market_trial_comparison = displays
         peers[0].market_trial_recommendation = recommendation
-    return rows
+    return result

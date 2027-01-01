@@ -24,6 +24,7 @@ from .products.versions import (
     LEGACY_API_ACTOR,
     LEGACY_CSV_ACTOR,
     confirm_batch_revisions,
+    reviewed_images,
     sync_revision_from_product,
 )
 
@@ -317,7 +318,8 @@ class WorkbenchService:
             )
         return buffer.getvalue()
 
-    def parse_csv(self, csv_bytes: bytes, *, strict: bool = False, max_rows: int | None = None) -> list[dict[str, str]]:
+    def parse_csv(self, csv_bytes: bytes, *, strict: bool = False, max_rows: int | None = None,
+                  source_lines: list[int] | None = None) -> list[dict[str, str]]:
         try:
             text = csv_bytes.decode("utf-8-sig")
         except UnicodeDecodeError as exc:
@@ -339,7 +341,10 @@ class WorkbenchService:
                 if max_rows is not None and len(rows) >= max_rows:
                     raise UploadValidationError(f"CSV 最多允许 {max_rows} 行商品")
                 if strict and (None in row or None in row.values()):
-                    raise UploadValidationError("CSV 行中的列数与表头不一致")
+                    raise UploadValidationError(f"CSV 第 {reader.line_num} 行中的列数与表头不一致")
+                if source_lines is not None:
+                    # Physical end of the record, including skipped lines and quoted newlines.
+                    source_lines.append(reader.line_num)
                 rows.append({field: (row.get(field) or "").strip() for field in CSV_FIELDS})
         except csv.Error as exc:
             if not strict:
@@ -565,7 +570,9 @@ class WorkbenchService:
         }
 
     def _task_detail(self, task: Task) -> dict:
-        products = [self._product_dict(item) for item in task.products.all()]
+        rows = list(task.products.all())
+        decisions = reviewed_images(rows)
+        products = [self._product_dict(item, decisions) for item in rows]
         files = [
             {
                 "id": item.id,
@@ -583,7 +590,19 @@ class WorkbenchService:
         summary.update({"products": products, "files": files})
         return summary
 
-    def _product_dict(self, product: Product) -> dict:
+    def _product_dict(self, product: Product, decisions=None) -> dict:
+        if decisions is None:
+            decisions = reviewed_images([product])
+        image_url = None
+        if product.pk in decisions:
+            decision = decisions[product.pk]
+            if decision:
+                image_url = public_url(
+                    f"/api/workflow-tasks/{decision.workflow_id}/task-files/{decision.file_id}/preview"
+                    f"?review_id={decision.review_id}"
+                )
+        elif product.image_stored_name:
+            image_url = public_url(f"{settings.MEDIA_URL}{product.image_stored_name}")
         return {
             "id": product.id,
             "task_id": product.task_id,
@@ -594,11 +613,7 @@ class WorkbenchService:
             "size": product.size,
             "color": product.color,
             "image_filename": product.image_filename,
-            "image_url": (
-                public_url(f"{settings.MEDIA_URL}{product.image_stored_name}")
-                if product.image_stored_name
-                else None
-            ),
+            "image_url": image_url,
             "missing_fields": product.missing_fields,
             "updated_at": _iso(product.updated_at),
         }

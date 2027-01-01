@@ -1,0 +1,78 @@
+{% url 'enterprise-trade-shipping' as shipping %}
+{% with report=cash_health %}
+<nav class="tabs" aria-label="现金流导航">
+  <a href="?report=risks">← 返回经营总览</a>
+  <a href="?report=turnover">每月收支走势</a>
+  <a href="?report=risks#funds">试算未来 30 / 60 / 90 天资金缺口</a>
+  <a href="{{ shipping }}">出货与收款 →</a>
+</nav>
+<section>
+  <form method="get" class="bar">
+    <input type="hidden" name="report" value="cash_health">
+    <label>记账月份 <input type="month" name="month" required min="2000-01" max="{{ report.current }}" value="{{ report.month }}"></label>
+    <button class="primary">查看收支</button>
+  </form>
+  <p>本账号名下全部订单{% if report.month == report.current %}，截至 {{ today|date:"Y-m-d" }}{% endif %}。按记账日分币种统计，净额为客户到账减退款、减实际支出。未登记的收支、未收付账款和期初余额不在内。</p>
+  <p>日末累计从月初零起算，显示累计支出和退款超过到账最多的一天。实际资金是否够用，请结合可用余额和后续收支试算。流水不代表利润或已核销。</p>
+  {% if report.excluded %}<aside role="alert">有 {{ report.excluded }} 笔未计入，含无法归月的记录。下方金额仅含有效流水，请先核实原单。</aside>{% endif %}
+  {% if report.flagged %}<a href="?report=cash_health&amp;month={{ report.month }}&amp;attention=1#cash-lines">查看超预算或登记资料待核的 {{ report.flagged }} 笔流水</a>{% endif %}
+</section>
+{% for code,group in report.groups.items %}
+<section>
+  <h2>{{ code }} · {{ group.sign }}　{{ group.net }}</h2>
+  <div class="metrics">
+    <div>客户到账<b>{{ group.income }}</b></div>
+    <div>客户退款<b>{{ group.refunds }}</b></div>
+    <div>实际支出<b>{{ group.spent }}</b></div>
+    {% if group.low_day %}<div>累计净流出峰值<b>{{ group.draw }}</b>{{ group.low_day }} 日末</div>{% endif %}
+  </div>
+  <p><a href="?report=cash_health&amp;month={{ report.month }}&amp;currency={{ code }}#cash-lines">核对 {{ code }} 全部流水</a></p>
+  {% if group.expenses %}
+    <div class="scroll" tabindex="0" role="region" aria-label="{{ code }} 支出与预算">
+      <table>
+        <thead><tr><th>费用类别</th><th>全部实付</th><th>可比实付</th><th>对应预算</th><th>实付减预算</th><th>逐笔核对</th></tr></thead>
+        <tbody>{% for fee in group.expenses %}
+          <tr>
+            <th scope="row"><a href="?report=cash_health&amp;month={{ report.month }}&amp;currency={{ code }}&amp;category={{ fee.category|urlencode }}#cash-lines">{{ fee.category }} · {{ fee.count }} 笔</a></th>
+            <td>{{ fee.paid }}</td>
+            {% if fee.budget != None %}<td>{{ fee.compared }}</td><td>{{ fee.budget }}</td><td>{{ fee.difference }}</td>
+            {% else %}<td colspan="3">无可比预算</td>{% endif %}
+            <td>{% if fee.over %}<strong>超预算 {{ fee.over }} 笔，合计多付 {{ fee.excess }}</strong>{% endif %}
+            {% if fee.missing %}<p>{{ fee.missing }} 笔无有效预算，实付 {{ fee.unpriced }}</p>{% endif %}
+            {% if not fee.over and not fee.missing %}均在预算内{% endif %}</td>
+          </tr>
+        {% endfor %}</tbody>
+      </table>
+    </div>
+    <p>仅比较填有有效预算的支出，预算为 0 的也计入。逐笔超支不抵扣其他节余。点费用类别可核对流水和凭证。</p>
+  {% endif %}
+</section>
+{% empty %}<section>本月没有可计入的流水。请在「出货与收款」打开订单，到「到账与支出」核对实际收付。</section>{% endfor %}
+<section id="cash-lines" tabindex="-1">
+  <h2>流水与凭证{% if report.currency %} · {{ report.currency }}{% endif %}{% if report.category %} · {{ report.category }}{% endif %}{% if report.attention %} · 超预算或登记资料待核{% endif %}（{{ report.count }} 笔）</h2>
+  <p>核对超支时，先比对原件的金额、计费项目与约定报价。税费请交会计核实适用依据和凭证，差额不代表可节省金额。</p>
+  <p>只链接本单同号且归属明确的「收付款」原件。凭证位置或编号不能证明内容相符，下载前请核对版本。原件状态按本页查询。</p>
+  {% if report.currency or report.attention or report.page > 1 %}<a href="?report=cash_health&amp;month={{ report.month }}#cash-lines">查看全部流水</a>{% endif %}
+  {% for row in report.lines %}
+    <article>
+      <h3>{{ row.number }} · #{{ row.pk }}　{{ row.day|default:"日期不明" }}　{{ row.currency|default:"币种待核" }}</h3>
+      {% if row.direction %}
+        <p><a href="{{ shipping }}?order={{ row.order_id }}&amp;tab=payment#cash-entry-{{ row.pk }}">{{ row.direction }} {{ row.amount }}{% if row.category %} · {{ row.category }}{% endif %} · {{ row.ref|default:"缺少流水号" }}</a>
+        {% if row.budget != None %}　预算 {{ row.budget }}　{% if row.over %}<strong>比预算多付 {{ row.difference }}</strong>{% else %}差额 {{ row.difference }}{% endif %}{% endif %}</p>
+      {% else %}<p>未计入 · <a href="{{ shipping }}?order={{ row.order_id }}&amp;tab=payment">核对本单流水</a></p>{% endif %}
+      {% if row.issues %}<p>{{ row.issues|join:"、" }}</p>{% endif %}
+      {% if row.over %}<p>节支核对 · {% if row.category == "税费" %}请与会计核对计费期间和实付凭据，确认差额原因。
+        {% elif row.category == "货代" or row.category == "拖车" or row.category == "过磅" %}按同一柜次核对报价和附加费，确认是否重复分摊，再比较下次同条件报价。
+        {% elif row.category == "银行费用" %}核对本次固定扣费与费率，下次收款前比较各渠道实际到账。
+        {% else %}核对原预算是否漏项，再按相同数量和服务范围比较单价。{% endif %}</p>{% endif %}
+      {% if row.original %}<a href="?order={{ row.order_id }}&amp;tab=documents&amp;kind=payment&amp;original={{ row.original }}">下载第 {{ row.edition }} 版原件</a>
+      {% else %}{{ row.reason }}　<a href="?order={{ row.order_id }}&amp;tab=documents&amp;kind=payment#originals">查看本单归档</a>{% endif %}
+    </article>
+  {% empty %}<p>当前范围没有可显示的记录，请重新选择月份或查看全部流水。</p>{% endfor %}
+  {% if report.pages > 1 or report.page > 1 %}<nav class="tabs" aria-label="流水翻页">
+    {% if report.page > 1 %}<a href="?{{ report.query }}&amp;page={{ report.page|add:'-1' }}#cash-lines">上一页</a>{% endif %}
+    {% if report.page <= report.pages %}第 {{ report.page }} / {{ report.pages }} 页{% endif %}
+    {% if report.page < report.pages %}<a href="?{{ report.query }}&amp;page={{ report.page|add:'1' }}#cash-lines">下一页</a>{% endif %}
+  </nav>{% endif %}
+</section>
+{% endwith %}

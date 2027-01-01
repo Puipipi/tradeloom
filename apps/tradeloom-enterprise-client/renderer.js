@@ -51,7 +51,8 @@ async function updateDeepSeekKey(write) {
     if (deepSeekEditor === editor) {
       Object.assign(editor, result)
       showDeepSeekState(editor)
-      deepSeekStatus.textContent = result.configured ? '已保存。重开工作台后生效。' : '已移除。重开工作台后生效。'
+      const change = result.configured ? '已保存。' : '已移除。'
+      deepSeekStatus.textContent = change + '请先保存工作，彻底退出织贸再打开。若已收至托盘，请右键织贸图标选择「彻底退出」。'
     }
   } catch {
     if (deepSeekEditor === editor) deepSeekStatus.textContent = '无法更新本机密钥。请重新打开服务器与账号设置。'
@@ -134,6 +135,12 @@ if (new URLSearchParams(location.search).get('startup') === '1') {
   actions.hidden = true
   deepSeekSettings.hidden = true
   document.querySelector('#startup-motion').hidden = false
+  const elapsed = document.querySelector('#startup-elapsed')
+  const tick = () => { elapsed.textContent = '已等待 ' + Math.floor(performance.now() / 1000) + ' 秒' }
+  tick()
+  elapsed.hidden = false
+  const timer = setInterval(tick, 1000)
+  window.addEventListener('pagehide', () => clearInterval(timer), { once: true })
   status.textContent = '正在验证公司与登录会话。'
 } else {
   window.tradeloomEnterprise.getConfig().then(config => {
@@ -147,6 +154,11 @@ if (new URLSearchParams(location.search).get('startup') === '1') {
     showConnection()
   })
 }
+// Electron may prefix rejected IPC messages with the invoke channel.
+const expiredStepMessages = [
+  '验证码已失效，请重新输入账号密码获取验证码。', '验证请求已失效，请重新输入账号密码。',
+  '请先验证账号密码。', '账号状态已变化，请重新登录。',
+]
 async function perform(operation, pendingMessage = '正在验证…') {
   if (busy) return
   busy = true
@@ -156,7 +168,13 @@ async function perform(operation, pendingMessage = '正在验证…') {
   try {
     return await operation()
   } catch (error) {
-    status.textContent = error?.message || '操作失败，请重试。'
+    const message = String(error?.message || '操作失败，请重试。')
+    const expired = emailStep && expiredStepMessages.find(text => message.endsWith(text))
+    if (expired) {
+      setStep(false)
+      password.focus()
+    }
+    status.textContent = expired || message
     status.scrollIntoView({ block: 'nearest' })
   }
   finally { input.disabled = emailStep; busy = false; for (const item of document.querySelectorAll('button:not(#save-deepseek-key, #remove-deepseek-key)')) item.disabled = false; button.disabled = !emailStep && !confirmed }
@@ -191,7 +209,9 @@ checkButton.addEventListener('click', () => perform(async () => {
   if (address !== input.value) return
   checked = true
   checkButton.hidden = true
-  companyInfo.textContent = `企业名称：${company.companyName} · 企业标识：${company.companyId} · 连接地址：${company.serverOrigin}`
+  document.querySelector('#company-name').textContent = company.companyName
+  document.querySelector('#company-id').textContent = company.companyId
+  document.querySelector('#company-address').textContent = company.serverOrigin
   companyInfo.hidden = false
   confirmButton.hidden = false
   status.textContent = '请核对企业名称、企业标识和连接地址。'
@@ -232,7 +252,13 @@ form.addEventListener('submit', async event => {
       password.value = ''
       try {
         const result = await window.tradeloomEnterprise.signIn(credentials)
-        if (result?.step === 'email_code') { setStep(true); status.textContent = '请输入账号绑定邮箱收到的验证码。'; code.focus() }
+        if (result?.step === 'email_code') {
+          setStep(true)
+          status.textContent = result.resumed
+            ? '上次的验证码仍有效，本次未重复发送。请查看之前收到的邮件。'
+            : '请输入账号绑定邮箱收到的验证码。'
+          code.focus()
+        }
       } finally { credentials.password = '' }
     }
   }, pendingMessage)

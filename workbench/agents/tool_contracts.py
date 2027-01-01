@@ -130,6 +130,17 @@ _customer_event = _object(
         "created_at",
     ],
 )
+# event_payload() deliberately withholds the private workbook identity and evidence.
+_redacted_customer_event = {
+    **_customer_event,
+    "additionalProperties": False,
+    "properties": {
+        **_customer_event["properties"],
+        "source_candidate_id": {"type": "null"},
+        "payload": {"const": {}},
+        "source_refs": {"const": {}},
+    },
+}
 _customer_metric = _object(
     {
         "id": _string,
@@ -317,7 +328,7 @@ TOOL_CONTRACTS: dict[str, tuple[str, dict[str, Any], dict[str, Any]]] = {
     "read_customer_events": (
         "按数量上限读取指定客户的事件及来源引用。",
         _customer_tool_input(with_limit=True),
-        {"type": "array", "items": _customer_event},
+        {"type": "array", "items": {"oneOf": [_customer_event, _redacted_customer_event]}},
     ),
     "read_customer_metrics": (
         "按数量上限读取指定客户已保存的指标快照及输入事件和覆盖范围。",

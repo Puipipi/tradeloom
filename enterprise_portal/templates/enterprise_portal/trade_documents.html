@@ -12,20 +12,100 @@
 <a href="{% url 'enterprise-trade-shipping' %}?order={{ order.pk }}&tab=ship">出运</a>
 <a href="{% url 'enterprise-trade-shipping' %}?order={{ order.pk }}&tab=payment">到账与支出</a></header>
 <nav class="tabs">{% for k,title in kinds %}<a {% if kind == k %}aria-current="page"{% endif %} href="?order={{ order.pk }}&tab=documents&kind={{ k }}">{{ title }}</a>{% endfor %}</nav>
-<p>{% if stock %}请按本单备料逐行核对。实际到货后，去「收货与领料」登记。{% elif kind == 'payment' %}请对照银行流水核实款项。确认已收款后，去「到账与支出」登记一次。{% else %}请核对出货单和实际装运情况，再去「出运」登记。{% endif %}这里仅留核对记录。</p>
+<p>{% if stock %}请按本单备料逐行核对。实际到货后，去「收货与领料」登记。{% elif kind == 'payment' %}请将银行流水号填在单据号一列。按本单流水比对方向、金额、币种和已填日期。确认原件不会入账，尚未登记的请到「到账与支出」核实后登记一次。{% else %}请核对出货单和实际装运情况，再去「出运」登记。{% endif %}这里仅留核对记录。</p>
 {% if warning %}<aside role="alert">{{ warning }}</aside>{% endif %}
+<section id="originals"><details {% if file_form.is_bound or request.GET.filed %}open{% endif %}>
+<summary>归档凭据和照片 · {{ originals|length }} 份</summary>
+{% if request.GET.filed %}<p role="status">原件已归档。</p>{% endif %}
+<p>请只上传本单有权保存的资料。文件随订单保留，后续补交不会覆盖旧版。采购合同签章请从“采购回签”登记。</p>
+<p>归档报关单时，请先核对本单“已报关”进度和原件，类别选“报关单”，说明只填对应报关号。月度凭证包按该进度日期收录最新版。</p>
+<form method="post" enctype="multipart/form-data">{% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
+{% include "enterprise_portal/trade_fields.html" with form=file_form %}<button name="action" value="file_original">保存原件</button></form>
+{% for row in originals %}{% with d=row.details %}<p>{{ row.created|date:"Y-m-d H:i" }}　{{ d.category }} · {{ d.reference }}　第 {{ d.edition }} 版
+{% if row.missing_original %}原件缺失 · {{ d.filename }}{% else %}<a href="?order={{ order.pk }}&amp;tab=documents&amp;kind={{ kind }}&amp;original={{ row.pk }}">下载 {{ d.filename }}</a>{% endif %}</p>{% endwith %}{% endfor %}
+</details></section>
+<section><details><summary>导出本单内部核对资料（ZIP）</summary>
+<p>包含本单历次操作、客户反馈、采购价和收付款记录，可附采购签章和其他已归档原件。单次导出不超过 48 MB，请勿直接发给客户或供应商。</p>
+<form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
+<label><input type="checkbox" name="originals"> 包含已归档的本单采购签章和其他原件（含旧版）</label>
+<label><input type="checkbox" name="copies"> 附上签章对应的采购核对稿（仅关联版本，不含未关联的新稿）</label>
+<button name="action" value="evidence">导出内部资料</button></form></details></section>
 <section><details {% if warning or not pending and not checked %}open{% endif %}><summary>读入{{ label }}明细</summary>
 <form method="post" enctype="multipart/form-data">{% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
 <p>第一行填列名，列的顺序不限。可粘贴从表格复制的内容，也可选一个 xlsx 文件。只读第一张表，每次最多 200 条。</p>
 <p>{% if stock %}推荐列名　<strong>物料编号　数量　单位　日期</strong>。按本单备料中的编号或唯一名称匹配。无单位可留空。{% else %}推荐列名　<strong>单据号　金额　币种　日期</strong>。本单币种 {{ order.currency }}。{% endif %} 日期可省略，填写时用 2026-12-15 这样的格式。编号有前导零时，请先设为文本。</p>
+{% if read_attempt %}
+<aside id="source-reread">
+<p role="alert">本次未保存 · {{ read_attempt.description }}。{{ read_attempt.note }}</p>
+<p>本次输入来自本单第 {{ reread.revision|default:"未知" }} 版 · 本单当前第 {{ order.revision }} 版</p>
+{% if reread.batch %}
+<p>同表号 <a href="#source-current">{{ reread.batch }} · 已读入 {{ reread.actual }} 行</a>，包括已处理行。请对照下方记录。如需修订，请换新表号，仅带入改过的行。</p>
+{% if reread.input_only or reread.current_only %}
+<p>按{% if stock %}物料、数量、单位{% else %}单据号、金额、币种{% endif %}和日期逐行比较，保留各表原行号。相同内容按出现次数核对，不依据合计或行序。</p>
+{% if reread.input_only %}<details {% if reread.input_only|length <= 8 %}open{% endif %}><summary>仅本次输入 · {{ reread.input_only|length }} 行</summary>
+{% for r in reread.input_only %}<p>第 {{ r.line }} 行 · {{ r.fields|join:" · " }}</p>{% endfor %}</details>{% endif %}
+{% if reread.current_only %}<details {% if reread.current_only|length <= 8 %}open{% endif %}><summary>仅当前记录 · {{ reread.current_only|length }} 行</summary>
+{% for r in reread.current_only %}<p>第 {{ r.line }} 行 · {{ r.fields|join:" · " }}</p>{% endfor %}</details>{% endif %}
+{% else %}<p>识别列的内容和出现次数相同，未比较行序，请勿重复读入。</p>{% endif %}
+{% else %}<p>本单未找到同类型同表号的记录，无法比较。请先核对本单最新记录。</p>{% endif %}
+{% if pasted %}<a href="#source-input">返回本次填写</a>{% else %}<p>文件未保存，重试时请重新选择。</p>{% endif %}
+</aside>
+{% endif %}
 <div class="fields"><label>来源表号<input name="batch" value="{{ batch }}" required maxlength="60" placeholder="例如 {{ order.number }}-01"></label>
 <label>选取表格<input type="file" name="sheet" accept=".xlsx"></label>
-<label class="wide">或粘贴含列名的多行内容<textarea name="pasted" rows="4" maxlength="96000" placeholder="{% if stock %}物料编号&#9;数量&#9;单位&#10;M-01&#9;300&#9;米{% else %}单据号&#9;金额&#9;币种&#10;P-01&#9;1200&#9;{{ order.currency }}{% endif %}">{{ pasted }}</textarea></label></div>
+<label>原表明细行数（选填）<input name="expected_rows" value="{{ expected_rows }}" inputmode="numeric" maxlength="9">
+<small>填本表号应有的非空明细行数，不含列名、空行。未知请留空。</small></label>
+<label class="wide">或粘贴含列名的多行内容<textarea name="pasted" id="source-input" rows="4" maxlength="96000" placeholder="{% if stock %}物料编号&#9;数量&#9;单位&#10;M-01&#9;300&#9;米{% else %}单据号&#9;金额&#9;币种&#10;P-01&#9;1200&#9;{{ order.currency }}{% endif %}">{{ pasted }}</textarea></label></div>
 <button class="primary" name="action" value="read">生成待核对明细</button></form></details></section>
+{% if source_batches %}
+<section><h2>按来源表核对行数</h2>
+<p>实读包括待核对、已核对和已跳过的明细。核对原件或跳过不代表结清，不会自动入账。</p>
+{% if kind == "payment" %}<p>未匹配按本单流水核对，含同一张表内和跨表待区分的同号明细，不含已跳过的行。流水匹配不代表原件已核实。</p>
+{% elif stock %}<p>仅按本单备料核对未跳过的行，不代表到货或验收。</p>
+{% else %}<p>出货单未自动匹配，请人工核对。</p>{% endif %}
+{% for b in source_batches %}
+<article{% if reread.batch and reread.batch == b.batch %} id="source-current"{% endif %}><strong>{{ b.batch }}</strong> · {{ b.description }}
+{% if reread.batch and reread.batch == b.batch and pasted %}<a href="#source-input">返回本次填写</a>{% endif %}
+<p{% if b.warn %} role="alert"{% endif %}>{{ b.note }}</p>
+<p>待核对 {{ b.pending }} 行 · 已核对 {{ b.checked }} 行 · 已跳过 {{ b.skipped }} 行{% if b.unmatched != None %} · 未匹配或有差异 {{ b.unmatched }} 行{% endif %}</p></article>
+{% endfor %}</section>
+{% endif %}
+{% if comparison %}<section>
+<h2>采购计划与入库记录对照</h2>
+<p>只比所选原表，含待核对行，不含跳过行。「核对无误」只核原表，不代表验收，不改库存或账款。</p>
+{% if comparison.plans|length > 1 or comparison.deliveries|length > 1 or not comparison.lines %}
+<form method="get"><input type="hidden" name="order" value="{{ order.pk }}"><input type="hidden" name="tab" value="documents"><input type="hidden" name="kind" value="{{ kind }}">
+<label>采购计划<select name="plan_sheet" required><option value="">选择来源表</option>
+{% for key,rows in comparison.plans.items %}<option value="{{ key }}" {% if key in comparison.selected %}selected{% endif %}>{{ rows.0.batch }}</option>{% endfor %}</select></label>
+<fieldset><legend>入库记录 · 只勾选同一采购计划下互不重复的分批记录</legend>
+{% for key,rows in comparison.deliveries.items %}<label><input type="checkbox" name="receipt_sheet" value="{{ key }}" {% if key in comparison.incoming %}checked{% endif %}> {{ rows.0.batch }}</label>{% endfor %}</fieldset>
+<button>对照所选表</button></form>{% endif %}
+{% for row in comparison.lines %}<div class="order"><div>
+<strong>{{ row.code|default:"物料待核实" }}</strong>
+{% for p in row.purchase %}<div>采购 · {{ p.batch }} 第 {{ p.line }} 行　{{ p.ref }}　{{ p.value }} {{ p.unit|default:"单位未填" }} · {{ p.status|default:"待核对" }}</div>{% endfor %}
+{% for p in row.receipt %}<div>入库 · {{ p.batch }} 第 {{ p.line }} 行　{{ p.ref }}　{{ p.value }} {{ p.unit|default:"单位未填" }} · {{ p.status|default:"待核对" }}</div>{% endfor %}
+{% if row.total %}<div>所选入库表合计 {{ row.total }}</div>{% endif %}
+</div>{% if row.warning %}<em>{{ row.warning }}</em>{% else %}<span>两表数量相同</span>{% endif %}</div>
+{% empty %}<p>请核对来源表号，选择一张采购计划和至少一张入库记录。</p>{% endfor %}
+</section>{% endif %}
+{% if receipt_history %}
+<section id="receipt-history"><h2>本单同号来源与归档记录</h2>
+<p>编号和金额仅供查找，不能证明真伪或判定为同一份凭证。请核对原件后再逐行决定。</p>
+{% for h in receipt_history %}<article id="receipt-reference-{{ h.anchor }}">
+<strong>{{ h.ref }}</strong>
+{% if h.different %}<em>同号金额有差异，请核对各版明细。</em>{% endif %}
+{% for r in h.rows %}<p>{{ r.batch }} 第 {{ r.line }} 行 · {{ r.ref }} · {{ r.status|default:"待核对" }} · {{ r.value|default:"金额未填" }} {{ r.unit }} · {{ r.day|default:"日期未填" }}</p>{% endfor %}
+{% if h.files %}<p>同号收付款归档仅供核对，明细对应的原件版本未知。</p>
+{% for f in h.files %}<p>第 {{ f.details.edition }} 版 · {% if f.missing_original %}原件缺失{% else %}可在「归档凭据和照片」查看{% endif %} · {{ f.details.reference }} · {{ f.details.filename }} · 记录号 {{ f.pk }}</p>{% endfor %}
+{% endif %}
+</article>{% endfor %}</section>
+{% endif %}
 <section><h2>待核对 {{ pending|length }} 条{% if count %}　<em>{{ count }} 条需更正</em>{% endif %}</h2>
 {% if count %}<p>{% if stock %}物料未匹配时，先核实本单备料和单位。{% else %}请对照原件检查单号、金额和币种。本单使用 {{ order.currency }}，请勿直接改写外币金额。{% endif %}原表有误可跳过该行，改正后换一个表号，只带入改过的行。</p>{% endif %}
 {% for p in pending %}<div class="order"><div><small>{{ p.batch }} · 第 {{ p.line }} 行　{{ p.day }}</small>
 <div><strong>{{ p.ref|default:"缺少编号" }}</strong>　{{ p.value|default:"缺少数值" }} {{ p.unit }}{% if p.code %}　对应 {{ p.code }} · {{ p.name }}{% endif %}</div>
+{% if p.comparison %}<p>{{ p.comparison }}</p>{% endif %}
+{% if p.history_anchor %}<a href="#receipt-reference-{{ p.history_anchor }}">核对同号来源与归档记录</a>{% endif %}
 {% for issue in p.issues %}<em>{{ issue }}</em>　{% endfor %}</div>
 <form method="post" class="bar">{% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}"><input type="hidden" name="source" value="{{ p.pk }}">
 <button class="primary" name="action" value="confirm" {% if p.issues %}disabled{% endif %}>核对无误</button><button name="action" value="skip">跳过此行</button></form></div>
@@ -34,5 +114,6 @@
 {% for p in checked %}<div class="order"><strong>{{ p.status }} · {{ p.batch }} 第 {{ p.line }} 行</strong>
 <span>{{ p.ref|default:"缺少编号" }}　{{ p.value }} {{ p.unit }}　{{ p.day }}</span>
 {% if p.code %}<span>{{ p.code }} · {{ p.name }}</span>{% endif %} {% for issue in p.issues %}<em>{{ issue }}</em>{% endfor %}
+{% if p.comparison %}<span>当前流水 · {{ p.comparison }}</span>{% endif %}
 <small>处理于 {{ p.recorded|date:"Y-m-d H:i" }}</small></div>{% endfor %}</section>{% endif %}
 </main></body></html>

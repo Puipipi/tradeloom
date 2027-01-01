@@ -1,0 +1,38 @@
+{% if balances %}
+<section aria-labelledby="bridge-balances-heading">
+  <div class="row">
+    <h2 class="expand" id="bridge-balances-heading">本单往来余额</h2>
+    {% if balances.checked %}<span>回读于 <time datetime="{{ balances.checked_iso }}">{{ balances.checked }}</time></span>{% endif %}
+  </div>
+  {% if balances.status == "unavailable" %}
+    <p class="warning">{{ balances.message }}</p>
+  {% else %}
+    <p>{{ balances.message }}</p>
+    {% if balances.warnings %}<ul class="warning">{% for warning in balances.warnings %}<li>{{ warning }}</li>{% endfor %}</ul>{% endif %}
+    {% for row in balances.accounts %}
+      <article>
+        <h3>{{ row.label }}（{{ row.currency }}）</h3>
+        <dl class="grid">
+          {% if row.original != None %}
+            <div><dt>本单原约定</dt><dd>{{ row.original }}</dd></div>
+            {% if row.credits != None %}
+              <div><dt>ERP 已提交红字冲减</dt><dd>{{ row.credits }}</dd></div>
+              <div><dt>其中红字发票未结（带符号）</dt><dd>{{ row.credit_outstanding }}</dd></div>
+            {% endif %}
+            {% if row.reduction != None %}<div><dt>净额开票已扣退货</dt><dd>{{ row.reduction }}</dd></div>{% endif %}
+            <div><dt>ERP 发票净额</dt><dd>{{ row.invoice_total }}</dd></div>
+          {% endif %}
+          <div><dt>{{ row.due_label }}</dt><dd>{{ row.due }}</dd></div>
+          <div><dt>ERP 发票未结</dt><dd>{{ row.outstanding|default_if_none:"暂无已核实发票" }}</dd></div>
+          <div><dt>ERP {{ row.advance_label }}</dt><dd>{{ row.advance|default_if_none:"待核实" }}</dd></div>
+          <div><dt>本单已核销净额</dt><dd>{{ row.verified_net|default_if_none:"待核实" }}</dd></div>
+          <div><dt>ERP 已核实收付款净额</dt><dd>{{ row.cash_net|default_if_none:"暂无已核实收付款" }}</dd></div>
+          {% if row.refunds != None %}<div><dt>已核实客户退款</dt><dd>{{ row.refunds }}</dd></div>{% endif %}
+          {% if row.refund != None %}<div><dt>客户退款借方待分配</dt><dd>{{ row.refund }}</dd></div>{% endif %}
+        </dl>
+      </article>
+    {% endfor %}
+    <p>仅列本单回读时的记录，不代表实时账面或银行余额。预收预付和退款不重复抵扣。请勿据此直接付款或放单。</p>
+  {% endif %}
+</section>
+{% endif %}

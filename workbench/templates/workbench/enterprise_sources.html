@@ -1,5 +1,5 @@
 {% extends "workbench/base.html" %}
-{% load static %}
+{% load static l10n %}
 {% block stylesheets %}<link rel="stylesheet" href="{% static 'workbench/styles.css' %}?v=deliverables-split-scroll1">{% endblock %}
 {% block content %}
 <div class="page-stack">
@@ -9,7 +9,7 @@
       {% if show_field_link and not field_mode %}
       <div class="button-row">
       <a class="button secondary small" href="{% url source_detail_route record.pk %}?tab=requirements" data-testid="intake-open-production-requirements">生产要求</a>
-      <a class="button secondary small" href="{% url source_detail_route record.pk %}?tab=fields&amp;sheet={{ sheet.sheet_index }}" data-testid="intake-open-field-review">字段核对</a>
+      <a class="button secondary small" href="{% url source_detail_route record.pk %}?tab=fields&amp;sheet={{ sheet.sheet_index }}{% if row_start != 1 or col_start != 1 %}&amp;row={{ row_start|unlocalize }}&amp;column={{ col_start|unlocalize }}{% endif %}" data-testid="intake-open-field-review">字段核对</a>
       <a class="button secondary small" href="{% url source_detail_route record.pk %}?tab=links">核对与关联</a>
       </div>
       {% endif %}

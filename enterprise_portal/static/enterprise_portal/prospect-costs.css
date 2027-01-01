@@ -1,0 +1,28 @@
+.prospect-costs { overflow-wrap: anywhere; }
+.prospect-costs .cost-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 1rem;
+}
+.prospect-costs fieldset, .prospect-costs .cost-grid section {
+  min-width: 0;
+  margin: 0;
+  border: 1px solid var(--line);
+  border-radius: .75rem;
+  padding: 1rem;
+}
+.prospect-costs .cost-grid label { display: grid; gap: .35rem; margin-bottom: .75rem; }
+.prospect-costs .cost-grid input { min-width: 0; width: 100%; font-variant-numeric: tabular-nums; }
+.prospect-costs .cost-choice {
+  display: flex;
+  align-items: baseline;
+  gap: .7rem;
+  padding: .65rem 0;
+  cursor: pointer;
+}
+.prospect-costs .cost-choice input { flex: none; width: auto; min-height: auto; }
+.prospect-costs .cost-actions { display: flex; gap: .75rem; flex-wrap: wrap; margin: 1rem 0; }
+.prospect-costs .cost-grid section { background: var(--surface-soft); font-variant-numeric: tabular-nums; }
+.prospect-costs li { margin: .5rem 0; }
+.prospect-costs .errorlist { font-weight: 700; }
+.prospect-costs #comparison { scroll-margin-top: 2rem; }

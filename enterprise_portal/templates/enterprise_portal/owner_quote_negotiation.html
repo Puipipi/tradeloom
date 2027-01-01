@@ -1,0 +1,58 @@
+{% load static %}<!doctype html><html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>首报与让步试算</title>
+<link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}">
+<link rel="stylesheet" href="{% static 'enterprise_portal/portal.css' %}"></head>
+<body class="portal business-page quote-page">
+<header class="portal-header">
+<a class="tl-home" href="{% url 'enterprise-workbench-overview' %}">← 返回工作总览</a>
+<h1>首报与让步试算</h1><a href="?draft={{ revision.draft_id }}">返回当前报价</a>
+</header><main class="portal-content">
+{% if unavailable %}<p role="alert">报价版本或依据已变更、过期或不可用，请返回核对当前版本。</p>
+{% else %}{% with s=revision.snapshot d=form.cleaned_data %}
+<section class="new-request">
+<h2>{{ s.item_label }} · 第 {{ revision.revision }} 版 · {{ s.quote_currency }}/{{ s.quote_unit }}</h2>
+<p>仅供老板内部复核。试算不会保存输入或修改报价。仅明确追加版本时保存记录，不会写入 ERP 或发给客户。请勿向客户转发本页。</p>
+{% if result %}
+<aside role="status">
+<h3>上次提交的试算结果 · {{ d.quantity }} {{ s.quote_unit }} · {{ s.quote_currency }}/{{ s.quote_unit }}</h3>
+<p>修改下方依据后，请重新试算。</p>
+<p>成交价与{% if d.peer_kind == "factory" %}工厂成品对客价{% else %}同行报价{% endif %}之间为 {{ result.low }} 至 {{ result.high }}，零售反推区间为 {{ d.retail_low }} 至 {{ d.retail_high }}。保本硬底线为 <strong>{{ result.floor }}</strong>。</p>
+{% if result.first %}
+<p>建议首报 <strong>{{ result.first }}</strong>，可在 {{ result.lower }} 至 {{ result.first }} 之间商谈，区间内每单位最多让 {{ result.room }}。</p>
+<p>按完整保本价核对，首报毛利率 {{ result.first_margin }}%，让至参考下限为 {{ result.lower_margin }}%（向下保留四位）。报价档使用原保存成本，两种毛利口径可能不同。</p>
+{% if result.lower > result.floor %}<p>低于 {{ result.lower }} 已超出共同参考区间，需另行复核。保本价不等于建议成交价。</p>{% endif %}
+{% else %}<p>暂不建议首报。按本版精度，两个区间与保本要求没有共同可报价格，请复核依据。</p>{% endif %}
+</aside>
+<details {% if decision.errors %}open{% endif %}>
+<summary>记录本轮议价并保存新版本</summary>
+<p>沿用上次试算的依据，限 30 分钟。修改下方依据后请先重新试算。当前第 {{ revision.revision }} 版，{{ d.quantity }} {{ s.quote_unit }}，单价 {{ selected.unit_price }} {{ s.quote_currency }}/{{ s.quote_unit }}。以下均按同一数量、币种和单位填写。</p>
+<p>客户还价可低于保本价。我方单价不能低于 {{ result.floor }}，如超出共同参考区间或暂无交集，请在记录中说明决定。本操作只变更本档售价及对应毛利率，保留其他档位、报价日期和有效期。记录不表示已经发出、客户同意或成交。</p>
+<form method="post" autocomplete="off">{% csrf_token %}
+<input type="hidden" name="action" value="negotiation_round"><input type="hidden" name="revision_id" value="{{ revision.pk }}">
+<input type="hidden" name="round_token" value="{{ round_token }}">
+{{ decision.non_field_errors }}
+{% for field in decision %}<label>{{ field.label }}{{ field }}{{ field.errors }}</label>{% endfor %}
+<button type="submit">确认记录并追加报价版本</button></form>
+</details>
+{% endif %}
+<p>将历史成交价和同行或工厂同口径对客报价之间的范围与零售反推采购区间取交集，再排除低于完整保本价的部分。按本版 {{ s.calculation.precision }} 位小数，下限和保本价向上取整，上限向下取整，以上限作为首报参考。该方法不能预测客户是否接受。</p>
+<p>各项均须与所选数量档、币种和单位一致。工厂价必须是相同交付条件的成品对客报价，不要直接填原料进价或零售标价。保本价须含本次应承担的全部费用，不能漏算税运费。</p>
+<form method="post" autocomplete="off">{% csrf_token %}
+<input type="hidden" name="action" value="negotiation"><input type="hidden" name="revision_id" value="{{ revision.pk }}">
+{{ form.non_field_errors }}
+{% if s.supplier_basis %}<details><summary>本版已核实的供应商成本依据</summary>
+{% for tier in s.supplier_basis.tiers %}<p>{{ tier.quantity }} {{ s.quote_unit }} · {{ tier.terms.supplier }} · 原始单价 {{ tier.terms.unit_price }} {{ tier.terms.currency }}/{{ tier.terms.unit }} · 成本 {{ tier.unit_cost }} {{ s.quote_currency }}/{{ s.quote_unit }} · {{ tier.terms.reference }}</p>{% endfor %}
+<p>供应商原始单价不作为客户接受价。</p></details>{% endif %}
+<label>{{ form.peer_kind.label }}{{ form.peer_kind }}{{ form.peer_kind.errors }}</label>
+<label>{{ form.quantity.label }}{{ form.quantity }}{{ form.quantity.errors }}</label>
+{% for title, fields in form.groups %}
+<fieldset><legend>{{ title }}</legend><div class="quote-fields">
+{% for field in fields %}<label>{{ field.label }}{{ field }}{{ field.errors }}</label>{% endfor %}
+</div></fieldset>
+{% endfor %}
+<label>{{ form.confirmed.label }}{{ form.confirmed }}{{ form.confirmed.errors }}</label>
+<button type="submit">仅试算首报与让步区间</button>
+</form></section>
+{% endwith %}{% endif %}
+</main>{% include "enterprise_portal/live_permissions.html" %}</body></html>

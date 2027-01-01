@@ -3,11 +3,12 @@
     <div class="panel-heading">
       <div>
         <h2 id="deliverables-title">交付版本</h2>
-        <p>{{ artifact_count }} 个交付物 · {{ version_count }} 个版本记录。</p>
+        <p>{% if versions_page.has_other_pages or unavailable_count %}本页可读 {% endif %}{{ artifact_count }} 个交付物 · {{ version_count }} 个版本记录。</p>
       </div>
       <span class="tag demo-tag">只读</span>
     </div>
-    <p class="timezone-note">时间均为上海时间（UTC+8）。每个版本显示冻结来源与实际文件校验值。</p>
+    <p class="timezone-note">时间均为上海时间（UTC+8）。{% if enterprise_business_pane %}每版显示登记的来源与校验值，下载时重新校验文件。{% else %}每个版本显示冻结来源与实际文件校验值。{% endif %}</p>
+    {% if versions_page %}{% include "enterprise_portal/_delivery_pages.html" %}{% endif %}
     {% if artifacts %}
     <div class="table-wrap">
       <table data-testid="artifacts-table" aria-label="交付物列表">
@@ -18,12 +19,19 @@
             <td><strong>{{ artifact.artifact_type_label }}</strong></td>
             <td><span class="mono" data-testid="artifact-version-{{ artifact.current_version }}">{{ artifact.current_version }}</span></td>
             <td><span class="status-pill {{ artifact.status }}">{{ artifact.status_label }}</span></td>
-            <td><a href="{% if artifact.batch_url %}{{ artifact.batch_url }}{% else %}{% business_path '/workflow-tasks/' artifact.task_id %}{% endif %}">{{ artifact.task.batch.title }}</a></td>
+            <td>
+              {% if artifact.batch_url %}<a href="{{ artifact.batch_url }}">{{ artifact.task.batch.title }}</a>
+              {% elif enterprise_business_pane %}{{ artifact.task.batch.title }}
+              {% else %}<a href="{% business_path '/workflow-tasks/' artifact.task_id %}">{{ artifact.task.batch.title }}</a>{% endif %}
+            </td>
             <td class="mono">{{ artifact.updated_at|date:"Y-m-d H:i" }}</td>
           </tr>
           {% for version in artifact.version_rows %}
           <tr><td colspan="5"><div class="artifact-version-row">
             <div class="artifact-version-primary"><strong>v{{ version.version }}</strong><span class="status-pill {{ version.status }}">{{ version.status_label|default:version.status }}</span></div>
+            {% if enterprise_business_pane %}
+            <div>{{ version.filename }} · {{ version.byte_size }} 字节 · 版本编号 <span class="mono">{{ version.version_id }}</span></div>
+            {% endif %}
             <div class="artifact-version-actions">{% if version.preview_url %}<a href="{{ version.preview_url|business_url }}" rel="noopener"{% if enterprise_business_pane %} target="_blank"{% endif %}>{% if version.artifact_type_label == '样品清单 CSV' %}预览清单{% else %}预览{% endif %}</a> · {% endif %}<a href="{{ version.download_url|business_url }}">下载</a></div>
             <details class="technical-details"><summary>来源与校验信息</summary><p>SHA-256 <span class="mono">{{ version.sha256 }}</span></p>
               <p>来源版本：{% for source in version.source_product_versions %}<span class="mono">{{ source.product_id }}/{{ source.revision_id }} v{{ source.version }}</span>{% if not forloop.last %}、{% endif %}{% empty %}—{% endfor %}</p>
@@ -37,8 +45,12 @@
     <p class="scroll-hint">表格可横向滚动查看完整列。</p>
     {% else %}
     <div class="empty-state">
+      {% if unavailable_count %}
+      <h3>本页已登记的文件暂时不可用</h3>
+      {% else %}
       <h3>尚未生成交付物</h3>
       <p>先到「资料导入与核对」确认商品和要求，再到「工作流」运行交付任务。完成后回到这里查看目录、样品清单和文件检查结果。</p>
+      {% endif %}
     </div>
     {% endif %}
     <p class="count-note">这里只列出已登记的交付物；尚未生成的文件不提供下载。</p>

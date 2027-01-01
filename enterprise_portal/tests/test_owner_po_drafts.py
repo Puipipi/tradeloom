@@ -140,6 +140,84 @@ class OwnerPurchaseOrderDraftPageTests(TestCase):
         records.assert_not_called()
         record.assert_not_called()
 
+    def test_purchase_schedule_errors_are_shown_before_any_erp_write(self):
+        data = {**self.create_data(count=3), "create-transaction_date": "2026-02-02",
+                "create-schedule_date": "2026-02-01", "create-items-1-schedule_date": "2026-02-01"}
+        invalid = self.post(self.client_a, data)
+        self.assertContains(invalid, "计划交期不能早于订单日期")
+        self.assertContains(invalid, "明细交期不能早于订单日期")
+        self.assertContains(invalid, 'value="ITEM-3"')
+        data.update({"create-schedule_date": "2026-02-05", "create-items-1-DELETE": "on",
+                     "create-items-0-schedule_date": "2026-02-06", "create-items-2-schedule_date": "2026-02-02"})
+        self.assertContains(self.post(self.client_a, data), "最早明细交期（2026-02-02）")
+        self.assertFalse(self.calls)
+        self.assertFalse(ErpNextDraftOperation.objects.exists())
+        data["create-schedule_date"] = "2026-02-02"
+        self.assertContains(self.post(self.client_a, data), "已回读确认的草稿")
+        operation = ErpNextDraftOperation.objects.get()
+        self.assertEqual([r["schedule_date"] for r in operation.request_payload["items"]],
+                         ["2026-02-06", "2026-02-02"])
+
+    def test_history_paging_is_owner_scoped_offline_and_reopens_older_drafts(self):
+        self.post(self.client_a, self.create_data("first", supplier="OLD-REOPEN"))
+        oldest = ErpNextDraftOperation.objects.get()
+        for index in range(20):
+            ErpNextDraftOperation.objects.create(
+                owner=self.owner_a, doctype=oldest.doctype, action=oldest.action,
+                instance_id=oldest.instance_id, source=oldest.source,
+                idempotency_key=f"local-{index}", request_payload={"supplier": f"SUP-{index}"},
+            )
+        self.post(self.client_b, self.create_data("other", supplier="OTHER-PRIVATE"))
+        self.assertNotContains(self.request(self.client_a), "OLD-REOPEN")
+        data = {"action": "history", "history_page": "2"}
+        with patch("enterprise_portal.owner_po_drafts._adapter") as adapter, \
+                patch("workbench.erpnext.api.connection_status") as ping:
+            older = self.client_a.post(self.url, data)
+            self.assertContains(older, "OLD-REOPEN")
+            self.assertContains(older, "共 21 条 · 第 2 / 2 页")
+            self.assertContains(older, 'data-start="recent-heading"')
+            self.assertNotContains(older, "OTHER-PRIVATE")
+            self.assertNotContains(self.client_b.post(self.url, data), "OLD-REOPEN")
+            self.assertEqual(self._client_for(self.registrar).post(self.url, data).status_code, 403)
+            adapter.assert_not_called()
+            ping.assert_not_called()
+        read = self.post(self.client_a, {**data, "action": "read", "operation_id": oldest.pk})
+        self.assertContains(read, 'data-start="edit-draft"')
+        self.assertContains(read, "第 2 / 2 页")
+        self.assertContains(read, f'name="update-{oldest.pk}-supplier"')
+
+    def test_purchase_item_numbers_and_references_match_adapter(self):
+        data = {**self.create_data(), "create-items-0-qty": "0.00000001", "create-items-0-rate": "0.00000002"}
+        self.assertContains(self.post(self.client_a, data), "已回读确认的草稿")
+        row = ErpNextDraftOperation.objects.get().request_payload["items"][0]
+        self.assertEqual((row["qty"], row["rate"]), ("0.00000001", "0.00000002"))
+        self.calls.clear()
+        data.update({"create-items-0-qty": "0.000000001", "create-items-0-rate": "-1",
+                     "create-items-0-warehouse": "仓库" * 71, "create-items-0-item_code": "A\tB",
+                     "create-supplier": "S" * 141, "create-company": "C\nD"})
+        rejected = self.post(self.client_a, data)
+        self.assertEqual(set(rejected.context["create_form"].errors), {"supplier", "company"})
+        self.assertEqual(set(rejected.context["create_items"].forms[0].errors),
+                         {"qty", "rate", "warehouse", "item_code"})
+        self.assertFalse(self.calls)
+
+    def test_removed_row_survives_validation_and_can_be_restored(self):
+        data = {**self.create_data(count=2), "create-items-0-DELETE": "on", "create-items-1-qty": "0"}
+        invalid = self.post(self.client_a, data)
+        self.assertContains(invalid, "数量必须大于 0")
+        self.assertContains(invalid, "data-removal-note")
+        self.assertContains(invalid, 'name="create-items-__prefix__-item_code"')
+        self.assertContains(invalid, 'value="ITEM-1"')
+        self.assertTrue(invalid.context["create_items"].forms[0]["DELETE"].value())
+        self.assertFalse(self.calls)
+        del data["create-items-0-DELETE"]
+        data["create-items-1-qty"] = "2"
+        self.assertContains(self.post(self.client_a, data), "已回读确认的草稿")
+        op = ErpNextDraftOperation.objects.get()
+        self.assertEqual([r["item_code"] for r in op.request_payload["items"]], ["ITEM-1", "ITEM-2"])
+        read = self.post(self.client_a, {"action": "read", "operation_id": op.pk})
+        self.assertContains(read, f'name="update-items-{op.pk}-__prefix__-item_code"')
+
     def test_multiline_create_read_update_and_owner_only_summaries(self):
         with patch("workbench.erpnext.api._client_from_settings", return_value=self.adapter), \
              patch("workbench.erpnext.api.connection_status", return_value={"status": "connected"}):
@@ -183,6 +261,12 @@ class OwnerPurchaseOrderDraftPageTests(TestCase):
             f"update-items-{operation.pk}-0-rate": "10.25",
             f"update-items-{operation.pk}-0-uom": "Nos",
         }
+        before = len(self.calls)
+        invalid = self.post(self.client_a, {**update, f"update-{operation.pk}-transaction_date": "2026-12-12",
+                             f"update-items-{operation.pk}-0-schedule_date": "2026-12-11"})
+        self.assertContains(invalid, "明细交期不能早于订单日期")
+        self.assertContains(invalid, 'value="SYNTH-UPDATED"')
+        self.assertEqual(len(self.calls), before)
         saved = self.post(self.client_a, update)
         self.assertEqual(saved.status_code, 200)
         self.assertContains(saved, "已回读确认的草稿")

@@ -1,4 +1,4 @@
-"""Owner-private, manually checked POP3S mailbox counts without message access."""
+"""Owner-private POP3S counts. Only opt-in sender rules inspect new headers."""
 from __future__ import annotations
 
 import ipaddress
@@ -20,7 +20,7 @@ from django.utils import timezone
 from django.utils.crypto import salted_hmac
 from django.views.decorators.debug import sensitive_variables
 
-from . import operations
+from . import dot_mail, operations
 from .models import EnterpriseOwnerMailboxMonitor
 from .operations_store import CredentialStore, StoreUnavailable, _protect
 
@@ -135,13 +135,23 @@ class _PinnedPOP3SSL(poplib.POP3_SSL):
             raw.close()
             raise
 
+    def top(self, which, howmuch):
+        if howmuch != 0:
+            raise CheckFailure("mailbox_response_invalid")
+        self._header_only = True
+        try:
+            return super().top(which, 0)
+        finally:
+            self._header_only = False
+
     def _getline(self):
         remaining = self._deadline - time.monotonic()
         if remaining <= 0:
             raise CheckFailure("mailbox_timeout")
         self.sock.settimeout(remaining)
-        line = self.file.readline(MAX_UIDL_LINE_BYTES + 1)
-        if not line or len(line) > MAX_UIDL_LINE_BYTES or not line.endswith(b"\n"):
+        limit = dot_mail.MAX_HEADER_LINE if getattr(self, "_header_only", False) else MAX_UIDL_LINE_BYTES
+        line = self.file.readline(limit + 1)
+        if not line or len(line) > limit or not line.endswith(b"\n"):
             raise CheckFailure("mailbox_response_invalid")
         octets = len(line)
         if line[-2:] == b"\r\n":
@@ -207,7 +217,7 @@ def _connect(config, *, pop3_factory=None, resolver=None, deadline):
         raise CheckFailure("mailbox_connection_failed") from None
 
 
-def _uidl_digests(client, owner_id, deadline):
+def _uidl_digests(client, owner_id, deadline, *, previous=(), senders=(), observations=None):
     try:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -245,6 +255,9 @@ def _uidl_digests(client, owner_id, deadline):
             raise CheckFailure("mailbox_snapshot_incomplete")
         keyed = [salted_hmac("tradeloom-owner-mailbox-uid-v1", f"{owner_id}:" + uid.decode("ascii"),
                              secret=settings.SECRET_KEY, algorithm="sha256").hexdigest() for _, uid in pairs]
+        if senders:
+            indexed = [(number, digest) for (number, _), digest in zip(pairs, keyed)]
+            return dot_mail.observe(client, indexed, set(previous), senders, deadline, observations), count
         return sorted(keyed), count
     except CheckFailure:
         raise
@@ -253,11 +266,13 @@ def _uidl_digests(client, owner_id, deadline):
 
 
 @sensitive_variables("config", "client")
-def _snapshot(config, owner_id, *, pop3_factory=None, resolver=None):
+def _snapshot(config, owner_id, *, pop3_factory=None, resolver=None,
+              previous=(), senders=(), observations=None):
     deadline = time.monotonic() + MAX_CHECK_SECONDS
     client = _connect(config, pop3_factory=pop3_factory, resolver=resolver, deadline=deadline)
     try:
-        return _uidl_digests(client, owner_id, deadline)
+        return _uidl_digests(client, owner_id, deadline, previous=previous,
+                             senders=senders, observations=observations)
     finally:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -429,8 +444,8 @@ def bind_and_check(owner, raw_config, *, confirm_rebind=False, pop3_factory=None
             "revision": (captured_revision + 1), "message_count": count, "new_message_count": 0}
 
 
-@sensitive_variables("config", "monitor", "current")
-def check(owner, monitor_id, *, pop3_factory=None, resolver=None):
+@sensitive_variables("config", "monitor", "current", "observations", "senders")
+def check(owner, monitor_id, *, pop3_factory=None, resolver=None, still_current=None):
     monitor = EnterpriseOwnerMailboxMonitor.objects.filter(owner=owner, pk=monitor_id).first()
     if monitor is None:
         raise CheckFailure("monitor_not_found")
@@ -438,20 +453,23 @@ def check(owner, monitor_id, *, pop3_factory=None, resolver=None):
     if not binding_id:
         raise CheckFailure("mailbox_not_configured")
     try:
+        previous = monitor.uid_fingerprints
+        if (not isinstance(previous, list) or len(previous) > MAX_MESSAGES or
+                any(not isinstance(item, str) or not re.fullmatch(r"[0-9a-f]{64}", item) for item in previous)):
+            raise CheckFailure("stored_snapshot_invalid")
         vault = operations.vault()
         config = _read_bundle(vault, owner.pk, binding_id)
-        current, count = _snapshot(config, owner.pk, pop3_factory=pop3_factory, resolver=resolver)
+        senders = dot_mail.watch(owner, binding_id)
+        observations = []
+        current, count = _snapshot(config, owner.pk, pop3_factory=pop3_factory, resolver=resolver,
+                                   previous=previous, senders=senders, observations=observations)
     except CheckFailure as exc:
         _record_failure(owner, monitor.pk, captured_revision, binding_id)
         raise
     except (StoreUnavailable, OSError):
         _record_failure(owner, monitor.pk, captured_revision, binding_id)
         raise CheckFailure("vault_unavailable") from None
-    previous = monitor.uid_fingerprints if isinstance(monitor.uid_fingerprints, list) else []
-    if any(not isinstance(item, str) or not re.fullmatch(r"[0-9a-f]{64}", item) for item in previous):
-        _record_failure(owner, monitor.pk, captured_revision, binding_id)
-        raise CheckFailure("stored_snapshot_invalid")
-    if len(previous) > MAX_MESSAGES or len(current) > MAX_MESSAGES:
+    if len(current) > MAX_MESSAGES:
         raise CheckFailure("mailbox_message_limit")
     new_count = len(set(current) - set(previous))
     now = timezone.now()
@@ -461,6 +479,16 @@ def check(owner, monitor_id, *, pop3_factory=None, resolver=None):
             raise CheckFailure("monitor_not_found")
         if latest.revision != captured_revision or latest.binding_id != binding_id:
             raise CheckFailure("stale_observation")
+        if tuple(latest.uid_fingerprints) != tuple(previous) or dot_mail.watch(owner, binding_id) != senders:
+            raise CheckFailure("stale_observation")
+        if observations:
+            # A stale desktop must not consume a watched UID without an alert.
+            if still_current is not None and not still_current():
+                raise CheckFailure("stale_observation")
+            try:
+                dot_mail.publish(owner, binding_id, observations)
+            except Exception:
+                raise CheckFailure("mailbox_snapshot_unavailable") from None
         latest.uid_fingerprints = current
         latest.message_count = count
         latest.new_message_count = new_count

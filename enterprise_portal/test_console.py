@@ -110,6 +110,34 @@ class EnterpriseConsoleTests(TestCase):
         self.assertContains(database, "正常")
         self.assertContains(database, f'href="{base}database/"')
 
+    def test_account_permission_scope_explains_order_duties_without_disclosing_them(self):
+        from datetime import date
+        from .models import TradeAssignment, TradeOrder
+
+        member = get_user_model().objects.create_user("synthetic-order-worker")
+        self.client.force_login(self.owner)
+        base = "/enterprise/console/panes/"
+        link = f"{base}permissions/?user={member.pk}#permissions"
+        directory = self.client.get(base + "members/?all=1")
+        self.assertContains(directory, f'href="{link}"')
+        before = self.client.get(link)
+        order = TradeOrder.objects.create(owner=self.owner, number="PRIVATE-ORDER-226",
+                                          customer="PRIVATE-CUSTOMER-226", currency="CNY", due=date(2031, 1, 1))
+        TradeAssignment.objects.create(member=member, order=order, duty="stock")
+        after = self.client.get(link)
+        self.assertEqual(before.context["permission_rows"], after.context["permission_rows"])
+        for page in (before, after, self.client.get("/enterprise/console/", {"user": member.pk})):
+            self.assertEqual(page.context["selected_account"], member)
+            for private in (order.number, order.customer, str(order.pk)):
+                self.assertNotContains(page, private)
+            self.assertContains(page, "本表不列出按订单分配的工作", count=1)
+            self.assertContains(page, "“当前分工”")
+            self.assertContains(page, "“工序待办”")
+        self.assertNotContains(self.client.get(base + "groups/"), "本表不列出按订单分配的工作")
+        self.client.force_login(member)
+        self.assertContains(self.client.get("/enterprise/workbench/panes/trade-tasks/"), order.number)
+        self.assertEqual(self.client.get(link).status_code, 403)
+
     def test_component_permissions_follow_account_and_operations_policy(self):
         base = "/enterprise/console/panes/"
         technician = get_user_model().objects.create_user("synthetic-pane-tech")

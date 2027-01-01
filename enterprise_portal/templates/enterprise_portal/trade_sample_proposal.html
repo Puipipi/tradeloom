@@ -1,0 +1,73 @@
+<details id="sample-idea" {% if idea_query != None %}open{% endif %}>
+  <summary>试样提案 · 从原款、卖场或供应商新品与趋势选取依据</summary>
+  <p>请在填写下方表单前使用，查找或预览会重新载入本页。只列本人保存的各款最新记录，最多 30 条。
+    <a href="?report=retail">查看或补录卖场价格</a></p>
+  <form method="get" class="bar" action="#sample-idea">
+    <input type="hidden" name="order" value="{{ order.pk }}"><input type="hidden" name="tab" value="design">
+    <label>市场、店铺、商品或规格<input name="idea_q" maxlength="120" value="{{ idea_query }}"></label>
+    <button>查找卖场记录或展开新品评估</button>
+  </form>
+  {% if idea_error %}<p role="alert">{{ idea_error }}</p>{% endif %}
+  {% if workshop_form %}
+    <details id="workshop-idea" {% if workshop_form.is_bound or not idea_choices %}open{% endif %}>
+      <summary>供应商新品 × 年度趋势 · 独立试样</summary>
+      <p>先在<a href="{% url 'enterprise-owner-quote-sourcing' %}">供应商询价</a>登记新品规格、回复和凭据，再从本人最近 30 条回复中选择仍有效、未被样品与交期检查排除的记录。回复不等于工厂能力证明。</p>
+      <p>按<a href="?report=styles#market-annual">年度样本</a>口径粘贴已获授权的非敏感资料，完整自然年，每行九列，制表符分隔。年份、样本编号、颜色、图案、风格、币种、成交或标价、实销量、单价。未知数量或单价填 -，标价不计入趋势。每批一个市场，最多 100 行。</p>
+      <form method="post" action="?order={{ order.pk }}&amp;tab=design#workshop-idea">
+        {% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
+        <input type="hidden" name="action" value="sample_proposal"><input type="hidden" name="idea_mode" value="workshop">
+        {% include "enterprise_portal/trade_fields.html" with form=workshop_form %}
+        <button type="submit">复核并预览，不保存</button>
+      </form>
+      {% if workshop %}{% with w=workshop d=workshop.data r=workshop.data.selected %}
+        <h3>独立试样设想 · 未保存</h3>
+        <p>新品参照 · {{ d.reply.terms.supplier }} · <a href="{% url 'enterprise-owner-quote-sourcing-detail' d.reply.sourcing_id %}">{{ d.reply.terms.reference }}</a> · {{ d.work_feature }}。仅提取思路，不照搬供应商图样。</p>
+        <p>{{ d.annual_source }} · {{ d.annual_market }} · {{ d.annual_scope }} · {{ d.group.year|stringformat:"d" }} 年 {{ d.group.currency }} 样本，{{ d.work_axis }}「{{ r.label }}」{{ r.leader }} · {{ r.qty }}/{{ d.group.total }} {{ d.annual_unit }}（{{ r.share }}%）。
+          {% if r.previous != None %}上年占比 {{ r.previous_share }}%，{% if r.direction %}{{ r.direction }} {{ r.points }} 个百分点{% else %}占比持平{% endif %}。{% else %}缺少可比上年，不推断升降。{% endif %}不代表市场整体需求。</p>
+        <p>保留原款 {{ d.base.details.item }} 的底布和带宽，用「{{ d.work_feature }}」作对照，先拆出一个视觉差异，与原样并排试做。<strong>{{ w.idea }}</strong></p>
+        <p>工艺复杂度 · {% if w.route %}拟试 {{ w.route|length }} 道，衔接 {{ w.transfers }} 次：{{ w.route|join:" → " }}。逐次核对换线、装夹和对位工时。{% if w.unconfirmed %}与原款登记工艺名称未匹配：{{ w.unconfirmed|join:"、" }}。先确认设备、模具与承接人。{% endif %}{% else %}工序复杂度待核实。{% endif %}
+          {% if d.base.details.critical_process %}原款必核工艺：{{ d.base.details.critical_process }}。{% endif %}</p>
+        <p>裁边损耗 · {% if w.required %}单幅需要 {{ w.required }} 毫米，按同材质、等长度、裁边不回用估算，比成品净宽另耗 {{ w.trim_rate }}%。不含换线及不良损耗。{% else %}裁边损耗待测，请核对原款带宽和两侧预留。{% endif %}
+          {% if w.fits == False %}<strong>超过机宽，先调整方案，不预填新款。</strong>{% elif w.fits %}未超过机宽，仍需核对夹具和实际余量。{% else %}机宽待核实。{% endif %}</p>
+        <p>后道待试做 · {{ d.work_finish|default:"请明确后道做法与验收点" }}。记录打卷、折叠或粘合后的开裂、变形及不合格件数。</p>
+        {% if proposal.workshop %}<p>已在<a href="#step-form">新品设计来源</a>预填设想。请复核依据，确认年度来源已记入，用新款号单独登记。实测后在<a href="#trial">新品试制</a>填写实际领料、余料、合格数及后道凭据。</p>{% elif w.long_note %}<p>设想超过来源栏长度，请自行摘要并保留依据。</p>{% endif %}
+        <p>估算不代替试制，不改变原款、报价、封样或投产状态。</p>
+      {% endwith %}{% endif %}
+    </details>
+  {% endif %}
+  {% if idea_choices %}
+    <form method="post" action="?order={{ order.pk }}&amp;tab=design#sample-idea">
+      {% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
+      <input type="hidden" name="idea_q" value="{{ idea_query }}">
+      <label>对照原款<select name="base_design" required><option value="">请选择</option>
+        {% for code,row in items.items %}<option value="{{ row.pk }}" {% if proposal.base.pk == row.pk %}selected{% endif %}>{{ code }} · {{ row.details.name }}</option>{% endfor %}
+      </select></label>
+      <label>卖场依据<select name="observation" required><option value="">请选择</option>
+        {% for r in idea_choices %}<option value="{{ r.pk }}" {% if proposal.evidence.0.pk == r.pk %}selected{% endif %}>{{ r.day|date:"Y-m-d" }} · {{ r.market }} · {{ r.store }} · {{ r.item }} · {{ r.spec }} · {{ r.amount|floatformat:"-6" }} {{ r.unit }} · {{ r.currency }} {{ r.price|floatformat:"-6" }}</option>{% endfor %}
+      </select></label>
+      <input type="hidden" name="action" value="sample_proposal">
+      <button type="submit">预览试样提案，不保存</button>
+    </form>
+  {% elif idea_query != None and not idea_error and not workshop_form.is_bound %}<p>没有找到卖场记录，请换个关键词或先补录。</p>{% endif %}
+  {% if proposal and not proposal.workshop %}{% with b=proposal.base d=proposal.base.details ref=proposal.evidence.0 %}
+    <section>
+      <h3>试样提案 · 未保存</h3>
+      <p>原款 {{ order.number }} / {{ d.item }} · {{ d.name }}（记录 #{{ b.pk }}）　
+        {{ d.fabric }} {{ d.color }} {% if d.width_mm %}{{ d.width_mm }} 毫米{% endif %} {{ d.finishes|join:"、" }}</p>
+      <p><strong>{{ proposal.idea }}</strong></p>
+      <p>{{ ref.market }} · {{ ref.store }} · {{ ref.item }} · {{ ref.spec }}　
+        <a href="?report=retail&amp;series={{ ref.pk }}">核对同款历史</a></p>
+      {% for r in proposal.evidence %}
+        <p>{% if forloop.first %}最新{% else %}上次{% endif %} · {{ r.day|date:"Y-m-d" }} · {{ r.amount|floatformat:"-6" }} {{ r.unit }}装
+          · 整包 {{ r.currency }} {{ r.price|floatformat:"-6" }} · {{ r.currency }} {{ r.display }} / {{ r.unit }} · 来源 #{{ r.pk }} {{ r.source }}</p>
+      {% endfor %}
+      <p>{% if proposal.movement %}同款单位价较上次{{ proposal.movement }}。{% elif proposal.evidence|length == 2 and proposal.evidence.0.amount == proposal.evidence.1.amount %}两次观察日期有间隔，无法判断走势。{% else %}缺少可比的上次记录，无法判断走势。{% endif %}所选店铺的单位价不能说明行业偏好、销量或客户接受价。
+        {% if order.market != ref.market %}本单市场与观察市场未核对一致。{% endif %}</p>
+      {% if proposal.missing %}<p>原款待补核　{{ proposal.missing|join:"、" }}</p>{% endif %}
+      {% if d.critical_process %}<p>原款必核工艺　{{ d.critical_process }}，请核实实际承接工厂与试做凭据。</p>{% endif %}
+      <p>机宽能否容纳成品和留边？超宽先调整方案。需要增加哪些换色、装夹或后道工序？工时与损耗待试做实测，记录领料、可回用余料和合格件数，再核对色差与后道加工结果。</p>
+      <p>仅在<a href="#step-form">新品设计来源</a>预填了可修改的设想和依据编号。核实客户要求后再用新款号登记，勿覆盖原款。
+        有实测数据后到<a href="#trial">新品试制</a>选择对应新款并记录结果。提案不代表封样、量产或交期承诺。</p>
+    </section>
+  {% endwith %}{% endif %}
+</details>

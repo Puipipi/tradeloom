@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, localcontext
+from http.client import HTTPException
 import json
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -42,7 +43,13 @@ def fetch_reference_rate(base: str, quote: str) -> dict:
     if base == quote:
         raise FxReferenceError("相同币种不需要查询参考汇率。")
 
+    return _fetch_pair(base, quote, date.today(), dated=False)
+
+
+def _fetch_pair(base, quote, today, *, dated):
     url = _ENDPOINT.format(base=base.lower(), quote=quote.lower())
+    if dated:
+        url += "?date=" + today.isoformat()
     request = Request(url, headers={"Accept": "application/json"}, method="GET")
     try:
         response = build_opener(_NoRedirect).open(request, timeout=_TIMEOUT_SECONDS)
@@ -52,7 +59,7 @@ def fetch_reference_rate(base: str, quote: str) -> dict:
             raw = response.read(_MAX_RESPONSE_BYTES + 1)
     except FxReferenceError:
         raise
-    except (HTTPError, URLError, TimeoutError, OSError) as exc:
+    except (HTTPError, URLError, TimeoutError, OSError, HTTPException) as exc:
         raise FxReferenceError("汇率服务暂时不可用，请稍后重试或手动填写汇率。") from exc
 
     if len(raw) > _MAX_RESPONSE_BYTES:
@@ -74,8 +81,6 @@ def fetch_reference_rate(base: str, quote: str) -> dict:
             raise ValueError
     except ValueError as exc:
         raise FxReferenceError("汇率服务日期无效。") from exc
-    if date.fromisoformat(observed) > date.today():
-        raise FxReferenceError("汇率服务返回了未来日期。")
     rate = payload["rate"]
     if not isinstance(rate, Decimal) or not rate.is_finite() or rate <= 0:
         raise FxReferenceError("汇率服务必须返回有限且大于零的数值。")
@@ -90,5 +95,10 @@ def fetch_reference_rate(base: str, quote: str) -> dict:
         raise FxReferenceError("汇率服务返回的精度超出可用范围。") from exc
     if rate <= 0:
         raise FxReferenceError("汇率精度不足，无法安全用于测算。")
+    if date.fromisoformat(observed) > today:
+        if dated:
+            raise FxReferenceError("指定本机日期后仍返回未来汇率，请核对电脑日期或手工填写。")
+        # The provider may have rolled over before this computer. Never accept a future quote.
+        return _fetch_pair(base, quote, today, dated=True)
     return {"base": base, "quote": quote, "rate": rate, "date": observed,
             "source": "Frankfurter（参考汇率）"}

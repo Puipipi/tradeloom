@@ -13,7 +13,8 @@ from django.views.decorators.http import require_GET, require_http_methods
 from workbench import orders_api
 
 from .email_login import is_verified_enterprise_session
-from .policy import capability_policy, is_enterprise_owner
+from .models import TradeOrder
+from .policy import can_view_business_workflows, capability_policy, is_enterprise_owner
 from . import owner_po_drafts
 
 
@@ -49,9 +50,20 @@ def order_api(request):
         response = JsonResponse({"ok": False, "error_code": "permission_denied"}, status=403)
         response["Cache-Control"] = "no-store"
         return response
-    # Delegate the exact same query contract and projections used by the desktop
-    # order screen. This portal route is the only enterprise URL exposing it.
-    response = orders_api.order_followup(request)
+
+    def local_order_url(number):
+        # Match the operations pane's access and owner scope. Its order-only
+        # GET resolves the current workflow phase and never opens a new form.
+        if (request.headers.get("Sec-Fetch-Site") in {"cross-site", "same-site"}
+                or not can_view_business_workflows(request.user)):
+            return None
+        pk = (TradeOrder.objects.filter(owner=request.user, number=number)
+              .values_list("pk", flat=True).first())
+        if pk is not None:
+            return reverse("enterprise-trade-operations") + "?" + urlencode({"order": pk})
+        return None
+
+    response = orders_api.order_followup(request, local_order_url=local_order_url)
     response["Cache-Control"] = "no-store"
     return response
 

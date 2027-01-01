@@ -1,0 +1,43 @@
+{% if export_form %}{% include "enterprise_portal/trade_export.html" %}{% endif %}
+{% if freight_form or freight_table %}{% include "enterprise_portal/trade_freight.html" %}{% endif %}
+{% if shipment == "未订舱" %}<p>登记订舱单号后，可跟踪交单、进仓和过磅期限。</p>{% else %}
+<section id="transport">
+<h2>订舱 {{ groups.ship.0.details.ref }} · 交仓与截期</h2>
+<h3>实际进度（北京时间）</h3>
+<p>仅列当前记录。只有日期的事项不区分当天先后。到港和交提单副本均不代表客户验收。</p>
+<ol>{% for day, entries in shipping_days %}
+<li>{{ day }}{% for at, label in entries %} <span>{% if at %}{{ at }} {% endif %}{{ label }}</span>{% endfor %}</li>
+{% endfor %}</ol>
+{% if transport_form %}
+<details {% if transport_form.is_bound or request.GET.transport_saved %}open{% endif %}>
+<summary>{% if transport %}{{ transport.result }} · 更新安排{% else %}补充船期、拖车和交仓信息{% endif %}</summary>
+<p>请按北京时间填写。截止前 48 小时内提醒，登记实际完成时间后停止提醒。每次保存都保留原记录，不会联系货代。</p>
+<form method="post" action="?order={{ order.pk }}&amp;tab=ship#transport">{% csrf_token %}
+<input type="hidden" name="revision" value="{{ order.revision }}">
+{% include "enterprise_portal/trade_fields.html" with form=transport_form %}
+<button name="action" value="transport">保存交仓与截期</button></form></details>
+{% endif %}
+{% if transport_history %}<h3>交仓与截期记录（按保存时间倒序，北京时间）</h3>{% endif %}
+{% for saved, d in transport_history reversed %}
+<details {% if forloop.first %}open{% endif %}><summary>保存于 {{ saved|date:"Y-m-d H:i" }} · {{ d.result }}</summary>
+<p>预计开船 {{ d.departure }}　{{ d.transport_evidence }}</p>
+<p>截单 {{ d.docs_due|default:"未填" }} · 实交 {{ d.docs_sent|default:"待核对" }}</p>
+<p>进仓截止 {{ d.gate_due|default:"未填" }} · 实到 {{ d.gate_in|default:"待核对" }}　{{ d.truck }} {{ d.warehouse }} {{ d.gate_ticket }}</p>
+<p>过磅截止 {{ d.weight_due|default:"未填" }} · 实称 {{ d.weighed|default:"待核对" }}　{% if d.weight_kg %}{{ d.weight_kg }} kg · {{ d.weight_ticket }}{% endif %}</p>
+</details>{% endfor %}</section>{% endif %}
+{% if transit_form %}<section id="transit"><details {% if transit_form.is_bound or request.GET.transit_saved or transit.delay > 0 %}open{% endif %}>
+<summary>船期变更与货运险{% if transit %} · {{ transit.result }} · {{ transit.insurance }}{% endif %}</summary>
+<p>根据实际收到的通知填写。与首次预计到港日比较，报价里的保险预算不会算成已投保。保存不会办理投保或登记支出。</p>
+<p>{% if transit.arrived %}已登记实际到港日 {{ transit.arrived }}，更新时不能留空。
+{% elif shipment == "已出运" or shipment == "已交提单副本" %}实际到港日可暂留空，填写时不能早于出运日或晚于今天。
+{% else %}登记出运前，请将实际到港日留空。{% endif %}
+只有选择“已取得保单”后才可填写确认保费，其他情况请留空，不要填 0。</p>
+<form method="post" action="?order={{ order.pk }}&amp;tab=ship#transit">{% csrf_token %}
+<input type="hidden" name="revision" value="{{ order.revision }}">
+{% include "enterprise_portal/trade_fields.html" with form=transit_form %}
+<button name="action" value="transit">保存船期与保险</button></form>
+{% for row in groups.transit reversed %}{% with d=row.details %}
+<p>保存于 {{ row.created|date:"Y-m-d H:i" }} · 初定 {{ d.original_eta }} · {{ d.route }} · {{ d.result }} · {{ d.tracking_source }}<br>
+货运险 {{ d.insurance }}　{{ d.insurer }} {{ d.policy_ref }}{% if d.premium != None %}　保费 {{ d.premium }} 元{% endif %}</p>
+{% endwith %}{% endfor %}
+</details></section>{% endif %}

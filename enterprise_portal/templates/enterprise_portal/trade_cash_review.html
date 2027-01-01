@@ -1,0 +1,35 @@
+{% if pending_cash or groups.cash_review or cash_review_form %}
+<details id="cash_review" {% if pending_cash or request.GET.cash_review_saved or cash_review_form.is_bound %}open{% endif %}>
+<summary>放单后到账与退款 · {{ pending_cash|length }} 笔待核对</summary>
+<p>只复核本单收款和客户退款。复核不会消除差额、修改原放单记录或撤回线下放单。</p>
+{% for row in pending_cash %}<p>
+{% if not limited and not payment_issue %}<a href="{% if tab != 'payment' %}?order={{ order.pk }}&amp;tab=payment{% endif %}#order-entry-{{ row.pk }}">记录号 {{ row.pk }}</a>{% else %}记录号 {{ row.pk }}{% endif %}　{{ row.details.day }} · {{ row.details.ref }} · {{ row.details.direction }} {{ row.details.amount }} {{ order.currency }}</p>{% endfor %}
+{% if cash_review_form %}
+<form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
+{% if previous_cash_review_draft %}
+<aside>
+<strong>原复核草稿第 {{ cash_review_draft_version }} 版 · {{ order.number }}（未确认）</strong>
+<p>实收净额 {{ previous_cash_review_draft.received_total|default:"未填" }} {{ order.currency }} · 复核依据 {{ previous_cash_review_draft.statement|default:"未填" }}</p>
+<p>原草稿未变。下方为本次填写的内容。</p>
+</aside>
+{% endif %}
+{% include "enterprise_portal/trade_fields.html" with form=cash_review_form %}
+{% if review_again %}<p role="alert">本次未确认。请重新逐笔核对第 {{ order.revision }} 版的待核对流水，再勾选确认。</p>{% endif %}
+<button name="action" value="cash_review">确认这批流水</button>
+{% if not limited and tab == "payment" %}
+<input type="hidden" name="draft_order" value="{{ order.pk }}">
+<input type="hidden" name="draft_version" value="{{ cash_review_draft_version|default:0 }}">
+<button type="submit" name="action" value="keep_cash_review" formnovalidate>暂存复核草稿</button>
+<small>仅限本次登录。本单第 {{ order.revision }} 版，{{ order.currency }}。暂存不记账，不保留确认勾选。</small>
+{% if cash_review_draft_available %}
+<a href="?order={{ order.pk }}&amp;tab=payment&amp;resume_draft=cash_review&amp;draft_version={{ cash_review_draft_version }}#cash_review">取回复核草稿第 {{ cash_review_draft_version }} 版</a>
+{% endif %}
+{% if resume_cash_review %}<p role="status">已取回草稿，尚未登记。请核对本单流水后再提交。</p>{% endif %}
+{% endif %}
+</form>
+{% elif pending_cash %}<a href="?order={{ order.pk }}&amp;tab=payment#cash_review">前往「到账与支出」复核 →</a>{% endif %}
+{% for row in groups.cash_review reversed %}
+<p>{{ row.created|date:"Y-m-d H:i" }}　{{ row.details.result }} · 记录号 {{ row.details.payments|join:"、" }} · {{ row.details.statement }} · 当时合同额减实收 {{ row.details.balance }} {{ order.currency }}</p>
+{% endfor %}
+</details>
+{% endif %}

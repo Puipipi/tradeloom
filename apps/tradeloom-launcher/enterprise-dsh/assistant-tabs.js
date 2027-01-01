@@ -2,6 +2,21 @@
   const openChoosers = new WeakMap()
   const sceneTabs = new Map()
 
+  // The guest owns the activity status. Explain where to check a read without inferring its outcome.
+  function describeRead(button, role) {
+    const hint = role === 'user-profile' ? '展开「工具调用」查看「输出」，确认是否读到单元格。'
+      : role === 'order-production' ? '展开「工具调用」查看「输出」，确认是否查到订单。只读查询不会修改订单。' : ''
+    if (!hint || button.getAttribute('aria-description') !== null) return
+    const title = button.title
+    const described = title + ' · ' + hint
+    button.title = described
+    button.setAttribute('aria-description', hint)
+    return () => {
+      if (button.title === described) button.title = title
+      if (button.getAttribute('aria-description') === hint) button.removeAttribute('aria-description')
+    }
+  }
+
   function render(panel, content) {
     const viewport = content.parentElement
     const header = viewport.querySelector('.panel-header')
@@ -16,8 +31,18 @@
       tabRow.dataset.assistantTitleDuplicate = 'true'
       title.setAttribute('aria-hidden', 'true')
     }
+    let describedTab, restoreDescription
     function syncComponentTab() {
       const components = header.querySelector('.pi-component-tabs')
+      // A grouped panel can hide its separate assistant strip. Describe only its selected fixed seat.
+      const current = components && viewport.dataset.panelId && tabBar.querySelector('[aria-selected="true"]')?.dataset.assistantFixed
+        ? Array.from(components.children).find(item => item.dataset.componentTab === viewport.dataset.panelId
+          && item.getAttribute('aria-selected') === 'true') : undefined
+      if (current !== describedTab) {
+        restoreDescription?.()
+        describedTab = current
+        restoreDescription = current && describeRead(current, panel.fixedAssistant.roleId)
+      }
       if (components?.children.length === 1 && components.textContent.trim() === panel.fixedAssistant.label) {
         tabRow.dataset.assistantComponentDuplicate = 'true'
         components.setAttribute('aria-hidden', 'true')
@@ -42,10 +67,15 @@
 
     function select(seat, focus = false) {
       const changed = active !== seat
+      // A different tab hides the fixed assistant. Let the host suspend it
+      // and recheck the binding on return, just as it does between scenes.
+      const park = changed && active.id === fixed.id && !fixed.sharedSurfaceId
+        ? cleanupSurface?.placedGeneration?.() : undefined
       active = seat
       tabs.active = seat
       if (changed || !cleanupSurface) {
-        cleanupSurface?.()
+        if (park) tabs.parkedGeneration = park
+        cleanupSurface?.(park ? 'scene-change' : undefined)
         cleanupSurface = window.enterprisePanelRenderers['enterprise-surface']({ ...panel, surfaceId: seat.sharedSurfaceId ?? seat.id, assistantPopout: true }, content)
       }
       renderBar()
@@ -56,6 +86,7 @@
       const button = el('button', '', seat.label)
       button.type = 'button'
       button.title = seat.label
+      describeRead(button, seat.roleId)
       button.setAttribute('role', 'tab')
       button.setAttribute('aria-selected', String(seat === active))
       button.dataset.assistantTabRole = seat.roleId
@@ -101,7 +132,7 @@
       chooser = undefined
     }
 
-    openChoosers.set(viewport, () => {
+    openChoosers.set(viewport, trigger => {
       dismissChooser()
       chooser = el('div', 'pi-menu business-assistant-menu')
       chooser.setAttribute('role', 'menu')
@@ -125,10 +156,16 @@
       }
       document.body.append(chooser)
       chooser.showPopover?.()
-      const anchor = tabBar.getBoundingClientRect()
+      // Component tabs hide the fixed assistant strip until a second seat opens.
+      // Anchor to the visible panel control, including when the strip has no box.
+      const anchorButton = trigger?.getBoundingClientRect?.().width && header.contains(trigger)
+        ? trigger : header.querySelector('.pi-tab-add') || header.querySelector('.pi-more')
+      const buttonRect = anchorButton?.getBoundingClientRect()
+      const strip = tabBar.getBoundingClientRect()
+      const anchor = buttonRect?.width ? buttonRect : strip.width ? strip : header.getBoundingClientRect()
       chooser.style.top = `${Math.max(8, Math.min(anchor.bottom + 5, window.innerHeight - chooser.offsetHeight - 8))}px`
       chooser.style.left = `${Math.max(8, Math.min(anchor.left, window.innerWidth - chooser.offsetWidth - 8))}px`
-      window.sourcePanelInteractions.adoptMenu(chooser, tabRow, viewport)
+      window.sourcePanelInteractions.adoptMenu(chooser, buttonRect?.width ? anchorButton : tabRow, viewport)
       ;(chooser.querySelector('button') || chooser).focus()
     })
 
@@ -137,7 +174,12 @@
       openChoosers.delete(viewport)
       dismissChooser()
       cleanupSurface?.(reason)
+      if (reason !== 'scene-change' && tabs.parkedGeneration) {
+        window.enterpriseWorkbench.removePanel(fixed.id, 'discard', tabs.parkedGeneration)
+        delete tabs.parkedGeneration
+      }
       componentObserver.disconnect()
+      restoreDescription?.()
       tabRow.remove()
       title.removeAttribute('aria-hidden')
       if (tabRow.dataset.assistantComponentDuplicate) header.querySelector('.pi-component-tabs')?.removeAttribute('aria-hidden')
@@ -149,6 +191,6 @@
   window.enterprisePanelRenderers['enterprise-assistant-tabs'] = render
   window.enterpriseAssistantTabs = {
     has: panel => openChoosers.has(panel),
-    open: panel => openChoosers.get(panel)?.(),
+    open: (panel, trigger) => openChoosers.get(panel)?.(trigger),
   }
 })()

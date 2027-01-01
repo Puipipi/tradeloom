@@ -35,6 +35,7 @@
 
     const pendingExports = new Map()
     const pendingFocus = new Map()
+    const restoredOnReady = new WeakMap()
     let requestSequence = 0
     let disposed = false
 
@@ -196,7 +197,10 @@
       }
 
       if (role === 'preview' && data.type === 'tradeloom:preview-ready' && exact(['type'])) {
-        sendSelection(frame)
+        // artifact-browser announces ready and immediately requests the selection.
+        // Remember only a successful restore for this frame and selection generation.
+        if (sendSelection(frame)) restoredOnReady.set(frame, { source: event.source, generation: state.generation })
+        else restoredOnReady.delete(frame)
         return true
       }
 
@@ -227,6 +231,9 @@
       }
 
       if (role === 'preview' && data.type === 'tradeloom:file-request-selection' && exact(['type'])) {
+        const restored = restoredOnReady.get(frame)
+        restoredOnReady.delete(frame)
+        if (restored && restored.source === event.source && restored.generation === state.generation) return true
         sendSelection(frame)
         if (!state.selection) {
           for (const candidate of frames) {

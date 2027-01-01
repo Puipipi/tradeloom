@@ -6,7 +6,10 @@ import { test } from 'node:test';
 // A real DOM exercises the shipped handlers. Fetch is synthetic: this does not test a browser or Electron.
 const require = createRequire(import.meta.url);
 const { JSDOM } = require(process.env.TRADELOOM_DOM_MODULE || 'jsdom');
-const template = readFileSync(new URL('../../../workbench/templates/workbench/artifacts.html', import.meta.url), 'utf8');
+const templates = new URL('../../../workbench/templates/workbench/', import.meta.url);
+const template = readFileSync(new URL('artifacts.html', templates), 'utf8')
+  .replace(/{%\s*include\s+["']workbench\/intake_sources\.html["']\s*%}/,
+    () => readFileSync(new URL('intake_sources.html', templates), 'utf8'));
 const script = readFileSync(new URL('../../../workbench/static/workbench/intake.js', import.meta.url), 'utf8');
 const linkScript = readFileSync(new URL('../../../workbench/static/workbench/intake-links.js', import.meta.url), 'utf8');
 const executionPlanScript = readFileSync(new URL('../../../workbench/static/workbench/execution-plans.js', import.meta.url), 'utf8');
@@ -36,6 +39,7 @@ function result(id = candidateA, number = 2) {
 
 async function fixture(t, override = () => undefined) {
   const dom = new JSDOM(template.replace(/{%[\s\S]*?%}/g, ''), { url: 'http://localhost/artifacts', runScripts: 'outside-only' });
+  assert.equal(dom.window.document.querySelectorAll('[data-testid="intake-upload"]').length, 1);
   t.after(() => dom.window.close());
   const { window } = dom;
   const document = window.document;
@@ -464,9 +468,11 @@ test('narrative retry keeps its key and refreshing sources does not erase unsave
 test('intake task tabs expose one work area and preserve existing nodes, input values, and scroll state', async t => {
   const app = await fixture(t);
   const tabs = [...app.root.querySelectorAll('[data-intake-task-tab]')];
-  assert.equal(tabs.length, 6);
   const panels = [...app.root.querySelectorAll('[data-intake-task-panel]')];
-  assert.equal(panels.length, 6);
+  const areas = ['sources', 'fields', 'links', 'narratives', 'requirements', 'plans', 'documents'];
+  assert.deepEqual(tabs.map(tab => tab.dataset.intakeTaskTab), areas);
+  assert.deepEqual(panels.map(panel => panel.dataset.intakeTaskPanel), areas);
+  assert.deepEqual(tabs.map(tab => tab.getAttribute('aria-controls')), panels.map(panel => panel.id));
   assert.equal(tabs[0].getAttribute('aria-selected'), 'true');
   assert.equal(panels[0].hidden, false);
   assert.equal(panels.filter(panel => !panel.hidden).length, 1);
@@ -483,6 +489,11 @@ test('intake task tabs expose one work area and preserve existing nodes, input v
   assert.strictEqual(app.root.querySelector('[data-intake-row-start]'), input);
   assert.equal(input.value, '17');
   assert.equal(sourceList.scrollTop, 42);
+  for (const tab of tabs.slice(2)) {
+    tab.click();
+    assert.equal(tab.getAttribute('aria-selected'), 'true');
+    assert.deepEqual(panels.filter(panel => !panel.hidden).map(panel => panel.id), [tab.getAttribute('aria-controls')]);
+  }
   tabs[0].click();
   assert.equal(input.value, '17');
   assert.equal(app.calls.length, before, 'switching intake tasks does not refetch or post');

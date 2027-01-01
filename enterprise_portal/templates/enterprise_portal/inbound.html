@@ -1,0 +1,67 @@
+{% load static %}
+<!doctype html><html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>选品与推广排期 · 织贸</title>
+<link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}">
+<link rel="stylesheet" href="{% static 'enterprise_portal/catalog-images.css' %}">
+{% include "enterprise_portal/live_permissions.html" %}
+</head><body class="console-pane"><main id="catalog-images">
+<a href="{% url 'enterprise-catalog-images' %}">← 返回画册与平台入驻指南</a>
+<h1>选品与推广排期</h1>
+<p>仅本人可见。先选实物款式，再核对资料、编辑排期。不会自动发布、操作平台账号或改变网站。切换页面前请保存。</p>
+{% if conflict %}
+<section role="alert"><h2>SKU 或排期已变化</h2><p>本次没有写入。请重新打开最新版本核对，再修改。</p><a href="?inbound=1">返回选品</a></section>
+{% elif plan %}
+<a href="?inbound=1">切换商品或重开已存排期</a>
+<section>
+<h2>{{ plan.product }}</h2><p>台账编码（仅内部核对） · {{ sku.sku }}</p>
+{% if stored %}<p role="status">已保存到本人排期 · 第 {{ revision }} 版</p>{% endif %}
+{% if replacing %}<p role="alert">本款已有第 {{ revision }} 版排期。重新生成后，保存到本人排期将替换原版。需要保留旧版时，请先打开旧版另存为 JSON。</p>{% endif %}
+<p>LinkedIn 面向采购需求，Facebook 征集配色反馈。TikTok 可拍材质特写和实际用途，抖音可拍尺寸对比。视频另行拍摄，仅使用有权公开的素材。发布后分别记录有效询盘和来源。</p>
+{% include "enterprise_portal/product_post_calendar.html" %}
+</section>
+<section><h2>平台商品稿 · Listing</h2>
+<p>按实际销售单位选择平台。以下均为备选稿，款式、包装与承诺需人工核实。可直接在本页改稿并复制，排期只保存社媒内容。</p>
+{% for platform,title,body,why,next in listings %}
+<details class="crm-details"><summary><strong>{{ platform }}</strong> · {{ why }}</summary>
+<label>商品标题<input type="text" value="{{ title }}" autocomplete="off"></label>
+<label>商品要点<textarea rows="5" cols="56" autocomplete="off">{{ body }}</textarea></label><p>{{ next }}</p>
+</details>{% endfor %}
+<a href="{% url 'enterprise-deadlines' %}?prepare=platform">准备平台入驻核对稿</a>
+</section>
+<section><h2>官网 SEO · 先核对公开范围</h2>
+<p>仅为计划公开的独立商品页准备。标题与摘要应准确对应本页实物，图片说明按实际画面改写。私密页面保留访问限制与禁止收录设置。</p>
+{% for label,copy in seo %}<label>{{ label }}<input type="text" value="{{ copy }}" autocomplete="off"></label>{% endfor %}
+<p>修改后重新保存公开 HTML 自查，再到站长平台按完整网址核对实际抓取、收录状态和检查日期。未收录时核对首选网址、站内类目链接与站点地图。无法据此承诺排名或收录。</p>
+<form action="{% url 'enterprise-owner-page-review' %}" method="post" enctype="multipart/form-data">{% csrf_token %}
+<label>公开页 HTML · 最多 1 MB，在本企业服务检查，不抓站<input type="file" name="page" accept=".html,.htm" required></label>
+<button type="submit">检查页面内容</button></form></section>
+{% else %}
+<section><h2>从在用 SKU 选款</h2>
+<p>先<a href="{% url 'enterprise-workbench-products' %}#owner-sku-period">比较市场估算</a>，再按台账和实物核对供货能力。此处只核对是否有足够资料起草，不推断市场需求、实际库存或认证。</p>
+<form method="get"><input type="hidden" name="inbound" value="1">
+<label>查找本人 SKU<input type="text" name="q" value="{{ query }}" maxlength="120"></label><button>筛选</button></form>
+<p>优先选品名、材质和单一尺寸齐全的款。例如“缎带”“涤纶”“25 mm”。不自动使用备注、成本、联系方式或未识别的名称。缺项请核对台账，也可返回画册手动准备。</p>
+{% for row in rows %}
+<section><strong>{{ row.sku }}</strong>
+{% if row.facts %}
+  · {{ row.facts.zh }} · {{ row.facts.material }} · {{ row.facts.dimension }}
+{% else %} · 资料待核对。请对照台账与实物，手动选择可公开品类和材质并填写尺寸，不会修改台账。{% endif %}
+  {% if row.saved and not row.stale %}
+  <form method="post" action="?inbound=1">{% csrf_token %}<input type="hidden" name="ticket" value="{{ row.ticket }}">
+  <button name="action" value="open">打开本人排期 · 第 {{ row.saved.revision }} 版</button></form>
+  {% elif row.stale %}<p>此款台账已变，旧排期暂停使用，请重新核对。</p>{% endif %}
+  <details><summary>核对用途、包装和起订量，准备推广稿</summary>
+    <p>请用北京时间，最后一条不晚于 2099 年底。仅选已核实的信息，不确定时请返回核对。</p>
+    <form method="post" action="?inbound=1" autocomplete="off">{% csrf_token %}
+    <input type="hidden" name="ticket" value="{{ row.ticket }}">
+    {% for field in row.brief %}<label>{{ field.label }} {{ field.as_widget }}</label>{% endfor %}
+    <button name="action" value="prepare">生成四条排期与平台草稿</button></form>
+  </details>
+
+</section>
+{% empty %}<p>未找到匹配的在用 SKU。</p>{% endfor %}
+{% if more %}<p>仅显示前 20 款，请输入完整编码缩小范围。</p>{% endif %}
+</section>
+{% endif %}
+</main></body></html>

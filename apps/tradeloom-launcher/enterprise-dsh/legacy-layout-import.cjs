@@ -3,7 +3,6 @@ const os = require('node:os')
 const path = require('node:path')
 const crypto = require('node:crypto')
 const { spawn } = require('node:child_process')
-const { app } = require('electron')
 
 const workerSwitch = '--tradeloom-legacy-layout-reader'
 const rootArg = '--tradeloom-legacy-layout-root='
@@ -130,7 +129,7 @@ function removeOwnedTemp(tempRoot) {
 function launchReader(electronPath, tempRoot) {
   const userDataDir = path.join(tempRoot, 'reader-user-data')
   const args = ['--user-data-dir=' + userDataDir]
-  if (process.defaultApp === true) args.push(app.getAppPath())
+  if (process.defaultApp === true) args.push(require('electron').app.getAppPath())
   args.push(workerSwitch, rootArg + tempRoot)
   const child = spawn(electronPath, [
     ...args,

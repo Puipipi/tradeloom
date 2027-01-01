@@ -4,7 +4,17 @@ const { tmpdir } = require('node:os')
 const path = require('node:path')
 const { test } = require('node:test')
 const { runInNewContext } = require('node:vm')
+const { JSDOM, VirtualConsole } = require(process.env.TRADELOOM_DOM_MODULE || 'jsdom')
 const { createLocalFiles } = require('../enterprise-dsh/local-files.cjs')
+
+function fileWindow(t, markup) {
+  const errors = []
+  const virtualConsole = new VirtualConsole()
+  virtualConsole.on('jsdomError', error => errors.push(error.message))
+  const { window } = new JSDOM(markup, { virtualConsole })
+  t.after(() => { window.close(); assert.deepEqual(errors, []) })
+  return window
+}
 
 test('Personal file bridge uses the picker grant and isolates scene, sender, and session', async t => {
   const scratch = await mkdtemp(path.join(tmpdir(), 'tl-local-files-'))
@@ -149,30 +159,9 @@ test('Workbench refocus revalidates the directory once for File and Preview', as
   })
   bridge.activate('products')
 
-  class Element extends EventTarget {
-    children = []
-    classList = { add() {}, remove() {} }
-    dataset = {}
-    isConnected = true
-    textContent = ''
-    get childElementCount() { return this.children.length }
-    append(...nodes) { this.children.push(...nodes) }
-    prepend(node) { this.children.unshift(node) }
-    replaceChildren(...nodes) { this.children = nodes }
-    closest() { return null }
-    setAttribute() {}
-    remove() { this.isConnected = false }
-    find(predicate) {
-      if (predicate(this)) return this
-      for (const child of this.children) {
-        const match = child.find(predicate)
-        if (match) return match
-      }
-    }
-  }
-
   const operations = []
-  const window = new EventTarget()
+  const window = fileWindow(t, '<main></main><aside></aside>')
+  const { document, Event } = window
   const addListener = t.mock.method(window, 'addEventListener')
   const removeListener = t.mock.method(window, 'removeEventListener')
   let pending
@@ -190,31 +179,77 @@ test('Workbench refocus revalidates the directory once for File and Preview', as
     },
   }
   const source = await readFile(path.join(__dirname, '../enterprise-dsh/local-files-ui.js'), 'utf8')
-  runInNewContext(source, { window, document: { createElement: () => new Element() }, setTimeout, clearTimeout })
+  runInNewContext(source, { window, document, setTimeout, clearTimeout })
   const mount = (hostPanelId, content) =>
     window.enterprisePanelRenderers['enterprise-local-files']({ sceneId: 'products', hostPanelId }, content)
   const focus = () => window.dispatchEvent(new Event('focus'))
   const settle = async () => { await pending.catch(() => {}); await new Promise(setImmediate) }
-  const files = new Element()
-  const preview = new Element()
+  const files = document.querySelector('main')
+  const preview = document.querySelector('aside')
   const disposeFiles = mount('files', files)
   let disposePreview = mount('preview', preview)
   await settle()
   assert.deepEqual(operations.splice(0), ['current'])
-  const click = (root, predicate) => root.find(predicate).dispatchEvent(new Event('click'))
-  const previewBody = () => preview.find(node => node.dataset.listView)
-  const showsSelection = () => preview.find(node => node.textContent === 'Synthetic preview')
-  click(files, node => node.textContent === '打开')
+  const button = (root, label) => [...root.querySelectorAll('button')].find(node => node.textContent === label)
+  const previewBody = () => preview.querySelector('.tl-workflow-directory-body')
+  const showsText = text => [...preview.querySelectorAll('pre')].find(node => node.textContent === text)
+  const showsSelection = () => showsText('Synthetic preview')
+  const selectFile = () => files.querySelector('.tl-workflow-directory-row').click()
+  button(files, '打开').click()
   await settle()
-  click(files, node => node.className === 'tl-workflow-directory-row')
+  selectFile()
   await settle()
   assert.ok(showsSelection())
   assert.deepEqual(operations.splice(0), ['pick', 'preview'])
+  const previewTitle = () => preview.querySelector('.tl-workflow-directory-path')
+  assert.equal(previewTitle().textContent, 'hello.txt')
+  assert.equal(previewTitle().title, path.join(directory, 'hello.txt'))
+  const toggleActions = () => button(preview, '文件操作').click()
+  const pathBar = () => preview.querySelector('.tl-workflow-directory-pathbar')
+  assert.equal(pathBar().dataset.expanded, 'false')
+  toggleActions()
+  assert.equal(pathBar().dataset.expanded, 'true')
 
   focus()
   await settle()
   assert.deepEqual(operations.splice(0), ['current'])
   assert.ok(showsSelection())
+
+  // An in-place edit can leave the folder's identity and modified time intact.
+  await writeFile(path.join(directory, 'hello.txt'), 'Revised preview content')
+  focus()
+  await settle()
+  await settle()
+  assert.equal(showsSelection(), undefined)
+  assert.ok(!preview.textContent.includes('Synthetic preview'))
+  assert.equal(previewBody().dataset.listView, 'cards')
+  assert.ok(!previewTitle().textContent.includes('hello.txt'))
+  assert.equal(button(preview, '文件操作'), undefined)
+  assert.ok(!preview.textContent.includes('文件操作'))
+  assert.deepEqual(operations.splice(0), ['current', 'refresh'])
+  selectFile()
+  await settle()
+  assert.equal(pathBar().dataset.expanded, 'false')
+  assert.ok(showsText('Revised preview content'))
+  await rename(path.join(directory, 'hello.txt'), path.join(scratch, 'previous.txt'))
+  await writeFile(path.join(directory, 'hello.txt'), 'Replacement')
+  focus()
+  await settle()
+  await settle()
+  assert.equal(showsText('Revised preview content'), undefined)
+  assert.ok(!preview.textContent.includes('Revised preview content'))
+  assert.deepEqual(operations.splice(0), ['preview', 'current', 'refresh'])
+  selectFile()
+  await settle()
+  assert.ok(showsText('Replacement'))
+  await rm(path.join(directory, 'hello.txt'))
+  focus()
+  await settle()
+  await settle()
+  assert.equal(showsText('Replacement'), undefined)
+  assert.ok(!preview.textContent.includes('Replacement'))
+  assert.equal(previewBody().textContent, '此目录没有可浏览的条目。')
+  assert.deepEqual(operations.splice(0), ['preview', 'current', 'refresh'])
 
   let releaseCurrent
   waitForCurrent = new Promise(resolve => { releaseCurrent = resolve })
@@ -228,6 +263,7 @@ test('Workbench refocus revalidates the directory once for File and Preview', as
   assert.deepEqual(operations.splice(0), ['current'])
   assert.equal(previewBody().dataset.listView, 'preview-empty')
   assert.equal(showsSelection(), undefined)
+  assert.ok(!preview.textContent.includes('Synthetic preview'))
 
   await bridge.request({}, 'products', { operation: 'pick' })
   focus()
@@ -245,10 +281,75 @@ test('Workbench refocus revalidates the directory once for File and Preview', as
   assert.equal(removeListener.mock.calls.filter(call => call.arguments[0] === 'focus').length, 1)
   focus()
   assert.deepEqual(operations, [])
-  disposePreview = mount('preview', new Element())
+  const remounted = document.createElement('aside')
+  document.body.append(remounted)
+  disposePreview = mount('preview', remounted)
   await settle()
   focus()
   await settle()
   assert.deepEqual(operations, ['current', 'current'])
   disposePreview()
+})
+
+test('File header gives narrow tabs and the path their own space', async () => {
+  const css = await readFile(path.join(__dirname, '../enterprise-dsh/local-files-ui.css'), 'utf8')
+  const split = css.match(/@container \(max-width:230px\)\s*\{[^@]+?\n\}/)?.[0] || ''
+  assert.match(split, /\.tl-workflow-file-header > \.pi-component-tabs\s*\{[^}]*grid-row:2;/)
+  assert.match(split, /\.tl-workflow-file-head-actions\s*\{[^}]*grid-row:3;/)
+  assert.match(css, /\.tl-workflow-file-head-actions:has\(\.enterprise-local-route\)\s*\{[^}]*flex-wrap:wrap;/)
+  assert.match(css, /\.tl-workflow-file-path-badge\[tabindex="0"\]:focus\s*\{[^}]*overflow-x:auto;/)
+})
+
+test('File path follows the grant and resizing reveals the active tab without moving focus', async t => {
+  const window = fileWindow(t, `
+    <section class="panel"><header class="panel-header"><span class="panel-title"></span>
+      <div class="pi-component-tabs"><button aria-selected="true">Files</button></div>
+    </header><main></main></section>`)
+  const { document, Event } = window
+  const header = document.querySelector('.panel-header')
+  const bar = header.querySelector('.pi-component-tabs')
+  const selected = bar.querySelector('button')
+  // jsdom models focus. Supply synthetic tab geometry for the resize callback.
+  Object.defineProperty(bar, 'clientWidth', { value: 132 })
+  Object.defineProperties(selected, {
+    offsetParent: { value: bar }, offsetLeft: { value: 136, writable: true }, offsetWidth: { value: 54 },
+  })
+  let resize
+  class ResizeObserver {
+    constructor(callback) { this.callback = callback }
+    observe(target) { assert.equal(target, header); resize = this.callback }
+    disconnect() { resize = undefined }
+  }
+  let grant = null
+  window.enterprisePanelRenderers = {}
+  window.enterpriseWorkbench = {
+    onWorkflowFolderChanged: () => () => {},
+    localFiles: async () => grant,
+  }
+  const source = await readFile(path.join(__dirname, '../enterprise-dsh/local-files-ui.js'), 'utf8')
+  runInNewContext(source, { window, document, ResizeObserver, setTimeout, clearTimeout })
+  const mount = window.enterprisePanelRenderers['enterprise-local-files']
+  const dispose = mount({ sceneId: 'products', hostPanelId: 'files' }, document.querySelector('main'))
+  await new Promise(resolve => setImmediate(resolve))
+  const badge = header.querySelector('.tl-workflow-file-path-badge')
+  assert.equal(badge.tabIndex, -1)
+  grant = { path: 'C:\\Synthetic\\商品文件', entries: [], canGoUp: true }
+  window.dispatchEvent(new Event('focus'))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(badge.tabIndex, 0)
+  assert.equal(badge.title, grant.path)
+  badge.focus()
+  assert.equal(document.activeElement, badge)
+  resize()
+  assert.equal(bar.scrollLeft, 58)
+  assert.equal(document.activeElement, badge)
+  selected.offsetLeft = 10
+  resize()
+  assert.equal(bar.scrollLeft, 10)
+  selected.offsetLeft = 40
+  resize()
+  assert.equal(bar.scrollLeft, 10)
+  assert.equal(document.activeElement, badge)
+  dispose()
+  assert.equal(resize, undefined)
 })

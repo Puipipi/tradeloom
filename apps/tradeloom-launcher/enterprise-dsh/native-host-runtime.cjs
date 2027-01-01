@@ -5,6 +5,9 @@ const path = require('node:path')
 
 const { verifiesReleaseFiles } = require('./original-runtime-manifest.cjs')
 const previousBundles = {
+  "enterprise-tools": {
+    "index.mjs": "a4fc54844e3768a7558807b4caae350c5419497c729feff2832fd77b2b32aee6"
+  },
   "account-memory-prompt": {
     "package.json": "816fd1f0f4b4a78e35a1f988408ce859282a38d9d95632a6fab58ce1ad7a4d36",
     "index.mjs": "4d1ee883a165d3cea7c8a918a9012b9b9fe3f0075408424a399978fe98efba17",
@@ -73,24 +76,37 @@ async function verifyBusinessShell(packageRoot, shellPin, signal) {
 
   async function append(directory, prefix) {
     await verifyDirectory(directory)
+    const files = []
     for (const entry of await readdir(directory, { withFileTypes: true })) {
       signal.throwIfAborted()
-      const filename = path.join(directory, entry.name)
-      const relative = prefix + entry.name
       if (entry.isDirectory()) {
-        await append(filename, relative + '/')
+        await append(path.join(directory, entry.name), prefix + entry.name + '/')
       } else {
+        files.push(entry)
+      }
+    }
+    // Bound concurrent reads and drain the entire batch before cleanup on error.
+    for (let i = 0; i < files.length; i += 4) {
+      signal.throwIfAborted()
+      const checks = await Promise.allSettled(files.slice(i, i + 4).map(async entry => {
+        const filename = path.join(directory, entry.name)
+        const relative = prefix + entry.name
         if (!entry.isFile() || await realpath(filename) !== filename) {
           throw new Error('Invalid native DSH business-shell asset')
         }
         const bytes = await readFile(filename, { signal })
         const sha = createHash('sha256').update(bytes).digest('hex')
-        inventory.push({ relative, record: relative + '\0' + bytes.length + '\0' + sha + '\n' })
+        return { relative, record: relative + '\0' + bytes.length + '\0' + sha + '\n' }
+      }))
+      for (const check of checks) {
+        if (check.status === 'rejected') throw check.reason
+        inventory.push(check.value)
       }
     }
   }
 
   await append(packageRoot, '')
+  signal.throwIfAborted()
   const canonical = inventory.sort((a, b) => a.relative.localeCompare(b.relative, 'en'))
     .map(item => item.record).join('')
   if (createHash('sha256').update(canonical).digest('hex') !== shellPin) {
@@ -179,7 +195,7 @@ async function installProfileBundle(project, signal, bundleDirectory) {
   const destination = path.join(scope, 'dsh-' + bundleDirectory)
   const source = path.join(__dirname, bundleDirectory)
   const contents = await Promise.all(profileBundleFiles.map(file => readFile(path.join(source, file), { signal })))
-  // Migrate only the shipped 0.1.0 files. Validate the entire directory
+  // Migrate only recognized shipped files. Validate the entire directory
   // before replacing anything. A partial upgrade can resume after a crash.
   async function verifyBundle(upgrade = false) {
     await verifyDirectory(destination)
@@ -193,7 +209,15 @@ async function installProfileBundle(project, signal, bundleDirectory) {
       const previous = await readOrdinaryFile(filename)
       if (Buffer.from(previous).equals(contents[index])) continue
       const digest = createHash('sha256').update(previous.replace(/\r\n/g, '\n')).digest('hex')
-      if (!upgrade || digest !== previousBundles[bundleDirectory]?.[file]) {
+      // Also recognize the shipped stock reader before its company-scope clarification.
+      const priorStockReader = bundleDirectory === 'stock-tools' && file === 'index.mjs'
+        && digest === 'c9693be5ae45163ab7a20ab3612f9544a56adf97290da639777ecf5232f0c73d'
+      const priorEnterpriseReader = bundleDirectory === 'enterprise-tools' && file === 'index.mjs'
+        && digest === '51c530d3eac44d210f548afe8ea6b1010795d38d4e9afc7894b68ff3d667b250'
+      const priorAccountReader = bundleDirectory === 'account-memory-prompt' && file === 'index.mjs'
+        && digest === '75af5fb36a53cb57dfc83b2740b80b16a80a71de58dd70e71288f658355605c5'
+      if (!upgrade || (digest !== previousBundles[bundleDirectory]?.[file]
+          && !priorStockReader && !priorEnterpriseReader && !priorAccountReader)) {
         throw new Error('Unexpected native DSH profile bundle contents')
       }
       updates.push({ filename, previous, content: contents[index] })
@@ -256,7 +280,7 @@ async function installProfileBundle(project, signal, bundleDirectory) {
  * release manifest, including executable sidecars and libraries.
  * profileRoot is a pre-provisioned Enterprise-owned data directory.
  */
-async function prepareNativeHost(runtime, profileRoot, signal, { account = false, roleMemory = false, stockTools = false } = {}) {
+async function prepareNativeHost(runtime, profileRoot, signal, { account = false, roleMemory = false, stockTools = false, enterpriseTools = false } = {}) {
   const { root, carrier, verifyCompanionAssets, release = 'legacy' } = runtime
   if (!Object.hasOwn(releaseDigests, release)) throw new Error('Unapproved native DSH release')
   const digests = releaseDigests[release]
@@ -298,6 +322,8 @@ async function prepareNativeHost(runtime, profileRoot, signal, { account = false
     const accountMemory = account === true && release === 'stage6.17'
     let sceneMemory = false
     const accountStock = account && stockTools
+    const sceneRecords = !account && release === 'legacy' && enterpriseTools
+    if (sceneRecords) await installProfileBundle(project, signal, 'enterprise-tools')
     if (accountMemory) await installProfileBundle(project, signal, 'account-memory-prompt')
     if (accountStock) await installProfileBundle(project, signal, 'stock-tools')
     if (!account && roleMemory === true && release === 'legacy') {
@@ -318,7 +344,7 @@ async function prepareNativeHost(runtime, profileRoot, signal, { account = false
     const entry = path.join(dsh, 'node_modules', '@deepseek-ai', 'dsh-desktop-host', 'lib', 'index.js')
     return {
       carrier, argv: ['--expose-internals', entry, dsh, project, primaryRuntime],
-      project, home, temp, roaming, local, accountMemory, sceneMemory, accountStock,
+      project, home, temp, roaming, local, accountMemory, sceneMemory, accountStock, sceneRecords,
       releaseProfile: () => profiles.delete(home),
     }
   } catch (error) {

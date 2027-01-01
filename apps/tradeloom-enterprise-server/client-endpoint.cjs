@@ -32,6 +32,9 @@ async function endpointJson(url, fetch) {
     throw new PublicEndpointUnavailable(`${step}遇到 Cloudflare 网页验证。请在公网请求可通过后重试。${correlation}`)
   }
   if (response.headers.has('cf-mitigated')) return null
+  if (response.status === 403) {
+    throw new PublicEndpointUnavailable(`${step}收到 HTTP 403，请求被拒绝。请核对企业地址，并联系管理员检查访问策略。`)
+  }
   if (response.status === 530) {
     throw new PublicEndpointUnavailable(`${step}收到 HTTP 530，公网连接暂不可用。请在公网访问恢复后重试。`)
   }
@@ -86,7 +89,7 @@ async function verifiedCompanyLink(origin, expected, fetch) {
   try { return await readVerifiedCompanyLink(origin, expected, fetch) } catch { return null }
 }
 
-function createClientEndpoint({ BrowserWindow, clipboard, dialog, session, backend, dataRoot, configuredConsoleOrigin, startupPresentation, resolvePublish = resolveCloudflareTarget, preparePublish = prepareCloudflare, connector = cloudflareConnector, acquirePublishLock = cloudflarePublishLock }) {
+function createClientEndpoint({ BrowserWindow, clipboard, dialog, session, backend, dataRoot, configuredConsoleOrigin, startupPresentation, isClosing = () => false, resolvePublish = resolveCloudflareTarget, preparePublish = prepareCloudflare, connector = cloudflareConnector, acquirePublishLock = cloudflarePublishLock }) {
   const page = path.join(__dirname, 'client-endpoint.html')
   const pageUrl = pathToFileURL(page).href
   const draftPath = path.join(dataRoot, 'personal-client-endpoint-draft.json')
@@ -267,6 +270,8 @@ function createClientEndpoint({ BrowserWindow, clipboard, dialog, session, backe
           if (confirmation.response !== 1) return { ok: false, message: '已取消启用。' }
           report('正在复核管理员权限和本机服务…')
           if (!await allowed() || !exact(event)) return { ok: false, message: '请在本机以有权限的管理员账号重新登录。' }
+          // The tray may have started stopping services while confirmation was pending.
+          if (isClosing()) return { ok: false, message: '正在退出，本次未启用新地址。' }
           activating = true
           let progress, restartClock
           let publishLock

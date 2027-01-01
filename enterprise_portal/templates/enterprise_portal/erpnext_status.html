@@ -21,6 +21,7 @@
     .erpnext-items { display: grid; gap: 12px; }
     .erpnext-item { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; border: 1px solid var(--border); border-radius: 8px; padding: 12px; }
     .erpnext-item [data-delete-fallback] { display: flex; align-items: center; gap: 8px; }
+    .erpnext-item [data-removal-note] { overflow-wrap: anywhere; align-self: center; }
     .erpnext-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
     .erpnext-local a { display:inline-flex; align-items:center; min-height:40px; padding:0 14px; border:1px solid var(--border); border-radius:8px; text-decoration:none; font-weight:600; }
     .erpnext-local a:hover, .erpnext-local a:focus-visible { background:var(--soft); border-color:var(--accent); }
@@ -55,7 +56,9 @@
     <div class="portal-heading"><h1>ERP 库存与采购</h1></div>
   </header>
   <main id="portal-content" class="portal-content erpnext-page">
-    {% if show_order_tools %}<section aria-label="订单内库存">
+    <a href="{% url 'enterprise-erp-bridge' %}">ERPNext 业务核对与连接设置</a>
+    {% if show_order_tools %}
+<a class="tl-home" href="{% url 'enterprise-trade-operations' %}?workspace=erp">返回业务 ERP</a><section aria-label="订单内库存">
       <h2>工作台订单</h2>
       <p>按订单查看需要采购、已经收到和剩余的物料。这里的记录保存在工作台，不会自动写入 ERPNext。</p>
       <div class="erpnext-actions erpnext-local">
@@ -77,7 +80,7 @@
     {% if message %}<p class="erpnext-message" role="status" aria-live="polite">{{ message }}</p>{% endif %}
 
     <div class="erpnext-tabs" hidden role="tablist" aria-label="库存与采购"
-         data-start="{% if editor %}edit-draft{% elif create_error %}create-heading{% elif message %}recent-heading{% else %}stock-entry-browser{% endif %}">
+         data-start="{% if editor %}edit-draft{% elif create_error %}create-heading{% elif message or history_selected %}recent-heading{% else %}stock-entry-browser{% endif %}">
       <button id="stock-tab" type="button" role="tab" aria-controls="stock-entry-browser">库存单据</button>
       <button id="create-tab" type="button" role="tab" aria-controls="create-heading">新建采购草稿</button>
       {% if editor %}<button id="edit-tab" type="button" role="tab" aria-controls="edit-draft">编辑采购草稿</button>{% endif %}
@@ -118,10 +121,12 @@
         <h3>明细</h3>
         {{ create_items.management_form }}
         <div class="erpnext-items" data-item-list data-formset-prefix="create-items" data-max-forms="100">
+          <template>{% include "enterprise_portal/owner_po_item_fields.html" with item=create_items.empty_form %}</template>
           {% for item in create_items.forms %}{% include "enterprise_portal/owner_po_item_fields.html" with item=item %}{% endfor %}
         </div>
         <div class="erpnext-actions">
           <button type="button" data-add-item="create-items" class="secondary">添加明细</button>
+          <span data-item-limit role="status" hidden>已达 100 行。要替换已移除的明细，请先撤销移除，再修改该行。</span>
           <button type="submit" class="primary">创建草稿</button>
         </div>
       </form>
@@ -131,10 +136,11 @@
         <h2 id="edit-heading">编辑已读取的采购订单草稿</h2>
         <p>版本：{{ editor.form.expected_modified.value }}</p>
         <p class="erpnext-help">保存会修改当前 ERPNext 草稿，不会正式提交采购订单。切换标签可保留未保存的输入，重新读取其他草稿前请先保存。</p>
-        <form method="post" action="{% url 'enterprise-erpnext-status' %}">
+        <form method="post" action="{% url 'enterprise-erpnext-status' %}" novalidate>
           {% csrf_token %}
           <input type="hidden" name="action" value="update">
           <input type="hidden" name="operation_id" value="{{ editor.operation.pk }}">
+          <input type="hidden" name="history_page" value="{{ recent_operations.number }}">
           {{ editor.form.idempotency_key }}{{ editor.form.expected_modified }}
           {{ editor.form.non_field_errors }}{{ editor.items.non_form_errors }}
           <div class="erpnext-form-grid">
@@ -149,10 +155,12 @@
           <h3>明细</h3>
           {{ editor.items.management_form }}
           <div class="erpnext-items" data-item-list data-formset-prefix="update-items-{{ editor.operation.pk }}" data-max-forms="100">
+            <template>{% include "enterprise_portal/owner_po_item_fields.html" with item=editor.items.empty_form %}</template>
             {% for row in editor.items.forms %}{% include "enterprise_portal/owner_po_item_fields.html" with item=row %}{% endfor %}
           </div>
           <div class="erpnext-actions">
             <button type="button" data-add-item="update-items-{{ editor.operation.pk }}" class="secondary">添加明细</button>
+            <span data-item-limit role="status" hidden>已达 100 行。要替换已移除的明细，请先撤销移除，再修改该行。</span>
             <button type="submit" class="primary">保存草稿更改</button>
           </div>
         </form>
@@ -160,8 +168,16 @@
     {% endif %}
 
     <section id="recent-heading" aria-labelledby="recent-title">
-      <h2 id="recent-title">最近的草稿操作</h2>
+      <h2 id="recent-title" tabindex="-1">最近的草稿操作</h2>
       {% if recent_operations %}
+        {% if recent_operations.has_other_pages %}
+          <form method="post" action="{% url 'enterprise-erpnext-status' %}" class="erpnext-actions" data-history-pager>
+            {% csrf_token %}<input type="hidden" name="action" value="history">
+            {% if recent_operations.has_previous %}<button name="history_page" value="{{ recent_operations.previous_page_number }}">上一页</button>{% endif %}
+            <span role="status">共 {{ recent_operations.paginator.count }} 条 · 第 {{ recent_operations.number }} / {{ recent_operations.paginator.num_pages }} 页</span>
+            {% if recent_operations.has_next %}<button name="history_page" value="{{ recent_operations.next_page_number }}">下一页</button>{% endif %}
+          </form>
+        {% endif %}
         <ul>
           {% for item in recent_operations %}
             <li class="erpnext-operation">
@@ -173,6 +189,7 @@
               <form method="post" action="{% url 'enterprise-erpnext-status' %}" class="erpnext-actions">
                 {% csrf_token %}<input type="hidden" name="action" value="read">
                 <input type="hidden" name="operation_id" value="{{ item.operation.pk }}">
+                <input type="hidden" name="history_page" value="{{ recent_operations.number }}">
                 <button type="submit">读取并核对</button>
               </form>
             </li>

@@ -1,0 +1,70 @@
+<details id="inquiry-intake" class="crm-details"{% if inquiry_review or inquiry_error or voice_windows %} open{% endif %}>
+  <summary>多渠道询盘 · 已保存 {{ inquiry_history|length }} 份</summary>
+  <p>仅本人可见。每次选一款，先核对买方原话。只保留来源、正文指纹和选中行的摘录。不会发送、报价、改跟进日期或替代工作簿记录。</p>
+  {% if inquiry_error %}<p role="alert">{{ inquiry_error }}</p>{% endif %}
+  {% if inquiry_review %}
+    {% with record=inquiry_review.record %}
+    <h3>待核对 · {{ record.channel_label }} · {{ record.reference }}</h3>
+    <p>{{ record.company }} · {{ record.received }} · {{ record.sku }} · {{ record.format }}</p>
+    {% for group in record.groups %}
+      <strong>{{ group.name }}</strong>
+      {% for q in group.quotes %}<p>{{ q.quote }} · 第 {{ q.line }} 行「{{ q.source }}」</p>{% empty %}<p>未提取，待核对</p>{% endfor %}
+      {% if group.extra %}<p>另有 {{ group.extra }} 项未列出，请缩小摘录范围。</p>{% endif %}
+    {% endfor %}
+    <form method="post" action="{% url 'enterprise-workbench-customer-detail' customer.id %}#inquiry-intake">
+      {% csrf_token %}<input type="hidden" name="operation" value="confirm_inquiry">
+      <input type="hidden" name="revision" value="{{ crm_revision }}">
+      <input type="hidden" name="ticket" value="{{ inquiry_review.token }}">
+      <label><input type="checkbox" required name="reviewed" value="yes"> 已核对本客户、编码、买方身份及上述引文，确认仅作内部询盘记录。</label>
+      <button class="button primary small">保存核对过的摘录</button>
+      <a href="{% url 'enterprise-workbench-customer-detail' customer.id %}#inquiry-intake">放弃预览</a>
+    </form>
+    <p>预览 15 分钟内有效。若有不同版本、含糊或无关内容，请放弃后重新整理。</p>
+    {% endwith %}
+  {% elif inquiry_form %}
+    {% if voice_windows %}
+      <p role="status">下方为可编辑的机器转写，未识别说话人。解码区间（秒）{{ voice_windows|join:"、" }}，并非逐句时间。请对照原音，分行改为“买方：”或“卖方：”，特别核对编码、数量、币种和交期。未经核对不得保存。</p>
+    {% else %}
+    <details>
+      <summary>电话录音 · 离线转写后校正</summary>
+      <p>限 1 秒至 15 分钟、32 MiB 内的 16 位 PCM WAV，支持 8、16、44.1 或 48 kHz。双声道会混为单声道。较长录音请分段。录音提交到当前企业服务器离线处理，不调用外部服务，不存入客户档案。转写可能听错或遗漏，不自动判断说话人。</p>
+      <form method="post" enctype="multipart/form-data" autocomplete="off" action="{% url 'enterprise-workbench-customer-detail' customer.id %}#inquiry-intake">
+        {% csrf_token %}<input type="hidden" name="operation" value="transcribe_inquiry">
+        <input type="hidden" name="revision" value="{{ crm_revision }}">
+        <label>请填写共享全名 · {{ customer.shared_name|default:customer.display_name }}<input required name="voice_company" maxlength="200"></label>
+        <label>录音<input required type="file" name="voice_file" accept=".wav,audio/wav"></label>
+        <label><input required type="checkbox" name="voice_authorized"> 我已核对本客户，拥有录音及本次转写授权。</label>
+        <button class="button secondary small">离线转写到下方正文</button>
+      </form>
+      <small>SenseVoiceSmall by FunAudioLLM / FunASR, Alibaba Group · 模型许可见 enterprise-runtime-bundle/inquiry-asr/model/sensevoice-license.txt，来源见 inquiry-asr/NOTICE.txt。</small>
+    </details>
+    {% endif %}
+    <p>共享全名 · {{ customer.shared_name|default:customer.display_name }}。原文限 12000 字符、200 行。请去除签名、转发历史和无关隐私，企业邮件只读单段纯文本正文（.eml 最多 64 KiB），不读附件。每个档案最多 50 份。</p>
+    <details><summary>填写示例与行号说明</summary>
+      <p>电话须先校正文字，逐行标注买方或卖方。对话可用 Buyer / Seller。纯买方正文可不加标签。换款、换人后请重写编码。以下只作格式参考。</p>
+      <pre>买方：SKU-A，规格 25mm，采购数量 200 卷
+卖方：建议 500 卷
+买方：SKU-A，目标价 USD 2/卷，交货 2027-06-01</pre>
+      <p>官网表单也可粘贴 JSON，按下列字段顺序展开为行，可省略未提供的需求项。文字及邮件按正文行号，非邮件文件行号。</p>
+      <code>{"sku":"SKU-A","spec":"25mm","quantity":"200 卷","target_price":"USD 2/卷","delivery":"2027-06-01"}</code>
+    </details>
+    <form method="post" enctype="multipart/form-data" autocomplete="off" action="{% url 'enterprise-workbench-customer-detail' customer.id %}#inquiry-intake">
+      {% csrf_token %}<input type="hidden" name="operation" value="preview_inquiry">
+      <input type="hidden" name="revision" value="{{ crm_revision }}">
+      {% include "workbench/enterprise_customer_fields.html" with form=inquiry_form %}
+      <button class="button secondary small">提取并预览买方需求</button>
+    </form>
+  {% elif not crm_profile %}<p>请先在档案页保存本人的客户资料。</p>{% endif %}
+  {% for record in inquiry_history %}
+    <details><summary>{{ record.received }} · {{ record.channel_label }} · {{ record.sku }} · {{ record.reference }}</summary>
+      <p>{{ record.company }} · {{ record.format }} · 正文指纹 <code>{{ record.fingerprint }}</code></p>
+      {% if record.reply_key %}
+        <a class="button secondary small" href="{% url 'enterprise-inquiry-reply' customer.id record.reply_key %}">带图回复草稿</a>
+      {% endif %}
+      {% for group in record.groups %}
+        <strong>{{ group.name }}</strong>
+        {% for q in group.quotes %}<p>{{ q.quote }} · 第 {{ q.line }} 行「{{ q.source }}」</p>{% empty %}<p>未提取</p>{% endfor %}
+      {% endfor %}
+    </details>
+  {% endfor %}
+</details>

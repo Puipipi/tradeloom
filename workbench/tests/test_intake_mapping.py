@@ -10,15 +10,15 @@ class _Rows(list):
     def all(self):
         return self
 
-    def filter(self, **criteria):
-        return _Rows(item for item in self if all(getattr(item, key) == value for key, value in criteria.items()))
+    def filter(self, *, coordinate__in=None, kind=None):
+        return _Rows(
+            item for item in self
+            if (coordinate__in is None or item.coordinate in coordinate__in)
+            and (kind is None or item.kind == kind)
+        )
 
-    def first(self):
-        return self[0] if self else None
-
-    def values_list(self, field, flat=False):
-        values = [getattr(item, field) for item in self]
-        return values if flat else [(value,) for value in values]
+    def values_list(self, *fields):
+        return [tuple(getattr(item, field) for field in fields) for item in self]
 
 
 class IntakeMappingSchemaTests(SimpleTestCase):
@@ -42,8 +42,8 @@ class IntakeMappingSchemaTests(SimpleTestCase):
             pk="snapshot-1", status="ready", source_id="source-1", source=SimpleNamespace(sha256="a" * 64),
             sheets=_Rows([sheet]),
             image_references=_Rows([
-                SimpleNamespace(sheet=sheet, kind="rich_data", coordinate="A1"),
-                SimpleNamespace(sheet=sheet, kind="drawing", coordinate="C1"),
+                SimpleNamespace(sheet_id=sheet.pk, kind="rich_data", coordinate="A1"),
+                SimpleNamespace(sheet_id=sheet.pk, kind="drawing", coordinate="C1"),
             ]),
         )
         payload = {

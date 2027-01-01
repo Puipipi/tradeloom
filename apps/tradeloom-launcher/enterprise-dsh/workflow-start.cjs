@@ -62,7 +62,7 @@ function workflowTicket({ title, nodes, edges } = {}) {
   return lines.join('\n')
 }
 
-async function queueWorkflowTicket({ text, sessionId, transport, frameEvent, isCurrent, signal }) {
+async function queueWorkflowTicket({ text, sessionId, transport, frameEvent, isCurrent, signal, onAccepted, onConflict, onRejected }) {
   if (!isCurrent() || typeof transport.issueSceneMemoryOriginGrant !== 'function') return false
   const endpoint = 'session/prompt'
   const rpcId = 'canvas-' + randomUUID()
@@ -73,9 +73,130 @@ async function queueWorkflowTicket({ text, sessionId, transport, frameEvent, isC
     method: 'POST', body: bodyBytes, signal: AbortSignal.any([signal, AbortSignal.timeout(20000)]),
     headers: { 'content-type': 'application/json', [originGrantHeader]: grant.token },
   }))
+  // A conflict must not offer the rejected snapshot for manual delivery.
+  if (response.status === 409) {
+    onConflict?.()
+    return false
+  }
+  // The forwarder can also deny access after the upstream call has returned.
+  if (response.status === 401 || response.status === 403) onRejected?.('denied')
   if (response.status !== 200) return false
   const envelope = await response.json()
-  return queueAcknowledged(envelope, rpcId)
+  if (envelope?.type === 'server-response' && envelope.rpcId === rpcId
+      && envelope.result?.ok === true && envelope.result.value?.accepted === false) onRejected?.()
+  const accepted = queueAcknowledged(envelope, rpcId)
+  if (accepted && isCurrent()) onAccepted?.(rpcId)
+  return accepted
+}
+
+// A queue receipt only identifies a submitted input. Match the actual
+// consumed user message, never the most recent reply or an inbox splice.
+function workflowOutcome(events, requestId) {
+  const matches = events.filter(event => event.type === 'user/message'
+    && event.data?.source?.kind === 'user' && event.data.source.rpcId === requestId)
+  if (matches.length > 1) return 'unknown'
+  if (!matches.length) return null
+  const at = events.indexOf(matches[0])
+  const start = events.findLastIndex((event, index) => index < at
+    && (event.type === 'turn/start' || event.type === 'turn/end'))
+  if (start === -1) return null
+  const turn = events[start].data?.turn
+  if (events[start].type !== 'turn/start' || !Number.isSafeInteger(turn) || turn < 1) return 'unknown'
+  let answer
+  for (let i = start + 1; i < events.length; i++) {
+    const event = events[i]
+    const { type, data } = event
+    if (type === 'turn/start' || (type === 'turn/end' && data?.turn !== turn)) return 'unknown'
+    // DSH compaction rewrites earlier model context, not a new transcript input.
+    if (type === 'user/message' && data?.source?.kind === 'compact-checkpoint'
+        && event.surfaceOp?.op === 'replace') continue
+    if (type === 'user/message' && event !== matches[0] && data?.source?.kind !== 'runtime-context') return 'mixed'
+    if (type === 'assistant/message') {
+      if (data?.turn !== turn || event.seq < matches[0].seq) return 'unknown'
+      answer = data.message?.content
+    }
+    if (type !== 'turn/end') continue
+    // A second, incompatible end in the same turn makes this receipt ambiguous.
+    // Never let record order choose a verdict or inspect the next turn for it.
+    for (let j = i + 1; j < events.length; j++) {
+      const next = events[j]
+      if (next.type === 'turn/start') break
+      if (next.type === 'turn/end' && next.data?.turn === turn
+          && next.data?.reason?.kind !== data.reason?.kind) return 'unknown'
+    }
+    if (data.reason?.kind !== 'completed') {
+      return ['blocked', 'error', 'aborted', 'cancelled', 'max-tokens'].includes(data.reason?.kind)
+        ? 'stopped' : 'unknown'
+    }
+    if (!Array.isArray(answer) || answer.some(part => part?.type === 'tool-call')) return 'unknown'
+    return answer.some(part => part?.type === 'text' && typeof part.text === 'string' && part.text.trim())
+      ? 'reply' : 'unknown'
+  }
+  return 'unfinished'
+}
+
+// Keep history in the host only. Limit both page count and decoded size;
+// incomplete history can never establish a successful reply.
+async function workflowPage(response, rpcId) {
+  if (response.status !== 200 || !response.body) return null
+  const reader = response.body.getReader()
+  const chunks = []
+  let total = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      total += value.byteLength
+      if (total > 1024 * 1024) {
+        void reader.cancel().catch(() => {})
+        return null
+      }
+      chunks.push(value)
+    }
+  } finally { reader.releaseLock() }
+  const envelope = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  if (envelope?.type !== 'server-response' || envelope.rpcId !== rpcId || envelope.result?.ok !== true) return null
+  return envelope.result.value
+}
+
+async function readWorkflowStatus({ requestId, sessionId, transport, frameEvent, isCurrent, signal }) {
+  if (!/^canvas-[a-f0-9-]{36}$/.test(requestId) || !sessionId) return 'unknown'
+  const endpoint = 'session/page'
+  const live = () => !signal.aborted && isCurrent()
+  let throughSeq, beforeSeq
+  const events = []
+  try {
+    for (let page = 0; page < 3 && live(); page++) {
+      const rpcId = 'check-' + randomUUID()
+      const request = { address: { kind: 'session', sessionId }, maxMessages: 24 }
+      if (page) Object.assign(request, { throughSeq, beforeSeq })
+      const bodyBytes = Buffer.from(JSON.stringify({
+        type: 'client-request', rpcId, method: endpoint, payload: { args: { request } },
+      }))
+      const grant = await transport.issueSceneMemoryOriginGrant(frameEvent, { endpoint, httpMethod: 'POST', bodyBytes })
+      if (!live() || !grant?.token) return 'unknown'
+      const response = await transport.forward(new Request('dsh-app://app/api/' + endpoint, {
+        method: 'POST', body: bodyBytes, signal,
+        headers: { 'content-type': 'application/json', [originGrantHeader]: grant.token },
+      }))
+      if (!live()) return 'unknown'
+      const data = await workflowPage(response, rpcId)
+      if (!live() || !Number.isSafeInteger(data?.cursor) || data.cursor < 0
+          || (page && data.cursor !== throughSeq) || typeof data.hasMore !== 'boolean'
+          || !Array.isArray(data.records) || !data.records.length || data.records.length > 2048) return 'unknown'
+      throughSeq = data.cursor
+      const first = (beforeSeq ?? throughSeq + 1) - data.records.length
+      if (first < 0 || data.hasMore !== (first > 0)
+          || !data.records.every((row, i) => row?.type === 'event' && row.event?.seq === first + i
+            && typeof row.event.type === 'string')) return 'unknown'
+      events.unshift(...data.records.map(row => row.event))
+      const status = workflowOutcome(events, requestId)
+      if (status) return status
+      if (!data.hasMore) break
+      beforeSeq = first
+    }
+  } catch { /* An unreadable or incomplete history is never a positive receipt. */ }
+  return 'unknown'
 }
 
 async function queueSitemapDelivery({ text, sessionId, attemptId, transport, frameEvent, isCurrent, signal }) {
@@ -108,13 +229,41 @@ async function queueSitemapDelivery({ text, sessionId, attemptId, transport, fra
   } catch { return 'unconfirmed' }
 }
 
-function previewWorkflowTicket({ BrowserWindow, owner, text, signal }) {
+// Keep the confirmation on the owner's display, including a detached workflow.
+// Window bounds and work areas already use DIP. Never scale either rectangle again.
+function previewBounds(owner, screen) {
+  const defaults = { width: 640, height: 480, minWidth: 390, minHeight: 270 }
+  const valid = r => r && [r.x, r.y, r.width, r.height].every(Number.isSafeInteger)
+    && r.width > 0 && r.height > 0
+  try {
+    const pane = owner.getBounds()
+    if (!valid(pane)) return defaults
+    const work = (screen || require('electron').screen).getDisplayMatching(pane).workArea
+    if (!valid(work)) return defaults
+    const width = Math.min(work.width, defaults.width)
+    const height = Math.min(work.height, defaults.height)
+    const intersects = pane.x < work.x + work.width && pane.x + pane.width > work.x
+      && pane.y < work.y + work.height && pane.y + pane.height > work.y
+    const center = (pos, size, length) => {
+      const lo = Math.max(pane[pos], work[pos])
+      const hi = Math.min(pane[pos] + pane[size], work[pos] + work[size])
+      const start = intersects ? lo + Math.floor((hi - lo - length) / 2)
+        : work[pos] + Math.floor((work[size] - length) / 2)
+      return Math.max(work[pos], Math.min(start, work[pos] + work[size] - length))
+    }
+    return { width, height, minWidth: Math.min(defaults.minWidth, width),
+      minHeight: Math.min(defaults.minHeight, height),
+      x: center('x', 'width', width), y: center('y', 'height', height) }
+  } catch { return defaults }
+}
+function previewWorkflowTicket({ BrowserWindow, owner, text, signal, screen, repeat = false }) {
   if (signal.aborted || owner.isDestroyed()) return Promise.resolve(false)
   const page = pathToFileURL(path.join(__dirname, 'workflow-start-preview.html')).href
   const preview = new BrowserWindow({
-    parent: owner, modal: true, show: false, title: '开始工作流', autoHideMenuBar: true,
-    width: 640, height: 480, minWidth: 390, minHeight: 270,
+    parent: owner, modal: true, show: false, title: '预览工作流工单', autoHideMenuBar: true,
+    ...previewBounds(owner, screen),
     webPreferences: { preload: path.join(__dirname, 'workflow-start-preload.cjs'), sandbox: true,
+      additionalArguments: repeat ? ['--tradeloom-review-previous-workflow'] : [],
       contextIsolation: true, nodeIntegration: false, webSecurity: true },
   })
   const contents = preview.webContents
@@ -137,12 +286,13 @@ function previewWorkflowTicket({ BrowserWindow, owner, text, signal }) {
     contents.on('will-navigate', event => event.preventDefault())
     contents.on('will-frame-navigate', event => event.preventDefault())
     contents.ipc.handle('enterprise-dsh:workflow-preview-text', event => trusted(event) ? text : null)
-    contents.ipc.on('enterprise-dsh:workflow-preview-choice', (event, confirmed) => {
-      if (trusted(event) && typeof confirmed === 'boolean') finish(confirmed)
+    contents.ipc.on('enterprise-dsh:workflow-preview-choice', (event, confirmed, reviewed) => {
+      if (trusted(event) && typeof confirmed === 'boolean'
+          && (!confirmed || !repeat || reviewed === true)) finish(confirmed)
     })
     preview.once('ready-to-show', () => { if (!signal.aborted && !preview.isDestroyed()) preview.show() })
     void contents.loadURL(page).catch(cancel)
   })
 }
 
-module.exports = { workflowTicketURL, workflowTicket, queueWorkflowTicket, queueSitemapDelivery, previewWorkflowTicket }
+module.exports = { workflowTicketURL, workflowTicket, queueWorkflowTicket, readWorkflowStatus, queueSitemapDelivery, previewWorkflowTicket }

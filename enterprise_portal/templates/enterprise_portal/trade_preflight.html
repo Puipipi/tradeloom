@@ -1,0 +1,33 @@
+<details id="precheck" {% if precheck_form.is_bound or request.GET.precheck_saved %}open{% endif %}>
+<summary>接单前 · 目的地与材质检查　{% if not precheck.latest %}尚未记录{% elif not precheck.current %}款式有变，需重查{% else %}{{ precheck.latest.destination }} · {{ precheck.latest.result }}{% endif %}</summary>
+<p>按款式描述整理核对线索。请向进口方或报关人员确认要求，记录依据和日期。此处不会批准接单或放行。</p>
+{% if order.market %}<p>订单目的市场　{{ order.market }}。请按实际进口地选择核对地区，英国需区分大不列颠和北爱尔兰。</p>{% endif %}
+{% for code, hints in precheck.hints %}
+<p><b>{{ code }}</b>　{% if hints %}重点核对 {{ hints|join:"、" }} 的成分、用途及对应报告。{% else %}未识别特殊工艺，仍需核实底布、染料及辅料。{% endif %}</p>
+{% if "亮片或闪粉" in hints %}<p>请区分散装闪粉和已固定在成品上的装饰，核实具体材质、附着方式和用途。</p>{% endif %}
+{% if code in precheck.wood_codes %}<p>{{ code }} · 包装文字涉及木材，请核实是否另有实木部件，包括托盘、木箱和垫木。</p>{% endif %}
+{% empty %}<p><a href="?order={{ order.pk }}&amp;tab=design">先登记款式与包装 →</a></p>{% endfor %}
+<p>欧盟与北爱尔兰核对 EU REACH，英格兰、苏格兰和威尔士核对 UK REACH。包装责任须另按销售地及进口方身份核实。木包装请按起运地、目的地与材料核对 ISPM 15 的适用范围。</p>
+{% if precheck.latest %}
+<section><b>上次记录 · {{ precheck.updated|date:"Y-m-d H:i" }} · {{ precheck.latest.region }} · {{ precheck.latest.destination }}</b>
+{% if precheck.region_warning %}<aside>{{ precheck.region_warning }}</aside>
+{% elif precheck.latest.region == "欧盟" or precheck.latest.region == "北爱尔兰" %}<p>材质依据请核对 EU REACH。按实际进口地另查包装责任和原产地文件。</p>
+{% elif precheck.latest.region == "英国大不列颠" %}<p>材质依据请核对 UK REACH，向进口方确认英国包装责任。</p>
+{% else %}<p>本地区未内置规则，请向当地进口方核实适用要求。</p>{% endif %}
+{% if precheck.latest.wood == "有实木" %}<p>请核对实木部件的处理与标识，向进口方确认适用要求并保留依据。</p>
+{% elif precheck.latest.wood == "只用加工木材" %}<p>请核实是否全部为加工木材，包括托架和垫木，并核对当地适用条件。</p>
+{% elif precheck.latest.wood == "待确认" %}<p>木包装情况待确认，请向包装方核实用材。</p>{% endif %}
+{% if not precheck.current %}<aside>款式已变，原依据仅供查阅。请按最新款式重新核对。</aside>{% endif %}
+{% with r=precheck.latest %}{% include "enterprise_portal/trade_preflight_notes.html" %}{% endwith %}
+</section>
+{% endif %}
+{% if precheck.previous %}<details><summary>更早记录</summary>{% for row in precheck.previous %}
+<p>{{ row.created|date:"Y-m-d H:i" }} · {{ row.details.region }} · {{ row.details.destination }}</p>
+{% with r=row.details %}{% include "enterprise_portal/trade_preflight_notes.html" %}{% endwith %}{% endfor %}</details>{% endif %}
+{% if precheck_form and precheck.hints %}
+<form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
+{% include "enterprise_portal/trade_fields.html" with form=precheck_form %}
+<p>没拿到依据可以留空。更换目的地时，请逐项更新原说明。</p>
+<button name="action" value="precheck">保存核对记录</button></form>
+{% endif %}
+</details>

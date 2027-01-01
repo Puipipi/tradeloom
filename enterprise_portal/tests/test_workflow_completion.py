@@ -51,6 +51,11 @@ class EnterpriseCompletionTests(EmailVerifiedTestCase):
         after = self.client.get(done["Location"])
         self.assertContains(after, "工作流已完成")
         self.assertNotContains(after, action)
+        plan = self.client.get(reverse("enterprise-workbench-workflow-plan"))
+        labels = {row["detail_url"]: row["current_step_label"] for row in plan.context["workflow_tasks"]}
+        self.assertEqual(labels[detail], "工作流已完成")
+        self.assertEqual(labels[reverse("enterprise-workflow-detail", args=[rejected])], "交付文件已驳回")
+        self.assertContains(plan, "工作流已完成", count=1)
         self.assertEqual(self.client.post(action)["Location"], done["Location"])
         self.assertEqual(EventLog.objects.filter(task_id=workflow, event_type="workflow_delivery_completed").count(), 1)
         self.assertFalse(EventLog.objects.filter(task_id=rejected, event_type="workflow_delivery_completed").exists())

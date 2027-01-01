@@ -1,0 +1,22 @@
+{% load static %}
+<!doctype html>
+<html lang="zh-CN"><head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>订单进度 · 隐私展示</title>
+  <link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}">
+  <link rel="stylesheet" href="{% static 'enterprise_portal/trade.css' %}">
+</head>
+<body><main class="trade">
+  <header><div><small>隐私展示 · 只读</small><h1>本单已登记的环节</h1></div></header>
+  <p>仅本页隐藏明细。请只分享本页画面，工作总览、其他窗口和返回后的界面仍可能包含真实业务资料。切换场景、刷新工作台或返回前请先停止共享。</p>
+  <p class="ok">只显示这张订单在哪些环节有过记录。记录可能已修改或撤回，请勿当作完工、验收或结清证明。</p>
+  {% for title,items in rows %}
+  <section><h2>{{ title }}</h2><div class="fields">
+    {% for name,present in items %}<div><small>{{ name }}</small><b>{{ present|yesno:"有记录,暂无记录" }}</b></div>{% endfor %}
+  </div></section>
+  {% endfor %}
+  <details><summary>退出隐私展示</summary>
+    <p>继续将显示真实客户与订单。请先结束对外展示。</p>
+    <a href="{{ back }}" data-tl-panel-home="1">已结束展示，返回单据列表</a>
+  </details>
+</main></body></html>

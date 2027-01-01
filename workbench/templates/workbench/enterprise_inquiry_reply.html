@@ -1,0 +1,63 @@
+{% extends "workbench/base.html" %}
+{% load static %}
+{% block stylesheets %}{{ block.super }}<link rel="stylesheet" href="{% static 'workbench/enterprise-customer.css' %}">{% endblock %}
+{% block page_title %}询盘带图回复{% endblock %}
+{% block content %}
+<div class="page-stack">
+  <div class="customer-page-bar">
+    <a class="button secondary small" href="{% url 'enterprise-workbench-customer-detail' profile.customer_id %}?tab=overview#inquiry-intake">← 返回客户询盘</a>
+  </div>
+  <section class="panel">
+    <h2>{{ profile.details.display_name|default:profile.customer.display_name }} · 带图回复</h2>
+    <p>客户编号 <code>{{ profile.customer_id }}</code></p>
+    <p>原询盘 · {{ record.company }} · {{ record.received }} · {{ record.channel_label }} · {{ record.reference }} · {{ record.sku }}</p>
+    <details><summary>核对原询盘摘录</summary>
+      <p>正文指纹 <code>{{ record.fingerprint }}</code></p>
+      {% for group in record.groups %}{% for q in group.quotes %}<p>第 {{ q.line }} 行「{{ q.source }}」</p>{% endfor %}{% endfor %}
+    </details>
+    {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+    {% if reply.sha256 %}
+      <p>已存原图 · {{ reply.filename }} · {{ reply.size }} 字节</p>
+      <p>附件 SHA-256 <code>{{ reply.sha256 }}</code></p>
+    {% else %}<p>尚未附图</p>{% endif %}
+    <p>仅本人可见。系统不会外发，也不会生成实际沟通记录。暂无客户接收回执。</p>
+  </section>
+  <section class="panel">
+    {% if not reply.message_id %}
+      <h2>{% if reply.pk %}已保存草稿{% else %}新草稿{% endif %} · 未发送</h2>
+      <p>每份询盘可准备一条带图消息。保存后再切换客户，返回本询盘可继续编辑。仅限一张 PNG 或 JPEG，最大 2 MB，原图保留拍摄信息，请先核对隐私。</p>
+      <form method="post" enctype="multipart/form-data" autocomplete="off">
+        {% csrf_token %}<input type="hidden" name="ticket" value="{{ ticket }}">
+        {{ form.as_p }}
+        <div class="button-row">
+          <button class="button secondary" name="action" value="save">保存草稿{% if reply.sha256 %}或替换原图{% endif %}</button>
+          {% if reply.sha256 %}<button class="button secondary" name="action" value="remove">移除原图并保存正文</button>{% endif %}
+        </div>
+        {% if reply.body and reply.sha256 %}
+          <p><label><input type="checkbox" name="confirmed" value="yes"> 已核对客户、询盘、正文和原图。提交后锁定内容，仅供人工交接。</label></p>
+          <button class="button primary" name="action" value="submit">提交到本地待交接</button>
+        {% endif %}
+      </form>
+    {% else %}
+      <h2>{% if reply.handed_off_at %}已登记人工交接{% else %}已提交 · 待人工交接{% endif %}</h2>
+      <p>本地消息号 <code>{{ reply.message_id }}</code> · {{ reply.submitted_at|date:"Y-m-d H:i" }}</p>
+      <p><label>已锁定正文，可手动复制<br><textarea readonly rows="5">{{ reply.body }}</textarea></label></p>
+      <a class="button secondary" href="?original={{ reply.message_id }}" download>下载原图或重试</a>
+      <p>中断可用同一消息号重新下载。请核对原图摘要和实际收件人，下载不代表已交接。交接前先确认外部渠道是否已发送，避免重复。</p>
+      {% if reply.handed_off_at %}
+        <p>本人登记于 {{ reply.handed_off_at|date:"Y-m-d H:i" }} · 交接凭据 {{ reply.handoff_reference }}</p>
+      {% else %}
+        <form method="post" autocomplete="off">
+          {% csrf_token %}<input type="hidden" name="ticket" value="{{ ticket }}">
+          <input type="hidden" name="message" value="{{ reply.message_id }}">
+          <p><label>实际交接凭据编号 <input name="reference" required maxlength="180"></label></p>
+          <p><label><input type="checkbox" name="confirmed" value="yes" required> 我已在外部人工交接上述正文和原图，仅登记交接依据。</label></p>
+          <button class="button primary" name="action" value="handoff">登记人工交接</button>
+        </form>
+      {% endif %}
+      <p>凭据由本人填写，系统未核验外部发送或客户接收。实际沟通请另在客户跟进记录中登记。</p>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}
+{% block scripts %}{% include "enterprise_portal/live_permissions.html" %}{% endblock %}

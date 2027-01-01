@@ -1,0 +1,8 @@
+.tool-workflow section { max-width: 56rem; margin: 0 auto 1.5rem; }
+.tool-workflow label { display: block; margin-block: .8rem; }
+.tool-workflow textarea { display: block; margin-top: .35rem; width: 100%; box-sizing: border-box; font: inherit; }
+.tool-workflow img, .tool-workflow input[type="file"] { max-width: 100%; }
+.tool-workflow details { margin-top: 1rem; }
+.tool-workflow summary { cursor: pointer; }
+.tool-workflow small { display: block; }
+.tool-workflow button { margin-inline-end: 1rem; }

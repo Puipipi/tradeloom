@@ -54,6 +54,72 @@ function Test-EnterpriseStaleWebPid {
   } catch { return $false }
 }
 
+# Standard GUI startup only. Cache the compiled reader, never a listener verdict.
+# A null snapshot means use the original cmdlet, not "no listener".
+function Get-EnterpriseStartupSnapshot([int[]]$Ports) {
+  if ($env:PROCESSOR_ARCHITECTURE -cne 'AMD64' -or [IntPtr]::Size -ne 8 -or
+      [Environment]::OSVersion.Platform -ne 'Win32NT') { return }
+  try {
+    if (-not (Get-Variable -Scope Script -Name enterpriseStartupReader -ErrorAction SilentlyContinue)) {
+      $script:enterpriseStartupReader = $null
+      $script:enterpriseStartupReader = Add-Type -PassThru -ErrorAction Stop -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Net;
+using System.Runtime.InteropServices;
+public sealed class TradeLoomStartupListener {
+    public int LocalPort;
+    public string LocalAddress;
+    public uint OwningProcess;
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("iphlpapi.dll", ExactSpelling=true)]
+    static extern uint GetExtendedTcpTable([Out] byte[] buffer, ref int size, bool sort, int family, int table, int reserved);
+
+    public static TradeLoomStartupListener[] Read(int[] ports) {
+        var rows = new List<TradeLoomStartupListener>();
+        foreach (int family in new int[] { 2, 23 }) {
+            // TCP_TABLE_OWNER_PID_LISTENER, MIB_TCP{,6}ROW_OWNER_PID.
+            bool v6 = family == 23;
+            int size = 0, stride = v6 ? 56 : 24;
+            if (GetExtendedTcpTable(null, ref size, false, family, 3, 0) != 122 ||
+                size < 4 || size > 1048576) return null;
+            byte[] table = new byte[size];
+            if (GetExtendedTcpTable(table, ref size, false, family, 3, 0) != 0 ||
+                size < 4 || size > table.Length) return null;
+            // The size query is an estimate. Use only the reported valid bytes.
+            // Windows can return an eight-byte tail after the counted rows.
+            int count = BitConverter.ToInt32(table, 0);
+            if (count < 0 || count > (size - 4) / stride) return null;
+            int end = 4 + count * stride;
+            if (size != end && size != end + 8) return null;
+            for (int pos = 4; pos < end; pos += stride) {
+                if (BitConverter.ToInt32(table, pos + (v6 ? 48 : 0)) != 2) return null;
+                int at = pos + (v6 ? 20 : 8);
+                int port = table[at] * 256 + table[at + 1];
+                uint pid = BitConverter.ToUInt32(table, pos + stride - 4);
+                if (port == 0 || pid == 0) return null;
+                if (Array.IndexOf(ports, port) < 0) continue;
+                byte[] ip = new byte[v6 ? 16 : 4];
+                Array.Copy(table, pos + (v6 ? 0 : 4), ip, 0, ip.Length);
+                IPAddress address = v6
+                    ? new IPAddress(ip, (uint)IPAddress.NetworkToHostOrder(BitConverter.ToInt32(table, pos + 16)))
+                    : new IPAddress(ip);
+                rows.Add(new TradeLoomStartupListener { LocalPort=port, LocalAddress=address.ToString(), OwningProcess=pid });
+            }
+        }
+        return rows.ToArray();
+    }
+}
+'@
+    }
+    if ($script:enterpriseStartupReader) {
+      $rows = $script:enterpriseStartupReader::Read($Ports)
+      if ($null -ne $rows) { return @{ Rows = $rows } }
+    }
+  } catch { return }
+}
+
 function Get-EnterpriseHttpListeners([int]$Port) {
   # On Windows SO_REUSEADDR can produce two identical TCP endpoints with
   # different process IDs. Do not deduplicate by endpoint or trust CIM alone.

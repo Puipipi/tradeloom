@@ -1,0 +1,57 @@
+<section id="supplier-progress">
+<h2>供应商打样、生产与发货</h2>
+{% if supplier_stages %}
+<p>按采购单显示已登记的进度。临期按北京时间今天或明天计算。回签提醒另计。</p>
+{% for card in supplier_stages %}
+<a class="order" href="?order={{ order.pk }}&amp;line={{ card.line }}#supplier-progress">
+  <strong>{{ card.vendor }} · {{ card.purchase }}</strong>
+  {% if card.warnings %}<span class="flag soon">{{ card.warnings|join:" · " }}</span>
+  {% elif card.finished %}<span class="flag done">已登记阶段均已完成</span>{% endif %}
+  {% for note in card.arrivals %}<small>{{ note }}</small>{% endfor %}
+  {% for label,level,status,due,done in card.stages %}{% if due %}
+    <small>{{ label }} · 截止 {{ due }} · {{ status }}{% if done %} {{ done }}{% endif %}</small>
+  {% endif %}{% endfor %}
+</a>
+{% endfor %}
+{% elif progress_retired %}
+<p>当前物料已不属于此采购单。请回订单核对供应商和采购单号。</p>
+{% else %}
+<p>订单 {{ order.number }} · {{ progress.vendor }} · {{ progress.purchase }}　北京时间 {{ now|date:"Y-m-d" }}</p>
+{% for note in progress.arrivals %}<small>{{ note }}</small>
+{% empty %}{% for line in progress.lines %}
+<small>{{ line.item }} · {{ line.material }}　计划到货 {{ line.arrival|default:"待核对" }}</small>
+{% endfor %}{% endfor %}
+{% for warning in progress.warnings %}<aside role="status">{{ warning }}</aside>{% endfor %}
+{% if progress.current %}
+<div class="metrics">
+{% for label,level,status,due,done in progress.stages %}
+<div>{{ label }}{% if due %} · 截止 {{ due }}{% endif %}<b class="flag {{ level }}">{{ status }}{% if done %} {{ done }}{% endif %}</b></div>
+{% endfor %}
+</div>
+<p>上次核对 · {{ progress.current.progress_note }}</p>
+{% endif %}
+<details {% if progress_form.is_bound or not progress.current %}open{% endif %}>
+<summary>{% if progress.current %}更新供应商进度{% else %}登记已核实的截止日{% endif %}</summary>
+<p>只填有依据的阶段。完成后补填实际日期，留空表示尚未确认完成。按整张采购单记录，近两天到期或逾期可在本订单的采购回签列表核对。不会发消息、登记到货或改变验收结果。</p>
+<form id="supplier-progress-form" method="post" action="{{ home }}?order={{ order.pk }}&amp;line={{ progress.line }}#supplier-progress">
+  {% csrf_token %}<input type="hidden" name="action" value="supplier_progress">
+  <input type="hidden" name="progress_line" value="{{ progress.line }}">
+  <input type="hidden" name="order_revision" value="{{ order.revision }}">
+  {{ progress_form.non_field_errors }}
+  <div class="fields">
+  {% for label,due,done in progress_form.stages %}
+    <fieldset><legend>{{ label }}</legend>
+      <label>截止日{{ due }}{{ due.errors }}</label>
+      <label>实际完成日{{ done }}{{ done.errors }}</label>
+    </fieldset>
+  {% endfor %}
+    <label class="wide">{{ progress_form.progress_note.label }}{{ progress_form.progress_note }}{{ progress_form.progress_note.errors }}</label>
+  </div>
+  {% if progress.current %}<p><label><input type="checkbox" name="confirm_clear">
+    如需清空原有日期，我已核对本次留空的项目。旧记录仍保留在订单履历中。</label></p>{% endif %}
+  <button class="primary" type="submit">保存供应商进度</button>
+</form>
+</details>
+<a href="{{ home }}?order={{ order.pk }}{% if progress.current %}#supplier-progress{% endif %}">返回本订单采购列表</a>
+{% endif %}
+</section>

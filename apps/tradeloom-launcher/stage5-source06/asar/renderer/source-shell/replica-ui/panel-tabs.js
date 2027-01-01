@@ -54,8 +54,7 @@
     return normalize(saved, ids) ?? reconcile(saved, ids) ?? normalize(undefined, ids)
   }
 
-  function nextStore(info, value) {
-    const next = store()
+  function nextStore(info, value, next = store()) {
     if (!value || value.every(group => group.tabs.length === 1 && group.tabs[0] === group.slot)) delete next[info.sceneId]
     else next[info.sceneId] = value
     return next

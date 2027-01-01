@@ -42,7 +42,7 @@ def _validate_selection(owner, sku_ids: object, *, max_count: int = MAX_SKUS) ->
         ),
     ).filter(position=1).values("sku_id", "hs_code")
     cost_by_sku = {row["sku_id"]: row["hs_code"] for row in latest_costs}
-    bucket: dict[str, dict] = {}
+    codes: set[str] = set()
     rows, invalid = [], []
     for sku in skus:
         raw = str(cost_by_sku.get(sku.pk) or "").strip()
@@ -52,12 +52,11 @@ def _validate_selection(owner, sku_ids: object, *, max_count: int = MAX_SKUS) ->
         if not raw:
             invalid.append({"id": sku.pk, "sku": sku.sku, "name": sku.name, "reason": "hs6_missing"})
         elif hs6 is None:
-            invalid.append({"id": sku.pk, "sku": sku.sku, "name": sku.name, "reason": "hs6_too_short"})
+            reason = "hs6_too_short" if sum(c.isdecimal() for c in raw) < 6 else "hs6_invalid"
+            invalid.append({"id": sku.pk, "sku": sku.sku, "name": sku.name, "reason": reason})
         else:
-            entry = bucket.setdefault(hs6, {"hs6": hs6, "skus": [], "normalized": False})
-            entry["skus"].append({"id": sku.pk, "sku": sku.sku, "name": sku.name})
-            entry["normalized"] = entry["normalized"] or raw != hs6
-    return rows, invalid, sorted(bucket)
+            codes.add(hs6)
+    return rows, invalid, sorted(codes)
 
 
 def _latest_records(owner, hs6_list: list[str]) -> list[dict]:
@@ -148,11 +147,13 @@ def state(owner, sku_ids: list[str] | None = None) -> dict:
 
 
 def _hs_entries(skus: list[dict]) -> list[tuple[str, dict]]:
-    grouped: dict[str, list[dict]] = {}
+    grouped: dict[str, dict] = {}
     for sku in skus:
-        if sku["hs6"]:
-            grouped.setdefault(sku["hs6"], []).append({"id": sku["id"], "sku": sku["sku"], "name": sku["name"]})
-    return [(hs6, {"skus": rows, "sku_count": len(rows)}) for hs6, rows in grouped.items()]
+        if hs6 := sku["hs6"]:
+            entry = grouped.setdefault(hs6, {"skus": [], "normalized": False})
+            entry["skus"].append({"id": sku["id"], "sku": sku["sku"], "name": sku["name"]})
+            entry["normalized"] |= sku["raw_hs_code"] != hs6
+    return [(hs6, {**entry, "sku_count": len(entry["skus"])}) for hs6, entry in grouped.items()]
 
 
 def _validate_markets(value: object) -> list[str]:
@@ -193,7 +194,7 @@ def start_or_continue_sync(owner, body: dict) -> dict:
             run = OwnerTradeRun.objects.get(owner=owner, pk=run_id)
         except OwnerTradeRun.DoesNotExist as exc:
             raise TradeRequestError("invalid_run") from exc
-        if (run.markets != markets or run.sku_ids != list(body["sku_ids"])
+        if (run.markets != markets or run.sku_ids != list(body["sku_ids"]) or run.hs6_list != hs6_list
                 or len(run.years) != lookback or expected_cursor != run.cursor):
             raise TradeRequestError("stale_run")
         years = run.years

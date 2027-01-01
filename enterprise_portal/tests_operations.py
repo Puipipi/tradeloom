@@ -107,6 +107,24 @@ class OperationsTests(unittest.TestCase):
             self.assertTrue(root.is_dir())
 
     @unittest.skipUnless(os.name == "nt", "DPAPI is Windows-only")
+    def test_rejected_integration_replacement_preserves_previous_value(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "vault"
+            store = CredentialStore(root)
+            slot = "deepseek_api_key"
+            store.set(slot, "synthetic-first")
+            old = store._path(slot).read_bytes()
+            with patch.object(store, "_unprotect", return_value="different"):
+                with self.assertRaises(StoreUnavailable):
+                    store.set(slot, "synthetic-second")
+            self.assertEqual(old, store._path(slot).read_bytes())
+            self.assertFalse(list(root.glob(".vault-*")))
+            self.assertEqual(CredentialStore(root)._read_for_provider(slot), "synthetic-first")
+            store.set(slot, "synthetic-replacement")
+            self.assertEqual(store._read_for_provider(slot), "synthetic-replacement")
+            self.assertEqual(store.metadata()[slot], {"configured": True})
+
+    @unittest.skipUnless(os.name == "nt", "DPAPI is Windows-only")
     def test_real_dpapi_synthetic_lifecycle(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "vault"

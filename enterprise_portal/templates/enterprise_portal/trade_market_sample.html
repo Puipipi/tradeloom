@@ -1,0 +1,49 @@
+<section id="market-sample">
+<details {% if market_form.is_bound %}open{% endif %}>
+<summary>按地区比较市场样本 · 品类、风格、材质、颜色与档次</summary>
+<p>仅粘贴可公开或已获授权的非敏感资料。提交到本企业服务端即时计算，不保存样本。不要填写个人信息、密钥或客户订单。</p>
+<p>从表格复制以下九列，每行一款，最多 100 行。档次按来源填写。未披露的属性填“未知”。没有实销量填 -，不能用标价、库存、浏览量或进出口量代替。</p>
+<div class="scroll"><table><thead><tr><th>地区</th><th>样品编号</th><th>品类</th><th>风格</th><th>材质</th><th>颜色</th><th>档次</th><th>单位</th><th>实销量</th></tr></thead>
+<tbody><tr><td>示例地区</td><td>A01</td><td>缎带</td><td>节庆</td><td>涤纶</td><td>红</td><td>标准</td><td>卷</td><td>-</td></tr></tbody></table></div>
+<p>每批只用一种单位（件、卷、套或包）。同地区、同编号只填一行。请先统一地区名和属性写法。</p>
+<form method="post" action="?report=styles#market-sample" autocomplete="off">{% csrf_token %}
+{% include "enterprise_portal/trade_fields.html" with form=market_form %}
+<button name="action" value="market_sample">比较本批样本</button>
+<a href="?report=styles">清空样本</a></form>
+{% if market_regions %}
+<h3>本批样本 · {{ market_basis.source }}</h3>
+<p>{{ market_basis.coverage }} · {{ market_basis.start|date:"Y-m-d" }} 至 {{ market_basis.end|date:"Y-m-d" }} · 单位：{{ market_unit }}</p>
+<p>只反映所填样本，不代表行业销量或消费者偏好。来源和可比性由填报人核实。各地区分别计算占比，不并入本账号发票或卖场标价。各维度重复描述同一批样本，不可跨维度相加。</p>
+{% with analysis=market_form.comparison %}
+<h4>各地区样本内领先品类与特征</h4>
+<p>按每个取值合计实销量，分母为当地全部样本实销量。并列按原始数量判断，占比显示至小数点后两位。仅一种取值时只列构成，不作排名。</p>
+<div class="scroll"><table><thead><tr><th>地区与样本总量</th><th>按实销量汇总</th></tr></thead><tbody>
+{% for row in analysis.local %}<tr><th scope="row">{{ row.name }} · {% if row.total != None %}实销 {{ row.total }} {{ market_unit }}{% else %}总量未知{% endif %}</th>
+<td>{% if row.reason %}{{ row.name }} · {{ row.reason }}，不计算占比或排名。
+{% else %}{% for trait in row.traits %}
+<div>{{ row.name }} · {{ trait.title }}：{% if trait.missing %}未披露 {{ trait.missing }} 款，涉及 {{ trait.unknown }}/{{ row.total }} {{ market_unit }}，该项不排名
+{% else %}{% if trait.single %}仅一种取值{% elif trait.leaders|length > 1 %}并列领先{% else %}领先{% endif %} · {{ trait.leaders|join:"、" }}（每项 {{ trait.peak }}/{{ row.total }} {{ market_unit }}，{{ trait.share }}%）{% endif %}</div>
+{% endfor %}{% endif %}</td></tr>{% endfor %}
+</tbody></table></div>
+<h4>跨地区对照</h4>
+<p>按上方同一来源、时期、渠道及规格，逐项对照有正总销量、实销与该特征均完整且至少有两种取值的地区。取值不一致时分组，不把缺项当成零销量。名称须统一，大小写不同的特征分别统计。不同组的样本组合可能不同。</p>
+{% for group in analysis.comparisons %}
+<div class="scroll"><table><caption>{{ group.title }} · 同口径对照</caption>
+<thead><tr><th>取值</th><th>当地实销量与占比（从高到低）</th><th>最高与最低占比之差</th></tr></thead>
+<tbody>{% for item in group.rows %}<tr><th scope="row">{{ item.label }}</th>
+<td>{% for v in item.values %}<div>{{ v.name }} · {{ item.label }} · {{ v.sold }}/{{ v.total }} {{ market_unit }}（{{ v.share }}%）{% if v.top_tie %} · 并列最高{% endif %}</div>{% endfor %}</td>
+<td>{% if not item.spread %}各地占比相同{% elif item.tiny %}相差不足 0.01 个百分点{% else %}相差 {{ item.points }} 个百分点{% endif %}</td></tr>{% endfor %}</tbody></table></div>
+{% empty %}<p>暂无可对照的地区组。请补充另一地区相同取值范围的实销样本，并核实缺失项。</p>{% endfor %}
+{% if analysis.comparisons %}<p>可优先核对占比差异较大的取值，复查当地上架款数、缺货和促销影响，再决定是否补样。各项独立汇总，不能拼成某一款商品的销量。</p>{% endif %}
+{% endwith %}
+<h4>样品与销量明细</h4>
+<div class="scroll"><table><thead><tr><th>地区及实销覆盖</th><th>样本内销量最高款</th><th>特征</th><th>样品款数与实销量</th></tr></thead><tbody>
+{% for region in market_regions %}{% for title,cells in region.dimensions %}<tr>
+{% if forloop.first %}<td rowspan="5">{{ region.name }} · {{ region.known }}/{{ region.count }} 款有销量数据</td>
+<td rowspan="5">{% if region.leaders %}{% if region.leaders|length > 1 %}并列：{% endif %}{{ region.leaders|join:"、" }} · 每款 {{ region.peak }} {{ market_unit }}
+{% elif region.count != region.known %}销量不全，仅比较样品款数{% elif region.count < 2 %}仅一款，不排名{% else %}没有正销量，不排名{% endif %}</td>{% endif %}
+<th>{{ title }}</th><td>{% for name,count,sold in cells %}{{ name }} · {{ count }} 款{% if sold != None %} · 售出 {{ sold }} {{ market_unit }}{% endif %}{% if not forloop.last %}<br>{% endif %}{% endfor %}</td>
+</tr>{% endfor %}{% endfor %}
+</tbody></table></div>
+{% endif %}
+</details></section>

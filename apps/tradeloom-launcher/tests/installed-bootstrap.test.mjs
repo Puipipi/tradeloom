@@ -149,6 +149,15 @@ function runtimeDeps(state) {
       await mkdir(profileDir, { recursive: true })
       await writeFile(path.join(profileDir, 'package.json'), JSON.stringify({ dsh: { profile: { bundles } } }))
     },
+    // The database lifecycle fixture has no bundled third-party plugins.
+    // Verify the new-profile handoff and preserve a marker across restarts.
+    seedFreshPluginProfile: async ({ profileDir, resourcesPath }) => {
+      const file = path.join(profileDir, 'package.json')
+      const profile = JSON.parse(await readFile(file, 'utf8'))
+      assert.deepEqual(profile.dsh.profile.bundles, ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', '@tradeloom/dsh-business-shell'])
+      state.seedResources = resourcesPath
+      await writeFile(path.join(profileDir, 'seed-fixture'), 'initialized', { flag: 'wx' })
+    },
     runControllerFile: async (_command, args) => {
       state.events.push(`pgctl:${args[0]}`)
       if (args[0] === 'status') return { code: state.pgActive ? 0 : 3 }
@@ -224,6 +233,8 @@ test('packaged bootstrap validates schema 2, initializes isolated runtime in ord
   assert.equal(processEnv.DSH_HOME, startup.paths.home)
   assert.equal(processEnv.DSH_API_KEY, undefined)
   const profileRoot = path.join(startup.paths.home, 'profiles', 'desktop')
+  assert.equal(state.seedResources, f.resourcesPath)
+  assert.equal(await readFile(path.join(profileRoot, 'seed-fixture'), 'utf8'), 'initialized')
   const installedShell = path.join(profileRoot, 'node_modules', '@tradeloom', 'dsh-business-shell')
   assert.equal(await readFile(path.join(installedShell, 'host.js'), 'utf8'), 'export default {}\n')
   const bundleInventory = JSON.parse(await readFile(path.join(profileRoot, '.tradeloom-business-shell-inventory.json'), 'utf8'))
@@ -235,12 +246,27 @@ test('packaged bootstrap validates schema 2, initializes isolated runtime in ord
   assert.ok(state.events.includes('pgctl:stop'))
 })
 
+test('missing packaged plugin seed quarantines the fresh profile before database startup', async t => {
+  const f = await fixture(t)
+  const state = { events: [], ports: [] }
+  const deps = runtimeDeps(state)
+  delete deps.seedFreshPluginProfile
+  await assert.rejects(bootstrapInstalledDesktop({
+    env: { LOCALAPPDATA: path.join(f.root, 'local'), TRADELOOM_DATA_ROOT: f.privateData }, processEnv: {},
+    appPath: f.appPath, resourcesPath: f.resourcesPath, platform: 'win32', deps,
+  }), error => error.code === 'ENOENT' && error.path === path.join(f.resourcesPath, 'tradeloom', 'plugin-seed'))
+  const profiles = await readdir(path.join(f.privateData, 'harness-home', 'profiles'))
+  assert.equal(profiles.length, 1)
+  assert.match(profiles[0], /^desktop\.plugin-seed-failed-/)
+  assert.deepEqual(state.events, [])
+})
+
 test('packaged bootstrap restores a registered business-shell package pruned by plugin reinstall', async t => {
   const f = await fixture(t)
   const env = { LOCALAPPDATA: path.join(f.root, 'local'), TRADELOOM_DATA_ROOT: f.privateData }
   const firstState = { events: [], ports: [], pgActive: false, databaseExists: false, migrationCode: 0, password: 'fixture-only', dataRoot: f.privateData }
   const first = await bootstrapInstalledDesktop({ env, processEnv: {}, appPath: f.appPath, resourcesPath: f.resourcesPath,
-    platform: 'win32', deps: { ...runtimeDeps(firstState), seedFreshPluginProfile: async () => {} } })
+    platform: 'win32', deps: runtimeDeps(firstState) })
   await first.ready
 
   const profileRoot = path.join(first.paths.home, 'profiles', 'desktop')
@@ -265,6 +291,8 @@ test('packaged bootstrap restores a registered business-shell package pruned by 
   const restarted = await bootstrapInstalledDesktop({ env, processEnv: {}, appPath: f.appPath, resourcesPath: f.resourcesPath,
     platform: 'win32', deps: runtimeDeps(restartState) })
   await restarted.ready
+  assert.equal(restartState.seedResources, undefined)
+  assert.equal(await readFile(path.join(profileRoot, 'seed-fixture'), 'utf8'), 'initialized')
   assert.equal(await readFile(path.join(installedShell, 'host.js'), 'utf8'), 'export default {}\n')
   assert.equal((await inventory(installedShell)).length, 2)
   assert.equal(JSON.parse(await readFile(path.join(installedShell, 'package.json'), 'utf8')).name, '@tradeloom/dsh-business-shell')
@@ -417,7 +445,93 @@ test('packaged bootstrap rejects a recorded profile bundle missing without a tru
   assert.ok(!state.events.includes('pgctl:status'))
 })
 
-test('packaged bootstrap reuses its existing owned cluster and preserves existing database files', async t => {
+// Exercise the registered-profile upgrade path even when the historical
+// unregistered Stage 6 payload is not available on a developer machine.
+async function registeredUpgrade(t) {
+  const f = await fixture(t)
+  const seeded = await seedExistingProfile(f, f.shellRoot)
+  const fs = await import('node:fs/promises')
+  const record = path.join(seeded.profile, BUSINESS_SHELL_INVENTORY_FILE)
+  const parent = path.dirname(seeded.bundle)
+  const start = async (overrides = {}) => {
+    const state = { events: [], ports: [], pgActive: false, databaseExists: false, migrationCode: 0,
+      password: 'fixture-only', dataRoot: f.privateData }
+    const app = await bootstrapInstalledDesktop({
+      env: { LOCALAPPDATA: path.join(f.root, 'local'), TRADELOOM_DATA_ROOT: f.privateData },
+      processEnv: {}, appPath: f.appPath, resourcesPath: f.resourcesPath, platform: 'win32',
+      deps: { ...runtimeDeps(state), ...overrides },
+    })
+    await app.ready
+    await app.stop()
+  }
+  await start()
+  const prior = await readFile(record)
+  const preserved = await hashPreservedProfileFiles(seeded.profile)
+  const before = await inventory(seeded.bundle)
+  await writeFile(path.join(f.shellRoot, 'host.js'), 'export default { revised: true }\n')
+  const after = await inventory(f.shellRoot)
+  const manifest = f.manifest.resources.businessShell
+  manifest.bytes = after.reduce((sum, item) => sum + item.bytes, 0)
+  manifest.sha256 = digestInventory(after)
+  await writeFile(path.join(f.resourcesPath, 'tradeloom', 'deployment.json'), JSON.stringify(f.manifest))
+  const checkUpgrade = async () => {
+    await start()
+    await start()
+    assert.deepEqual(await inventory(seeded.bundle), after)
+    assert.deepEqual(await hashPreservedProfileFiles(seeded.profile), preserved)
+    assert.equal(JSON.parse(await readFile(record, 'utf8')).inventorySha256, manifest.sha256)
+    const backups = (await readdir(parent)).filter(name => name.startsWith('.tradeloom-business-shell-backup-'))
+    assert.equal(backups.length, 1)
+    assert.deepEqual(await inventory(path.join(parent, backups[0])), before)
+  }
+  return { ...seeded, start, checkUpgrade, parent, fs, record, before, prior }
+}
+
+test('registered upgrade restores the prior package and record after a failed final rename', async t => {
+  const { start, checkUpgrade, fs, bundle, record, before, prior } = await registeredUpgrade(t)
+  await assert.rejects(start({ fs: { ...fs, rename: async (from, to) => {
+    if (to === record && path.basename(from).startsWith('.tradeloom-business-shell-inventory-stage-')) {
+      throw new Error('interrupted record swap')
+    }
+    return fs.rename(from, to)
+  } } }), /interrupted record swap/)
+  assert.deepEqual(await inventory(bundle), before)
+  assert.deepEqual(await readFile(record), prior)
+  await checkUpgrade()
+  await writeFile(path.join(bundle, 'host.js'), 'local customization')
+  await assert.rejects(start(), /与登记摘要不一致/)
+  assert.equal(await readFile(path.join(bundle, 'host.js'), 'utf8'), 'local customization')
+})
+
+test('registered upgrade rejects a linked manifest before reading it', async t => {
+  const { start, fs, bundle } = await registeredUpgrade(t)
+  const manifest = path.join(bundle, 'package.json')
+  await assert.rejects(start({ fs: { ...fs,
+    lstat: async target => target === manifest ? { isSymbolicLink: () => true } : fs.lstat(target),
+    readFile: async (target, ...args) => {
+      assert.notEqual(target, manifest)
+      return fs.readFile(target, ...args)
+    },
+  } }), /安装资源树不能包含链接/)
+})
+
+test('registered upgrade recovers a displaced package only from its unique owned backup', async t => {
+  const { checkUpgrade, parent, fs, bundle } = await registeredUpgrade(t)
+  await fs.rename(bundle, path.join(parent, '.tradeloom-business-shell-backup-interrupted'))
+  await checkUpgrade()
+})
+
+test('registered upgrade without its trusted backup leaves the old package untouched', async t => {
+  const { start, parent, fs, bundle, record, before, prior } = await registeredUpgrade(t)
+  const displaced = path.join(parent, 'manual-backup')
+  await fs.rename(bundle, displaced)
+  await assert.rejects(start(), /inventory\/bundle 不完整/)
+  assert.deepEqual(await inventory(displaced), before)
+  assert.deepEqual(await readFile(record), prior)
+  await assert.rejects(fs.lstat(bundle), { code: 'ENOENT' })
+})
+
+async function runningCluster(t) {
   const f = await fixture(t)
   const data = path.join(f.privateData, 'postgres', 'data')
   await mkdir(data, { recursive: true })
@@ -426,10 +540,28 @@ test('packaged bootstrap reuses its existing owned cluster and preserves existin
   await writeFile(path.join(f.privateData, 'postgres', 'password'), 'stable-local-password\n')
   await writeFile(path.join(data, 'PG_VERSION'), '17\n')
   await writeFile(path.join(data, 'fixture-user-data'), 'preserve')
+  await writeFile(path.join(data, 'postmaster.pid'), ['4653', data, '1700000000', '55432', '', '127.0.0.1', '', 'ready', ''].join('\n'))
   const state = { events: [], ports: [], pgActive: true, databaseExists: true, migrationCode: 0, password: 'stable-local-password', dataRoot: f.privateData }
-  const startup = await bootstrapInstalledDesktop({ env: { LOCALAPPDATA: path.join(f.root, 'local'), TRADELOOM_DATA_ROOT: f.privateData }, processEnv: {},
-    appPath: f.appPath, resourcesPath: f.resourcesPath, platform: 'win32', deps: runtimeDeps(state) })
+  const start = listenerOwner => bootstrapInstalledDesktop({
+    env: { LOCALAPPDATA: path.join(f.root, 'local'), TRADELOOM_DATA_ROOT: f.privateData }, processEnv: {},
+    appPath: f.appPath, resourcesPath: f.resourcesPath, platform: 'win32', deps: { ...runtimeDeps(state), listenerOwner },
+  })
+  return { f, data, state, start }
+}
+
+test('packaged bootstrap leaves a different listener on the recorded port alone', async t => {
+  const { state, start, data } = await runningCluster(t)
+  await assert.rejects(start(() => false), /listener identity mismatch/)
+  assert.deepEqual(state.events, ['pgctl:status'])
+  assert.equal(await readFile(path.join(data, 'fixture-user-data'), 'utf8'), 'preserve')
+})
+
+test('packaged bootstrap reuses its existing owned cluster and preserves existing database files', async t => {
+  const { f, data, state, start } = await runningCluster(t)
+  const owners = []
+  const startup = await start((port, pid) => { owners.push([port, pid]); return true })
   await startup.ready
+  assert.deepEqual(owners, [[55432, 4653]])
   assert.ok(!state.events.includes('initdb'))
   assert.ok(!state.events.includes('pgctl:start'))
   assert.ok(!state.events.includes('createdb'))

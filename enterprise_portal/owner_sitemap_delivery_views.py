@@ -1,5 +1,4 @@
 """Owner-only, explicit handoff receipts for accepted sitemap review tasks."""
-import json
 import secrets
 
 from django.contrib.auth.decorators import login_required
@@ -12,6 +11,8 @@ from django.utils.crypto import constant_time_compare, salted_hmac
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_protect
 from django.views.decorators.http import require_GET, require_POST
+
+from workbench.handoff_payload import decode_handoff
 
 from .email_login import is_verified_enterprise_session
 from .models import OwnerSitemapDelivery, OwnerSitemapReviewTask
@@ -51,8 +52,8 @@ def _json_body(request, expected_keys):
     if request.GET or request.FILES or request.content_type != "application/json" or len(request.body) > 1024:
         return None
     try:
-        body = json.loads(request.body.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
+        body = decode_handoff(request.body)
+    except ValueError:
         return None
     if not isinstance(body, dict) or set(body) != expected_keys:
         return None

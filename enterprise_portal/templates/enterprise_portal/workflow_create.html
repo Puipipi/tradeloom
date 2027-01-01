@@ -23,6 +23,7 @@
         <p>计划：{{ task_label }}</p>
         <p>批次资料：{{ sources.products }} 项商品，{{ sources.files }} 份文件。</p>
         <p>确认后保存计划并排队，子任务等待后续处理。</p>
+        <p>本次只确认资料工作。发报价、承诺交期和放行提单须由负责人另行决定。</p>
         <form method="post" action="{% url 'enterprise-create-from-batch' batch.pk %}" class="workflow-create-form">
           {% csrf_token %}
           <input type="hidden" name="confirmation" value="{{ confirmation }}">

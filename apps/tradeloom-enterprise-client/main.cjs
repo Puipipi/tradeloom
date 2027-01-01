@@ -1,3 +1,12 @@
+// A desktop can outlive the launcher reading its diagnostic pipes.
+if (process.type === 'browser') {
+  for (const output of [process.stdout, process.stderr]) {
+    output?.prependListener('error', error => {
+      if (error?.code !== 'EPIPE' && output.listenerCount('error') === 1) throw error
+    })
+  }
+}
+
 const { net, app, BrowserWindow, WebContentsView, ipcMain, session, Menu, dialog, shell, protocol, safeStorage } = require('electron')
 const fs = require('node:fs')
 const path = require('node:path')
@@ -217,16 +226,17 @@ function returnToSignIn(context) {
   if (!currentContext(context)) return
   authorizationEpoch += 1
   installLocalMenu(false)
-  const existing = settingsWindow
-  const settings = localSettingsWindow()
+  const reload = settingsWindow && !settingsWindow.isDestroyed() && !pendingSignIns.has(settingsWindow.webContents)
+  const settings = localSettingsWindow(!reload)
   context.win.destroy()
-  if (existing === settings && !pendingSignIns.has(settings.webContents)) {
-    void settings.loadFile(path.join(__dirname, 'index.html')).catch(() => {})
-  }
+  if (reload) requestSettingsPresentation?.(settings, true)
 }
 
 function restrictedSurface(url) {
   const { pathname } = new URL(url)
+  if (pathname === '/enterprise/workbench/panes/trade-shipping/') {
+    return workbenchSurfaces.find(([id]) => id === 'trade-operations')
+  }
   return workbenchSurfaces.find(([, , route]) => pathname.startsWith(route))
 }
 
@@ -256,7 +266,8 @@ async function openFallbackSurface(surface) {
     await refreshLocalMenu()
     return
   }
-  await context.win.loadURL(context.origin + surface[2]).catch(() => {})
+  // Keep the pathname separate so revocation covers the queue and its detail pages.
+  await context.win.loadURL(context.origin + surface[2] + (surface[4] || '')).catch(() => {})
 }
 
 // These are the authenticated web fallback within the existing Personal menu.
@@ -375,6 +386,13 @@ function localSettingsWindow(show = true, startup = false) {
   let failed = false
   let prompting = false
   let deadline
+  let currentLoad
+  if (startup) win.finishStartup = () => {
+    if (!startup) return
+    clearTimeout(deadline)
+    currentLoad = null
+    requested = false
+  }
   const current = () => settingsWindow === win && !win.isDestroyed()
   const surface = () => {
     if (!current() || !requested) return
@@ -383,14 +401,14 @@ function localSettingsWindow(show = true, startup = false) {
       prompting = true
       clearTimeout(deadline)
       const retry = () => {
-        if (!current()) return
+        if (!current() || !currentLoad) return
         settingsWindow = null
         requestSettingsPresentation = undefined
         localSettingsWindow()
         win.destroy()
       }
-      const close = () => { if (current()) win.destroy() }
-      const prompt = () => { if (current()) void dialog.showMessageBox({
+      const close = () => { if (current() && currentLoad) win.destroy() }
+      const prompt = () => { if (current() && currentLoad) void dialog.showMessageBox({
         type: 'error',
         title: '无法打开织贸登录',
         message: '登录页面未能加载。',
@@ -409,7 +427,30 @@ function localSettingsWindow(show = true, startup = false) {
     clearTimeout(deadline)
     showClientWindow(win, true)
   }
-  requestSettingsPresentation = () => {
+  const watchLoad = (loading, alreadyShown = false) => {
+    // A policy recheck can replace even a previous login load.
+    currentLoad = loading
+    void loading.then(() => {
+      if (currentLoad !== loading) return
+      loaded = true
+      if (alreadyShown) clearTimeout(deadline)
+      else surface()
+    }, () => {
+      if (currentLoad !== loading) return
+      failed = true
+      surface()
+    })
+  }
+  requestSettingsPresentation = (fallbackFrom, signedOut = false) => {
+    if (fallbackFrom) {
+      if (fallbackFrom !== win || (!startup && !signedOut) || failed || !current()) return
+      const alreadyShown = loaded && painted && (!signedOut || win.isVisible())
+      startup = false
+      loaded = false
+      clearTimeout(deadline)
+      requested = false
+      watchLoad(win.loadFile(path.join(__dirname, 'index.html')), alreadyShown)
+    }
     if (!requested) {
       requested = true
       deadline = setTimeout(() => { failed = true; surface() }, 12000)
@@ -437,7 +478,7 @@ function localSettingsWindow(show = true, startup = false) {
       app.exit(1)
     })
   } else {
-    void loading.then(() => { loaded = true; surface() }, () => { failed = true; surface() })
+    watchLoad(loading)
     if (show) requestSettingsPresentation()
   }
   return win
@@ -582,10 +623,12 @@ async function openSharedWorkbench(parent, origin, productSession, restoreContex
           return getLocalProviderStore()?.read(origin, companyId, scope)
         } catch { return undefined }
       }
+      const desktopRoot = path.join(runtimeBase, 'original-runtime-desktop040')
+      const desktopAvailable = fs.existsSync(desktopRoot)
       const legacyRoot = path.join(runtimeBase, 'original-runtime')
       const legacyAvailable = fs.existsSync(path.join(legacyRoot, 'release-manifest.json'))
       const provider = path.join(runtimeBase, 'assistant-provider.cjs')
-      if (legacyAvailable && fs.existsSync(provider)) {
+      if ((fs.existsSync(path.join(desktopRoot, 'release-manifest.json')) || legacyAvailable) && fs.existsSync(provider)) {
         const { createAssistantProvider } = require(provider)
         nativeAssistant = createAssistantProvider({ origin, session: productSession,
           profileBase: path.join(app.getPath('userData'), 'original-assistant-profiles'),
@@ -597,7 +640,7 @@ async function openSharedWorkbench(parent, origin, productSession, restoreContex
       const stageRoot = path.join(runtimeBase, 'original-runtime-stage617')
       const stageAvailable = fs.existsSync(path.join(stageRoot, 'release-manifest.json'))
       const accountProvider = path.join(runtimeBase, 'account-provider.cjs')
-      if ((stageAvailable || legacyAvailable) && fs.existsSync(accountProvider)) {
+      if ((desktopAvailable || stageAvailable || legacyAvailable) && fs.existsSync(accountProvider)) {
         try {
           const { createAccountProvider } = require(accountProvider)
           const { createOriginalRuntime } = require(path.join(runtimeBase, 'original-runtime-manifest.cjs'))
@@ -608,8 +651,9 @@ async function openSharedWorkbench(parent, origin, productSession, restoreContex
               if (!ownsSession() || !permits(policy, 'local_workbench') || policy.ui_revision !== revision) return undefined
               return readTenantDeepSeekKey(scope)
             },
-            profileBase: path.join(app.getPath('userData'), stageAvailable ? 'stage617-native-account' : 'original-account-profiles'),
-            runtime: stageAvailable ? createOriginalRuntime(stageRoot, 'stage6.17') : createOriginalRuntime(legacyRoot),
+            profileBase: path.join(app.getPath('userData'), desktopAvailable || stageAvailable ? 'stage617-native-account' : 'original-account-profiles'),
+            runtime: desktopAvailable ? createOriginalRuntime(desktopRoot, 'desktop040')
+              : stageAvailable ? createOriginalRuntime(stageRoot, 'stage6.17') : createOriginalRuntime(legacyRoot),
           })
         } catch { /* Keep the established workbench and role assistants available. */ }
       }
@@ -657,7 +701,7 @@ async function openSharedWorkbench(parent, origin, productSession, restoreContex
   }
 }
 
-async function connect(company, settingsWindow) {
+async function connect(company, settingsWindow, { savedStartup = false } = {}) {
   const { serverOrigin, companyId } = company
   const ses = serverSession(serverOrigin, companyId)
   const previous = productWindow
@@ -701,8 +745,21 @@ async function connect(company, settingsWindow) {
   for (const name of ['will-navigate', 'will-redirect', 'will-frame-navigate']) candidate.webContents.on(name, (event, target) => {
     if (!isPersonalNavigation(typeof target === 'string' ? target : event.url, serverOrigin)) event.preventDefault()
   })
+  // One budget for the saved-session handoff AFTER company and session checks.
+  // The host also closes its hidden shell when this candidate is destroyed.
+  let deadline, cancel
+  const cancelled = savedStartup && new Promise((_, reject) => {
+    cancel = () => {
+      reject(new Error('已取消打开工作台。'))
+      if (candidate === productWindow) closeProductWindow(candidate)
+      else if (!candidate.isDestroyed()) candidate.destroy()
+    }
+    settingsWindow.once('closed', cancel)
+    deadline = setTimeout(cancel, 60000)
+  })
+  const wait = operation => cancelled ? Promise.race([operation, cancelled]) : operation
   try {
-    await candidate.loadURL(targetUrl)
+    await wait(candidate.loadURL(targetUrl))
     if (candidate.webContents.getURL() !== targetUrl) throw new Error('登录会话已失效，请重新登录。')
     if (settingsWindow?.isDestroyed()) throw new Error('登录窗口已关闭。')
     saveConfig(company)
@@ -720,14 +777,16 @@ async function connect(company, settingsWindow) {
     }
     if (previous && !previous.isDestroyed()) previous.destroy()
     const nativeWorkbenchAvailable = !SMOKE_ENTERPRISE && Boolean(WebContentsView) && Boolean(enterpriseModule('host.cjs'))
-    await refreshLocalMenu({ navigateOverview: !nativeWorkbenchAvailable })
+    await wait(refreshLocalMenu({ navigateOverview: !nativeWorkbenchAvailable }))
     if (!SMOKE_ENTERPRISE && !candidate.isDestroyed()) {
-      const opened = nativeWorkbenchAvailable && await openSharedWorkbench(candidate, serverOrigin, ses)
+      const opened = nativeWorkbenchAvailable && await wait(openSharedWorkbench(candidate, serverOrigin, ses,
+        savedStartup ? policyContext() : undefined))
       if (!opened && candidate === productWindow && !candidate.isDestroyed()) {
-        if (nativeWorkbenchAvailable) await refreshLocalMenu()
+        if (nativeWorkbenchAvailable) await wait(refreshLocalMenu())
         if (candidate === productWindow && !candidate.isDestroyed()) showClientWindow(candidate)
       }
     }
+    if (savedStartup && candidate === productWindow && !candidate.isDestroyed()) settingsWindow?.finishStartup?.()
     if (settingsWindow && !settingsWindow.isDestroyed()) setTimeout(() => {
       if (candidate === productWindow && !settingsWindow.isDestroyed()) settingsWindow.close()
     }, 250)
@@ -735,6 +794,11 @@ async function connect(company, settingsWindow) {
   } catch {
     if (!candidate.isDestroyed()) candidate.destroy()
     throw new Error('无法打开已验证的企业会话，请重新登录。')
+  } finally {
+    if (savedStartup) {
+      clearTimeout(deadline)
+      settingsWindow.removeListener('closed', cancel)
+    }
   }
 }
 
@@ -749,7 +813,7 @@ async function providerSettingsContext(event) {
   const companyId = connectedCompanyId
   if (edition === 'factory' || !context || !companyId || pendingSignIns.has(event.sender)) return null
   const provider = enterpriseModule('assistant-provider.cjs')
-  if (!provider || !['original-runtime', 'original-runtime-stage617'].some(runtime =>
+  if (!provider || !['original-runtime', 'original-runtime-stage617', 'original-runtime-desktop040'].some(runtime =>
     fs.existsSync(path.join(path.dirname(provider), runtime, 'release-manifest.json')))) return null
   const store = getLocalProviderStore()
   if (!store?.available()) return null
@@ -976,17 +1040,28 @@ app.whenReady().then(async () => {
       const company = await checkCompany(net.fetch, serverOrigin, companyId)
       if (await sessionPolicy(serverSession(serverOrigin, companyId), serverOrigin)) {
         if (startupWindow?.isDestroyed()) return
-        await connect(company, startupWindow)
+        await connect(company, startupWindow, { savedStartup: Boolean(startupWindow) })
         return
       }
     } catch { /* A connection that cannot be revalidated requires sign-in. */ }
   }
   if (startupWindow?.isDestroyed()) return
   if (startupWindow && !startupWindow.isDestroyed()) {
-    await startupWindow.loadFile(path.join(__dirname, 'index.html')).catch(() => {})
+    requestSettingsPresentation(startupWindow)
   } else {
     localSettingsWindow(!SMOKE_STANDALONE && !SMOKE_ENTERPRISE)
   }
 })
 
-app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit() })
+app.on('window-all-closed', () => {
+  if (process.platform === 'darwin') return
+  // Do not load assistant code just to close a login or setup window.
+  const bundled = path.join(__dirname, 'enterprise-dsh')
+  const source = path.join(__dirname, '..', 'tradeloom-launcher', 'enterprise-dsh')
+  // Follow the loaded host, even if tray setup cached a different module.
+  const directory = !require.cache?.[path.join(bundled, 'host.cjs')] && require.cache?.[path.join(source, 'host.cjs')]
+    ? source : bundled
+  const desktop = !desktopTray && require.cache?.[path.join(directory, 'desktop-tray.cjs')]?.exports
+  if (desktop) return desktop.quitAfterLastWindow(app, BrowserWindow)
+  app.quit()
+})

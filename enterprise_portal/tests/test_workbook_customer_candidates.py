@@ -1,3 +1,4 @@
+from html import unescape
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -87,6 +88,174 @@ class EnterpriseWorkbookCustomerCandidateTests(EmailVerifiedTestCase):
     def queue_url(self, candidate=None):
         url = reverse("enterprise-workbench-customer-candidates")
         return url + f"?candidate={candidate.pk}" if candidate else url
+
+    def navigation_case(self):
+        source = self.generate(self.client, self.source(self.client, self.workbook()), commercial_role="sales_or_pricing")
+        self.assertEqual(self.send(self.client, source).status_code, 302)
+        candidate = WorkbookCustomerCandidate.objects.get().candidate
+        queue = self.queue_url(candidate)
+        record = reverse("enterprise-workbench-customer-record-event", args=[candidate.pk])
+        fields = {"event_type": "inquiry", "occurred_on": timezone.localdate().isoformat()}
+        self.assertEqual(self.post(self.client, record, fields).url, queue)
+        return source, candidate, queue, record, fields
+
+    def test_workbook_and_registered_customer_have_exact_round_trips(self):
+        source, candidate, queue, record, fields = self.navigation_case()
+        self.assertContains(self.client.get(source), f'href="{queue}"', count=1)
+        pending = self.client.get(queue)
+        self.assertNotContains(pending, "查看已登记客户")
+        back = pending.context["candidate_source_url"]
+        self.assertIn(f'href="{back}"', unescape(pending.content.decode()))
+        self.assertURLEqual(back, source)
+        self.assertContains(self.client.get(back), f'href="{queue}"')
+        buyer = Customer.objects.create(display_name="同名买方")
+        other = Customer.objects.create(display_name=buyer.display_name)
+        decide = reverse("enterprise-workbench-customer-decide-alias", args=[candidate.pk])
+        self.post(self.client, decide, {"alias_id": CustomerAlias.objects.get().pk,
+                                        "decision": "confirm", "customer_id": buyer.pk})
+        self.assertNotContains(self.client.get(queue), "查看已登记客户")
+        detail = reverse("enterprise-workbench-customer-detail", args=[buyer.pk], query={"from_candidate": candidate.pk})
+        for _ in range(2):
+            self.assertEqual(self.post(self.client, record, fields).url, queue)
+            self.assertContains(self.client.get(queue), f'href="{detail}"', count=1)
+        self.assertEqual(CustomerEvent.objects.count(), 1)
+        self.assertContains(self.client.get(detail), f'href="{queue}"', count=1)
+        wrong = reverse("enterprise-workbench-customer-detail", args=[other.pk], query={"from_candidate": candidate.pk})
+        self.assertNotContains(self.client.get(wrong), candidate.pk)
+        self.assertNotContains(self.client.get(detail.replace(candidate.pk, "0" * 32)), "返回商业候选")
+        self.assertEqual(self.client.get(detail + "&from_candidate=" + candidate.pk).status_code, 400)
+        self.assertEqual(self.client.get(detail.replace(candidate.pk, "invalid")).status_code, 400)
+        peer = EmailVerifiedClient()
+        peer.force_login(self.peer)
+        self.assertEqual(peer.get(queue).status_code, 404)
+        self.assertNotContains(peer.get(detail), candidate.pk)
+        CustomerAlias.objects.filter(customer=buyer).update(customer=other)
+        self.assertNotContains(self.client.get(queue), "查看已登记客户")
+        for url in (detail, wrong):
+            self.assertNotContains(self.client.get(url), "返回商业候选")
+        self.assertEqual(self.post(self.client, record, {**fields, "event_type": "order"}).url, queue)
+        self.assertEqual(CustomerEvent.objects.values("customer_id").order_by().distinct().count(), 2)
+        self.assertNotContains(self.client.get(queue), "查看已登记客户")
+        self.assertNotContains(self.client.get(wrong), "返回商业候选")
+
+    def test_workbook_navigation_excludes_rejected_revoked_and_replaced_sources(self):
+        source, candidate, queue, record, fields = self.navigation_case()
+        alias = CustomerAlias.objects.get()
+        buyer = Customer.objects.create(display_name="买方")
+        CustomerAlias.objects.filter(pk=alias.pk).update(customer=buyer, decision=CustomerAlias.Decision.CONFIRMED)
+        self.assertEqual(self.post(self.client, record, fields).url, queue)
+        detail = reverse("enterprise-workbench-customer-detail", args=[buyer.pk], query={"from_candidate": candidate.pk})
+        self.assertContains(self.client.get(queue), "查看已登记客户")
+        self.assertContains(self.client.get(detail), "返回商业候选")
+        grants = list(self.owner.user_permissions.all())
+        self.owner.user_permissions.clear()
+        self.assertNotContains(self.client.get(source), candidate.pk)
+        self.assertEqual(self.client.get(queue).status_code, 403)
+        self.assertNotContains(self.client.get(detail), "返回商业候选")
+        self.owner.user_permissions.add(*grants)
+        CustomerAlias.objects.filter(pk=alias.pk).update(customer=None, decision=CustomerAlias.Decision.REJECTED)
+        self.assertNotContains(self.client.get(source), candidate.pk)
+        self.assertNotContains(self.client.get(queue), "查看已登记客户")
+        CustomerAlias.objects.filter(pk=alias.pk).update(customer=buyer, decision=CustomerAlias.Decision.CONFIRMED)
+        self.assertContains(self.client.get(source), f'href="{queue}"')
+        self.generate(self.client, source, previous=1, party="1:A2", commercial_role="sales_or_pricing")
+        self.assertNotContains(self.client.get(source), candidate.pk)
+        self.assertEqual(self.client.get(queue).status_code, 404)
+        self.assertNotContains(self.client.get(detail), "返回商业候选")
+
+    def test_candidate_detail_preserves_review_navigation_and_accepts_its_own_forms(self):
+        from enterprise_portal.models import OwnerCustomerCommunication, OwnerCustomerProfile
+
+        _, candidate, queue, record, fields = self.navigation_case()
+        buyer = Customer.objects.create(display_name="待核对客户")
+        profile = OwnerCustomerProfile.objects.create(owner=self.owner, customer=buyer)
+        alias = CustomerAlias.objects.get()
+        decide = reverse("enterprise-workbench-customer-decide-alias", args=[candidate.pk])
+        self.post(self.client, decide, {"alias_id": alias.pk, "decision": "confirm", "customer_id": buyer.pk})
+        self.post(self.client, record, fields)
+        detail = self.client.get(queue).context["registered_customer_url"]
+        view = self.client.get(detail)
+        for tab in ("profile", "analysis", "overview"):
+            with self.subTest(tab=tab):
+                page = self.client.get(detail.split("?")[0] + view.context["tab_urls"][tab])
+                self.assertContains(page, f'href="{queue}"')
+                self.assertEqual(page.context["directory_url"], reverse("enterprise-workbench-customers"))
+                self.assertNotIn("from_candidate", page.context["followup_query"])
+        status = {"operation": "change_status", "status": "lead", "revision": profile.revision}
+        self.assertEqual(self.post(self.client, detail + "&from_candidate=" + candidate.pk, status).status_code, 400)
+        self.assertEqual(self.post(self.client, detail + "&q=unexpected", status).status_code, 400)
+        result = self.post(self.client, detail, status)
+        self.assertEqual(result.status_code, 302)
+        self.assertContains(self.client.get(result.url), f'href="{queue}"')
+        profile.refresh_from_db()
+        self.assertEqual(profile.status, "lead")
+        action = {"operation": "log_communication", "revision": profile.revision, "channel": "other",
+                  "summary": "核对询盘", "happened_on": fields["occurred_on"]}
+        saved = self.post(self.client, result.url, action)
+        self.assertEqual(saved.status_code, 302)
+        self.assertContains(self.client.get(saved.url), f'href="{queue}"')
+        self.assertEqual(OwnerCustomerCommunication.objects.get(profile=profile).summary, action["summary"])
+        retry = self.post(self.client, result.url, action)
+        self.assertContains(retry, action["summary"], status_code=409)
+        other = Customer.objects.create(display_name="另一个客户")
+        CustomerAlias.objects.filter(pk=alias.pk).update(customer=other)
+        profile.refresh_from_db()
+        stale = self.post(self.client, detail, {**action, "summary": "待核对的沟通内容", "revision": profile.revision})
+        self.assertContains(stale, "待核对的沟通内容", status_code=409)
+        self.assertNotContains(stale, "返回商业候选", status_code=409)
+        self.assertEqual(OwnerCustomerCommunication.objects.count(), 1)
+
+    def test_profile_evidence_keeps_registered_candidate_and_filtered_return_across_versions(self):
+        import re
+        from enterprise_portal.models import OwnerCustomerProfileEvidence
+
+        _, candidate, queue, record, fields = self.navigation_case()
+        buyer = Customer.objects.create(display_name="Synthetic & Buyer")
+        decide = reverse("enterprise-workbench-customer-decide-alias", args=[candidate.pk])
+        self.post(self.client, decide, {"alias_id": CustomerAlias.objects.get().pk,
+                                        "decision": "confirm", "customer_id": buyer.pk})
+        self.post(self.client, record, {**fields, "event_type": "order"})
+        event = CustomerEvent.objects.get()
+        detail = reverse("enterprise-workbench-customer-detail", args=[buyer.pk])
+        origin = self.client.get(queue).context["registered_customer_url"] + "&tab=profile"
+        filters = {"q": "Synthetic &", "page": 2, "sort": "-created"}
+        filtered = reverse("enterprise-workbench-customer-detail", args=[buyer.pk],
+                           query={**filters, "events": 2, "tab": "profile"})
+        directory = reverse("enterprise-workbench-customers", query=filters)
+
+        def submit(url, revision, status):
+            page = self.client.get(url)
+            forms = re.findall(r'<form[^>]*action="([^"]+)"[^>]*>(.*?)</form>', page.content.decode(), re.S)
+            (action, body), = [(unescape(action), body) for action, body in forms
+                               if 'value="save_owner_customer_profile_evidence"' in body
+                               and f'name="expected_revision" value="{revision}"' in body]
+            data = dict(re.findall(r'type="hidden" name="([^"]+)" value="([^"]*)"', body))
+            self.assertEqual(data["event_id"], event.pk)
+            data.update(dimension="price", signal="single_quote", source_fields="unit_price",
+                        basis="owner_confirmed", stance="supports", status=status, note=f"Version {revision + 1}")
+            result = self.client.post(action, data, follow=True)
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(len(result.redirect_chain), 1)
+            with self.subTest(revision=revision):
+                self.assertURLEqual(result.redirect_chain[0][0], url)
+                self.assertEqual(result.context["tab"], "profile")
+                if url == origin:
+                    self.assertContains(result, f'href="{queue}"')
+                else:
+                    self.assertURLEqual(result.context["directory_url"], directory)
+            return result, data
+
+        submit(origin, 0, "confirmed")
+        submit(filtered, 1, "confirmed")
+        page, data = submit(origin, 2, "withdrawn")
+        self.assertFalse(page.context["owner_profile_active"])
+        self.assertEqual([row.revision for row in page.context["owner_profile_history"]], [3, 2, 1])
+        data["request_key"] = uuid4().hex
+        self.assertEqual(self.client.post(origin + "&from_candidate=" + candidate.pk, data).status_code, 400)
+        stale = self.client.post(origin, data)
+        self.assertEqual(stale.status_code, 409)
+        self.assertURLEqual(stale.context["back_url"], origin)
+        self.assertEqual(OwnerCustomerProfileEvidence.objects.count(), 3)
 
     def test_explicit_send_then_confirm_alias_and_record_without_leaking_workbook_details(self):
         url = self.generate(self.client, self.source(self.client, self.workbook()), commercial_role="sales_or_pricing")

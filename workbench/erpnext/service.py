@@ -313,6 +313,34 @@ def normalize_quotation_record(payload: Any, instance_id: str) -> dict[str, Any]
     return result
 
 
+def valid_purchase_reference(value):
+    if not isinstance(value, str) or not _QUOTATION_TEXT.fullmatch(value) or value != value.strip():
+        return False
+    try:
+        value.encode("utf-8", "strict")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def purchase_schedule_errors(ordered, scheduled, line_dates):
+    """Dates within one call are either form dates or validated ISO dates."""
+    errors = {}
+    if ordered and scheduled and scheduled < ordered:
+        errors[None] = "计划交期不能早于订单日期。"
+    dated = [(index, value) for index, value in enumerate(line_dates) if value]
+    for index, value in dated:
+        if ordered and value < ordered:
+            errors[index] = "明细交期不能早于订单日期。"
+    if not errors and scheduled and dated:
+        # ERPNext v16 BuyingController.validate_schedule_date replaces the
+        # header with the earliest dated row. Avoid a misleading readback.
+        earliest = min(value for _, value in dated)
+        if scheduled != earliest:
+            errors[None] = f"计划交期与最早明细交期（{earliest}）不一致，请修改或留空计划交期。"
+    return errors
+
+
 def normalize_purchase_order_payload(payload: Any) -> dict[str, Any]:
     """Validate the narrow local draft-create contract; never accept ERPNext actions."""
     if not isinstance(payload, dict):
@@ -325,12 +353,8 @@ def normalize_purchase_order_payload(payload: Any) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for field in ("supplier", "company"):
         value = payload.get(field)
-        if not isinstance(value, str) or not _QUOTATION_TEXT.fullmatch(value) or value != value.strip():
+        if not valid_purchase_reference(value):
             raise ValueError("采购订单引用格式无效")
-        try:
-            value.encode("utf-8", "strict")
-        except UnicodeEncodeError:
-            raise ValueError("采购订单引用格式无效") from None
         result[field] = value
 
     for field in ("transaction_date", "schedule_date"):
@@ -361,22 +385,14 @@ def normalize_purchase_order_payload(payload: Any) -> dict[str, Any]:
             raise ValueError("采购订单明细字段无效")
         normalized: dict[str, Any] = {}
         value = item.get("item_code")
-        if not isinstance(value, str) or not _QUOTATION_TEXT.fullmatch(value) or value != value.strip():
+        if not valid_purchase_reference(value):
             raise ValueError("采购订单明细引用格式无效")
-        try:
-            value.encode("utf-8", "strict")
-        except UnicodeEncodeError:
-            raise ValueError("采购订单明细引用格式无效") from None
         normalized["item_code"] = value
 
         value = item.get("uom")
         if value is not None:
-            if not isinstance(value, str) or not _QUOTATION_TEXT.fullmatch(value) or value != value.strip():
+            if not valid_purchase_reference(value):
                 raise ValueError("采购订单明细引用格式无效")
-            try:
-                value.encode("utf-8", "strict")
-            except UnicodeEncodeError:
-                raise ValueError("采购订单明细引用格式无效") from None
             normalized["uom"] = value
 
         for field in ("qty", "rate"):
@@ -409,10 +425,14 @@ def normalize_purchase_order_payload(payload: Any) -> dict[str, Any]:
         # 由调用方显式提供，缺省时交给 ERPNext 校验并经 417 映射返回可诊断错误。
         value = item.get("warehouse")
         if value is not None:
-            if not isinstance(value, str) or not _QUOTATION_TEXT.fullmatch(value) or value != value.strip():
+            if not valid_purchase_reference(value):
                 raise ValueError("采购订单仓库引用格式无效")
             normalized["warehouse"] = value
         normalized_items.append(normalized)
+    errors = purchase_schedule_errors(result.get("transaction_date"), result.get("schedule_date"),
+                                      [item.get("schedule_date") for item in normalized_items])
+    if errors:
+        raise ValueError(next(iter(errors.values())))
     result["items"] = normalized_items
     return result
 

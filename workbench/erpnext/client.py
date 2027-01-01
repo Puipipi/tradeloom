@@ -116,6 +116,21 @@ def _urlopen_transport(method: str, url: str, headers: dict[str, str], body: byt
 
 
 class ErpNextClient:
+    bound_company: str | None = None
+
+    def _company_field(self, doctype):
+        if self.bound_company:
+            if doctype == "Company":
+                return "name"
+            if "company" in SCALAR_FIELDS.get(doctype, ()):
+                return "company"
+        return None
+
+    def _assert_company(self, record, field="company"):
+        if self.bound_company and field and (
+                not isinstance(record, dict) or record.get(field) != self.bound_company):
+            raise ErpNextError("forbidden", "此记录不在绑定公司范围内")
+
     def __init__(self, config: ErpNextConfig | None, *, transport: Transport | None = None) -> None:
         self._config = config
         self._transport = transport or _urlopen_transport
@@ -153,8 +168,14 @@ class ErpNextClient:
             raise ValueError("ERPNext offset 无效")
         selected_fields = normalize_fields(doctype, fields)
         selected_filters = normalize_filters(doctype, filters)
+        scope = self._company_field(doctype)
+        requested = list(selected_fields)
+        if scope:
+            selected_filters.append([scope, "=", self.bound_company])
+            if scope not in requested:
+                requested.append(scope)
         params = {
-            "fields": json.dumps(list(selected_fields), ensure_ascii=False, separators=(",", ":")),
+            "fields": json.dumps(requested, ensure_ascii=False, separators=(",", ":")),
             "limit_start": str(offset),
             "limit_page_length": str(limit),
         }
@@ -164,6 +185,9 @@ class ErpNextClient:
         rows = payload.get("data")
         if not isinstance(rows, list):
             raise ErpNextError("invalid_response", "ERPNext 列表响应格式无效")
+        if scope:
+            for row in rows:
+                self._assert_company(row, scope)
         records = tuple(
             self._record(doctype, row, fields=frozenset(selected_fields))
             for row in rows
@@ -178,6 +202,7 @@ class ErpNextClient:
         encoded_name = urllib.parse.quote(name, safe="")
         payload = self._request_json("GET", f"{self._resource_url(doctype)}/{encoded_name}")
         data = payload.get("data")
+        self._assert_company(data, self._company_field(doctype))
         return self._record(doctype, data)
 
     def create_quotation_draft(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -185,6 +210,7 @@ class ErpNextClient:
             raise ErpNextError("not_configured", "ERPNext 尚未配置")
         try:
             normalized = normalize_quotation_payload(payload)
+            self._assert_company(normalized)
         except ValueError:
             raise ErpNextError("invalid_arguments", "报价草稿内容无效") from None
         remote_payload = {"quotation_to": "Customer", **normalized}
@@ -214,6 +240,7 @@ class ErpNextClient:
             raise ValueError("ERPNext quotation name 无效")
         encoded_name = urllib.parse.quote(name, safe="")
         response = self._request_json("GET", self._quotation_url(encoded_name))
+        self._assert_company(response.get("data"))
         try:
             record = normalize_quotation_record(response, self._config.instance_id)
         except ValueError:
@@ -241,6 +268,7 @@ class ErpNextClient:
             raise ValueError("ERPNext 预期版本无效")
         try:
             normalized = normalize_quotation_payload(payload)
+            self._assert_company(normalized)
         except ValueError:
             raise ErpNextError("invalid_arguments", "报价草稿内容无效") from None
         encoded_name = urllib.parse.quote(name, safe="")
@@ -268,6 +296,7 @@ class ErpNextClient:
             raise ErpNextError("not_configured", "ERPNext 尚未配置")
         try:
             normalized = normalize_purchase_order_payload(payload)
+            self._assert_company(normalized)
         except ValueError:
             raise ErpNextError("invalid_arguments", "采购订单草稿内容无效") from None
         response = self._request_json(
@@ -296,6 +325,7 @@ class ErpNextClient:
             raise ValueError("ERPNext purchase order name 无效")
         encoded_name = urllib.parse.quote(name, safe="")
         response = self._request_json("GET", self._purchase_order_url(encoded_name))
+        self._assert_company(response.get("data"))
         try:
             record = normalize_purchase_order_record(response, self._config.instance_id)
         except ValueError:
@@ -321,6 +351,7 @@ class ErpNextClient:
             raise ValueError("ERPNext 预期版本无效")
         try:
             normalized = normalize_purchase_order_payload(payload)
+            self._assert_company(normalized)
         except ValueError:
             raise ErpNextError("invalid_arguments", "采购订单草稿内容无效") from None
         encoded_name = urllib.parse.quote(name, safe="")

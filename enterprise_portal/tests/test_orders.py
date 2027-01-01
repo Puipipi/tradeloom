@@ -1,13 +1,14 @@
 from unittest.mock import patch
 
 from django.contrib.auth.models import Group, Permission, User
-from django.test import TestCase
+from django.test import RequestFactory, TestCase
+from django.urls import reverse
 
 from workbench.models import IntakeCandidate, IntakeMappingRevision, IntakeSourceVersion, WorkbookSnapshot
 from workbench.erpnext.client import ErpNextClient, ErpNextConfig
 
 from enterprise_portal.email_login import VERIFIED, fingerprint
-from enterprise_portal.models import WebsiteNotice
+from enterprise_portal.models import TradeOrder, TradeStep, WebsiteNotice
 from enterprise_portal.policy import permission_rows
 
 
@@ -63,6 +64,95 @@ class MobileOrderPortalTests(TestCase):
                 for name, (value_type, value) in fields.items()
             }}, provenance={}, idempotency_key="synthetic-mobile-order-candidate",
         )
+
+    def order_owner(self, username):
+        owner_read = Permission.objects.get(content_type__app_label="enterprise_portal", codename="view_all_enterpriseentry")
+        return self.make_user(username, [self.business, owner_read], groups=["企业老板"])
+
+    def lookup(self, number, **headers):
+        with patch("workbench.orders_api._client_from_settings", return_value=None):
+            return self.client.get(reverse("enterprise-orders-api"), {"order_key": number}, **headers)
+
+    def test_missing_import_discovers_fresh_local_order_without_creating_or_merging(self):
+        owner = self.order_owner("lookup-owner")
+        self.log_in_verified(owner)
+        key = "QA-X1242-UI-01"
+        ops = reverse("enterprise-trade-operations")
+        before = self.lookup(key).json()
+        self.assertNotIn("local_order_url", before)
+        self.assertFalse(TradeOrder.objects.exists())
+        created = self.client.post(ops, {
+            "number": key, "customer": "本机测试客户", "due": "2027-02-01", "currency": "CNY",
+        })
+        self.assertEqual(created.status_code, 302)
+        order = TradeOrder.objects.get(owner=owner, number=key)
+        response = self.lookup(key)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("no-store", response["Cache-Control"])
+        body = response.json()
+        url = body.pop("local_order_url")
+        self.assertEqual(url, f"{ops}?order={order.pk}")
+        self.assertEqual(body, before)
+        self.assertEqual(body["order"]["match_status"], "missing")
+        self.assertEqual(body["order"]["candidates"], [])
+        self.assertNotContains(response, "本机测试客户")
+        detail = self.client.get(url, follow=True)
+        self.assertContains(detail, key)
+        self.assertContains(detail, "本机测试客户")
+        self.assertEqual(detail.context["order"].pk, order.pk)
+        self.assertEqual(TradeOrder.objects.count(), 1)
+        self.assertFalse(TradeStep.objects.exists())
+        self.assertFalse(IntakeCandidate.objects.exists())
+
+    def test_import_wins_even_when_a_local_order_has_the_same_number(self):
+        owner = self.order_owner("lookup-import")
+        self.log_in_verified(owner)
+        key = "IMPORT-01"
+        self.add_order_source(key)
+        before = self.lookup(key).json()
+        self.assertEqual(before["order"]["match_status"], "exact_match")
+        self.assertNotIn("local_order_url", before)
+        TradeOrder.objects.create(owner=owner, number=key, customer="另一客户", due="2027-02-01", currency="CNY")
+        with patch.object(TradeOrder.objects, "filter", side_effect=AssertionError("unexpected fallback")):
+            self.assertEqual(self.lookup(key).json(), before)
+
+    def test_local_discovery_is_owner_exact_and_never_a_desktop_or_cross_site_hint(self):
+        from workbench.orders_api import order_followup
+
+        key = "A&B/01"
+        owner = self.order_owner("lookup-first")
+        other = self.order_owner("lookup-other")
+        self.log_in_verified(owner)
+        foreign = TradeOrder.objects.create(owner=other, number=key, customer="隔离客户", due="2027-02-01", currency="CNY")
+        self.assertNotIn("local_order_url", self.lookup(key).json())
+        own = TradeOrder.objects.create(owner=owner, number=key, customer="本机客户", due="2027-02-01", currency="CNY")
+        response = self.lookup(key)
+        self.assertEqual(response.json()["local_order_url"], f"{reverse('enterprise-trade-operations')}?order={own.pk}")
+        self.assertNotContains(response, str(foreign.pk))
+        for wrong in ("A&B", "a&b/01", "本机客户"):
+            self.assertNotIn("local_order_url", self.lookup(wrong).json())
+        for invalid in ("", " " + key, [key, key]):
+            self.assertEqual(self.lookup(invalid).status_code, 422)
+        for site in ("same-site", "cross-site"):
+            self.assertNotIn("local_order_url", self.lookup(key, HTTP_SEC_FETCH_SITE=site).json())
+        with patch("workbench.orders_api._client_from_settings", return_value=None):
+            desktop = order_followup(RequestFactory().get("/api/orders", {"order_key": key}))
+        self.assertNotIn(b"local_order_url", desktop.content)
+        self.log_in_verified(other)
+        self.assertEqual(self.client.get(response.json()["local_order_url"]).status_code, 404)
+
+    def test_local_order_miss_cannot_bypass_revoked_or_unverified_access(self):
+        owner = self.order_owner("lookup-revoke")
+        key = "READ-ONLY"
+        TradeOrder.objects.create(owner=owner, number=key, customer="隔离客户", due="2027-02-01", currency="CNY")
+        self.log_in_verified(owner)
+        url = self.lookup(key).json()["local_order_url"]
+        owner.groups.clear()
+        with patch.object(TradeOrder.objects, "filter", side_effect=AssertionError("unauthorized lookup")):
+            self.assertEqual(self.lookup(key).status_code, 403)
+            self.assertEqual(self.client.get(url).status_code, 403)
+            self.client.logout()
+            self.assertEqual(self.lookup(key).status_code, 401)
 
     def test_home_link_and_exact_order_query_use_existing_read_contract(self):
         owner_read = Permission.objects.get(content_type__app_label="enterprise_portal", codename="view_all_enterpriseentry")

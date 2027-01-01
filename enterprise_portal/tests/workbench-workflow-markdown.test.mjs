@@ -145,3 +145,16 @@ for (const manual of [false, true]) {
     assert.deepEqual(transform(), final)
   })
 }
+
+test('a connected review template fits a narrow split on first load', async t => {
+  const graph = {
+    nodes: ['input', 'review', 'output'].map((kind, i) => ({ kind, title: kind, x: 40 + 262 * i, y: 60 })),
+    edges: [[0, 1], [1, 2]],
+  }
+  const { controls, transform } = await mountCanvas(t, '交付', graph, null, { width: 520, height: 363 })
+  const { x, scale } = transform()
+  assert.ok(scale >= .65 && scale <= 1)
+  assert.ok(x + 40 * scale >= 0 && x + 754 * scale <= 520)
+  controls.get('[data-zoom="reset"]').click()
+  assert.equal(transform().scale, 1)
+})

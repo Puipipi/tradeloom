@@ -1,0 +1,94 @@
+{% load static %}
+{% if tabs %}
+<section>
+  <div class="bar">
+    <h2>工商办理、实缴、减资与财税事项</h2>
+    <a class="button" href="?compliance=1&amp;new=1">＋ 登记提醒</a>
+  </div>
+  <p>按已核实的日期登记。从提醒日起，未办结事项计入本账号工作总览。系统不会代办申报或向负责人发消息。</p>
+  <nav class="tabs" aria-label="工商财税事项范围">
+    {% for key,label,count in tabs %}
+      <a href="?compliance=1&amp;state={{ key }}"{% if state == key %} aria-current="page"{% endif %}>{{ label }} {{ count }}</a>
+    {% endfor %}
+  </nav>
+  {% for m in matters %}
+    <a class="line" id="matter-{{ m.pk }}" href="?edit={{ m.pk }}&amp;compliance=1&amp;state={{ state }}&amp;m={{ matters.number }}">
+      <span class="flag {{ m.level }}">{{ m.status }}</span>
+      <div><strong>{{ m.title }}</strong>
+        <small>{{ m.category }} · {{ m.contact }}　截止 {{ m.due|date:"Y-m-d" }}</small>
+        <small>{% if m.done_on %}办结于 {{ m.done_on|date:"Y-m-d" }}{% else %}{{ m.remind_on|date:"Y-m-d" }} 起提醒{% endif %}</small>
+      </div>
+      <span>{% if m.done_on %}查看记录{% else %}查看与办理{% endif %} →</span>
+    </a>
+  {% empty %}
+    <p>当前范围内没有事项。</p>
+  {% endfor %}
+  {% if matters.has_previous %}<a href="?compliance=1&amp;state={{ state }}&amp;m={{ matters.previous_page_number }}">上一页</a>{% endif %}
+  {% if matters.has_next %}<a href="?compliance=1&amp;state={{ state }}&amp;m={{ matters.next_page_number }}">下一页</a>{% endif %}
+</section>
+{% else %}
+  {% if saved %}<p class="ok" role="status">已保存第 {{ entry.revision }} 版。{% if entry.done_on %}事项已办结，已停止提醒。{% elif entry.remind_on <= now %}工作总览正在提醒。{% else %}从 {{ entry.remind_on|date:"Y-m-d" }} 起提醒。{% endif %}</p>{% endif %}
+  {% if existing %}
+    <section id="handling" tabindex="-1">
+      <div class="bar"><h2>{{ entry.title }}</h2><span class="flag {{ entry.level }}">{{ entry.status }}</span></div>
+      <p>{{ entry.category }} · 第 {{ entry.revision }} 版 · 负责人 {{ entry.contact }}</p>
+      <div class="metrics"><div>截止日期<b>{{ entry.due|date:"Y-m-d" }}</b></div>
+        <div>开始提醒<b>{{ entry.remind_on|date:"Y-m-d" }}</b></div>
+        <div>{% if entry.done_on %}办结日期<b>{{ entry.done_on|date:"Y-m-d" }}</b>{% else %}提前提醒<b>{{ entry.lead_days }} 个自然日</b>{% endif %}</div>
+      </div>
+      {% if entry.details %}<p>{{ entry.details|linebreaksbr }}</p>{% endif %}
+      <div class="bar"><a href="{{ back }}">返回列表</a><a href="{{ home }}?compliance=1">工商财税提醒</a></div>
+      {% if not form.errors %}
+      <form method="post" action="{{ target }}#handling">{% csrf_token %}
+        <input type="hidden" name="revision" value="{{ entry.revision }}">
+        <input type="hidden" name="milestone" value="{{ entry.pk }}">
+        {% if entry.done_on %}
+          <p>原办结记录会保留。重新打开后，按已保存的日期恢复提醒。</p>
+        {% else %}
+          <p>按上方已保存的内容登记办结。本账号将停止提醒，系统不会代办申报。</p>
+        {% endif %}
+        {% include "enterprise_portal/trade_fields.html" with form=handling %}
+        {% if entry.done_on %}<button name="action" value="reopen">重新打开</button>
+        {% else %}<button class="primary" name="action" value="done">确认办结</button>{% endif %}
+      </form>
+      {% endif %}
+    </section>
+  {% endif %}
+  {% if not entry.done_on %}
+    <section>
+      {% if existing %}<details{% if form.errors %} open{% endif %}><summary>修改事项与提醒日期</summary>{% else %}<h2>登记工商财税提醒</h2>{% endif %}
+      <p>截止日期请按已核实的通知或材料填写。提前天数按自然日计算，当天提醒填 0。只在本账号工作总览中提醒，不会发送消息或自动申报。</p>
+      <form method="post" action="{{ target }}">{% csrf_token %}
+        <input type="hidden" name="revision" value="{{ entry.revision }}">
+        {% if existing %}<input type="hidden" name="milestone" value="{{ entry.pk }}">{% endif %}
+        {% include "enterprise_portal/trade_fields.html" %}
+        <div class="bar quick"><span data-beijing-day="{{ now|date:'Y-m-d' }}">截止日期</span>
+          <button type="button" data-target="id_due" data-day="{{ now|date:'Y-m-d' }}">今天</button>
+          <button type="button" data-target="id_due" data-day="{{ tomorrow|date:'Y-m-d' }}">明天</button>
+          <button type="button" data-target="id_due" data-day="{{ week|date:'Y-m-d' }}">一周后</button>
+          <span role="status" id="date-applied"></span>
+        </div>
+        <div class="bar"><button class="primary" name="action" value="save">保存提醒</button>
+          {% if not existing %}<a href="{{ back }}">返回列表</a>{% endif %}</div>
+      </form>
+      <script defer src="{% static 'enterprise_portal/deadlines.js' %}"></script>
+      {% if existing %}</details>{% endif %}
+    </section>
+  {% endif %}
+  {% if existing %}
+    <section><h2>办理记录</h2>
+      {% for log in history %}{% with d=log.snapshot %}
+        <details{% if forloop.first %} open{% endif %}>
+          <summary>第 {{ log.revision }} 版 · {% if log.event == 'done' %}登记办结{% elif log.event == 'reopen' %}重新打开{% elif log.event == 'create' %}新建事项{% elif log.event == 'legacy' %}原记录留底{% else %}修改事项{% endif %}</summary>
+          {% if log.event == 'legacy' %}<small>留底于 {{ log.recorded_at|date:"Y-m-d H:i" }}，原操作人和登记时间未知。</small>
+          {% else %}<small>登记账号 {{ log.actor.get_username }} · {{ log.recorded_at|date:"Y-m-d H:i" }}（北京时间）</small>{% endif %}
+          <p>{{ d.category }} · {{ d.title }} · 负责人 {{ d.contact }}<br>
+            截止 {{ d.due }} · 提前 {{ d.lead_days }} 天 · {{ d.remind_on }} 起提醒{% if d.done_on %} · 办结于 {{ d.done_on }}{% endif %}</p>
+          {% if d.details %}<p>{{ d.details|linebreaksbr }}</p>{% endif %}
+          {% if log.note %}<p><strong>{% if log.event == 'done' %}办结依据{% else %}重开原因{% endif %}</strong>　{{ log.note|linebreaksbr }}</p>
+          {% elif d.done_on %}<p>原记录未留存办结依据。</p>{% endif %}
+        </details>
+      {% endwith %}{% empty %}<p>暂无办理历史。{% if entry.done_on %}原记录未留存办结依据。{% endif %}</p>{% endfor %}
+    </section>
+  {% endif %}
+{% endif %}

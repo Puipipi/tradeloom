@@ -6,23 +6,41 @@ const submit = form.querySelector('[type=submit]')
 const index = Number(editor.dataset.node)
 const revision = editor.dataset.revision
 const owner = window.opener
-const canRemove = !remove.disabled
-let pending = false
+const { node_title: title, description } = form.elements
+let pending
 
 function status(text) {
   message.textContent = text
   message.hidden = !text
 }
 
+function failed(text) {
+  title.readOnly = pending.titleReadOnly
+  description.readOnly = pending.descriptionReadOnly
+  pending.button.textContent = pending.label
+  remove.disabled = pending.removeDisabled
+  submit.disabled = false
+  pending = undefined
+  status(text)
+}
+
 function apply(change) {
-  if (pending || !owner || owner.closed) return
-  pending = true
+  if (pending || submit.disabled || !owner || owner.closed) return
+  const button = change === 'rename' ? submit : remove
+  if (button.disabled) return
+  pending = { button, label: button.textContent, removeDisabled: remove.disabled,
+    titleReadOnly: title.readOnly, descriptionReadOnly: description.readOnly }
+  title.readOnly = description.readOnly = true
   remove.disabled = submit.disabled = true
+  button.textContent = change === 'rename' ? '保存中…' : '删除中…'
   status('')
-  owner.postMessage({
-    type: 'workflow-node-change', index, revision, change, title: form.elements.node_title.value,
-    description: form.elements.description.value,
-  }, location.origin)
+  try {
+    owner.postMessage({
+      type: 'workflow-node-change', index, revision, change, title: title.value, description: description.value,
+    }, location.origin)
+  } catch {
+    failed('未能发送修改。请重试。')
+  }
 }
 
 form.addEventListener('submit', event => {
@@ -42,9 +60,7 @@ window.addEventListener('message', event => {
     window.close()
     return
   }
-  pending = submit.disabled = false
-  remove.disabled = !canRemove
-  status(typeof data.error === 'string' && data.error || '未能保存画布。')
+  failed(typeof data.error === 'string' && data.error || '未能保存画布。')
 })
 if (!owner) {
   form.elements.node_title.disabled = form.elements.description.disabled = remove.disabled = submit.disabled = true

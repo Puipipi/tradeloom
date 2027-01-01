@@ -1,6 +1,6 @@
 """Owner-scoped Enterprise entry to evidence-backed public prospecting."""
 from django.core.paginator import Paginator
-from django.http import HttpResponseBadRequest, HttpResponseForbidden, JsonResponse
+from django.http import HttpResponse, HttpResponseBadRequest, HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404, render
 from django.urls import reverse
 from django.views.decorators.cache import never_cache
@@ -11,6 +11,7 @@ from workbench.models import ProspectSearch
 from workbench.prospecting.views import SearchForm, has_available_continuation
 from workbench.prospecting import service, sites
 
+from . import prospect_batch, prospect_budget, prospect_channels, prospect_costs, prospect_provider
 from .email_login import is_verified_enterprise_session
 from .models import OwnerMarketTrial
 from .policy import capability_policy, is_enterprise_owner
@@ -64,13 +65,14 @@ def discovery(request):
     denied = _denial(request)
     if denied:
         return denied
-    allowed = {"search", "history_page", "companies_page", "runs_page"}
+    allowed = {"search", "history_page", "companies_page", "runs_page", "reuse", "word", "channel_page", "costs"}
     if set(request.GET) - allowed or any(len(request.GET.getlist(key)) != 1 for key in request.GET):
         return HttpResponseBadRequest("查询参数无效")
     try:
         history_page = _page(request.GET, "history_page")
         companies_page = _page(request.GET, "companies_page")
         runs_page = _page(request.GET, "runs_page")
+        channel_page = _page(request.GET, "channel_page")
     except ValueError:
         return HttpResponseBadRequest("页码无效")
 
@@ -83,7 +85,42 @@ def discovery(request):
         if selected is None:
             return JsonResponse({"ok": False, "error_code": "not_found"}, status=404)
 
-    form = SearchForm(request.POST if request.method == "POST" else None, initial=(
+    if "costs" in request.GET:
+        if request.GET["costs"] != "1" or set(request.GET) - {"costs", "search"}:
+            return HttpResponseBadRequest("成本页参数无效。")
+        return prospect_costs.worksheet(request, selected)
+
+    provider_run = None
+    if any(k.startswith("provider-") for k in request.POST):
+        provider_run = prospect_provider.execute(request)
+        if isinstance(provider_run, HttpResponse):
+            return provider_run
+
+    batch = any(k.startswith("batch-") for k in request.POST)
+    if batch:
+        invalid = prospect_batch.invalid_submission(request)
+        if invalid is not None:
+            return invalid
+
+    if request.method == "POST" and ("recheck_email" in request.POST.getlist("action") or "email_version" in request.POST):
+        if (not selected or set(request.GET) != {"search"} or request.POST.getlist("action") != ["recheck_email"]
+                or len(request.POST.getlist("email_version")) != 1 or request.FILES
+                or set(request.POST) - {"csrfmiddlewaretoken", "action", "email_version"}):
+            return HttpResponseBadRequest("请从原记录单独核对邮箱。")
+        if not service.recheck_email(selected.pk, owner=request.user, version=request.POST["email_version"]):
+            return HttpResponse("本次核对已过期或已提交，请重新打开原记录。", status=409)
+        return _private_redirect(request, selected.criteria)
+
+    channel_form = None
+    if any(k.startswith("manual-") for k in request.POST):
+        channel_form = prospect_channels.submit(request)
+        if not isinstance(channel_form, prospect_channels.ChannelForm):
+            return channel_form
+    if ("reuse" in request.GET and set(request.GET) != {"reuse"}) or (
+            "word" in request.GET and (not selected or selected.market_trial_id or set(request.GET) != {"search", "word"})):
+        return HttpResponseBadRequest("请选择一个检索词或已存渠道。")
+
+    form = SearchForm(request.POST if request.method == "POST" and channel_form is None and not batch and provider_run is None else None, initial=(
         dict(
             mode=selected.mode, product=selected.product, market=selected.market,
             usage=selected.site.get("usage", ""), url=selected.site.get("url", ""),
@@ -108,10 +145,12 @@ def discovery(request):
         return _private_redirect(request, selected.criteria)
 
     history = Paginator(
-        ProspectSearch.objects.filter(owner_key=str(request.user.pk)).order_by("-updated", "-pk"), 20,
+        ProspectSearch.objects.filter(owner_key=str(request.user.pk)).exclude(
+            criteria__startswith=prospect_channels.PREFIX).order_by("-updated", "-pk"), 20,
     ).get_page(history_page)
     context = {
         "form": form, "selected": selected, "history": history,
+        "prospect_strategy": prospect_budget.summary(request.user),
         "can_continue": not form.is_bound and has_available_continuation(selected),
         "business_embed": True, "enterprise_business_pane": True,
     }
@@ -120,9 +159,22 @@ def discovery(request):
                                                 and capability_policy(request.user)["quotation_data"])
         if "网站要求浏览器验证" in selected.site.get("status", ""):
             context["recheck_pass"] = selected.passes.order_by("-pk").values_list("pk", flat=True).first()
+        target = service.email_recheck_target(selected)
+        if target:
+            context["email_version"] = target[0]
         context["operator_facts"] = sites.operator_facts(selected.site)
+        from workbench.prospecting.keywords import suggestions
+        context["suggestions"] = suggestions(selected.product,selected.market,selected.mode)
         context["companies"] = Paginator(selected.companies.order_by("name", "pk"), 40).get_page(companies_page)
         context["runs"] = Paginator(selected.passes.order_by("-pk"), 15).get_page(runs_page)
+    if not (selected and selected.market_trial_id):
+        context.update(prospect_channels.controls(
+            request, selected, context.get("suggestions", []), channel_page, channel_form))
+        context.update(prospect_batch.controls(request, context["channel_form"]))
+        if batch:
+            context["provider_review"] = prospect_provider.review(request, context.get("plan"))
+        if provider_run is not None:
+            context.update(provider_run=provider_run, batch_open=True)
     response = render(request, "workbench/prospect_discovery.html", context)
     response["Cache-Control"] = "no-store"
     return response

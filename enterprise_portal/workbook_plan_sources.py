@@ -10,7 +10,7 @@ from workbench.intake.mapping import fingerprint
 from workbench.intake.schemas import FIELD_SCHEMAS, SCHEMA_VERSION, MappingError
 
 from .models import WorkbookPlanSourceCandidate
-from .source_fields import TYPE_FIELDS, TYPE_LABELS, VALUE_STATES, _mapping_url, _source_snapshot
+from .source_fields import TYPE_FIELDS, TYPE_LABELS, VALUE_STATES, _mapping_url, _source_snapshot, formula_notice
 
 PLAN_TYPES = ("commercial_source", "labor_analysis")
 SOURCE_TOKEN = re.compile(r"([a-f0-9]{32}):([a-z][a-z0-9_]{0,63}):([1-9][0-9]?):([A-Z]{1,3}[1-9][0-9]{0,6})")
@@ -24,6 +24,24 @@ def _owned_sources(owner_id):
 
 def _token(candidate, field, sheet_index, coordinate):
     return f"{candidate.pk}:{field}:{sheet_index}:{coordinate}"
+
+
+def cached_plan_tokens(plan, owner_id):
+    # Frozen plans keep the value and token. Read formula status from the
+    # original owner-scoped candidates in a single query across all rows.
+    wanted = {source["candidate_id"] for row in plan.materials + plan.operations
+              for source in row.get("supporting_sources", []) if source.get("candidate_id")}
+    tokens = set()
+    candidates = _owned_sources(owner_id).filter(pk__in=wanted).select_related(None).only("pk", "provenance")
+    for candidate in candidates:
+        provenance = candidate.provenance if isinstance(candidate.provenance, dict) else {}
+        for field, refs in provenance.items():
+            if not isinstance(refs, list):
+                continue
+            for ref in refs:
+                if formula_notice(ref) and ref.get("sheet_index") and ref.get("coordinate"):
+                    tokens.add(_token(candidate, field, ref["sheet_index"], ref["coordinate"]))
+    return tokens
 
 
 def plan_source_choices(owner_id):

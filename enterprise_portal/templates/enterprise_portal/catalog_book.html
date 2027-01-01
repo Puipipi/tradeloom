@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="{% if english %}en{% else %}zh-CN{% endif %}">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% if english %}Product Catalog{% else %}产品画册{% endif %}</title>
+  <style>
+    body{margin:auto;max-width:960px;padding:3vw;color:#17344c;font:16px/1.5 Arial,"Microsoft YaHei",sans-serif}
+    h1{font-size:26px;border-bottom:3px solid #057370;padding-bottom:12px;margin:0}
+    article{display:flex;gap:5%;padding:24px 0;border-bottom:1px solid #c4d3dd;align-items:center;break-inside:avoid}
+    img{object-fit:contain;width:40%;height:220px;flex:none}
+    section{flex:1;min-width:0;overflow-wrap:anywhere}
+    h2{font-size:21px;margin:4px 0}
+    p{margin:6px 0}
+    strong,b{color:#057370}
+    @media screen and (max-width:540px){article{display:block}img{width:100%}}
+    @page{size:A4;margin:16mm}
+    @media print{
+      body{font-size:11pt;line-height:1.35;padding:0}
+      article{gap:4%;padding:5mm 0}
+      img{width:32%;height:52mm}
+      h2{font-size:13pt}
+      .terms{break-inside:avoid}
+    }
+  </style>
+</head>
+<body>
+  <h1>{% if english %}Product Catalog{% else %}产品画册{% endif %}</h1>
+  {% for item in products %}
+  <article>
+    <img alt="{{ item.code }}" src="{{ item.src }}">
+    <section>
+      <strong>{{ item.code }}</strong>
+      <h2>{{ item.product }}</h2>
+      <p>{{ item.spec }}</p>
+      <div class="terms">
+        <p>{% if english %}MOQ{% else %}起订量{% endif %} {{ item.minimum }} {{ item.unit }}</p>
+        {% if currency %}<b>{{ currency }} {{ item.price }} / {{ item.unit }}</b>{% endif %}
+      </div>
+    </section>
+  </article>
+  {% endfor %}
+</body>
+</html>

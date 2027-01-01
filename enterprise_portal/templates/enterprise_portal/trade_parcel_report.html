@@ -1,0 +1,31 @@
+<section><a href="{{ request.path }}">← 返回全部单据</a>
+<h2>寄出多少，转了多少</h2>
+{% if parcel_report.lines %}{% with d=parcel_report.documents %}
+<p>有跟进记录的单据 {{ d.total }} 份，其中有明确转单记录 {{ d.won }} 份，仅有明确未转单记录 {{ d.explicit_no }} 份，结果待核实 {{ d.unknown }} 份。</p>
+<p>只统计归属当前客户的寄样。同一单据补寄只计一份。有合同且任一包裹明确转单，计为有转单记录。全部包裹都明确标记未转单，才计入未转单组。其余结果待核实，回访逾期或退回不代表未转单。</p>
+<h3>按包裹统计</h3>
+<p>以下比例包含结果待确认的包裹，不能作为销售机会转单率。未设置转单观察期限，回访日不是转单截止日。客户简称相同不代表同一买家，请按单号核对。</p>
+{% endwith %}{% endif %}
+<p>同一单据内按承运商和运单号计一次，含面交和退回。全部寄样转单率按已签合同且明确标记转单的包裹数除以全部寄样次数。已签收包裹转单率只统计登记了签收日期的包裹。待回访只计已到期且未暂停提醒的包裹。每笔提醒按本单跟进阶段判断，客户档案的停联设置单独生效。到期不代表可以联系，请先核对客户档案。渠道取首次登记寄样时的跟进来源，客户按单据上的简称分组。</p>
+{% for key,t in parcel_report.totals %}
+<p><strong>{% if key.0 == "客户" %}客户简称{% else %}{{ key.0 }}{% endif %} · {{ key.1 }}</strong>　寄样 {{ t.sent }} 次，签收 {{ t.signed }} 次，转单 {{ t.won }} 次（{{ t.rate }}%），待回访 {{ t.due }} 次，快递费 {{ t.postage }} 元<br>
+已签收包裹转单率 {% if t.signed %}{{ t.signed_rate }}%（{{ t.signed_won }}/{{ t.signed }}）{% else %}—（暂无签收记录）{% endif %}，未登记签收 {{ t.unsigned }} 次，签收后结果待确认 {{ t.signed_pending }} 次，其中尚未到回访日 {{ t.upcoming }} 次（不含已暂停提醒）</p>
+{% empty %}<p>暂无寄样。打开单据，在「样品与版费」先登记样品，再填写寄样或面交信息。</p>{% endfor %}
+</section>
+{% if parcel_report.lines %}<section><h2>逐笔核对 · 到期回访排在前面</h2>
+{% for line in parcel_report.lines %}
+<a class="order" href="?order={{ line.order_id }}&amp;tab=sample&amp;parcel={{ line.parcel_id }}#parcel-form" id="parcel-{{ line.dispatch_id }}">
+<strong>{{ line.customer }} · {{ line.number }}</strong>
+<span>{{ line.channel }} · {{ line.parcel.sent }} · {{ line.parcel.carrier }} {{ line.parcel.tracking }}</span>
+<span>{{ line.parcel.contents }}</span>
+{% if line.receipt_issue %}<span>签收日期待核对</span>
+{% elif line.parcel.signed %}<span>{{ line.parcel.signed }} 签收</span>
+{% else %}<span>未登记签收</span>{% endif %}
+{% if line.historical %}<span>原客户寄样 · 仅保留记录，不计入当前回访或转单</span>
+{% elif line.unverified_samples %}<span>样品归属待核对 · 仅保留记录，不计入当前回访或转单</span>
+{% elif line.conversion_issue %}<span>转单依据待核对 · 原记录：{{ line.parcel.outcome }}</span>
+{% elif line.due %}<em>已到回访日 {{ line.follow_up }}</em>
+{% elif line.stopped and line.parcel.outcome == "待回访" %}<span>已暂停提醒</span>
+{% elif line.follow_up %}<span>{{ line.follow_up }} 回访</span>
+{% else %}<span>{{ line.parcel.outcome|default:"结果未记录" }}</span>{% endif %}</a>
+{% endfor %}</section>{% endif %}

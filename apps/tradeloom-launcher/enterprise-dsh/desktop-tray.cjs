@@ -15,7 +15,41 @@ function requestDesktopQuit(app) {
   return quit ? quit() : app.quit()
 }
 
+// A window can disappear before its assistant closes the IPC pipe and
+// releases its profile. Join the existing bounded stop without forcing exit.
+// Only the last window of a trayless application uses this path.
+const lastWindowStops = new WeakMap()
+async function quitAfterLastWindow(app, BrowserWindow) {
+  if (lastWindowStops.has(app)) return
+  const hosts = nativeHosts()
+  if (!hosts) return app.quit()
+  const resume = () => {
+    lastWindowStops.delete(app)
+    hosts.allowNativeHosts()
+  }
+  lastWindowStops.set(app, resume)
+  app.once('browser-window-created', resume)
+  try {
+    await hosts.stopNativeHosts()
+  } catch {
+    // There is no tray to retry from. Preserve a normal, cancellable quit
+    // after the existing shutdown deadline, never force the app out.
+    console.warn('织贸助手未能确认关闭，将按正常流程退出。')
+  }
+  // A replacement window owns any later shutdown, even if it closed again.
+  if (lastWindowStops.get(app) !== resume) return
+  app.removeListener('browser-window-created', resume)
+  resume()
+  if (!BrowserWindow.getAllWindows().length) app.quit()
+}
+
 function isDesktopQuitting(app) { return exiting.has(app) }
+
+// Even probing toast support can register the current executable in Windows.
+// A side-by-side session can opt out without changing the installed user's settings.
+function systemNotificationsEnabled() {
+  return process.env.TRADELOOM_SYSTEM_NOTIFICATIONS !== 'off'
+}
 
 // The application process owns this object. Only primary windows opt in,
 // never hidden browser-session hosts, setup helpers or modal dialogs.
@@ -42,6 +76,11 @@ async function createDesktopTray({ app, Tray, Menu, dialog, Notification }, { ti
   const artwork = path.join(__dirname, 'notification.png')
   const hasArtwork = existsSync(artwork)
   let notice
+  function clearNotice() {
+    const previous = notice
+    notice = undefined
+    try { previous?.close() } catch { /* Windows may have dismissed it already. */ }
+  }
   function notify(content) {
     // Windows can stretch the small tray bitmap in a balloon. Give the
     // notification its own full resolution artwork instead.
@@ -49,17 +88,24 @@ async function createDesktopTray({ app, Tray, Menu, dialog, Notification }, { ti
       if (!icon.isDestroyed()) icon.setToolTip(title + ' · ' + content)
     }
     try {
-      if (!hasArtwork || !Notification?.isSupported?.()) return showTip()
-      notice?.close()
+      if (!hasArtwork || !systemNotificationsEnabled() || !Notification?.isSupported?.()) return showTip()
+      clearNotice()
       const next = new Notification({ title, body: content, icon: artwork, silent: true })
       notice = next
-      next.once('click', restore)
+      next.once('click', () => { if (notice === next) void restore() })
       next.once('failed', () => { if (notice === next) showTip() })
       next.show()
     } catch { showTip() }
   }
   function watch(win, enabled = () => true) {
-    const activate = () => { if (enabled()) active = win }
+    const activate = () => {
+      if (!enabled()) return
+      active = win
+      if (!closing && !quitting && !icon.isDestroyed()) {
+        clearNotice()
+        icon.setToolTip(title)
+      }
+    }
     function hide(event) {
       if (quitting || icon.isDestroyed() || !enabled() || win.enterpriseWorkbenchCloseReason) return
       event.preventDefault()
@@ -112,8 +158,23 @@ async function createDesktopTray({ app, Tray, Menu, dialog, Notification }, { ti
       exitItem.label = label || exitLabel
     }
   }
+  let watchdog
+  function markQuitting() {
+    quitting = true
+    exiting.add(app)
+    if (watchdog !== undefined) return
+    // Both window close and will-quit can be cancelled. Keep the tray usable
+    // until the final quit event, including direct application quit requests.
+    watchdog = setTimeout(() => {
+      if (!icon.isDestroyed() && quitting) resetExit('有窗口阻止了退出。请打开窗口确认未保存的内容，再重试退出。')
+    }, 8000)
+    watchdog.unref?.()
+  }
   function resetExit(reason) {
+    clearTimeout(watchdog)
+    watchdog = undefined
     quitting = false
+    clearNotice()
     exiting.delete(app)
     nativeHosts()?.allowNativeHosts()
     progress('')
@@ -132,7 +193,7 @@ async function createDesktopTray({ app, Tray, Menu, dialog, Notification }, { ti
         progress('正在停止本机服务，请稍候…')
         notify('正在关闭本机服务和数据库，完成后将自动退出。')
         const result = await stop()
-        if (!result?.ok || (result.installed !== false &&
+        if (result?.ok !== true || result.running === true || result.database_running === true || (result.installed !== false &&
             (result.running !== false || result.database_running !== false))) {
           if (result?.running || result?.database_running) {
             reason = (result.running ? '网页服务' : '数据库') + '仍在运行，已保留托盘入口。请等待片刻再重试。'
@@ -143,14 +204,7 @@ async function createDesktopTray({ app, Tray, Menu, dialog, Notification }, { ti
       progress('正在关闭助手…')
       reason = '助手尚未关闭，已保留托盘入口。请稍后重试。'
       await nativeHosts()?.stopNativeHosts()
-      quitting = true
-      exiting.add(app)
-      // A cancelled close must not permanently disable the exit command.
-      const watchdog = setTimeout(() => {
-        if (!icon.isDestroyed() && quitting) resetExit('有窗口阻止了退出。请打开窗口确认未保存的内容，再重试退出。')
-      }, 8000)
-      watchdog.unref?.()
-      app.once('will-quit', () => clearTimeout(watchdog))
+      markQuitting()
       app.quit()
     } catch {
       resetExit(reason)
@@ -169,9 +223,11 @@ async function createDesktopTray({ app, Tray, Menu, dialog, Notification }, { ti
     app.on('second-instance', restore)
     if (branded) app.on('browser-window-created', setWindowIcon)
     quitters.set(app, exit)
-    app.on('before-quit', () => { quitting = true; exiting.add(app) })
-    app.once('will-quit', () => {
-      notice?.close()
+    app.on('before-quit', markQuitting)
+    app.once('quit', () => {
+      clearTimeout(watchdog)
+      app.removeListener('before-quit', markQuitting)
+      clearNotice()
       quitters.delete(app)
       app.removeListener('browser-window-created', setWindowIcon)
       app.removeListener('second-instance', restore)
@@ -184,4 +240,4 @@ async function createDesktopTray({ app, Tray, Menu, dialog, Notification }, { ti
   }
 }
 
-module.exports = { createDesktopTray, requestDesktopQuit, isDesktopQuitting }
+module.exports = { quitAfterLastWindow, createDesktopTray, requestDesktopQuit, isDesktopQuitting, systemNotificationsEnabled }

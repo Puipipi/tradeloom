@@ -88,10 +88,22 @@ def build_mapping(snapshot, payload: object) -> tuple[dict, dict]:
     mapped = {}
     provenance = {}
     sheets = {sheet.sheet_index: sheet for sheet in snapshot.sheets.all()}
-    cell_image_coordinates = {
-        sheet.pk: set(snapshot.image_references.filter(sheet=sheet, kind="rich_data").values_list("coordinate", flat=True))
-        for sheet in sheets.values()
+    # Read each selected address only once. The original sequence below still
+    # determines output order, repeated references and the first validation error.
+    requested_by_sheet = {}
+    for field in payload["fields"].values():
+        for point in field["cells"]:
+            coordinate = point["coordinate"].upper()
+            if _COORDINATE.fullmatch(coordinate) and point["sheet_index"] in sheets:
+                requested_by_sheet.setdefault(point["sheet_index"], set()).add(coordinate)
+    cells = {
+        (index, cell.coordinate): cell
+        for index, coordinates in requested_by_sheet.items()
+        for cell in sheets[index].cells.filter(coordinate__in=coordinates)
     }
+    cell_image_coordinates = set(
+        snapshot.image_references.filter(kind="rich_data").values_list("sheet_id", "coordinate")
+    )
     for field_name, field_mapping in payload["fields"].items():
         value_type = schema[field_name]
         values = []
@@ -103,13 +115,13 @@ def build_mapping(snapshot, payload: object) -> tuple[dict, dict]:
             sheet = sheets.get(requested["sheet_index"])
             if sheet is None:
                 raise MappingError("source_cell_not_found")
-            cell = sheet.cells.filter(coordinate=coordinate).first()
+            cell = cells.get((sheet.sheet_index, coordinate))
             if cell is None:
                 raise MappingError("source_cell_not_found")
             values.append(_cell_value(
                 cell,
                 value_type,
-                is_cell_image=coordinate in cell_image_coordinates.get(sheet.pk, set()),
+                is_cell_image=(sheet.pk, coordinate) in cell_image_coordinates,
             ))
             sources.append({
                 "source_id": snapshot.source_id,

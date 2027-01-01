@@ -38,11 +38,14 @@ def _year_values(records: list[dict], reporters: set[int], partner: int) -> dict
         year = int(record["period"])
         bucket = values.setdefault(year, {
             "value": 0.0, "observed": set(), "valued": set(), "weight": 0.0,
-            "weight_reported": set(),
+            "weight_reported": set(), "sources": set(), "observed_sources": set(),
         })
         bucket["observed"].add(record["reporter_code"])
+        source = str(record.get("source") or "").strip() or "未登记"
+        bucket["observed_sources"].add(source)
         if record["primary_value"] is None:
             continue
+        bucket["sources"].add(source)
         bucket["valued"].add(record["reporter_code"])
         bucket["value"] += float(record["primary_value"])
         weight = record.get("net_wgt")
@@ -85,14 +88,16 @@ def market_metrics(records: list[dict], market: str) -> dict | None:
             "growth": None, "growth_text": "—", "cn_share": None,
             "cn_share_text": "—", "unit_price": None, "unit_price_text": "—",
             "level": "unknown", "level_text": "金额缺失",
+            "sources": sorted(world[year]["observed_sources"]),
             "source_year": year, "years": [year], "observations": len(world[year]["observed"]),
             "reporter_count": coverage["world_observed"], "reporter_expected": len(reporters),
+            "valued_count": coverage["world_valued"], "china_valued_count": coverage["china_valued"],
             "china_reporter_count": coverage["china_observed"], "china_reporter_expected": len(reporters),
             "coverage_complete": False, "annual_coverage": annual_coverage,
         }
     latest = years[-1]
     value = world[latest]["value"]
-    previous = years[-2] if len(years) > 1 else None
+    previous = latest - 1 if latest - 1 in world else None
     growth = None
     if (previous is not None and world[latest]["valued"] == reporters
             and world[previous]["valued"] == reporters and world[previous]["value"] > 0):
@@ -101,17 +106,20 @@ def market_metrics(records: list[dict], market: str) -> dict | None:
     china_year = china.get(latest)
     china_value = (china_year["value"] if china_year is not None
                    and china_year["valued"] == reporters else None)
-    china_share = round(china_value / value, 4) if value > 0 and china_value is not None else None
+    china_share = (round(china_value / value, 4) if latest_coverage["world_complete"]
+                   and value > 0 and china_value is not None and china_value <= value else None)
     weight = world[latest]["weight"] if world[latest]["valued"] == reporters and world[latest]["weight_reported"] == reporters else 0
     unit_price = round(value / weight, 4) if weight > 0 else None
-    level, level_text = demand_level(value)
+    level, level_text = demand_level(value if latest_coverage["world_complete"] else None)
     return {
         "market": market, "market_name": client.market_label(market),
         "reporter_count": latest_coverage["world_observed"], "reporter_expected": len(reporters),
+        "valued_count": latest_coverage["world_valued"], "china_valued_count": latest_coverage["china_valued"],
         "china_reporter_count": latest_coverage["china_observed"],
         "china_reporter_expected": len(reporters),
         "coverage_complete": latest_coverage["world_complete"],
         "annual_coverage": annual_coverage,
+        "sources": sorted(world[latest]["sources"]),
         "import_value": round(value, 2),
         "import_value_text": money_text(value), "growth": growth,
         "growth_text": "—" if growth is None else f"{growth * 100:+.1f}%",

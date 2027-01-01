@@ -1,3 +1,27 @@
+    {% if private_crm and care_due %}
+    <aside aria-label="维护计划到期">
+      <strong>维护计划到期</strong> · 共 {{ care_due.paginator.count }} 位，按最早复核日期排序，仅供本人复核。联系前请核对偏好及商品状态。
+      <ul>{% for key,name,shared,day in care_due %}
+        <li><a class="task-link" href="{% url 'enterprise-workbench-customer-detail' key %}#care-plans">{{ name|default:shared|truncatechars:32 }}</a> · {{ day }}</li>
+      {% endfor %}</ul>
+      {% if care_due.has_previous %}<a href="?care_page={{ care_due.previous_page_number }}">上一页维护计划</a>{% endif %}
+      {% if care_due.has_next %}<a href="?care_page={{ care_due.next_page_number }}">下一页维护计划</a>{% endif %}
+    </aside>
+    {% endif %}
+    {% if private_crm and contact_break_notices %}
+    <aside aria-label="客户休假">
+      <strong>客户休假</strong> <span class="muted-text">按客户当地日期，最多显示 3 位正在休假或 7 天内开始休假的客户</span>
+      <ul>
+        {% for notice in contact_break_notices %}
+        <li>
+          <a class="task-link" href="{{ notice.url }}">{{ notice.name|truncatechars:32 }}</a> ·
+          {% if notice.remaining %}{{ notice.remaining }} 天后开始{% else %}休假中{% endif %} ·
+          {{ notice.start }}{% if notice.start != notice.end %} 至 {{ notice.end }}{% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+    </aside>
+    {% endif %}
     <div class="table-wrap">
       <table class="product-table" aria-label="{{ customer_title }}" data-testid="customers-table">
         <thead><tr>{% if private_crm %}
@@ -12,6 +36,7 @@
           {% for customer in customers %}
           <tr>
             <td>{% if customer.detail_url %}<a class="task-link" href="{{ customer.detail_url }}">{{ customer.profile.details.display_name|default:customer.display_name }}</a>{% else %}{{ customer.display_name }}{% endif %}
+              {% if caps.customer_alias_decide or caps.customer_alias_reassign or caps.customer_merge %}<span class="muted-text"> · {{ customer.id|slice:"-8:" }}</span>{% endif %}
             {% if private_crm and customer.profile %}
               <div class="muted-text">{% if customer.profile.details.display_name %}{{ customer.display_name }} · {% endif %}{{ customer.profile.details.name_en }} {{ customer.profile.details.country }} {{ customer.profile.details.region }}</div>
               <span class="tag">{% if customer.profile.archived %}已归档{% else %}{{ customer.profile.get_status_display }}{% endif %}</span>
@@ -33,7 +58,7 @@
             {% else %}<td class="mono">{{ customer.updated_at|date:"Y-m-d H:i" }}</td>{% endif %}
           </tr>
           {% empty %}
-          <tr><td colspan="{% if private_crm %}10{% elif caps.customer_insights %}6{% else %}3{% endif %}">{% if query %}没有匹配的客户。{% else %}暂无客户资料。{% endif %}</td></tr>
+          <tr><td colspan="{% if private_crm %}10{% elif caps.customer_insights %}6{% else %}3{% endif %}">{% if query %}没有匹配的客户。{% else %}暂无客户资料。{% if private_crm and not filters.grade and not filters.status %}「找客户」中的线索单独保存。{% if can_create %}核实后可点「新建客户」。{% endif %}{% endif %}{% endif %}</td></tr>
           {% endfor %}
         </tbody>
       </table>

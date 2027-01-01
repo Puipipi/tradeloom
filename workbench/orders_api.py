@@ -90,7 +90,7 @@ def _erpnext_exact_records(order_key):
 
 
 @require_GET
-def order_followup(request: HttpRequest) -> JsonResponse:
+def order_followup(request: HttpRequest, *, local_order_url=None) -> JsonResponse:
     if set(request.GET.keys()) != {"order_key"} or len(request.GET.getlist("order_key")) != 1:
         return JsonResponse({"ok": False, "error_code": "invalid_arguments"}, status=422)
     order_key = request.GET.get("order_key", "")
@@ -195,7 +195,7 @@ def order_followup(request: HttpRequest) -> JsonResponse:
         "status": row.status,
     } for row in ShipmentPayment.objects.filter(source_candidate_id__in=candidate_ids).order_by("created_at", "id")]
 
-    return JsonResponse({
+    result = {
         "ok": True,
         "order": {
             "schema_version": "order-followup.v1", "order_key": order_key,
@@ -209,4 +209,10 @@ def order_followup(request: HttpRequest) -> JsonResponse:
             "shipment_payments": _state(shipment_payments),
             "erpnext": _erpnext_exact_records(order_key),
         },
-    })
+    }
+    # A portal-only navigation hint is separate from the imported v1 records.
+    if not seed_ids and local_order_url is not None:
+        url = local_order_url(order_key)
+        if url:
+            result["local_order_url"] = url
+    return JsonResponse(result)

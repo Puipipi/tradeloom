@@ -1,6 +1,6 @@
 {% extends "workbench/base.html" %}
 {% load business_urls %}
-{% block stylesheets %}{{ block.super }}<link rel="stylesheet" href="{{ '/static/workbench/runs-health.css?v=business-ui-density5'|business_url }}">{% endblock %}
+{% block stylesheets %}{{ block.super }}<link rel="stylesheet" href="{% if enterprise_business_pane %}{{ '/static/workbench/runs-health.css?v=workflow-history2'|business_url }}{% else %}{{ '/static/workbench/runs-health.css?v=business-ui-density5'|business_url }}{% endif %}">{% endblock %}
 {% block page_eyebrow %}业务执行 / 状态记录{% endblock %}
 {% block page_title %}运行记录{% endblock %}
 {% block content %}
@@ -80,33 +80,98 @@
   {% endif %}
   <div class="page-stack">
     <section class="panel runs-records" data-run-records>
+      {% if enterprise_business_pane %}
+      {% url 'enterprise-workflows' as plan_root %}
+      {% if not focused_run or runs %}
+      <div role="status" aria-atomic="true" data-workflow-target="run">
+        <p data-target-missing hidden>本页找不到链接指定的记录。请核对计划编号和记录编号。<a href="?page=1">查看全部运行记录</a></p>
+        <p data-target-filtered hidden>当前筛选隐藏了指定记录。选择“全部”可重新查看。</p>
+      </div>
+      {% endif %}
+      <div class="run-scope">
+        {% if focused_run %}
+        <h2>{% if runs %}本次运行记录{% else %}未找到对应的运行记录。{% endif %}</h2>
+        <p><a href="?page=1">全部运行记录</a>{% if runs %} · 上海时间（UTC+8） · 未提供对应的助手会话链接。{% endif %}</p>
+        {% elif runs %}
+        <h2>全部业务计划 · {{ run_count }} 条运行记录</h2>
+        <span class="timezone-note">上海时间（UTC+8）</span>
+        {% else %}
+        <h2 data-testid="runs-empty">暂无运行记录</h2>
+        <p>还没有步骤的时间记录，工单是否执行仍需核对。</p>
+        {% endif %}
+        <details>
+          <summary>排队、助手回复和交付去哪里看？</summary>
+          <p>这里只列有开始或结束时间的步骤。在「业务计划」看排队和人工确认，在「中心助手」看画布工单的回复。请回到原计划核对交付文件。</p>
+        </details>
+      </div>
+      {% else %}
       <div class="panel-heading">
         <div>
-          <h2>{% if enterprise_business_pane %}业务工作流运行{% else %}Agent 运行{% endif %}</h2>
-          <p>{{ run_count }} 条运行记录{% if not enterprise_business_pane %}；只展示调用摘要，不展示原始输出或内部推理{% endif %}。</p>
+          <h2>Agent 运行</h2>
+          <p>{{ run_count }} 条运行记录；只展示调用摘要，不展示原始输出或内部推理。</p>
         </div>
-        {% if not enterprise_business_pane %}<span class="tag demo-tag" title="{{ local_executor_mode }}">{% if local_executor_mode == 'local_mock' %}本地模拟{% elif local_executor_mode == 'simulated_rules' %}规则模拟{% else %}{{ local_executor_mode }}{% endif %}</span>{% endif %}
+        <span class="tag demo-tag" title="{{ local_executor_mode }}">{% if local_executor_mode == 'local_mock' %}本地模拟{% elif local_executor_mode == 'simulated_rules' %}规则模拟{% else %}{{ local_executor_mode }}{% endif %}</span>
       </div>
       <p class="timezone-note">时间均为上海时间（UTC+8）。</p>
+      {% endif %}
       {% if runs %}
       <div class="runs-filter-controls" data-run-filters role="group" aria-label="筛选当前加载的运行记录" hidden></div>
       <p class="runs-filter-summary" data-run-filter-summary role="status" aria-live="polite" hidden></p>
       <p class="empty-state compact" data-run-filter-empty hidden>当前分类没有运行记录。</p>
       <div class="table-wrap">
         <table id="run-records-table" data-testid="runs-table" aria-label="{% if enterprise_business_pane %}业务工作流运行记录{% else %}Agent 运行记录{% endif %}">
-          <thead><tr><th>{% if enterprise_business_pane %}步骤{% else %}能力{% endif %}</th><th>状态</th><th>批次</th>{% if enterprise_business_pane %}<th>尝试次数</th>{% endif %}<th>开始</th><th>结束</th></tr></thead>
+          {% if enterprise_business_pane %}
+          <thead><tr><th scope="col">步骤与尝试</th><th scope="col">步骤状态</th><th scope="col">记录时间</th><th scope="col">批次与原计划</th></tr></thead>
+          {% else %}
+          <thead><tr><th>能力</th><th>状态</th><th>批次</th><th>开始</th><th>结束</th></tr></thead>
+          {% endif %}
           <tbody>
             {% for run in runs %}
-            <tr {% if not enterprise_business_pane %}data-testid="run-{{ run.run_id }}"{% endif %} data-run-status="{{ run.status }}">
+            <tr {% if not enterprise_business_pane %}data-testid="run-{{ run.run_id }}"{% elif run.id %}id="run-{{ run.id }}" tabindex="-1"{% endif %} data-run-status="{% if enterprise_business_pane and not run.started_at and not run.finished_at %}needs_review{% else %}{{ run.status }}{% endif %}">
+              {% if enterprise_business_pane %}
+              <td>
+                <strong id="run-step-{{ forloop.counter }}">{{ run.capability_label }}</strong>
+                <span id="run-attempt-{{ forloop.counter }}" class="cell-subtitle">第 {{ run.attempt }} 次尝试</span>
+              </td>
+              <td>
+                {% if run.started_at or run.finished_at %}
+                <span class="status-pill {{ run.status }}">{{ run.status_label }}</span>
+                {% if run.status == "running" %}<span class="cell-subtitle">记录状态，当前进度请查看原计划。</span>{% endif %}
+                {% if run.status == "queued" %}<span class="cell-subtitle">排队状态与时间记录并存，请核对原计划。</span>{% endif %}
+                {% else %}
+                <span class="status-pill needs_review">缺少运行时间，结果待核对</span>
+                {% endif %}
+              </td>
+              <td class="run-times">
+                <span>{% if run.started_at %}开始 {{ run.started_at|date:"Y-m-d H:i" }}{% else %}未记录开始时间{% endif %}</span>
+                <span>{% if run.finished_at %}结束 {{ run.finished_at|date:"Y-m-d H:i" }}{% else %}未记录结束时间{% if run.started_at %}{% if run.status == "completed" or run.status == "succeeded" %}，结果待核对{% endif %}{% endif %}{% endif %}</span>
+              </td>
+              <td class="run-plan">
+                <span id="run-batch-{{ forloop.counter }}">{{ run.task.title|default:"未命名批次" }}</span>
+                {% if run.detail_url %}
+                <span class="cell-subtitle" id="run-plan-{{ forloop.counter }}">计划编号 <bdi>{% if run.task_id %}{{ run.task_id }}{% else %}{{ run.detail_url|cut:plan_root|cut:"/" }}{% endif %}</bdi></span>
+                <a href="{{ run.detail_url|business_url }}?history=pane{% if run.id and run.task_id %}#step-{{ run.id }}{% endif %}"
+                   aria-describedby="run-batch-{{ forloop.counter }} run-plan-{{ forloop.counter }} run-step-{{ forloop.counter }} run-attempt-{{ forloop.counter }}{% if run.id and run.task_id %} run-record-{{ forloop.counter }}{% endif %}">查看原计划</a>
+                {% if run.id and run.task_id %}
+                <span class="cell-subtitle" id="run-record-{{ forloop.counter }}">记录编号 <bdi>{{ run.id }}</bdi></span>
+                {% if focused_run %}
+                <a href="{{ run.detail_url|business_url }}?history=pane#step-{{ run.id }}" aria-describedby="run-plan-{{ forloop.counter }} run-step-{{ forloop.counter }} run-attempt-{{ forloop.counter }} run-record-{{ forloop.counter }}">定位本次步骤</a>
+                {% else %}
+                <a href="?task_id={{ run.task_id|urlencode }}&amp;step_id={{ run.id|urlencode }}#run-{{ run.id }}" aria-describedby="run-plan-{{ forloop.counter }} run-step-{{ forloop.counter }} run-attempt-{{ forloop.counter }} run-record-{{ forloop.counter }}">查看本次记录</a>
+                {% endif %}
+                {% endif %}
+                {% else %}<span class="cell-subtitle">缺少原计划链接</span>{% endif %}
+              </td>
+              {% else %}
               <td>
                 <strong>{{ run.capability_label }}</strong>
-                {% if not enterprise_business_pane %}<details class="technical-details"><summary>运行 ID</summary><span class="mono">{{ run.run_id }}</span></details>{% endif %}
+                <details class="technical-details"><summary>运行 ID</summary><span class="mono">{{ run.run_id }}</span></details>
               </td>
               <td><span class="status-pill {{ run.status }}">{{ run.status_label }}</span>{% if run.safe_error_summary %}<span class="cell-subtitle">{{ run.safe_error_summary }}</span>{% endif %}</td>
-              <td>{% if enterprise_business_pane %}<a href="{{ run.detail_url|business_url }}">{{ run.task.title }}</a>{% else %}{{ run.task.title }}{% endif %}</td>
-              {% if enterprise_business_pane %}<td>{{ run.attempt }}</td>{% endif %}
-              <td class="mono">{% if enterprise_business_pane %}{{ run.started_at|date:"Y-m-d H:i"|default:"—" }}{% else %}{{ run.started_at|date:"Y-m-d H:i" }}{% endif %}</td>
+              <td>{{ run.task.title }}</td>
+              <td class="mono">{{ run.started_at|date:"Y-m-d H:i" }}</td>
               <td class="mono">{% if run.finished_at %}{{ run.finished_at|date:"Y-m-d H:i" }}{% else %}—{% endif %}</td>
+              {% endif %}
             </tr>
             {% endfor %}
           </tbody>
@@ -121,9 +186,9 @@
         </nav>
         {% endif %}
       {% elif run_count > run_list_limit %}<p class="list-limit-note">仅显示最近 {{ run_list_limit }} 条，共 {{ run_count }} 条。</p>{% endif %}
-      <p class="scroll-hint">表格可横向滚动查看完整列。</p>
-      {% else %}
-      <div class="empty-state compact runs-empty" data-testid="runs-empty">暂无运行记录{% if not enterprise_business_pane %} · 本地产品资料执行器运行后会在这里留下摘要{% endif %}。</div>
+      {% if not enterprise_business_pane %}<p class="scroll-hint">表格可横向滚动查看完整列。</p>{% endif %}
+      {% elif not enterprise_business_pane %}
+      <div class="empty-state compact runs-empty" data-testid="runs-empty">暂无运行记录 · 本地产品资料执行器运行后会在这里留下摘要。</div>
       {% endif %}
     </section>
 
@@ -159,4 +224,6 @@
 
 </div>
 {% endblock %}
-{% block scripts %}{{ block.super }}<script src="{{ '/static/workbench/run-filters.js?v=1'|business_url }}" defer></script>{% endblock %}
+{% block scripts %}{{ block.super }}<script src="{{ '/static/workbench/run-filters.js?v=1'|business_url }}" defer></script>
+{% if enterprise_business_pane %}<script src="{{ '/static/enterprise_portal/workflow-record-target.js?v=2'|business_url }}" defer></script>{% endif %}
+{% endblock %}

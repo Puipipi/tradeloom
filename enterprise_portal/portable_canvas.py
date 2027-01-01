@@ -8,7 +8,7 @@ from uuid import UUID
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
 from django.core.paginator import Paginator
-from django.db.models import F
+from django.db.models import F, Q
 from django.http import Http404, HttpResponseBadRequest, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -31,6 +31,7 @@ DRAFT_KINDS = {kind: KINDS[kind] for kind in ("input", "review", "output")}
 MAX_NODES = 40
 MAX_EDGES = 80
 MAX_DESCRIPTION = 500
+TABS_PER_GROUP = 30
 
 
 def display_label(value, limit):
@@ -159,6 +160,18 @@ def structural_document(identifier, title, nodes, edges, *, keep_descriptions=Fa
     }
 
 
+def review_template():
+    nodes = [
+        {"kind": "input", "title": "待交付内容", "x": 40, "y": 60},
+        {"kind": "review", "title": "人工核对", "x": 302, "y": 60,
+         "description": "检查交付内容，确认无误后再继续。"},
+        {"kind": "output", "title": "交付结果", "x": 564, "y": 60},
+    ]
+    document = structural_document("manual-review-delivery", "人工核对交付", nodes, [(0, 1), (1, 2)],
+                                   keep_descriptions=True)
+    return project(document, keep_descriptions=True)
+
+
 def node_index(value, length):
     if not re.fullmatch(r"[0-9]{1,2}", value):
         raise ValueError
@@ -177,6 +190,19 @@ def coordinate(value):
     return result
 
 
+def next_node_y(nodes):
+    # Keep the editor's 130px row spacing. Each 190x96 box in
+    # dsh-workflow-geometry.js can obstruct at most two candidate rows.
+    last = nodes[-1]
+    for row in range(1, 2 * len(nodes) + 1):
+        for y in (last["y"] + row * 130, last["y"] - row * 130):
+            if abs(y) <= POSITION_LIMIT and all(
+                abs(node["x"] - last["x"]) >= 190 or abs(node["y"] - y) >= 96 for node in nodes
+            ):
+                return y
+    raise ValueError
+
+
 def edit_graph(canvas, form):
     title = display_label(form.get("title"), 100)
     nodes = [
@@ -186,17 +212,22 @@ def edit_graph(canvas, form):
         for index, node in enumerate(canvas.graph["nodes"])
     ]
     edges = [tuple(edge) for edge in canvas.graph["edges"]]
+    deleted_parts = None
     action, *args = form.get("operation", "save").split(":")
     if action == "add-node" and not args:
         kind = form.get("new_kind")
         if kind not in DRAFT_KINDS or len(nodes) >= MAX_NODES:
             raise ValueError
         last = nodes[-1]
-        y = last["y"] + 130 if last["y"] <= POSITION_LIMIT - 130 else last["y"] - 130
+        y = next_node_y(nodes)
         nodes.append({"kind": kind, "title": display_label(form.get("new_title"), 80), "x": last["x"], "y": y})
     elif action == "remove-node" and len(args) == 1 and len(nodes) > 1:
         index = node_index(args[0], len(nodes))
-        nodes.pop(index)
+        # The portal submits any edits to the node's title and position with the deletion.
+        removed = nodes.pop(index)
+        snapshot = canvas.graph["nodes"][index].copy()
+        snapshot.update(title=removed["title"], x=removed["x"], y=removed["y"])
+        deleted_parts = {"index": index, "node": snapshot, "edges": canvas.graph["edges"]}
         edges = [(start - (start > index), end - (end > index))
                  for start, end in edges if index not in (start, end)]
     elif action == "add-edge" and not args:
@@ -204,19 +235,29 @@ def edit_graph(canvas, form):
                       node_index(form.get("edge_to", ""), len(nodes))))
     elif action == "remove-edge" and len(args) == 2:
         edges.remove(tuple(node_index(value, len(nodes)) for value in args))
+        deleted_parts = {"edges": canvas.graph["edges"]}
+    elif action == "undo-delete" and not args and canvas.deleted_parts:
+        prior = canvas.deleted_parts
+        if "node" in prior:
+            nodes.insert(prior["index"], prior["node"])
+        edges = prior["edges"]
     elif action == "arrange" and not args:
         document = structural_document("portable", title, nodes, edges, keep_descriptions=True)
         for node in document["nodes"]:
             del node["position"]
-        return project(document, keep_descriptions=True)
+        title, graph = project(document, keep_descriptions=True)
+        return title, graph, None
     elif action != "save" or args:
         raise ValueError
-    return project(structural_document("portable", title, nodes, edges, keep_descriptions=True), keep_descriptions=True)
+    title, graph = project(structural_document("portable", title, nodes, edges, keep_descriptions=True),
+                           keep_descriptions=True)
+    return title, graph, deleted_parts
 
 
-def save_graph(objects, canvas, title, graph):
+def save_graph(objects, canvas, title, graph, deleted_parts=None):
     return objects.filter(pk=canvas.pk, revision=canvas.revision).update(
-        title=title, graph=graph, revision=F("revision") + 1, updated_at=timezone.now()
+        title=title, graph=graph, deleted_parts=deleted_parts,
+        revision=F("revision") + 1, updated_at=timezone.now()
     )
 
 
@@ -265,14 +306,14 @@ def edit_workbench_graph(request, objects, canvas, operation):
                 form.update(operation=change, edge_from=str(start), edge_to=str(end))
             else:
                 form["operation"] = f"remove-edge:{start}:{end}"
-        elif change == "arrange":
+        elif change in {"arrange", "undo-delete"}:
             form["operation"] = change
         else:
             raise ValueError
-        title, graph = edit_graph(canvas, form)
+        title, graph, deleted_parts = edit_graph(canvas, form)
     except ValueError:
         return JsonResponse({"error": "未保存。请检查节点或连线。连线不可重复或成环，画布至少保留一个节点。"}, status=400)
-    if not save_graph(objects, canvas, title, graph):
+    if not save_graph(objects, canvas, title, graph, deleted_parts):
         return JsonResponse({"error": stale}, status=409)
     data = {"node": graph["nodes"][index]} if operation == "edit-node" else {"graph": graph}
     return JsonResponse({"revision": canvas.revision + 1, **data})
@@ -304,11 +345,11 @@ def canvas_detail(request, canvas_id):
         if request.POST.get("revision") != str(canvas.revision):
             return render_canvas(request, canvas, "工作流已在其他页面更新。请在当前版本上重新编辑。", 409)
         try:
-            title, graph = edit_graph(canvas, request.POST)
+            title, graph, deleted_parts = edit_graph(canvas, request.POST)
         except ValueError:
             return render_canvas(request, canvas,
                                  "未保存。请检查名称、坐标和连线。至少保留一个节点，连线不可重复或成环。", 400)
-        if save_graph(objects, canvas, title, graph):
+        if save_graph(objects, canvas, title, graph, deleted_parts):
             return redirect("enterprise-portable-canvas-detail", canvas_id=canvas.pk)
         canvas.refresh_from_db()
         error, status = "工作流已在其他页面更新。请在当前版本上重新编辑。", 409
@@ -316,14 +357,34 @@ def canvas_detail(request, canvas_id):
 
 
 def render_canvas(request, canvas, error, status):
-    nodes = [{**node, "number": index + 1, "type_label": KINDS[node["kind"]], "parents": []}
+    # Slot numbers belong to a single revision. Only a validation rejection can
+    # put submitted fields back into the editable graph without remapping nodes.
+    retry = request.POST if status == 400 else {}
+    nodes = [{**node, "number": index + 1, "type_label": KINDS[node["kind"]], "parents": [],
+              "title": retry.get(f"node_{index}", node["title"]),
+              "x": retry.get(f"x_{index}", node["x"]), "y": retry.get(f"y_{index}", node["y"])}
              for index, node in enumerate(canvas.graph["nodes"])]
+    previous = None
+    if status == 409:
+        posted = request.POST
+        version = posted.get("revision", "")
+        previous = {
+            "revision": version if re.fullmatch(r"[0-9]{1,20}", version) else None,
+            "title": posted.get("title", ""), "new_title": posted.get("new_title", ""),
+            "new_kind": DRAFT_KINDS.get(posted.get("new_kind"), ""),
+            "rows": [{"number": i + 1, "title": posted[f"node_{i}"],
+                      "x": posted.get(f"x_{i}", ""), "y": posted.get(f"y_{i}", "")}
+                     for i in range(MAX_NODES) if f"node_{i}" in posted],
+        }
     for start, end in canvas.graph["edges"]:
         nodes[end]["parents"].append(start + 1)
     edges = [{"start": start, "end": end, "start_number": start + 1, "end_number": end + 1}
              for start, end in canvas.graph["edges"]]
     return render(request, "enterprise_portal/portable_canvas.html", {
-        "canvas": canvas, "nodes": nodes, "error": error, "edges": edges,
+        "canvas": canvas, "nodes": nodes, "error": error, "edges": edges, "previous": previous,
+        "edit_title": retry.get("title", canvas.title), "new_title": retry.get("new_title", ""),
+        "new_kind": retry.get("new_kind"), "edge_from": retry.get("edge_from", "0"),
+        "edge_to": retry.get("edge_to", "1"),
         "draft_kinds": DRAFT_KINDS, "can_add_node": len(nodes) < MAX_NODES,
         "can_add_edge": len(nodes) > 1 and len(edges) < MAX_EDGES,
         "can_export": all(node["kind"] in DRAFT_KINDS for node in nodes),
@@ -339,9 +400,20 @@ def workbench_canvas(request):
         raise PermissionDenied
     objects = PortableCanvas.objects.filter(owner=request.user)
     pane_url = reverse("enterprise-workbench-workflow-canvas")
-    initial_title, initial_graph = project(structural_document(
-        "new-draft", "未命名工作流", [{"kind": "input", "title": KINDS["input"], "x": 40, "y": 60}], []
-    ))
+    if request.method == "POST" and any("template" in fields for fields in (request.POST, request.GET, request.FILES)):
+        if (
+            request.POST.getlist("operation") != ["create"]
+            or request.POST.getlist("template") != ["review"]
+            or set(request.POST) - {"operation", "template", "csrfmiddlewaretoken"}
+            or len(request.POST.getlist("csrfmiddlewaretoken")) > 1
+            or request.GET or request.FILES
+        ):
+            return HttpResponseBadRequest("请选择有效的工作流模板，单独新建草稿。")
+        initial_title, initial_graph = review_template()
+    else:
+        initial_title, initial_graph = project(structural_document(
+            "new-draft", "未命名工作流", [{"kind": "input", "title": KINDS["input"], "x": 40, "y": 60}], []
+        ))
     operation = request.POST.get("operation") if request.method == "POST" else None
     if operation == "create":
         canvas = PortableCanvas(owner=request.user, title=initial_title, graph=initial_graph)
@@ -349,7 +421,7 @@ def workbench_canvas(request):
             kind = request.POST["kind"]
             if kind not in DRAFT_KINDS:
                 return HttpResponseBadRequest("请选择有效的工作流节点。")
-            canvas.title, canvas.graph = edit_graph(canvas, {
+            canvas.title, canvas.graph, _ = edit_graph(canvas, {
                 "title": initial_title, "node_0": initial_graph["nodes"][0]["title"],
                 "operation": "add-node", "new_kind": kind, "new_title": DRAFT_KINDS[kind],
             })
@@ -399,10 +471,25 @@ def workbench_canvas(request):
             "node_description": "" if stale else canvas.graph["nodes"][index].get("description", ""),
             "stale": stale, "can_remove": not stale and len(canvas.graph["nodes"]) > 1,
         })
-    tabs = list(objects.only("title").order_by("-updated_at", "id")[:30])
+    # The desktop accepts only ?canvas=<uuid>. Use the adjacent saved canvas
+    # as the link instead of adding page parameters to its trusted addresses.
+    titles = objects.only("title").order_by("-updated_at", "id")
+    # An empty latest lookup already establishes that this owner has no tabs.
+    tabs = list(titles[:TABS_PER_GROUP + 1]) if canvas is not None else []
+    newer = None
+    if canvas and not any(tab.pk == canvas.pk for tab in tabs[:TABS_PER_GROUP]):
+        ahead = objects.filter(Q(updated_at__gt=canvas.updated_at) |
+                               Q(updated_at=canvas.updated_at, pk__lt=canvas.pk)).count()
+        offset = (ahead // TABS_PER_GROUP) * TABS_PER_GROUP
+        tabs = list(titles[max(0, offset - 1):offset + TABS_PER_GROUP + 1])
+        if offset and tabs:
+            newer = tabs.pop(0)
+    older = tabs.pop() if len(tabs) > TABS_PER_GROUP else None
     if canvas and not any(tab.pk == canvas.pk for tab in tabs):
+        # A concurrent edit may have moved a tab across the page boundary.
         tabs.append(canvas)
     return render(request, "enterprise_portal/workbench_workflow_canvas.html", {
+        "newer": newer, "older": older,
         "canvas": canvas, "tabs": tabs, "graph": canvas.graph if canvas else initial_graph, "max_nodes": MAX_NODES,
     })
 

@@ -3,7 +3,9 @@
 ;(() => {
   function motionEnabled() {
     if (document.documentElement.classList.contains('reduce-motion')) return false
-    // The workbench has its own motion setting, shared with panel expansion.
+    // A detached scene follows its parent. Both use the applied class above,
+    // including when storage still holds an old value after a failed write.
+    if (window.enterpriseWorkbench) return true
     try {
       const setting = window.localStorage.getItem('uiPreviewMotion')
       if (setting) return setting === 'on'

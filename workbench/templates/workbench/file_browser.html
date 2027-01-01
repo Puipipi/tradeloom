@@ -29,7 +29,10 @@
         {% if enterprise_file_browser %}<div class="file-preview-source" data-file-source-preview></div>{% else %}<iframe class="artifact-inline-preview" data-artifact-inline-preview title="交付版本预览" sandbox="" hidden></iframe>
         <div class="file-image-viewer" data-file-image-viewer hidden><div class="file-image-strip" data-file-image-strip hidden></div><div class="file-image-stage" data-file-image-stage><img data-file-image alt="" hidden></div></div>
         <div class="file-preview-source" data-file-source-preview></div>{% endif %}
-        <div class="empty-state compact file-preview-empty" data-file-preview-empty><h3>尚未选择文件</h3><p>在文件面板选择条目后查看可用预览。</p></div>
+        {% if enterprise_file_browser %}<div class="delivery-selection-help" data-file-preview-empty>
+          <h3>交付文件信息</h3>
+          <p>选择版本可查看文件信息或下载。支持预览的版本会在单独的面板中打开。</p>
+        </div>{% else %}<div class="empty-state compact file-preview-empty" data-file-preview-empty><h3>尚未选择文件</h3><p>在文件面板选择条目后查看可用预览。</p></div>{% endif %}
       </section>
     </div>
   </section>

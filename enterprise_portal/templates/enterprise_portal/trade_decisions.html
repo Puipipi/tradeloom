@@ -1,0 +1,40 @@
+{% load static %}
+<!doctype html>
+<html lang="zh-Hans"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>交期决定 · {{ order.number }} · 织贸工作台</title>
+<link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}">
+<link rel="stylesheet" href="{% static 'enterprise_portal/trade.css' %}">
+{% include "enterprise_portal/live_permissions.html" %}</head>
+<body><main class="trade">
+<p><a href="{% url 'enterprise-trade-operations' %}?order={{ order.pk }}&amp;tab=design">← 返回本单</a></p>
+<h1>交期决定 · {{ order.number }}</h1>
+<p>原单客户简称 {{ order.customer }} · 单据版本 {{ order.revision }}。请核对<a href="{% url 'enterprise-trade-operations' %}?order={{ order.pk }}&amp;tab=lead">当前客户</a>和<a href="{% url 'enterprise-trade-operations' %}?order={{ order.pk }}&amp;tab=plan">生产排期</a>。</p>
+{% if error %}<p role="alert">{{ error }} <a href="{% url 'enterprise-trade-delivery-decision' order.pk %}">重新核对</a></p>{% endif %}
+<section aria-labelledby="date-heading">
+<h2 id="date-heading">预计交货日 {{ order.due|date:"Y-m-d" }}</h2>
+<p role="status"><strong>{{ state_label }}</strong>{% if previous %} · 最近记录 #{{ previous.pk }}{% endif %}</p>
+<p id="scope-note">这里只登记负责人的内部决定，不向客户发送消息，不代表客户接受。撤回不会撤销已在线下作出的承诺。</p>
+{% if ticket %}
+<form method="post" action="{% url 'enterprise-trade-delivery-decision' order.pk %}">
+{% csrf_token %}<input type="hidden" name="ticket" value="{{ ticket }}">
+<label><input type="checkbox" name="confirm" required autocomplete="off" aria-describedby="scope-note">
+{% if withdraw %}本人确认撤回本单的交期方案{% else %}本人已核对客户与生产安排，同意将 {{ order.due|date:"Y-m-d" }} 作为本单对外沟通的交期方案{% endif %}</label>
+<div class="bar"><button class="primary" type="submit">{% if withdraw %}登记撤回{% else %}确认交期方案{% endif %}</button>
+<a href="{% url 'enterprise-trade-operations' %}?order={{ order.pk }}&amp;tab=design">暂不处理</a></div>
+</form>
+{% elif release %}<p>本单已登记放单，交期决定仅供查阅。</p>{% endif %}
+</section>
+<section><h2>报价与提单</h2>
+{% if source %}<p>建单采用报价 <a href="{% url 'enterprise-owner-quote-drafts' %}?draft={{ source.revision.draft_id }}&amp;revision={{ source.revision.revision }}">版本 {{ source.revision.revision }} · 第 {{ source.tier_number }} 档</a> · {{ source.tier.quantity }} {{ source.quote.quote_unit }} × {{ source.tier.unit_price }} {{ order.currency }}。此处只核对建单依据。</p>
+{% elif order.quote_revision_id %}<p>原报价暂时无法核对。</p>
+{% else %}<p>本单未记录转单报价版本。</p>{% endif %}
+<p>报价草稿、交期决定和助手的完成回执均不能证明报价已发出。发给客户前请本人核对并决定。</p>
+<p>{% if release %}已登记放单 · 记录 #{{ release.pk }}。实际寄单或电放结果需另行核实。{% else %}未登记放单。提单副本和交期决定都不能代替放单确认。{% endif %}
+<a href="{% url 'enterprise-trade-shipping' %}?order={{ order.pk }}&amp;tab=release">查看本单放单核对</a></p></section>
+<section><h2>交期决定记录</h2>
+{% for row in history %}<p>#{{ row.pk }} · {{ row.created|date:"Y-m-d H:i" }} · {% if row.actor_id == order.owner_id %}本人{% else %}登记人待核对{% endif %} · 核对时单据版本 {{ row.details.reviewed_revision }} · {{ row.details.basis.due }} ·
+{% if row.details.decision == "confirmed" %}确认方案{% elif row.details.decision == "withdrawn" %}撤回方案{% else %}待核实{% endif %}{% if row.details.prior %} · 前一条 #{{ row.details.prior }}{% endif %}</p>
+{% empty %}<p>暂无人工交期决定。</p>{% endfor %}
+</section>
+</main></body></html>

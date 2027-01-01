@@ -4,13 +4,13 @@ import re
 import uuid
 
 from django.core.paginator import Paginator
-from django.db.models import Q
+from django.db.models import OuterRef, Q, Subquery
 from django.http import HttpResponse, HttpResponseBadRequest
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 
 from .models import WorkbookCandidateLink, WorkbookFieldMapping
-from .source_fields import TYPE_LABELS
+from .source_fields import TYPE_LABELS, _mapping_url
 from .workbooks import own_imports
 
 
@@ -57,11 +57,14 @@ def links_page(request, import_id):
         return redirect(url)
 
     ordered = candidates.select_related("workbook").order_by("-pk")
+    latest = WorkbookCandidateLink.objects.filter(
+        owner=request.user, left_id=OuterRef("left_id"), right_id=OuterRef("right_id"),
+    ).order_by("-created_at", "-pk").values("pk")[:1]
     history = WorkbookCandidateLink.objects.filter(
         owner=request.user, left__in=candidates, right__in=candidates,
     ).filter(Q(left__workbook=record) | Q(right__workbook=record)).select_related(
         "left__workbook", "right__workbook",
-    ).order_by("-created_at", "-pk")
+    ).annotate(latest_id=Subquery(latest)).order_by("-created_at", "-pk")
     pages = {
         "source_page": Paginator(ordered.filter(workbook=record), 25).get_page(query.get("source_page", 1)),
         "target_page": Paginator(ordered, 25).get_page(query.get("target_page", 1)),
@@ -81,10 +84,23 @@ def links_page(request, import_id):
     def choices(page):
         return [(row, TYPE_LABELS[row.candidate_type]) for row in page]
 
+    def judgment(link):
+        source, target = link.left, link.right
+        if source.workbook_id != record.pk:
+            source, target = target, source
+        return {
+            "link": link, "request_id": uuid.uuid4() if link.pk == link.latest_id else None,
+            "source": source, "target": target,
+            "source_label": TYPE_LABELS[source.candidate_type],
+            "target_label": TYPE_LABELS[target.candidate_type],
+            "source_url": _mapping_url(source.workbook, source.revision, source.candidate_type),
+            "target_url": _mapping_url(target.workbook, target.revision, target.candidate_type),
+        }
+
     return render(request, "workbench/enterprise_candidate_links.html", {
+        "business_embed": True, "enterprise_business_pane": True, "enterprise_sources": True,
         "record": record, "navigation": navigation, "decisions": decisions.items(),
         "sources": choices(pages["source_page"]), "targets": choices(pages["target_page"]),
-        "history": [(link, TYPE_LABELS[link.left.candidate_type], TYPE_LABELS[link.right.candidate_type])
-                    for link in pages["history_page"]],
+        "history": [judgment(link) for link in pages["history_page"]],
         "request_id": uuid.uuid4(),
     })

@@ -13,7 +13,7 @@ function startupPresentation(argv, getScreen) {
     throw new Error('Invalid secondary display coordinates')
   let interactive = false
   let displayId
-  function bounds(width, height, minWidth, minHeight) {
+  function bounds(width, height, minWidth, minHeight, inset = 0, preferred) {
     const screen = getScreen()
     const point = screen.screenToDipPoint({x, y})
     const display = screen.getDisplayNearestPoint(point)
@@ -23,24 +23,47 @@ function startupPresentation(argv, getScreen) {
         point.y >= area.y + area.height || area.width < minWidth || area.height < minHeight)
       throw new Error('Requested secondary work area is unavailable')
     displayId = display.id
-    width = Math.min(width, area.width)
-    height = Math.min(height, area.height)
+    // Windows may report the resize border outside Electron's DIP bounds.
+    width = Math.min(width, Math.max(minWidth ?? 0, area.width - 2 * inset))
+    height = Math.min(height, Math.max(minHeight ?? 0, area.height - 2 * inset))
+    if (preferred) {
+      // Pane bounds are already in screen DIPs. Keep the editor on this pane
+      // while leaving room for Windows resize borders where space permits.
+      const fit = (value, start, space) => {
+        const gap = Math.min(inset, Math.floor(space / 2))
+        return Math.max(start + gap, Math.min(value, start + space - gap))
+      }
+      return {
+        width, height,
+        x: fit(preferred.x, area.x, area.width - width),
+        y: fit(preferred.y, area.y, area.height - height),
+      }
+    }
     return {width, height, x:area.x + Math.floor((area.width-width)/2),
       y:area.y + Math.floor((area.height-height)/2)}
   }
-  function showInactive(win) {
+  function showInactive(win, inset = 0) {
     if (!win.isVisible()) {
       const {width, height} = win.getBounds()
       const [minWidth, minHeight] = win.getMinimumSize()
-      win.setBounds(bounds(width, height, minWidth, minHeight))
+      win.setBounds(bounds(width, height, minWidth, minHeight, inset))
     }
     win.showInactive()
   }
   const secondarySurface = {
-    options(width, height, minWidth, minHeight) {
-      return bounds(width, height, minWidth, minHeight)
+    showWithin(win, rect) {
+      if (!rect || ![rect.x, rect.y, rect.width, rect.height].every(Number.isSafeInteger)
+          || rect.width <= 0 || rect.height <= 0) throw new Error('Invalid secondary window bounds')
+      const [minWidth, minHeight] = win.getMinimumSize()
+      const target = bounds(Math.max(minWidth, rect.width), Math.max(minHeight, rect.height),
+        minWidth, minHeight, 8, rect)
+      if (!win.isVisible()) win.setBounds(target)
+      win.showInactive()
     },
-    show(win) { showInactive(win) },
+    options(width, height, minWidth, minHeight) {
+      return bounds(width, height, minWidth, minHeight, 8)
+    },
+    show(win) { showInactive(win, 8) },
   }
   return {
     secondarySurface,

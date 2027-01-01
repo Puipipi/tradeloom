@@ -101,9 +101,11 @@ test('actual electron-builder config returns independent TradeLoom metadata', as
   const configSource = (await readFile(configPath, 'utf8')).replaceAll('\r\n', '\n')
   const functionSource = configSource.slice(configSource.indexOf('/**\n * Create electron-builder configuration'))
 const isolatedImports = `import { readFileSync } from 'node:fs';\nimport { isAbsolute, join } from 'node:path';\nimport { fileURLToPath } from 'node:url';\nimport { promisify } from 'node:util';\nimport { execFile } from 'node:child_process';\nimport os from 'node:os';\nconst resolveDesktopAppId = () => 'org.upstream.app';\nconst isTradeLoomBuildIntent = () => false;\nconst resolveDesktopPolicyEnvironment = () => undefined;\nconst resolveMacOSNotarizationEnvironment = () => undefined;\nconst resolveMacOSSigningEnvironment = () => undefined;\nconst createWindowsTokenSigner = () => undefined;\nconst installWindowsNsisBootstrapSigner = () => undefined;\nconst resolveWindowsUpdatePublisher = () => undefined;\nconst scrubWindowsSigningEnvironment = value => value;\nconst resolveDesktopAutoUpdateConfig = () => undefined;\nconst resolveDesktopBuildCommit = () => undefined;\nconst resolveDesktopBuildVersion = (_env, version) => version;\nconst desktopTargetBuildPaths = () => ({ runtime: 'runtime', dsh: 'dsh', root: 'root', electron: 'electron' });\nconst resolveDesktopBuildTarget = () => ({});\nconst desktopArtifactOutput = () => ({ directory: 'output', suffix: '' });\nconst recordPackagingEvent = () => undefined;\nconst prepareWindowsAsarUnpack = () => undefined;\nconst verifyWindowsAsarUnpack = () => undefined;\nconst preserveWindowsRuntimeSignature = () => undefined;\nconst signWindowsCode = () => undefined;\nconst notarizeMacOSDiskImageArtifact = () => undefined;\nconst verifyMacOSDiskImageSignature = () => undefined;\nconst verifyMacOSSignatureAfterSign = () => undefined;\nconst resolveMacOSAppUpdateFeed = () => undefined;\nconst verifyMacOSAppUpdateConfig = () => undefined;\nconst writeMacOSAppUpdateConfig = () => undefined;\nconst officePackageDirectories = [];\n`
-  await writeFile(configPath, isolatedImports + functionSource)
+  const installerProbe = 'export let installerRegistrations = 0;\nfunction installWindowsDirectoryInstaller() { installerRegistrations++ }\n'
+  await writeFile(configPath, isolatedImports + installerProbe + functionSource)
   const configUrl = pathToFileURL(configPath).href
-  const { createElectronBuilderConfig } = await import(configUrl)
+  const builder = await import(configUrl)
+  const { createElectronBuilderConfig } = builder
   const config = createElectronBuilderConfig({ DSH_DESKTOP_UNSIGNED: '1', TRADELOOM_DESKTOP_STAGE: stage }, 'linux', 'x64')
   assert.throws(() => createElectronBuilderConfig({ DSH_DESKTOP_UNSIGNED: '1' }, 'linux', 'x64'), /explicit absolute TRADELOOM_DESKTOP_STAGE/)
   assert.match(configSource, /const update = unsigned \|\| isTradeLoomBuildIntent\(env\) \? undefined : resolveDesktopAutoUpdateConfig\(env, resolvedPlatform, resolvedArch\)/)
@@ -116,4 +118,27 @@ const isolatedImports = `import { readFileSync } from 'node:fs';\nimport { isAbs
   assert.ok(config.extraResources.some(item => item.from === path.join(stage, 'resources', 'tradeloom') && item.to === 'tradeloom'))
   assert.deepEqual(config.protocols, [{ name: '织贸助手', schemes: ['tradeloom'] }])
   assert.equal(config.extraMetadata.dshDesktopUpdateChannel, 'nightly')
+  // Check the Windows factory path without registering a real installer or calling build hooks.
+  const windowsEnv = { DSH_DESKTOP_UNSIGNED: '1', TRADELOOM_DESKTOP_STAGE: stage }
+  assert.equal(builder.installerRegistrations, 0)
+  const windows = createElectronBuilderConfig(windowsEnv, 'win32', 'x64')
+  assert.equal(builder.installerRegistrations, 1)
+  assert.equal(windows.appId, 'cn.tradeloom.workbench')
+  assert.equal(windows.extraMetadata.dshDesktopAppId, windows.appId)
+  assert.equal(windows.extraMetadata.main, 'lib/tradeloom/bootstrap-entry.mjs')
+  assert.equal(windows.extraMetadata.name, 'tradeloom')
+  assert.equal(windows.productName, '织贸助手')
+  assert.deepEqual(windows.protocols, config.protocols)
+  assert.deepEqual(windows.win.target, ['nsis'])
+  assert.equal(windows.nsis.include, path.join('root', 'tradeloom-installer.nsh'))
+  assert.equal(windows.nsis.perMachine, false)
+  assert.equal(windows.nsis.allowElevation, false)
+  assert.equal(windows.publish, null)
+  assert.ok(windows.extraResources.some(item => item.to === 'tray.ico'))
+  assert.ok(windows.extraResources.some(item => item.from === path.join(stage, 'resources', 'tradeloom') && item.to === 'tradeloom'))
+  assert.ok(windows.files.some(item => item.from === path.join(stage, 'launcher') && item.to === 'lib/tradeloom'))
+  assert.throws(() => createElectronBuilderConfig({ ...windowsEnv, TRADELOOM_DESKTOP_STAGE: 'relative' }, 'win32', 'x64'), /explicit absolute TRADELOOM_DESKTOP_STAGE/)
+  await writeFile(path.join(stage, '.tradeloom-desktop-stage-owned'), 'wrong-stage\n')
+  assert.throws(() => createElectronBuilderConfig(windowsEnv, 'win32', 'x64'), /ownership marker/)
+  assert.equal(builder.installerRegistrations, 1)
 })

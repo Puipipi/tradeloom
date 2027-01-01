@@ -12,6 +12,7 @@ from django.views.decorators.csrf import ensure_csrf_cookie
 from config.business_embed import EmbedFramePolicyMiddleware
 from workbench.business_urls import public_business_url
 from workbench.api import preview_artifact
+from workbench.models import ProductRevision
 from workbench.services import WorkbenchService
 from workbench.views import _page_context
 
@@ -25,6 +26,8 @@ urlpatterns = [path("csrf-probe", csrf_probe)]
 
 
 class BusinessEmbedTests(SimpleTestCase):
+    # The synthetic product has no recorded image revisions.
+    @patch.object(ProductRevision, "objects", new=ProductRevision.objects.none())
     def test_media_urls_in_service_dtos_use_embed_alias_without_changing_stored_values(self):
         class Relation:
             def __init__(self, items):
@@ -34,7 +37,7 @@ class BusinessEmbedTests(SimpleTestCase):
                 return self.items
 
         product = type("ProductDTO", (), {
-            "id": 7, "task_id": 3, "sku": "SKU-7", "name": "纽扣", "category": "辅料",
+            "id": 7, "pk": 7, "task_id": 3, "sku": "SKU-7", "name": "纽扣", "category": "辅料",
             "material": "树脂", "size": "10mm", "color": "白色", "image_filename": "SKU-7.png",
             "image_stored_name": "products/SKU-7.png", "missing_fields": [],
             "updated_at": datetime(2026, 10, 19, tzinfo=timezone.utc),

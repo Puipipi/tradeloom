@@ -1,0 +1,44 @@
+<section id="export-milestones" aria-labelledby="export-title">
+<h2 id="export-title">出口履约进度 · {{ order.number }}</h2>
+<p>按业务环节核对。订舱、报关、出运和交副本{% if shipment != "已交提单副本" %}在<a href="#step-form">出运进度</a>中依次登记{% else %}已登记，请核对各环节依据{% endif %}。单独登记取得提单，不会自动交副本、确认收款或放单。</p>
+{% if trade_saved == "export_saved" %}<p class="ok" role="status">已保存本单履约记录。</p>{% endif %}
+{% if export_warnings or export_open %}<aside>
+<strong>需要核对</strong>
+{% for warning in export_warnings %}<p>{{ warning }}</p>{% endfor %}
+{% for row in export_open %}<p>待处理异常 #{{ row.pk }} · {{ row.details.day }} · {{ row.details.reference }}　{{ row.details.note }}</p>{% endfor %}
+<a href="#export-options">补登记或处理异常</a>
+</aside>{% endif %}
+<details{% if not ready %} open{% endif %}><summary>生产完工与出货抽检 · {{ export_quality|length }} 款</summary>
+{% for code, finished, total, check, pending in export_quality %}
+<p><strong>{{ code }}</strong>　{% if total %}完工工序 {{ finished }}/{{ total }}{% else %}尚未排产{% endif %} · {% if check %}抽检 #{{ check.pk }} · {{ check.details.day }} · {{ check.details.decision }}{% else %}尚无出货抽检记录{% endif %}
+{% if pending %} · 待核对项　{{ pending }}{% endif %}</p>
+{% empty %}<p>本单尚无款式记录。</p>{% endfor %}
+<a href="?order={{ order.pk }}&amp;tab=quality{{ export_suffix }}">核对出货抽检</a> · <a href="?order={{ order.pk }}&amp;tab=pack{{ export_suffix }}">核对装箱</a>
+</details>
+<ol>
+{% for node in export_nodes %}
+<li><strong>{{ node.title }}</strong>　{% if node.pk %}#{{ node.pk }}{% if node.when %} · {{ node.when }}{% endif %}{% if node.reference %} · {{ node.reference }}{% endif %}{% if node.note %} · {{ node.note }}{% endif %}
+{% if node.docs %}<br>同号归档（请核对内容）{% for doc in node.docs %}
+{% if doc.available %}<a href="?order={{ order.pk }}&amp;tab=documents&amp;kind=shipment&amp;original={{ doc.pk }}">下载{{ node.title }}第 {{ doc.edition }} 版</a>{% else %}第 {{ doc.edition }} 版原件缺失{% endif %}{% if not forloop.last %} · {% endif %}
+{% endfor %}{% endif %}
+{% else %}{{ node.missing }}{% endif %}</li>
+{% endfor %}
+</ol>
+<p>{% if transport_form %}<a href="#transport">补充拖车、进仓与过磅</a> · {% endif %}<a href="?order={{ order.pk }}&amp;tab=documents&amp;kind=shipment#originals">归档或查看本单原件</a>。归档时按类别填写对应单号，可核对各版原件。</p>
+<details id="export-options"{% if export_form.is_bound or export_open or export_warnings %} open{% endif %}>
+<summary>补登记单据、装船或履约异常</summary>
+<p>订舱后登记 SO，报关后登记装船，出运后登记取得提单。更正时填写新依据并说明原因，旧记录保留。处理异常时按记录号选择待处理项。</p>
+<form id="export-form" method="post" action="?order={{ order.pk }}&amp;tab=ship{{ export_suffix }}#export-milestones">
+{% csrf_token %}
+<input type="hidden" name="revision" value="{{ order.revision }}">
+<input type="hidden" name="export_order" value="{{ order.pk }}">
+{% include "enterprise_portal/trade_fields.html" with form=export_form %}
+<button name="action" value="export_record">保存履约记录</button>
+</form>
+</details>
+{% if export_history %}<details><summary>履约登记与更正记录 · {{ export_history|length }} 条</summary>
+{% for row in export_history reversed %}<p>#{{ row.pk }} · {{ row.details.label }} · {{ row.details.day }} · {{ row.details.reference }}　{{ row.details.note }}
+{% if row.details.source_step %} · 关联 #{{ row.details.source_step }}{% endif %}{% if row.details.replaces %} · 更正 #{{ row.details.replaces }}{% endif %}
+ · 保存于 {{ row.created|date:"Y-m-d H:i" }}</p>{% endfor %}
+</details>{% endif %}
+</section>

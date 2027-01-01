@@ -1,0 +1,8 @@
+{% if versions_page.has_other_pages or unavailable_count %}
+<nav class="delivery-version-actions" aria-label="交付版本翻页">
+  {% if versions_page.has_previous %}<a href="?versions_page={{ versions_page.previous_page_number }}">上一页</a>{% endif %}
+  <span>第 {{ versions_page.number }} / {{ versions_page.paginator.num_pages }} 页 · 共登记 {{ versions_page.paginator.count }} 份</span>
+  {% if versions_page.has_next %}<a href="?versions_page={{ versions_page.next_page_number }}">下一页</a>{% endif %}
+  {% if unavailable_count %}<span>本页有 {{ unavailable_count }} 份文件暂时无法读取，请核对交付文件是否仍在原位置。</span>{% endif %}
+</nav>
+{% endif %}

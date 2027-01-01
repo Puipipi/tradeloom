@@ -1,7 +1,7 @@
 <div class="sku-stats" title="按当前账号的在售清单测算。月商品毛利仅计入明确填写销量的可算 SKU，缺失项不按零处理。">
   <div class="sku-stat"><span>SKU 总数</span><strong id="sku-k-total">{{ dashboard.total }}</strong></div>
   <div class="sku-stat"><span>已可算</span><strong id="sku-k-ok">{{ dashboard.ok }}</strong></div>
-  <div class="sku-stat"><span>待补字段</span><strong id="sku-k-pending">{{ dashboard.pending }}</strong></div>
+  <div class="sku-stat" title="含售价币种与所选市场不符，或缺少汇率、关税、价格等信息的商品。"><span>暂不可算</span><strong id="sku-k-pending">{{ dashboard.pending }}</strong></div>
   <div class="sku-stat"><span>平均商品毛利率</span><strong id="sku-k-margin">{{ dashboard.average }}</strong></div>
   <div class="sku-stat"><span>亏损 SKU</span><strong id="sku-k-loss">{{ dashboard.loss }}</strong></div>
   <div class="sku-stat"><span>月商品毛利</span><strong id="sku-k-gross">{{ dashboard.monthly }}</strong></div>
@@ -22,6 +22,20 @@
 {% if dashboard.missing %}
 <div id="sku-duty-missing" role="status"><b>{{ dashboard.label }}</b> 这些 HS 编码还没配税率：{{ dashboard.missing }}，缺少明确税率的 SKU 暂不计算毛利率（不按 0 估算）。点上面的「关税率…」，按编码逐条录入。</div>
 {% endif %}
+{% if dashboard.oldest %}
+<details{% if dashboard.impact %} open{% endif %}>
+  <summary>{{ dashboard.label }} · 试算额外关税（已配税率最早录入于 {{ dashboard.oldest|date:"Y-m-d" }}）</summary>
+  <p class="sku-sub">录入日期不代表政策有效期。请按商品范围、原产地及生产商核对反倾销等措施。若已计入原税率，请勿重复加算。</p>
+  <form data-duty-trial>
+    <label>已配税率的编码 <select name="trial_hs" required>{% for rate in dashboard.duties %}{% if rate.value %}<option value="{{ rate.code }}"{% if rate.code == dashboard.impact.code %} selected{% endif %}>{{ rate.label }} · {{ rate.value }}</option>{% endif %}{% endfor %}</select></label>
+    <label>再加几个百分点 <input name="trial_points" type="number" min="0" max="1000" step="any" value="{{ dashboard.impact.points|default:'' }}" required></label>
+    <button class="button secondary" type="submit">只试算，不保存</button>
+  </form>
+  {% with x=dashboard.impact %}{% if x %}
+  <p role="status" data-duty-result>{{ x.label }}（税率录入于 {{ x.observed|date:"Y-m-d" }}）增加 {{ x.points }} 个百分点，按采购价加头程作为共同计税基础。共 {{ x.count }} 款，可算 {{ x.rated }} 款，加税后亏损 {{ x.loss }} 款。{% if x.volume %}其中填写销量的 {{ x.volume }} 款，月毛利从 {{ x.before }} 元变为 {{ x.after }} 元。{% else %}缺可算的销量，暂不对比月毛利。{% endif %}本次假设不改变台账和选品建议。</p>
+  {% endif %}{% endwith %}
+</details>
+{% endif %}
 <dialog id="sku-duty-dialog" aria-labelledby="sku-duty-title">
   <div class="panel-heading">
     <h3 id="sku-duty-title">{{ dashboard.label }} · 关税与汇率</h3>
@@ -30,10 +44,10 @@
   <p>按完整 HS 编码匹配。税率填 15、0.15 或 15% 均表示 15%，免税请明确填 0。设置仅用于本人台账测算，不改已保存的历史估算。</p>
   <p role="status" data-rate-status></p>
   {% if dashboard.market != "CN" %}
-  <form data-kind="fx" data-code="" data-revision="{{ dashboard.fx_revision }}">
-    <label>1 {{ dashboard.currency }} 兑人民币<input required inputmode="decimal" name="rate" maxlength="32" value="{{ dashboard.fx }}"></label>
+  <form data-kind="{% if dashboard.fx_scale == 100 %}fx100{% else %}fx{% endif %}" data-code="" data-revision="{{ dashboard.fx_revision }}">
+    <label>{{ dashboard.fx_scale }} {{ dashboard.currency }} 兑人民币<input required inputmode="decimal" name="rate" maxlength="32" value="{{ dashboard.fx_input }}"></label>
     <button class="button secondary" type="submit">保存手工汇率</button>
-    <small>刷新汇率不会覆盖手工输入。</small>
+    <small>{{ dashboard.fx_source }}。{% if dashboard.fx_scale == 100 %}按每 100 日元填写，商品售价仍按日元原价填写。{% endif %}刷新汇率不会覆盖手工输入。</small>
   </form>
   {% endif %}
   {% for rate in dashboard.duties %}

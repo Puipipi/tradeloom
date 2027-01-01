@@ -285,12 +285,26 @@ def read_richdata_images(archive: zipfile.ZipFile, sheet_parts: list[tuple[str, 
             _append_reference(refs, ImageReference("rich_data", sheet_part, "xl/richData/rdrichvalue.xml", cell_ref, relationship_id=rid, target_part=target, mime_type=mime, rich_value_index=rich_index, relationship_slot=slot, warning_code=warning))
 
         sheet_relations = _rels(archive, sheet_part)
-        for relation in sheet_relations.values():
+        # Only the worksheet's drawing r:id binds a part. Unused relationships may
+        # still point to another sheet after a copy, move or deletion.
+        links = root.findall(f"{{{SHEET_NS}}}drawing")
+        if len(links) > 1 or None in sheet_relations.values():
+            warnings.append("drawing_relationship_ambiguous")
+        if len(links) > 1:
+            continue
+        if not links and any(rel and rel[1] == DOC_REL_NS + "/drawing" for rel in sheet_relations.values()):
+            warnings.append("drawing_relationship_missing")
+        for link in links:
+            drawing_id = link.get(f"{{{DOC_REL_NS}}}id")
+            if not drawing_id or drawing_id not in sheet_relations:
+                warnings.append("drawing_relationship_missing")
+                continue
+            relation = sheet_relations[drawing_id]
             if relation is None:
-                warnings.append("drawing_relationship_ambiguous")
                 continue
             drawing_part, rel_type, external = relation
-            if external or not rel_type.endswith("/drawing"):
+            if external or rel_type != DOC_REL_NS + "/drawing":
+                warnings.append("drawing_unreadable")
                 continue
             drawing = _xml(archive, drawing_part)
             if drawing is None:

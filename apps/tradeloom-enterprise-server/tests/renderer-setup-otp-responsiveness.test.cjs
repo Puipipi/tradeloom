@@ -43,14 +43,16 @@ class Element {
   removeAttribute(name) { this.attributes.delete(name) }
 }
 
-function createRenderer(initialState = {}, autoStartFresh = false, initialSetupState = null, localOwner = false) {
+function createRenderer(initialState = {}, autoStartFresh = false, initialSetupState = null, localOwner = false, reducedMotion = false) {
   const ids = [
+    'startup-elapsed', 'startup-toggle',
     'setup-title', 'setup-subtitle', 'startup-motion', 'notice', 'overview', 'mail', 'admin', 'binding', 'server-state', 'database-state', 'health-state',
     'start', 'install-note', 'open-console', 'admin-status', 'mail-tab', 'smtp-saved', 'smtp-guide', 'smtp-unreadable',
     'sender-address', 'smtp-edit', 'smtp-cancel', 'smtp-form', 'smtp-back', 'smtp-first-admin-next', 'smtp-title',
     'inactive-note', 'binding-form', 'resend-binding', 'code-form', 'refresh', 'send-admin-code', 'admin-form',
   ]
-  const elements = new Map(ids.map(id => [id, new Element(id, ['refresh', 'start', 'open-console', 'send-admin-code', 'mail-tab', 'resend-binding'].includes(id) ? 'button' : 'div')]))
+  const elements = new Map(ids.map(id => [id, new Element(id, ['startup-toggle', 'refresh', 'start', 'open-console', 'send-admin-code', 'mail-tab', 'resend-binding'].includes(id) ? 'button' : 'div')]))
+  elements.get('startup-toggle').hidden = /<button id="startup-toggle"[^>]* hidden/.test(fs.readFileSync(htmlPath, 'utf8'))
   const serverActions = {
     'refresh': 'status', 'start': 'start', 'open-console': 'open', 'smtp-submit': 'smtp',
     'send-admin-code': 'admin-code', 'admin-submit': 'create', 'binding-submit': 'bind-email-start',
@@ -101,7 +103,13 @@ function createRenderer(initialState = {}, autoStartFresh = false, initialSetupS
   const calls = []
   const deferred = []
   const progressListeners = new Set()
+  let motionChange
+  const motion = {
+    matches: reducedMotion,
+    addEventListener(name, fn) { assert.equal(name, 'change'); motionChange = fn },
+  }
   const window = {
+    matchMedia(query) { assert.equal(query, '(prefers-reduced-motion: reduce)'); return motion },
     tradeLoomServer: {
       onStartupHint(callback) { callback({ autoStartFresh, initialSetupState, localOwner }) },
       onStartupProgress(callback) {
@@ -121,9 +129,17 @@ function createRenderer(initialState = {}, autoStartFresh = false, initialSetupS
     constructor(form) { this.form = form }
     entries() { return Object.entries(this.form.elements).map(([name, field]) => [name, field.value]) }
   }
-  vm.runInNewContext(fs.readFileSync(rendererPath, 'utf8'), { document, window, FormData: FormDataFixture })
+  let tick = null, now = 9000
+  vm.runInNewContext(fs.readFileSync(rendererPath, 'utf8'), {
+    document, window, FormData: FormDataFixture, performance: { now: () => now },
+    setInterval(fn, ms) { assert.equal(tick, null); assert.equal(ms, 1000); tick = fn; return 1 },
+    clearInterval(id) { assert.equal(id, 1); tick = null },
+  })
   return {
     elements, controls, calls, state, document,
+    advance(ms) { now += ms; tick() },
+    timing: () => tick !== null,
+    setReducedMotion(value) { motion.matches = value; motionChange() },
     emitStartupProgress(stage) { for (const callback of progressListeners) callback(stage) },
     startupProgressListenerCount: () => progressListeners.size,
     resolve(action, result) {
@@ -133,6 +149,32 @@ function createRenderer(initialState = {}, autoStartFresh = false, initialSetupS
     },
   }
 }
+
+test('login needs a healthy web service and database in the latest response', async () => {
+  const r = createRenderer({ healthy: false, database_running: true, has_admin: true, admin_email_state: 'ready' })
+  await drainMicrotasks()
+  assert.equal(r.elements.get('open-console').hidden, true)
+  assert.equal(r.elements.get('health-state').textContent, '未通过')
+  assert.equal(r.elements.get('overview').hidden, false)
+  r.state.healthy = true
+  r.state.database_running = false
+  r.elements.get('refresh').click()
+  await drainMicrotasks()
+  assert.equal(r.elements.get('open-console').hidden, true)
+  assert.equal(r.elements.get('health-state').textContent, '未通过')
+  r.state.database_running = true
+  r.elements.get('refresh').click()
+  await drainMicrotasks()
+  assert.equal(r.calls.at(-1).action, 'open')
+  r.resolve('open', { ok: false, message: '请重新打开' })
+  await drainMicrotasks()
+  delete r.state.healthy
+  r.elements.get('refresh').click()
+  await drainMicrotasks()
+  assert.equal(r.elements.get('open-console').hidden, true)
+  assert.equal(r.elements.get('health-state').textContent, '待检查')
+  assert.equal(r.calls.filter(c => c.action === 'open').length, 1)
+})
 
 test('saved SMTP sender stays compact until explicitly editing', async () => {
   const { elements } = createRenderer()
@@ -175,7 +217,10 @@ test('fresh uninstalled startup uses its owned probe result without repeating st
   assert.equal(renderer.elements.get('install-note').hidden, false)
   assert.match(renderer.elements.get('notice').textContent, /正在准备本机数据库和服务/)
   assert.equal(renderer.elements.get('startup-motion').hidden, false)
+  assert.equal(renderer.elements.get('startup-elapsed').textContent, '已等待 0 秒')
   renderer.emitStartupProgress('runtime-files')
+  renderer.advance(4700)
+  assert.equal(renderer.elements.get('startup-elapsed').textContent, '已等待 4 秒')
   assert.equal(renderer.elements.get('notice').textContent, '正在准备本机运行文件…')
   renderer.emitStartupProgress('untrusted-error-path')
   assert.equal(renderer.elements.get('notice').textContent, '正在准备本机运行文件…')
@@ -186,9 +231,95 @@ test('fresh uninstalled startup uses its owned probe result without repeating st
   await drainMicrotasks()
   assert.equal(renderer.elements.get('notice').textContent, '启动准备完成。')
   assert.equal(renderer.elements.get('startup-motion').hidden, true)
+  assert.equal(renderer.elements.get('startup-elapsed').hidden, true)
+  assert.equal(renderer.timing(), false)
   assert.equal(renderer.startupProgressListenerCount(), 0)
   renderer.emitStartupProgress('web-service')
   assert.equal(renderer.elements.get('notice').textContent, '启动准备完成。', 'late progress must not overwrite the settled result')
+})
+
+test('fresh Server setup shows only real phases with reduced motion and preserves errors on completion', async () => {
+  const r = createRenderer({}, true, null, false, true)
+  const bar = r.elements.get('startup-motion')
+  const toggle = r.elements.get('startup-toggle')
+  assert.equal(bar.hidden, false)
+  assert.equal(toggle.hidden, false)
+  assert.equal(toggle.disabled, false)
+  assert.equal(bar.dataset.animate, undefined)
+  assert.equal(bar.dataset.phase, undefined)
+  for (const phase of ['runtime-files', 'runtime-packages', 'runtime-database', 'postgresql',
+    'application', 'business-data', 'pages-access', 'web-service']) {
+    r.emitStartupProgress(phase)
+    assert.equal(bar.dataset.phase, phase)
+    if (phase === 'runtime-packages') assert.equal(r.elements.get('notice').textContent, '正在复制工作台所需的组件…')
+    if (phase === 'runtime-database') assert.equal(r.elements.get('notice').textContent, '正在复制数据库运行文件…')
+    r.emitStartupProgress('unrecognized')
+    assert.equal(bar.dataset.phase, phase)
+    if (phase === 'postgresql') toggle.click()
+    assert.equal(bar.dataset.animate, phase.startsWith('runtime-') ? undefined : 'true')
+  }
+  r.advance(8500)
+  assert.equal(r.elements.get('startup-elapsed').textContent, '已等待 8 秒')
+  assert.equal(toggle.textContent, '减少动画')
+  toggle.click()
+  assert.equal(bar.dataset.animate, undefined)
+  assert.equal(bar.dataset.phase, 'web-service')
+  assert.deepEqual(r.calls.map(item => item.action), ['start'])
+  r.resolve('start', { ok: false, running: false, message: '服务启动失败。' })
+  await drainMicrotasks()
+  r.emitStartupProgress('application')
+  assert.equal(r.elements.get('notice').textContent, '服务启动失败。')
+  assert.equal(bar.hidden, true)
+  assert.equal(toggle.hidden, true)
+  assert.equal(bar.dataset.phase, undefined)
+  assert.equal(r.startupProgressListenerCount(), 0)
+  assert.equal(r.timing(), false)
+})
+
+test('setup motion respects live system changes and resets on manual retry', async () => {
+  const r = createRenderer({ running: false, installed: true })
+  await drainMicrotasks()
+  const toggle = r.elements.get('startup-toggle')
+  const bar = r.elements.get('startup-motion')
+  assert.equal(toggle.hidden, true)
+  r.elements.get('start').click()
+  assert.equal(toggle.hidden, true)
+  r.emitStartupProgress('postgresql')
+  r.setReducedMotion(true)
+  assert.equal(toggle.hidden, false)
+  assert.equal(bar.dataset.phase, 'postgresql')
+  toggle.click()
+  assert.equal(bar.dataset.animate, 'true')
+  r.setReducedMotion(false)
+  assert.equal(toggle.hidden, true)
+  assert.equal(bar.dataset.animate, undefined)
+  r.setReducedMotion(true)
+  toggle.click()
+  r.resolve('start', { ok: true, running: false, message: '请重试。' })
+  await drainMicrotasks()
+  r.elements.get('start').click()
+  assert.equal(bar.dataset.phase, undefined)
+  assert.equal(bar.dataset.animate, undefined)
+  assert.equal(toggle.textContent, '开启动画')
+  r.resolve('start', { ok: true, running: true, has_admin: false })
+  await drainMicrotasks()
+  assert.equal(toggle.hidden, true)
+  assert.equal(r.timing(), false)
+})
+
+test('setup keeps an indeterminate marker visible without forcing continuous motion', () => {
+  const html = fs.readFileSync(htmlPath, 'utf8')
+  const css = fs.readFileSync(path.join(__dirname, '..', 'workbench.css'), 'utf8')
+  assert.match(html, /<button id="startup-toggle" type="button" hidden>开启动画<\/button>/)
+  assert.doesNotMatch(html.match(/<div id="startup-motion"[^>]*>/)[0], /aria-valuenow/)
+  const reduced = css.slice(css.indexOf('@media (prefers-reduced-motion:reduce)'), css.indexOf('@keyframes startup-sweep'))
+  assert.doesNotMatch(reduced, /display:\s*none/)
+  assert.match(reduced, /transform:\s*translateX\(var\(--step,\s*0%\)\)/)
+  assert.match(reduced, /\[data-animate="true"\]::after\s*\{\s*animation:\s*startup-sweep/)
+  const phases = [...reduced.matchAll(/\[data-phase="([a-z-]+)"\]\s*\{\s*--step:\s*(\d+)%/g)]
+  assert.deepEqual(phases.map(m => m[1]), ['runtime-files', 'runtime-packages', 'runtime-database', 'postgresql',
+    'application', 'business-data', 'pages-access', 'web-service'])
+  assert.deepEqual(phases.map(m => Number(m[2])), [60, 80, 100, 120, 180, 200, 220, 240])
 })
 
 test('incomplete installed startup reuses the validated hint once and manual refresh still reads status', async () => {
@@ -340,3 +471,46 @@ test('binding-code resend keeps username editable and guards a stale completion'
   renderer.elements.get('code-form').dispatch('submit')
   assert.equal(renderer.calls.filter(call => call.action === 'mail').length, 1, 'stale resend identity cannot be verified as another user')
 })
+
+test('a failed login readiness recheck invalidates stale status, but a failed page can be retried', async () => {
+  const r = createRenderer({ installed: true, healthy: true, database_running: true, has_admin: true, admin_email_state: 'ready' })
+  await drainMicrotasks()
+  assert.equal(r.calls.at(-1).action, 'open')
+  r.resolve('open', { ok: false, stage: 'console-target', message: '登录页面暂不可用' })
+  await drainMicrotasks()
+  const login = r.elements.get('open-console')
+  assert.equal(login.hidden, false)
+  login.click()
+  r.resolve('open', { ok: false, stage: 'status', message: '请重新检查服务' })
+  await drainMicrotasks()
+  assert.equal(login.hidden, true)
+  assert.equal(r.elements.get('health-state').textContent, '待检查')
+  assert.match(r.elements.get('notice').textContent, /请重新检查服务/)
+  r.elements.get('refresh').click()
+  await drainMicrotasks()
+  assert.equal(r.calls.filter(c => c.action === 'open').length, 3)
+  r.resolve('open', { ok: false, stage: 'status', message: '请重新检查服务' })
+  await drainMicrotasks()
+  assert.equal(login.hidden, true)
+})
+
+for (const initialAction of ['status', 'start']) {
+  test(`pending ${initialAction} and login recheck never present stale health as confirmed`, async () => {
+    const success = { ok: true, running: true, database_running: true, healthy: true,
+      has_admin: true, smtp_configured: true, admin_email_state: 'ready', message: '服务已启动' }
+    const r = createRenderer(success, initialAction === 'start')
+    const labels = () => ['server-state', 'database-state', 'health-state'].map(id => r.elements.get(id).textContent)
+    assert.equal(r.calls.at(-1).action, initialAction)
+    assert.deepEqual(labels(), ['检查中', '检查中', '检查中'])
+    if (initialAction === 'start') r.resolve('start', r.state)
+    await drainMicrotasks()
+    assert.equal(r.calls.at(-1).action, 'open')
+    assert.equal(r.elements.get('notice').textContent, '正在打开登录页面…')
+    assert.deepEqual(labels(), ['检查中', '检查中', '检查中'])
+    r.resolve('open', { ok: false, stage: 'status', message: '需重新检查' })
+    await drainMicrotasks()
+    assert.equal(r.elements.get('notice').textContent, '需重新检查')
+    assert.deepEqual(labels(), ['待检查', '待检查', '待检查'])
+    assert.equal(r.elements.get('open-console').hidden, true)
+  })
+}

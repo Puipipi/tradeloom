@@ -2,6 +2,7 @@ import json
 import logging
 
 from django.contrib.auth.decorators import login_required
+from django.db import transaction
 from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_protect
 from django.views.decorators.debug import sensitive_variables, sensitive_post_parameters
@@ -117,13 +118,28 @@ def website(request):
             data = _payload(request, ("text", "revision"))
             if set(data) != {"text", "revision"}:
                 raise ValueError()
-            if not website_notice.replace(data["text"], data["revision"]):
-                status_code, detail = 409, "公告已更新，请重新查看后确认。"
-            else:
-                audit.info("website_notice_changed actor_id=%s", request.user.pk)
+            before = data["revision"]
+            with transaction.atomic():
+                changed = website_notice.replace(data["text"], before)
+                notice = website_notice.current(include_previous=True)
+                if not changed:
+                    status_code, detail = 409, "公告已更新，请重新查看后确认。"
+                else:
+                    # The guarded update copies the old revision only for a nonempty notice.
+                    had_text = notice.get("previous", {}).get("revision") == before
+                    if notice["text"]:
+                        action = "replace" if had_text else "publish"
+                    else:
+                        action = "withdraw" if had_text else "clear_empty"
+                    actor, after = request.user.pk, notice["revision"]
+                    transaction.on_commit(lambda: audit.info(
+                        "website_notice_changed actor_id=%s action=%s revision_before=%s revision_after=%s",
+                        actor, action, before, after), robust=True)
         except (ValueError, TypeError):
-            return JsonResponse({"detail": "公告须为至多500个字符，并提供当前版本。"}, status=400)
-    payload = {"notice": website_notice.current(), "can_write": can_write}
+            return JsonResponse({"detail": "请填写 1 至 500 字的有效公告和当前版本。撤下请使用「撤下公告」。"}, status=400)
+    else:
+        notice = website_notice.current(include_previous=can_write)
+    payload = {"notice": notice, "can_write": can_write}
     if detail:
         payload["detail"] = detail
     response = JsonResponse(payload, status=status_code)

@@ -1,4 +1,73 @@
 (() => {
+  // The editor also works without a drawing context. Recheck values on navigation:
+  // accessibility tools and restored form state need not fire an input event.
+  const form = document.getElementById("portable-editor");
+  const refreshDraft = form && guardDraft(form);
+
+  function guardDraft(editor) {
+    const note = document.getElementById("portable-unsaved");
+    const question = document.getElementById("portable-question");
+    const stay = document.getElementById("portable-stay");
+    const discard = document.getElementById("portable-discard");
+    const fields = Array.from(editor.querySelectorAll('input:not([type="hidden"]), select'));
+    let source, departure;
+    const changed = field => {
+      if (field.tagName !== "SELECT") return field.validity?.badInput || field.value !== field.defaultValue;
+      const initial = Array.from(field.options).findIndex(option => option.defaultSelected);
+      return field.selectedIndex !== Math.max(initial, 0);
+    };
+    // Rejected input may be in the defaults (400) or alongside the current version (409).
+    const dirty = () => editor.hasAttribute("data-pending") || fields.some(changed);
+    const refresh = () => {
+      departure = null;
+      question.hidden = true;
+      discard.removeAttribute("href");
+      note.hidden = !dirty();
+    };
+    const normalClick = event => !event.defaultPrevented && event.button === 0 &&
+      !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey;
+    for (const link of document.querySelectorAll("[data-portable-leave]")) {
+      link.addEventListener("click", event => {
+        // The desktop host may retarget the workbench link to a sibling panel.
+        if (!normalClick(event) || (link.target && link.target !== "_self")) return;
+        refresh();
+        if (note.hidden) return;
+        event.preventDefault();
+        source = link;
+        discard.href = link.href;
+        question.hidden = false;
+        stay.focus();
+      });
+    }
+    const keep = () => {
+      refresh();
+      source.focus();
+    };
+    stay.addEventListener("click", keep);
+    question.addEventListener("keydown", event => {
+      if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+      event.preventDefault();
+      keep();
+    });
+    discard.addEventListener("click", event => {
+      if (normalClick(event) && !question.hidden) departure = event;
+    });
+    editor.addEventListener("submit", event => { departure = event; });
+    editor.addEventListener("input", refresh);
+    editor.addEventListener("change", refresh);
+    window.addEventListener("pageshow", refresh);
+    window.addEventListener("beforeunload", event => {
+      // A later listener may veto submission. Never obstruct a policy-forced exit.
+      const allowed = departure && !departure.defaultPrevented;
+      departure = null;
+      if (!editor.isConnected || allowed || !dirty()) return;
+      event.preventDefault();
+      event.returnValue = true;
+    });
+    refresh();
+    return refresh;
+  }
+
   const data = document.getElementById("portable-graph-data");
   if (!data) return;
   const {nodes, edges} = JSON.parse(data.textContent);
@@ -19,8 +88,10 @@
   const height = 46;
   const points = nodes.map(node => ({x: translateX.point(node.x), y: translateY.point(node.y)}));
   // Leave room to move the rightmost and bottommost nodes in the same view.
-  canvas.width = Math.max(...points.map(point => point.x)) + width + 96;
-  canvas.height = Math.max(...points.map(point => point.y)) + height + 96;
+  const stageWidth = Math.max(...points.map(point => point.x)) + width + 96;
+  const stageHeight = Math.max(...points.map(point => point.y)) + height + 96;
+  canvas.style.width = stageWidth + "px";
+  canvas.style.height = stageHeight + "px";
   canvas.hidden = false;
   document.getElementById("portable-graph-hint").hidden = false;
 
@@ -28,7 +99,7 @@
     const style = getComputedStyle(canvas);
     const theme = name => style.getPropertyValue(name).trim();
     context.fillStyle = theme("--bg");
-    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.fillRect(0, 0, stageWidth, stageHeight);
     context.strokeStyle = theme("--dim");
     context.fillStyle = context.strokeStyle;
     for (const [start, end] of edges) {
@@ -52,7 +123,7 @@
       context.fill();
     }
 
-    context.font = "14px sans-serif";
+    context.font = (theme("--wb-font-body") || "14px") + " " + (theme("--wb-font-family") || "sans-serif");
     context.textBaseline = "middle";
     points.forEach(({x, y}, index) => {
       context.fillStyle = theme("--panel");
@@ -83,8 +154,8 @@
     drag.moved = true;
     drag.handle.classList.add("is-dragging");
     const {index, originalPoint, originalNode} = drag;
-    const pointX = bound(originalPoint.x + dx, 0, canvas.width - width);
-    const pointY = bound(originalPoint.y + dy, 0, canvas.height - height);
+    const pointX = bound(originalPoint.x + dx, 0, stageWidth - width);
+    const pointY = bound(originalPoint.y + dy, 0, stageHeight - height);
     const x = bound(originalNode.x + Math.round((pointX - originalPoint.x) / translateX.scale), -coordinateLimit, coordinateLimit);
     const y = bound(originalNode.y + Math.round((pointY - originalPoint.y) / translateY.scale), -coordinateLimit, coordinateLimit);
     nodes[index] = {...nodes[index], x, y};
@@ -109,6 +180,7 @@
     for (const axis of ["x", "y"]) {
       document.querySelector(`input[name="${axis}_${index}"]`).value = nodes[index][axis];
     }
+    refreshDraft?.();
   }
 
   points.forEach((point, index) => {
@@ -132,6 +204,25 @@
     stage.append(handle);
   });
 
-  draw();
+  // Only the bitmap uses device pixels. Cap large graphs at 2x, and keep
+  // pointer coordinates and the stored layout in CSS pixels on every screen.
+  let resolution;
+  function resizeBitmap() {
+    const ratio = window.devicePixelRatio || 1;
+    const scale = Math.min(2, Math.max(1, ratio));
+    canvas.width = Math.round(stageWidth * scale);
+    canvas.height = Math.round(stageHeight * scale);
+    context.setTransform(canvas.width / stageWidth, 0, 0, canvas.height / stageHeight, 0, 0);
+    draw();
+    resolution?.removeEventListener("change", resizeBitmap);
+    resolution = matchMedia("(resolution: " + ratio + "dppx)");
+    resolution.addEventListener("change", resizeBitmap);
+  }
+  resizeBitmap();
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", draw);
+  // Desktop themes also change independently of the OS. Observe only the
+  // root so moving a node cannot trigger an extra drawing pass.
+  new MutationObserver(draw).observe(document.documentElement, {
+    attributes: true, attributeFilter: ["data-color-scheme", "style"],
+  });
 })();

@@ -10,7 +10,7 @@
 )
 $ErrorActionPreference = 'Stop'
 function Write-InstallStartupStage([string]$Stage) {
-  if ($EmitStartupStages -and $Stage -in @('postgresql', 'application')) {
+  if ($EmitStartupStages -and $Stage -cin @('runtime-packages', 'runtime-database', 'postgresql', 'application')) {
     [Console]::Out.WriteLine("TL_SERVER_STAGE:$Stage")
   }
 }
@@ -222,13 +222,19 @@ if ($SelectAvailablePorts) {
   $PostgresPort = Select-InstallPort $PostgresPort $Port
   $Port = Select-InstallPort $Port $PostgresPort
 }
-if (Get-NetTCPConnection -State Listen -LocalPort $PostgresPort -ErrorAction SilentlyContinue) {
+# Progress-enabled GUI setup only. Recheck each port immediately before
+# the independent bind, then obtain a new owner snapshot after pg_ctl.
+$guiSetup = $EmitStartupStages -and $DeferAdministratorSetup -and -not $ExternalHttpsUrl
+if ($guiSetup) { . (Join-Path $PSScriptRoot 'EnterpriseWebProcess.ps1') }
+$startup = if ($guiSetup) { Get-EnterpriseStartupSnapshot $PostgresPort }
+if ($(if ($startup) { $startup.Rows } else { Get-NetTCPConnection -State Listen -LocalPort $PostgresPort -ErrorAction SilentlyContinue })) {
   throw "Private PostgreSQL port $PostgresPort is already in use; no data folder or existing service was changed."
 }
 Assert-FirstInstallLoopbackPort $PostgresPort 'Private PostgreSQL'
 $pgPort = $PostgresPort
 $httpsConfiguration = Get-EnterpriseHttpsConfiguration -ExternalHttpsUrl $ExternalHttpsUrl
-if (Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue) {
+$startup = if ($guiSetup) { Get-EnterpriseStartupSnapshot $Port }
+if ($(if ($startup) { $startup.Rows } else { Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue })) {
   throw "HTTP port $Port is already in use; no existing service was changed."
 }
 Assert-FirstInstallLoopbackPort $Port 'HTTP'
@@ -270,7 +276,9 @@ foreach ($entry in @('config', 'workbench', 'enterprise_portal')) {
 }
 Copy-Item -LiteralPath (Join-Path $appSource 'manage.py') -Destination $appRoot
 Copy-InstallRuntimeDirectory $sourceRuntime.Python $pythonRoot $runtimeRoot $bundledRuntimeRoot 'python'
+Write-InstallStartupStage 'runtime-packages'
 Copy-InstallRuntimeDirectory $sourceRuntime.Packages $packagesRoot $runtimeRoot $bundledRuntimeRoot 'python-packages'
+Write-InstallStartupStage 'runtime-database'
 Copy-InstallRuntimeDirectory $sourceRuntime.Postgres $postgresRoot $runtimeRoot $bundledRuntimeRoot 'postgresql'
 
 $pgData = Join-Path $dataPath 'postgres-data'
@@ -341,7 +349,9 @@ if ($LASTEXITCODE -ne 0) { throw 'The private PostgreSQL process is not running;
 $ownedPgPid = 0
 $postmasterFile = Join-Path $pgData 'postmaster.pid'
 if (-not (Test-Path -LiteralPath $postmasterFile) -or -not [int]::TryParse((Get-Content -LiteralPath $postmasterFile -TotalCount 1), [ref]$ownedPgPid)) { throw 'Cannot verify the private PostgreSQL PID; no SQL was sent.' }
-$pgListeners = @(Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $pgPort -State Listen -ErrorAction SilentlyContinue)
+$startup = if ($guiSetup) { Get-EnterpriseStartupSnapshot $pgPort }
+if ($startup) { $pgListeners = @($startup.Rows | Where-Object LocalAddress -eq '127.0.0.1') }
+else { $pgListeners = @(Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $pgPort -State Listen -ErrorAction SilentlyContinue) }
 if ($ownedPgPid -le 0 -or $pgListeners.Count -ne 1 -or $pgListeners[0].OwningProcess -ne $ownedPgPid) { throw 'PostgreSQL listener ownership does not match this installation; no SQL was sent.' }
 
 $env:PGPASSWORD = $pgAdminPassword

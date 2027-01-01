@@ -1,5 +1,7 @@
+  {% if can_add and caps.records_read and not caps.owner_tools or enterprise_business_pane and caps.owner_tools %}
+  {% load static %}<script src="{% static 'enterprise_portal/registration-tabs.js' %}?v=rc61-overview-focus" defer></script>
+  {% endif %}
   {% if can_add and caps.records_read and not caps.owner_tools %}
-  {% load static %}<script src="{% static 'enterprise_portal/registration-tabs.js' %}" defer></script>
   <div class="record-switch" role="group" aria-label="工厂登记">
     <a href="#record-new">新增登记</a>　<a href="#record-log">登记历史</a>
   </div>
@@ -9,6 +11,7 @@
       <h2>登记业务记录</h2>
       <form class="entry-form{% if enterprise_business_pane %} field{% endif %}" method="post" action="{% if desktop_overview %}{% url 'enterprise-workbench-overview' %}{% else %}/enterprise/entries{% endif %}">
         {% csrf_token %}
+        <input type="hidden" name="submission_id" value="{{ entry_submission_id }}">
         {% if can_view_business %}<label>关联业务批次
           <select name="task_id"><option value="">不关联</option>{% for task in tasks %}<option value="{{ task.id }}">{{ task.title }}（{{ task.id }}）</option>{% endfor %}</select>
         </label>{% endif %}
@@ -29,7 +32,8 @@
     </section>
   {% endif %}
 
-  <section id="record-log"{% if enterprise_business_pane %} class="panel"{% endif %}>
+  <section id="record-log"{% if entry_saved %} tabindex="-1" aria-labelledby="record-confirmation"{% endif %}{% if enterprise_business_pane %} class="panel"{% endif %}>
+    {% if entry_saved %}<p id="record-confirmation" role="status"><strong>登记已保存</strong></p>{% endif %}
     <h2>可访问的登记记录</h2>
     {% if entries %}<ul>{% for entry in entries %}<li>{{ entry.created_at }} · {{ entry.created_by.get_username }}{% if can_view_business and entry.task %} · {{ entry.task.title }}{% endif %}{% if entry.factory_group %} · {{ entry.factory_group.name }}{% endif %} · {{ entry.body }}</li>{% endfor %}</ul>{% else %}<p>暂无可访问的登记记录。</p>{% endif %}
   </section>

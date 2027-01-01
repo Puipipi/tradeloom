@@ -26,9 +26,13 @@ else:
     ALLOWED_HOSTS = ["127.0.0.1", "localhost"]
 
 INSTALLED_APPS = [
+    # Workbench records now reference owners and enterprise quotes. Register
+    # their migrations here too, without changing the local URL configuration.
+    "django.contrib.auth",
     "django.contrib.contenttypes",
     "django.contrib.staticfiles",
     "workbench",
+    "enterprise_portal",
 ]
 
 MIDDLEWARE = [

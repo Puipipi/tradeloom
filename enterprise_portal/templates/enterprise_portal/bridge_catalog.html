@@ -1,0 +1,44 @@
+{% if conn.enabled and order %}
+<section aria-labelledby="catalog-title">
+<div class="row">
+  <h2 id="catalog-title" class="expand">本单待补的基础资料</h2>
+  {% if queue %}<a href="?tab=masters&amp;order={{ order.pk }}&amp;suggest=1">{% if catalog %}重新查找{% else %}查找 ERPNext 已有资料{% endif %}</a>{% endif %}
+</div>
+{% if not queue %}
+<p>请先回到<a href="?tab=orders&amp;order={{ order.pk }}">订单与单据</a>，把本单纳入核对。</p>
+{% elif catalog %}
+<p>{{ order.number }} · {{ catalog.company }} · {{ catalog.currency }}　缺 {{ catalog.rows|length }} 项，其中 {{ catalog.available }} 项有候选。</p>
+{% if catalog.rows %}
+<p>客户、供应商和物料按编号或名称匹配。请逐项核对，同名记录须分辨编号。单位取自对应物料，需同时选择物料或先绑定物料。仓库和科目按公司与用途列出。</p>
+<form method="post" action="?tab=masters&amp;order={{ order.pk }}">
+  <div class="table"><table>
+    <thead><tr><th scope="col">用途</th><th scope="col">织贸资料</th><th scope="col">选择 ERPNext 记录</th></tr></thead>
+    <tbody>
+    {% for row in catalog.rows %}
+    <tr>
+      <th scope="row">{{ row.label }}</th>
+      <td>{{ row.source|default:"本账套共用" }}</td>
+      <td>{% if row.options %}
+        <select name="{{ row.field }}" aria-label="{{ row.label }} · {{ row.source|default:'本账套共用' }}">
+          <option value="">暂不绑定</option>
+          {% for option in row.options %}<option value="{{ option.value }}">{{ option.text }}</option>{% endfor %}
+        </select>
+        {% if row.options|length > 1 %}<small>有多个候选，请核对后选择。</small>{% endif %}
+      {% else %}未找到可用候选，请用单项查找核对。{% endif %}
+      {% if row.truncated %}<small>只检查了前 30 条，更多记录请用单项查找。</small>{% endif %}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% if catalog.available %}
+    <p>仅补充选中的空缺，映射供本账套其他订单共用。不会在 ERPNext 新建或修改资料。预览有效期 15 分钟。</p>
+    {% include "enterprise_portal/bridge_token.html" with explicit="已逐项核对所选记录、所属公司与单位，确认绑定" %}
+    <button name="action" value="catalog">核验并绑定所选资料</button>
+  {% endif %}
+</form>
+{% else %}<p>本单在已启用的业务范围内没有待补映射。</p>{% endif %}
+{% else %}
+<p>可一次查看缺少的映射。查找只读，已有绑定保持不变。</p>
+{% endif %}
+</section>
+{% endif %}

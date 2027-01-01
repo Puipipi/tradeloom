@@ -1,10 +1,13 @@
 """Persistent, bounded public-HTML frontier and local company-level assessment."""
 
+import json
 import re
+from time import time
 from django.db import connection, transaction
+from django.utils import timezone
 
 from workbench.models import ProspectCompany, ProspectPage, ProspectPass, ProspectSearch
-from . import local_model, pages, routes, sites
+from . import german, local_model, pages, routes, sites
 
 BATCH = 5
 MAX_VISITS = 75
@@ -62,21 +65,86 @@ def start(mode, product, market, usage="", url="", notes="", *, owner=None, mark
     return search
 
 
-def record_company(search, name, website, identity, facts, changed):
+def _email_page_clipped(page):
+    lines = page["lines"]
+    return (len(lines) >= 3000 or len(page["emails"]) >= 30 or len(page.get("org_fields", [])) >= 30
+            or len(page["title"]) >= 220 or any(len(line) >= 500 for line in lines))
+
+
+def _review_emails(evidence, previous_count, website, page):
+    """Only a fresh, readable snapshot of the same source can change an email's status."""
+    if not page or page.get("access") or not website or pages.host(page["url"]) != pages.host(website):
+        return False
+    lines = page["lines"]
+    if pages.challenge_document(page):
+        return False
+    # At a parser limit, an omitted address might simply lie past the cut.
+    partial = _email_page_clipped(page) or bool(page.get("contact_scope"))
+    # inspect emits only the first inline address. An older address can still be second.
+    addresses = {value.casefold() for value in page["emails"] + pages.EMAIL.findall(" ".join([page["title"], *lines]))}
+    if page.get("contact_scope"):
+        addresses.clear()
+    addresses.update(v.casefold() for k, v in page.get("org_fields", []) if k == "email")
+    if not addresses and not any(line.strip() and line != page["title"] for line in lines):
+        return False
+    today = timezone.localdate().isoformat()
+    updated = False
+    for index, item in enumerate(evidence):
+        if item["kind"] != "contact" or item["url"] != page["url"]:
+            continue
+        before = item.copy()
+        if item["quote"].casefold() in addresses:
+            if index >= previous_count:
+                item.setdefault("first_seen_on", today)
+            item["last_seen_on"] = today
+            item.pop("unconfirmed_on", None)
+        elif index < previous_count and not partial:
+            item["unconfirmed_on"] = today
+        updated |= item != before
+    return updated
+
+
+def _has_contact(evidence):
+    return any(f["kind"] in {"contact", "contact_page", "phone"} and not f.get("unconfirmed_on") for f in evidence)
+
+
+def record_company(search, name, website, identity, facts, changed, *, page=None, cached=True):
+    observed_page = page if cached is False else None
     if not facts:
-        return
-    c, created = ProspectCompany.objects.get_or_create(
-        search=search, identity=pages.digest(identity), defaults={"website": website, "name": name[:250]}
-    )
+        if not observed_page:
+            return
+        c = search.companies.filter(identity=pages.digest(identity)).first()
+        if not c:
+            return
+        created = False
+    else:
+        c, created = ProspectCompany.objects.get_or_create(
+            search=search, identity=pages.digest(identity), defaults={"website": website, "name": name[:250]}
+        )
     keys = {(f["kind"], f["url"], f["quote"]) for f in c.evidence}
+    # Leave room for qualifying evidence on later pages without renumbering existing references.
+    supplemental = {"social":8, "product_line":10, "company_intro":2}
+    seen = {(f["kind"],f["quote"].casefold()) for f in c.evidence if f["kind"] in supplemental}
+    for kind,_ in seen:
+        supplemental[kind] -= 1
     fresh = []
     for f in facts:
         key = (f["kind"], f["url"], f["quote"])
+        if f["kind"] in supplemental:
+            pair = (f["kind"],f["quote"].casefold())
+            if pair in seen or supplemental[f["kind"]]<=0:
+                continue
+            seen.add(pair)
+            supplemental[f["kind"]] -= 1
         if key not in keys:
             keys.add(key)
-            fresh.append(f)
-    if fresh:
-        c.evidence = (c.evidence + fresh)[:60]
+            fresh.append(f.copy())
+    previous_count = len(c.evidence)
+    c.evidence.extend(fresh[:max(0, 60 - previous_count)])
+    reviewed = _review_emails(c.evidence, previous_count, c.website or website, observed_page)
+    if not facts and not reviewed:
+        return
+    if fresh or reviewed:
         if not c.website:
             c.website = website
         c.save(update_fields=["evidence", "website"])
@@ -113,7 +181,30 @@ def enqueue(search, new, receipt, depth):
     search.frontier = list(pending.values())
 
 
-def cached_page(url, allowed_hosts=(), recheck=False):
+class _DeniedDocument(pages.SourceError):
+    """A refusal page can arrive with HTTP 200. Do not invent an HTTP error code."""
+
+
+def _check_access(page):
+    # Limit detection to explicit notices at the start of a title or opening line.
+    for raw in [page.get("title", ""), *page.get("lines", [])[:3]]:
+        if re.match(r"^(?:(?:error\s*)?403\s*[-:|–—]?\s*)?"
+                    r"(?:access (?:is )?denied|forbidden(?=$|\s*[:.!|–—-])|you (?:do not|don't) have permission to access"
+                    r"|you have been blocked|访问被拒绝|拒绝访问|禁止访问)(?:$|[\s.:!|–—。！：-])",
+                    raw.strip(), re.I):
+            raise _DeniedDocument("页面明确拒绝访问，已停止读取")
+
+
+def _attributable_page(page):
+    # The parser preserves declarations from individually valid JSON-LD blocks.
+    # If another block is broken, those fields are insufficient for company import.
+    if page.get("contact_scope") != "incomplete":
+        return page
+    products = [field for field in page.get("org_fields", []) if field[0] == "product_line"]
+    return {**page, "org_fields": products}
+
+
+def cached_page(url, allowed_hosts=(), recheck=False, *, refresh_from=None):
     identity = pages.digest(pages.canonical(url))
     # Across independent search criteria, only one caller fetches this same URL at once.
     if connection.vendor == "postgresql":
@@ -122,7 +213,12 @@ def cached_page(url, allowed_hosts=(), recheck=False):
             if not cursor.fetchone()[0]:
                 raise pages.SourceError("同一公开网页由另一批次读取，将稍后重试")
     hit = ProspectPage.objects.filter(identity=identity).first()
-    refresh = (
+    # Check the shared cache again under the existing per-URL lock.
+    if refresh_from is not None and (
+        not hit or hit.pk != refresh_from.pk or hit.url != url or hit.content != refresh_from.content
+    ):
+        raise pages.SourceError("缓存已变化，请重新打开后核对")
+    refresh = refresh_from is not None or (
         hit
         and recheck
         and (hit.content.get("access") == "browser_challenge" or pages.challenge_document(hit.content))
@@ -134,10 +230,16 @@ def cached_page(url, allowed_hosts=(), recheck=False):
             raise pages.ChallengeError()
         if allowed_hosts and pages.host(hit.content["url"]) not in allowed_hosts:
             raise pages.SourceError("公司资料页重定向到其他域名")
-        return hit.content, True
+        _check_access(hit.content)
+        return _attributable_page(hit.content), True
     try:
-        page = pages.fetch(url, allowed_hosts=allowed_hosts) if allowed_hosts else pages.fetch(url)
+        if refresh_from is not None:
+            page = pages.fetch(url, allowed_hosts=allowed_hosts, follow_redirects=False)
+        else:
+            page = pages.fetch(url, allowed_hosts=allowed_hosts) if allowed_hosts else pages.fetch(url)
     except pages.ChallengeError as exc:
+        if refresh_from is not None:
+            raise
         ProspectPage.objects.update_or_create(
             identity=identity,
             defaults=dict(
@@ -146,11 +248,93 @@ def cached_page(url, allowed_hosts=(), recheck=False):
             ),
         )
         raise
+    _check_access(page)
+    page = _attributable_page(page)
+    if refresh_from is not None:
+        readable = any(line.strip() and line != page["title"] for line in page["lines"])
+        has_email = page["emails"] or any(k == "email" for k, _ in page.get("org_fields", []))
+        if page.get("contact_scope"):
+            raise pages.SourceError("公司归属不唯一或页面声明不完整，无法核对邮箱")
+        if (page["url"] != url or page.get("access") or pages.challenge_document(page)
+                or _email_page_clipped(page) or not (readable or has_email)):
+            raise pages.SourceError("未能完整读取原页面")
     ProspectPage.objects.update_or_create(identity=identity, defaults={"url": url, "content": page})
     final = pages.digest(pages.canonical(page["url"]))
     if final != identity:
         ProspectPage.objects.get_or_create(identity=final, defaults={"url": page["url"], "content": page})
     return page, False
+
+
+def email_recheck_target(search):
+    """Only the exact, previously read direct page with saved email evidence."""
+    site = search.site
+    url = site.get("url")
+    if (site.get("usage") != "direct" or site.get("status") != "已读取" or not search.owner_key
+            or search.market_trial_id or not url or pages.safe_url(url) != url
+            or pages.canonical(url) not in search.visited):
+        return
+    host = pages.host(url)
+    if any(v.get("retry_at", {}).get(host, 0) > time() for v in search.yields.values()):
+        return
+    last = search.passes.order_by("-pk").values_list("pk", flat=True).first()
+    hit = ProspectPage.objects.filter(identity=pages.digest(pages.canonical(url)), url=url).first()
+    if (not last or not hit or hit.content.get("url") != url or hit.content.get("access")
+            or pages.challenge_document(hit.content)):
+        return
+    company = search.companies.filter(identity=pages.digest(host)).first()
+    if (not company or pages.host(company.website) != host
+            or not any(f["kind"] == "contact" and f["url"] == url for f in company.evidence)):
+        return
+    # The form contains only a version. Resolve the owner, page and target again on POST.
+    version = pages.digest(json.dumps([search.owner_key, search.pk, last, hit.pk, hit.content,
+                                       company.pk, company.evidence], sort_keys=True))
+    return version, hit, company
+
+
+@transaction.atomic
+def recheck_email(search_id, *, owner, version):
+    search = ProspectSearch.objects.select_for_update().filter(pk=search_id, owner_key=str(owner.pk)).first()
+    target = email_recheck_target(search) if search else None
+    if not target or version != target[0]:
+        return False
+    _, hit, company = target
+    url = hit.url
+    host = pages.host(url)
+    receipt = dict(fetched=0, cached=0, duplicates=0, assessed=0, errors=[], steps=[], next="请人工核对邮箱线索")
+    try:
+        page, cached = cached_page(url, allowed_hosts=(host,), refresh_from=hit)
+    except pages.SourceError as exc:
+        receipt["errors"].append(f"{url} · {exc} · 保留上次记录")
+        delay = exc.delay or (60 if exc.status == 429 else 0)
+        if delay:
+            source_yield(search, url).setdefault("retry_at", {})[host] = int(time()) + delay + 1
+            receipt["next"] = f"请至少等待 {delay} 秒后再手动核对"
+    else:
+        _, words, country = routes.criteria(search.mode, search.product, search.market)
+        job = dict(kind="contact", url=url, name=company.name, website=company.website)
+        _, _, facts = routes.inspect(page, job, search.mode, words, country)
+        emails = [f for f in facts if f["kind"] == "contact" and f["url"] == url]
+        stored = record_company(search, company.name, company.website, host, emails, {}, page=page, cached=cached)
+        current = stored[0] if stored else company
+        if stored:
+            current.assessment["contact"] = _has_contact(current.evidence)
+            current.save(update_fields=["assessment"])
+
+        def active(row):
+            return {f["quote"] for f in row.evidence
+                    if f["kind"] == "contact" and f["url"] == url and not f.get("unconfirmed_on")}
+
+        present = active(current)
+        if any(f["quote"] not in present for f in emails):
+            outcome = "证据已满，新增邮箱未全部保存，请人工核对原页"
+        else:
+            outcome = "本页邮箱线索未变" if active(company) == present else "本页邮箱线索有变化"
+        receipt["fetched"] = 1
+        receipt["steps"].append(dict(url=url, reason="操作员单页核对", outcome=outcome))
+    # Consume the version even on failure. Never enqueue, retry, rank or change review decisions here.
+    search.save(update_fields=["yields", "updated"])
+    ProspectPass.objects.create(search=search, receipt=receipt)
+    return True
 
 
 def ranking(search, job):
@@ -237,6 +421,21 @@ def expand_across_companies(search, company_host, terms, receipt):
                 break
 
 
+def _assess_site(search, words, german_terms, evidence):
+    """Use the same product checks for source counts, term expansion and the final result."""
+    status, reason = routes.assess(search.mode, evidence, words)
+    if status == "匹配" and search.mode == "retailer" and search.site.get("usage") == "reference":
+        if not sites.target_fit(search.site, evidence):
+            return "待核实", "已发现相关渠道，官网产品证据尚未确认参考商品的具体规格"
+    if status == "匹配" and search.mode == "retailer" and search.site.get("usage") == "direct":
+        target = {"terms": [{"term": m[0], "source": "操作员填写的产品"} for m in sites.TERM.finditer(words)]}
+        if not sites.target_fit(target, evidence) and not (
+            german_terms and german.specific_fit(sites.specific_terms(target), evidence)
+        ):
+            return "待核实", "官网产品证据尚未确认指定商品的具体规格"
+    return status, reason
+
+
 @transaction.atomic
 def advance(search_id, *, owner=None, recheck_pass=None):
     search_query = ProspectSearch.objects.select_for_update().filter(pk=search_id)
@@ -270,29 +469,39 @@ def advance(search_id, *, owner=None, recheck_pass=None):
             ),
         )
     _, words, country = routes.criteria(search.mode, search.product, search.market)
+    german_terms = german.product_pattern(search.product, search.market) if search.site.get("usage") == "direct" else None
     receipt = dict(
         fetched=0, cached=0, duplicates=0, assessed=0, steps=[], errors=[], terms=[], expansions=[], next=""
     )
     changed = {}
     promoted = set()
     deferred = []
-    rate_limited = set()
+    # Retain per-host waits across batches and manual retry of the same search.
+    now = int(time())
+    waiting = {}
+    for stats in search.yields.values():
+        for domain,end in list(stats.get("retry_at",{}).items()):
+            if end<=now:
+                del stats["retry_at"][domain]
+            else:
+                waiting[domain] = max(waiting.get(domain,0),end)
     new_seen = set(search.visited)
     for _ in range(1 if recheck else BATCH):
         if not search.frontier or (not recheck and len(new_seen) >= MAX_VISITS):
             break
         if not recheck:
             search.frontier.sort(key=lambda t: -ranking(search, t))
-        job = search.frontier.pop(0)
+        eligible = next((i for i,t in enumerate(search.frontier)
+                         if pages.host(t["url"]) not in waiting),None)
+        if eligible is None or (recheck and eligible!=0):
+            break
+        job = search.frontier.pop(eligible)
         source = job.get("source", job["url"])
         stats = source_yield(search, source)
         key = pages.canonical(job["url"])
         if not key or key in new_seen:
             receipt["duplicates"] += 1
             stats["dry"] += 1
-            continue
-        if pages.host(job["url"]) in rate_limited:
-            deferred.append(job)
             continue
         try:
             same_site_child = job.get("depth", 0) and (
@@ -301,18 +510,21 @@ def advance(search_id, *, owner=None, recheck_pass=None):
             allowed_hosts = tuple(search.site["aliases"]) if same_site_child else ()
             page, cached = cached_page(job["url"], allowed_hosts, recheck=recheck)
         except pages.SourceError as exc:
+            delay = exc.delay or (60 if exc.status==429 else 0)
+            if delay:
+                domain = pages.host(job["url"])
+                waiting[domain] = int(time()) + delay + 1
+                stats.setdefault("retry_at",{})[domain] = waiting[domain]
             if search.site and key == pages.canonical(search.site["url"]):
                 search.site["status"] = str(exc)
-                if recheck or exc.status in {401, 403} or isinstance(exc, pages.ChallengeError):
+                if (recheck and not delay) or exc.status in {401, 403} or isinstance(exc, (pages.ChallengeError, _DeniedDocument)):
                     receipt["errors"].append(f"{job['url']} · {exc}")
                     continue
-            if isinstance(exc, pages.ChallengeError):
+            if isinstance(exc, (pages.ChallengeError, _DeniedDocument)) or exc.status in (401,403,404,410):
                 receipt["errors"].append(f"{job['url']} · {exc}")
                 search.visited.append(key)
                 new_seen.add(key)
                 continue
-            if getattr(exc, "status", None) == 429:
-                rate_limited.add(pages.host(job["url"]))
             stats["dry"] += 1
             job["attempts"] = job.get("attempts", 0) + 1
             job["priority"] = 10
@@ -338,7 +550,9 @@ def advance(search_id, *, owner=None, recheck_pass=None):
             step["outcome"] = "参考公司自身，跳过"
             continue
         if search.site.get("usage") == "direct" and depth == 0:
-            search.site["status"] = "已读取"
+            readable = any(line != page["title"] for line in page["lines"])
+            search.site["status"] = ("已读取" if readable or page["links"] or page.get("org_fields") else
+                                     "已读取网页，但没有可提取的正文或入口。可补充官网公开说明，不能据此判断没有业务。")
             if pages.host(page["url"]) not in search.site["aliases"]:
                 search.site["aliases"].append(pages.host(page["url"]))
         if kind in DIRECTORIES:
@@ -384,6 +598,8 @@ def advance(search_id, *, owner=None, recheck_pass=None):
                 stats["dry"] += 1
             continue
         name, website, facts = routes.inspect(page, job, search.mode, words, country)
+        if german_terms and not any(f["kind"] == "exclude" for f in facts):
+            facts = german.review(page, search.mode, german_terms, facts)
         identity = pages.host(website) if website else pages.canonical(page["url"])
         if kind == "profile":
             old = search.companies.filter(identity=pages.digest(pages.canonical(job["url"]))).first()
@@ -398,9 +614,11 @@ def advance(search_id, *, owner=None, recheck_pass=None):
                     old.name = name
                     old.website = website
                     old.save(update_fields=["identity", "name", "website"])
-        stored = record_company(search, name, website, identity, facts, changed)
+        stored = record_company(
+            search, name, website, identity, facts, changed, page=page, cached=cached
+        )
         combined = stored[0].evidence if stored else facts
-        qualified = routes.assess(search.mode, combined, words)[0] == "匹配"
+        qualified = _assess_site(search, words, german_terms, combined)[0] == "匹配"
         if stored and stored[1]:
             stats["new"] += 1
         if (
@@ -423,7 +641,10 @@ def advance(search_id, *, owner=None, recheck_pass=None):
             next_tasks = [
                 t for t in next_tasks if not t.get("url", "").split("?", 1)[-1].startswith(("q=", "s="))
             ]
-            next_tasks.extend(sites.verification_links(page, job))
+            if not page.get("contact_scope"):
+                next_tasks.extend(sites.verification_links(page, job))
+            if german_terms:
+                next_tasks.extend(german.site_links(page, german_terms, name, website))
         for t in next_tasks:
             t["source"] = source
         expand_across_companies(search, pages.host(website), new_terms, receipt)
@@ -434,27 +655,28 @@ def advance(search_id, *, owner=None, recheck_pass=None):
         enqueue(search, sorted(next_tasks, key=lambda t: -t["priority"])[:18], receipt, depth + 1)
         step["outcome"] = f"新增 {len(search.frontier) - before} 条可继续的链接"
     search.frontier += deferred
+    if waiting:
+        receipt["waits"] = [{"domain":domain, "seconds":max(0,end-int(time()))}
+                            for domain,end in sorted(waiting.items())]
     companies = list(changed.values())
     for c in companies:
-        status, reason = routes.assess(search.mode, c.evidence, words)
-        if status == "匹配" and search.mode == "retailer" and search.site.get("usage") == "direct":
-            terms = [{"term": m[0], "source": "操作员填写的产品"} for m in sites.TERM.finditer(words)]
-            if not sites.target_fit({"terms": terms}, c.evidence):
-                status, reason = "待核实", "官网产品证据尚未确认指定商品的具体规格"
-        if status == "匹配" and search.mode == "retailer" and search.site.get("usage") == "reference":
-            if not sites.target_fit(search.site, c.evidence):
-                status, reason = "待核实", "已发现相关渠道，官网产品证据尚未确认参考商品的具体规格"
+        status, reason = _assess_site(search, words, german_terms, c.evidence)
         c.assessment = {
             "status": status,
             "reason": reason,
-            "contact": any(f["kind"] in {"contact", "contact_page", "phone"} for f in c.evidence),
+            "contact": _has_contact(c.evidence),
         }
     search.frontier.sort(key=lambda t: -ranking(search, t))
-    margin, next_index, model_note = (
-        local_model.assess(companies, search.frontier)
-        if companies
-        else ({}, None, "无新增公司证据，未重复评估")
-    )
+    margin, next_index, model_note = {}, None, "无新增公司证据，未重复评估"
+    if companies:
+        use_model = True
+        if owner is not None:
+            from enterprise_portal.prospect_budget import current
+            use_model = current(owner)[0] != "rules"
+        if use_model:
+            margin, next_index, model_note = local_model.assess(companies, search.frontier)
+        else:
+            model_note = "按搜客设置使用本地规则，未调用本机模型"
     for c in companies:
         if c.pk in margin:
             c.assessment["model"] = margin[c.pk]
@@ -469,14 +691,19 @@ def advance(search_id, *, owner=None, recheck_pass=None):
     )
     if len(new_seen) >= MAX_VISITS:
         receipt["next"] = "已达到该条件的 75 页上限"
+    elif search.frontier and all(pages.host(t["url"]) in waiting for t in search.frontier):
+        receipt["next"] = "剩余站点正在等待，请到时再点继续下一批"
     elif search.frontier:
-        receipt["next"] = search.frontier[0]["reason"]
-        selected_stats = search.yields.get(search.frontier[0].get("source", ""), {})
+        ready = next(t for t in search.frontier if pages.host(t["url"]) not in waiting)
+        receipt["next"] = ready["reason"]
+        selected_stats = search.yields.get(ready.get("source", ""), {})
         if selected_stats:
             receipt["next"] += (
                 f"（该来源累计新增 {selected_stats['new']} 家、匹配 {selected_stats['qualified']} 家、低产或重复 {selected_stats['dry']} 次）"
             )
-        receipt["next_url"] = search.frontier[0]["url"]
+        receipt["next_url"] = ready["url"]
+    elif german_terms:
+        receipt["next"] = "指定网站暂无可继续的入口，未执行全网搜索"
     else:
         receipt["next"] = (
             "公开路径已耗尽" if routes.seed(search.mode, country) else "该市场暂无已接入的公开来源"

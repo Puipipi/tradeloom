@@ -40,7 +40,7 @@
         {% endfor %}
       </div>
       {% if account %}
-        <p class="notice">登录邮箱须在“登录安全”中验证。{% if not editing %}新账号绑定邮箱后才能通过企业登录。{% endif %}{% if can_bind %} <a href="{% url 'enterprise-login-security' %}">登录安全</a>{% endif %}</p>
+        <p class="notice">{% if not editing %}请先保存账号。新账号绑定邮箱后才能登录。{% endif %}{% if can_bind %}{% if editing %}登录邮箱须在“登录安全”中验证。{% else %}请到服务端“身份与登录”验证邮箱。{% endif %} <a href="{% url 'enterprise-login-security' %}">登录安全</a>{% else %}如需绑定或更换登录邮箱，请联系服务器超级管理员在“登录安全”中操作。{% endif %}</p>
       {% else %}
         <p class="muted">在账号的“所属用户组”中管理成员。用户组权限会影响组内所有账号。</p>
       {% endif %}
@@ -53,7 +53,14 @@
             <span class="badge" data-selected aria-live="polite"></span>
           </div>
           <input type="hidden" name="present_{{ field.name }}" value="1">
-          {% if field.name == "groups" %}<p class="muted">勾选后，账号将获得对应组的权限。登记员与工厂分配请在“工厂与登记员设置”中维护。</p>{% endif %}
+          {% if field.name == "groups" %}
+            <p class="muted">账号会获得所选组的权限。普通账号如需按厂登记，可在此勾选有登记权限的组和“工厂:简称”组。工厂登记员的归属请在“工厂与登记员设置”中调整。</p>
+            {% if editing %}
+              <p class="muted">换厂不会撤回订单分工。企业老板、服务运维员和工厂登记员不能以普通同事身份接任务。恢复为可接任务的普通账号后，未撤回的任务会重新出现在“工序待办”。转岗前请老板在订单的“分配工作”里撤回不再负责的任务。</p>
+            {% else %}
+              <p class="muted">从组内新增账号时，只有无权限或仅可查看登记的普通自定义组才会预选。保存前请核对勾选项。</p>
+            {% endif %}
+          {% endif %}
           {% if field.name == "user_permissions" %}<p class="muted">直接权限与用户组权限同时生效。取消直接权限不会移除用户组授予的权限。</p>{% endif %}
           {{ field.errors }}
           <label class="people-search" hidden>筛选{{ field.label }}<input type="search" autocomplete="off" placeholder="输入名称或关键词"></label>

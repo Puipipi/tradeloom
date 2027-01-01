@@ -91,6 +91,9 @@
         <span class="status-pill {{ workflow.status }}">{{ status_label }}</span>
       </div>
     </div>
+    {% if workflow.status == "cancelled" %}
+    <p class="workflow-boundary">计划已取消。子任务、步骤和人审状态仅供核对，不代表仍在执行或等待处理。</p>
+    {% endif %}
     <dl class="workflow-meta">
       <div><dt>待人工填写</dt><dd>{{ workflow.pending_review_count }}</dd></div>
       <div><dt>待应用核验</dt><dd>{{ workflow.unresolved_review_count }}</dd></div>
@@ -155,7 +158,9 @@
       <h3>英文名称待补充</h3>
       <p>以下当前产品资料缺少人工英文名，供下一次生成前核对：</p>
       <ul>{% for hint in english_name_hints %}<li>第 {{ hint.position }} 项 · <strong>{{ hint.sku }}</strong> · {{ hint.name }}　<a href="{{ hint.review_url|business_url }}">前往当前人审项</a></li>{% endfor %}</ul>
+      {% if workflow.status != "cancelled" %}
       <p>请人工填写并提交；提交答案后还需显式应用并确认本批基础资料，再按既有恢复/生成流程继续。</p>
+      {% endif %}
       <p>这是当前资料的准备提示，不会更改已生成文件版本或其质检状态。</p>
     </aside>
     {% endif %}
@@ -265,7 +270,7 @@
         {% elif step.status == "failed" and step.retry_remaining == 0 %}
         <p class="workflow-boundary">2次错误重试额度耗尽，请人工排查。</p>
         {% endif %}
-        {% if step.interrupt_available %}
+        {% if step.interrupt_available and workflow.status != "cancelled" %}
         <form class="workflow-interrupt-form" data-testid="workflow-interrupt" data-execution-url="{{ step.interrupt_url|business_url }}" data-expected-step-id="{{ step.id }}">
           <p class="workflow-boundary">接管只标记当前执行中断，不会停止旧进程；其结果和外部副作用仍可能发生，后续重试受执行器安全能力限制。</p>
           <div class="field"><label for="interrupt-operator-{{ step.id }}">操作人标签</label><input id="interrupt-operator-{{ step.id }}" name="operator_label" maxlength="120" required></div>
@@ -332,7 +337,7 @@
         <p class="muted-text">创建于 {{ review.created_at_display }}</p>
         {% if review.source_rows %}<details><summary>来源引用</summary>{% include "workbench/workflow_reference_rows.html" with rows=review.source_rows %}</details>{% endif %}
         {% if review.status == "pending" and review.ui_kind == "image_selection" %}
-        <p class="muted-text">来源产品与冻结版本：{{ review.ui_product_display }} · RID {{ review.ui_revision_id }}。请选择一张候选图片；系统不会预选。</p>
+        <p class="muted-text">来源产品与冻结版本：{{ review.ui_product_display }} · RID {{ review.ui_revision_id }}。{% if workflow.status != "cancelled" %}请选择一张候选图片；系统不会预选。{% endif %}</p>
         {% if review.ui_image_candidates %}
         <div class="review-image-candidates">
           {% for candidate in review.ui_image_candidates %}
@@ -342,6 +347,7 @@
           </figure>
           {% endfor %}
         </div>
+        {% if workflow.status != "cancelled" %}
         <form class="review-typed-form" data-testid="review-typed-form" data-submit-url="{% business_path '/api/workflow-tasks/' workflow.id '/reviews/' review.id '/submit' %}" data-review-key="{{ review.review_key }}" data-answer-type="select_image_candidate">
           <div class="field"><label for="review-image-{{ review.id }}">明确选择图片</label><select id="review-image-{{ review.id }}" name="task_file_id" required><option value="">请选择一张图片</option>{% for candidate in review.ui_image_candidates %}<option value="{{ candidate.task_file_id }}">{{ candidate.original_name }} · {{ candidate.task_file_id }}</option>{% endfor %}</select></div>
           <div class="field"><label for="typed-reviewer-{{ review.id }}">操作人标签</label><input id="typed-reviewer-{{ review.id }}" name="reviewer" maxlength="120" required></div>
@@ -349,21 +355,25 @@
           <p class="form-error" data-review-error role="alert" aria-live="polite" hidden></p>
           <a class="button secondary" data-review-refresh href="{% business_path '/workflow-tasks/' workflow.id %}" hidden>刷新状态</a>
         </form>
+        {% endif %}
         {% else %}<p class="workflow-error">冻结图片候选来源不可验证，当前不能选择图片。</p>{% endif %}
         {% elif review.status == "pending" and review.ui_kind == "missing_image" %}
-        <p class="muted-text">来源产品与冻结版本：{{ review.ui_product_display }} · RID {{ review.ui_revision_id }}。请上传真实产品图片；上传只保存凭据，不会确认或应用。</p>
+        <p class="muted-text">来源产品与冻结版本：{{ review.ui_product_display }} · RID {{ review.ui_revision_id }}。{% if workflow.status != "cancelled" %}请上传真实产品图片；上传只保存凭据，不会确认或应用。{% endif %}</p>
+        {% if workflow.status != "cancelled" %}
         <form class="review-image-upload-form" data-upload-url="{% business_path '/api/workflow-tasks/' workflow.id '/reviews/' review.id '/image' %}" data-review-key="{{ review.review_key }}">
           <div class="field"><label for="review-image-file-{{ review.id }}">产品图片</label><input id="review-image-file-{{ review.id }}" name="image" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" required></div>
           <div class="field"><label for="review-image-uploader-{{ review.id }}">上传人标签</label><input id="review-image-uploader-{{ review.id }}" name="reviewer" maxlength="120" required></div>
           <button class="button secondary" type="submit">上传并保存补图凭据</button>
           <p class="form-error" data-upload-error role="alert" aria-live="polite" hidden></p>
         </form>
+        {% endif %}
         {% include "workbench/workflow_review_image_uploads.html" with review=review workflow=workflow %}
         {% elif review.status == "pending" and review.ui_kind == "duplicate_sku" %}
         <p class="muted-text">本组冻结货号：<strong>{{ review.ui_duplicate_sku }}</strong> · 来源产品与冻结版本：{{ review.ui_product_display }} · RID {{ review.ui_revision_id }}</p>
         <ul class="review-options duplicate-sku-members">
           {% for member in review.ui_duplicate_members %}<li>{{ member.name }} · SKU {{ member.sku }} · Product {{ member.product_id }} · Revision {{ member.revision_id }}</li>{% endfor %}
         </ul>
+        {% if workflow.status != "cancelled" %}
         <form class="review-typed-form" data-testid="review-typed-form" data-submit-url="{% business_path '/api/workflow-tasks/' workflow.id '/reviews/' review.id '/submit' %}" data-review-key="{{ review.review_key }}" data-answer-type="resolve_duplicate_sku">
           <div class="field"><label for="review-value-{{ review.id }}">人工明确填写修正后的货号</label><input id="review-value-{{ review.id }}" name="value" value="" maxlength="{{ review.ui_duplicate_maxlength }}" required></div>
           <p class="muted-text">应用资料时去除货号首尾空白；原始回执保留输入原文。保留原货号时，请重新输入。</p>
@@ -372,8 +382,10 @@
           <p class="form-error" data-review-error role="alert" aria-live="polite" hidden></p>
           <a class="button secondary" data-review-refresh href="{% business_path '/workflow-tasks/' workflow.id %}" hidden>刷新状态</a>
         </form>
+        {% endif %}
         {% elif review.status == "pending" and review.ui_kind == "literal" %}
         <p class="muted-text">来源产品与冻结版本：{{ review.ui_product_display }} · RID {{ review.ui_revision_id }}</p>
+        {% if workflow.status != "cancelled" %}
         <form class="review-typed-form" data-testid="review-typed-form" data-submit-url="{% business_path '/api/workflow-tasks/' workflow.id '/reviews/' review.id '/submit' %}" data-review-key="{{ review.review_key }}" data-answer-type="set_literal_field" data-field="{{ review.ui_field }}">
           <div class="field"><label for="review-value-{{ review.id }}">{{ review.ui_field_label }}（按原文填写）</label><input id="review-value-{{ review.id }}" name="value" value=""{% if review.ui_maxlength %} maxlength="{{ review.ui_maxlength }}"{% endif %} required></div>
           <div class="field"><label for="typed-reviewer-{{ review.id }}">填写人标签</label><input id="typed-reviewer-{{ review.id }}" name="reviewer" maxlength="120" required></div>
@@ -381,9 +393,11 @@
           <p class="form-error" data-review-error role="alert" aria-live="polite" hidden></p>
           <a class="button secondary" data-review-refresh href="{% business_path '/workflow-tasks/' workflow.id %}" hidden>刷新状态</a>
         </form>
+        {% endif %}
         {% elif review.status == "pending" and review.ui_kind == "revision_confirmation" %}
         <p class="muted-text">来源产品：{{ review.ui_product_display }} · 冻结当前版本 RID {{ review.ui_revision_id }}</p>
         {% if review.ui_snapshot_rows %}{% include "workbench/workflow_reference_rows.html" with rows=review.ui_snapshot_rows %}{% endif %}
+        {% if workflow.status != "cancelled" %}
         <form class="review-typed-form" data-testid="review-typed-form" data-submit-url="{% business_path '/api/workflow-tasks/' workflow.id '/reviews/' review.id '/submit' %}" data-review-key="{{ review.review_key }}" data-answer-type="confirm_current_revision" data-revision-id="{{ review.ui_revision_id }}">
           <div class="field"><label><input type="checkbox" name="confirmed" value="yes" required> 我已核对并确认此冻结版本中的基础资料</label></div>
           <div class="field"><label for="typed-reviewer-{{ review.id }}">确认人标签</label><input id="typed-reviewer-{{ review.id }}" name="reviewer" maxlength="120" required></div>
@@ -391,13 +405,16 @@
           <p class="form-error" data-review-error role="alert" aria-live="polite" hidden></p>
           <a class="button secondary" data-review-refresh href="{% business_path '/workflow-tasks/' workflow.id %}" hidden>刷新状态</a>
         </form>
+        {% endif %}
         {% elif review.status == "pending" %}
+        {% if workflow.status != "cancelled" %}
         <form class="review-note-form" data-testid="review-note-form" data-submit-url="{% business_path '/api/workflow-tasks/' workflow.id '/reviews/' review.id '/submit' %}" data-review-key="{{ review.review_key }}">
           <div class="field"><label for="review-note-{{ review.id }}">补充说明</label><textarea id="review-note-{{ review.id }}" name="note" rows="3" required></textarea></div>
           <div class="field"><label for="reviewer-{{ review.id }}">填写人标签</label><input id="reviewer-{{ review.id }}" name="reviewer" maxlength="120" required></div>
           <button class="button primary" type="submit">保存说明</button>
           <p class="form-error" data-review-error role="alert" aria-live="polite" hidden></p>
         </form>
+        {% endif %}
         {% else %}
         <div class="review-receipt">
           {% if review.ui_kind == "missing_image" %}
@@ -426,9 +443,10 @@
       {% endfor %}
     </div>
     {% else %}<div class="empty-state compact"><p>当前没有人审事项。</p></div>{% endif %}
-    {% if facts_cycle_applied %}<p class="workflow-boundary">本批基础资料已由操作人明确确认并应用；点击上方执行按钮继续一个子任务。</p>
+    {% if workflow.status == "cancelled" %}<p class="workflow-boundary">计划已取消，历史人审记录只供查阅。</p>
+    {% elif facts_cycle_applied %}<p class="workflow-boundary">本批基础资料已由操作人明确确认并应用；点击上方执行按钮继续一个子任务。</p>
     {% else %}<p class="workflow-boundary">保存说明仅形成待核验回执，不会应用产品事实或恢复任务。</p>{% endif %}
-    {% if apply_review_target %}
+    {% if apply_review_target and workflow.status != "cancelled" %}
     <form class="review-cycle-apply-form" data-testid="review-cycle-apply" data-apply-url="{{ apply_review_target.url|business_url }}" data-idempotency-key="{{ apply_review_target.idempotency_key }}">
       {% for review_id in apply_review_target.review_ids %}<input type="hidden" name="review_id" value="{{ review_id }}">{% endfor %}
       <div class="field"><label for="cycle-reviewer">应用确认人标签</label><input id="cycle-reviewer" name="reviewer" maxlength="120" required></div>

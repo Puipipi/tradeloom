@@ -15,7 +15,8 @@ from django.core import signing
 from django.core.paginator import Paginator
 from django.db import transaction
 from django.db.models import Exists, F, OuterRef, Q, Subquery
-from django.db.models.fields.json import KeyTextTransform
+from django.db.models.fields.json import KeyTextTransform, KeyTransform, compile_json_path
+from django.db.models.functions import JSONObject
 from django.http import Http404, HttpResponse, JsonResponse, QueryDict
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -26,7 +27,7 @@ from django.views.decorators.cache import never_cache
 from workbench.customers.service import normalize_party_text, CustomerError
 
 from workbench.delivery.storage import DeliveryStorageError, read_task_image, task_file_path
-from workbench.models import (Customer, CustomerEvent, IntakeMappingRevision, OwnerSku, OwnerSkuCostEntry,
+from workbench.models import (Customer, CustomerEvent, HumanReview, IntakeMappingRevision, OwnerSku, OwnerSkuCostEntry,
                               Product, ProductRevision, Task, TaskFile)
 from workbench.sku.catalog import CatalogError, parse_decimal
 from workbench.sku.unit_cost import calculate_unit_cost
@@ -44,6 +45,7 @@ from .owner_sku_rates import market_dashboard
 from .owner_sku_ledger import COLUMNS as LEDGER_COLUMNS, ledger_action, prepare_row
 from .owner_sku_catalog import (
     OwnerSkuCatalogError,
+    check_owner_sku_return_filters,
     import_owner_skus,
     new_request_key as new_owner_sku_request_key,
     owner_sku_filters,
@@ -150,10 +152,22 @@ def product_filter_query(filters):
     return urlencode({key: value for key, value in filters.items() if value or key == "q"})
 
 
+class _RevisionFact(KeyTransform):
+    def as_sqlite(self, compiler, connection):
+        # JSON_EXTRACT returns bare text. Keep JSONField from decoding a SKU
+        # like "250" as an integer, without displaying non-string values.
+        lhs, params, keys = self.preprocess_lhs(compiler, connection)
+        path = compile_json_path(keys)
+        return (
+            f"CASE WHEN JSON_TYPE({lhs}, %s) = 'text' THEN JSON_QUOTE(JSON_EXTRACT({lhs}, %s)) END",
+            (*params, path, *params, path),
+        )
+
+
 def product_revision_history(product_ids):
     history = ProductRevision.objects.filter(product_id__in=product_ids).order_by("product_id", "-version").annotate(
         source_key=KeyTextTransform("source", "source_refs"),
-        **{f"fact_{field}": F(f"snapshot__{field}") for field in PRODUCT_FACT_LABELS},
+        **{f"fact_{field}": _RevisionFact(field, "snapshot") for field in PRODUCT_FACT_LABELS},
     ).values("product_id", "version", "status", "updated_at", "source_key",
              *(f"fact_{field}" for field in PRODUCT_FACT_LABELS))
     revisions = defaultdict(list)
@@ -169,6 +183,53 @@ def product_revision_history(product_ids):
     return revisions
 
 
+def _product_order_lookup(user, sku, selected, page_number=1):
+    """An exact code is a lookup hint. Only the selected order supplies customer facts."""
+    from .models import TradeStep
+
+    designs = TradeStep.objects.filter(order__owner=user, kind="design", details__item=sku)
+    if not sku.strip():
+        designs = designs.none()
+    if selected is None:
+        choices = (designs.order_by("-order__updated", "order_id")
+                   .values_list("order_id", "order__number").distinct())
+        page = Paginator(choices, 20).get_page(page_number)
+        return {"choices": page, "page_changed": page.number != page_number}
+    fields = {"customer_part": "客户货号", "color": "色号或颜色样板", "width": "带宽和材质",
+              "length": "单卷长度", "per_box": "每箱件数", "paper": "纸管、圆片及包装",
+              "code": "单件条码", "carton_code": "外箱条码"}
+    # Use the same order and exact style in one read. A later proof may reopen a seal.
+    proofs = (TradeStep.objects.filter(order_id=OuterRef("order_id"), kind="proof", details__item=sku)
+              .order_by("-pk").annotate(ref=JSONObject(id=F("pk"), design=F("details__design_id"),
+                                                        decision=F("details__decision"))))
+    links = TradeStep.objects.filter(order_id=OuterRef("order_id"), kind="lead", pk__gt=OuterRef("pk"),
+                                     details__buyer_record__isnull=False).exclude(details__buyer_record="")
+    row = (designs.filter(order_id=selected).order_by("-pk")
+           .annotate(relinked=Exists(links), proof=Subquery(proofs.values("ref")[:1]))
+           .values("pk", "order__number", "order__customer", "created", "relinked", "proof",
+                   *("details__" + key for key in fields)).first())
+    if row is None:
+        raise Http404
+    result = {"id": selected, "number": row["order__number"], "customer": row["order__customer"],
+              "created": row["created"], "design_id": row["pk"], "relinked": row["relinked"]}
+    if row["relinked"]:
+        # The original facts remain in order history. A new seal alone cannot rebind a design.
+        return result
+    if proof := row["proof"]:
+        result["proof_id"] = proof["id"]
+        if proof["id"] <= row["pk"] or type(proof["design"]) is not int or proof["design"] != row["pk"]:
+            result["proof_status"] = "与本版款式不匹配，请重新核对"
+        elif proof["decision"] in ("待客户确认", "退回整改", "确认封样"):
+            result["proof_status"] = proof["decision"]
+        else:
+            result["proof_status"] = "结论待核对"
+    facts = []
+    for key, label in fields.items():
+        value = row["details__" + key]
+        facts.append((label, value if type(value) in (str, int) else ""))
+    return dict(result, facts=facts)
+
+
 @require_GET
 @never_cache
 def product_detail(request, product_id):
@@ -179,18 +240,37 @@ def product_detail(request, product_id):
         raise PermissionDenied
     if not PRODUCT_ID.fullmatch(product_id):
         raise Http404
+    params = request.GET.copy()
+    selected = params.pop("sku_order", None)
+    order_page = params.pop("sku_order_page", None)
+    can_lookup = (caps["batch_detail"] and caps["customer_data"] and caps["quotation_data"]
+                  and request.headers.get("Sec-Fetch-Site") not in {"cross-site", "same-site"})
+    if (selected or order_page) and not can_lookup:
+        raise PermissionDenied
+    if selected and (len(selected) != 1 or not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", selected[0])):
+        return JsonResponse({"detail": "订单选择无效。"}, status=400)
+    if order_page and (len(order_page) != 1 or not re.fullmatch(r"[1-9][0-9]{0,8}", order_page[0])):
+        return JsonResponse({"detail": "订单页码无效。"}, status=400)
     try:
-        filters, page_number = product_filters(request.GET)
+        filters, page_number = product_filters(params)
     except ValueError as exc:
         return JsonResponse({"detail": str(exc)}, status=400)
     product = product_display(get_object_or_404(product_rows(), pk=product_id),
                               can_view_batch=can_view_business_workflows(request.user))
+    lookup = None
+    lookup_filters = params.copy()
+    if can_lookup:
+        requested = int(order_page[0]) if order_page else 1
+        lookup = _product_order_lookup(request.user, product["sku"], selected[0] if selected else None, requested)
+        if order_page:
+            lookup_filters["sku_order_page"] = str(requested if selected else lookup["choices"].number)
     return render(request, "workbench/enterprise_product_detail.html", {
         "business_embed": True, "enterprise_business_pane": True, "caps": caps,
+        "sku_lookup": lookup, "lookup_filters": lookup_filters,
         "product": product, "facts": [(label, product[field]) for field, label in PRODUCT_FACT_LABELS.items()],
         "revisions": product_revision_history([product_id])[product_id],
         "product_list_url": reverse("enterprise-workbench-products") + (
-            "?" + product_filter_query({**filters, "page": page_number}) if request.GET else ""
+            "?" + product_filter_query({**filters, "page": page_number}) if params else ""
         ),
     })
 
@@ -204,7 +284,62 @@ def _batch_photo_files(products):
         task_id=OuterRef("task_id"), kind="image",
         stored_name=OuterRef("image_stored_name"), original_name=OuterRef("image_filename"),
     ).exclude(stored_name="")
-    return products.annotate(photo_name=Subquery(attachments.values("stored_name")[:1]))
+    return products.annotate(
+        photo_name=F("image_stored_name"),
+        photo_id=Subquery(attachments.values("id")[:1]),
+    )
+
+
+def _reviewed_photo_hashes(batch_id, rows):
+    # A later metadata edit may have no review of its own. Only follow the same product and file.
+    current = {row["id"]: row for row in rows if row["photo_name"]}
+    decisions = {}
+    revisions = ProductRevision.objects.filter(product_id__in=current).filter(
+        Q(source_refs__has_key="human_image_selection") | Q(source_refs__has_key="human_image_upload")
+    ).order_by("-version").values_list("product_id", "source_refs")
+    for product_id, refs in revisions:
+        proof = refs.get("human_image_selection") or refs.get("human_image_upload")
+        if isinstance(proof, dict) and proof.get("stored_name") == current[product_id]["photo_name"]:
+            decisions.setdefault(product_id, proof)
+
+    reviews = HumanReview.objects.filter(
+        task__batch_id=batch_id, status="approved",
+        pk__in=[item.get("human_review_id") for item in decisions.values()],
+    ).in_bulk()
+    # A missing key denotes a legacy photo without an image decision. Empty values fail closed.
+    hashes = dict.fromkeys(decisions, ("", False))
+    for product_id, proof in decisions.items():
+        row = current[product_id]
+        review = reviews.get(proof.get("human_review_id"))
+        if (not review or not row["photo_id"] or proof.get("task_file_id") != row["photo_id"]
+                or proof.get("original_name") != row["image_filename"]):
+            continue
+        metadata = review.source_conflict
+        refs = metadata.get("source_refs") if isinstance(metadata, dict) else None
+        if not isinstance(refs, dict) or refs.get("product_id") != product_id:
+            continue
+        if "upload_step_id" in proof:
+            hashes[product_id] = (proof.get("sha256") or "", False)
+        else:
+            evidence = metadata.get("candidate_sha256")
+            digest = evidence.get(row["photo_id"]) if isinstance(evidence, dict) else None
+            hashes[product_id] = (digest or "", True)
+    return hashes
+
+
+def _check_reviewed_photos(batch_id, products):
+    expected = _reviewed_photo_hashes(batch_id, products)
+    for row in products:
+        if row["id"] not in expected:
+            continue
+        try:
+            actual = read_task_image(row["photo_name"], row["image_filename"])[2]
+        except (DeliveryStorageError, OSError):
+            actual = None
+        digest, can_reselect = expected[row["id"]]
+        if not actual or actual != digest:
+            row["review_photo_unavailable"] = True
+            row["can_reselect"] = bool(actual and can_reselect)
 
 
 def _batch_confirmation_rows(products):
@@ -226,6 +361,8 @@ def _batch_marker(batch, products):
 
 
 def _batch_pending_error(products):
+    if any(row.get("review_photo_unavailable") for row in products):
+        return "原图缺失或与审核内容不符，请核对后重新审核。"
     if not products:
         return "批次中没有产品，无法确认。"
     if any(row["missing_fields"] != [] for row in products):
@@ -247,16 +384,19 @@ def batch_detail(request, batch_id):
     can_review = caps["batch_confirm"] and batch["status"] == BATCH_PENDING
     can_edit = caps["batch_product_edit"]
     products = _batch_photo_files(_batch_products(batch_id))
-    fields = ("id", "photo_name", *BATCH_PRODUCT_FIELDS)
+    fields = ("id", "photo_name", "photo_id", "image_filename", *BATCH_PRODUCT_FIELDS)
     if can_review or can_edit:
         products = _batch_confirmation_rows(products)
         fields += ("updated_at", "version", "revision_updated_at")
     products = list(products.values(*fields))
+    _check_reviewed_photos(batch_id, products)
     pending_error = _batch_pending_error(products) if can_review else ""
     marker = _batch_marker(batch, products) if can_review and not pending_error else ""
     for product in products:
         photo_name = product.pop("photo_name")
-        if photo_name and PRODUCT_ID.fullmatch(product["id"]):
+        photo_id = product.pop("photo_id")
+        product.pop("image_filename")
+        if photo_id and not product.get("review_photo_unavailable") and PRODUCT_ID.fullmatch(product["id"]):
             try:
                 task_file_path(photo_name)
             except (DeliveryStorageError, OSError):
@@ -269,7 +409,7 @@ def batch_detail(request, batch_id):
                 (name, FIELD_LABELS[name], product[name], limit) for name, limit in BATCH_EDIT_FIELDS.items()
             ]
         missing = product.pop("missing_fields")
-        product["has_missing"] = bool(missing)
+        product["has_missing"] = missing != [] or bool(product.get("review_photo_unavailable"))
         product["missing_labels"] = [
             label for label in missing if isinstance(label, str) and label in BATCH_MISSING_LABELS
         ] if isinstance(missing, list) else []
@@ -278,6 +418,7 @@ def batch_detail(request, batch_id):
         "batch": batch, "batch_status_label": STATUS_LABELS.get(batch["status"], "未知状态"),
         "products": products, "missing_count": sum(product["has_missing"] for product in products),
         "batch_confirmation_marker": marker,
+        "can_review_photo": can_view_business_workflows(request.user),
         "batch_confirmation_error": pending_error,
         "batch_csv_available": batch["status"] == "confirmed",
     })
@@ -310,9 +451,11 @@ def batch_confirm(request, batch_id):
             # All confirmation/update paths acquire the task before the product rows.
             batch_products = _batch_products(batch_id)
             list(batch_products.select_for_update().order_by("pk").values_list("pk", flat=True))
-            products = list(_batch_confirmation_rows(batch_products).values(
+            products = list(_batch_confirmation_rows(_batch_photo_files(batch_products)).values(
                 "id", "updated_at", "version", "revision_updated_at", *BATCH_PRODUCT_FIELDS,
+                "photo_name", "photo_id", "image_filename",
             ))
+            _check_reviewed_photos(batch_id, products)
             error = _batch_pending_error(products)
             if not error and marker != _batch_marker(batch, products):
                 error = "批次资料已更新，请重新核对后确认。"
@@ -359,11 +502,14 @@ def batch_product_edit(request, batch_id, product_id):
         products = _batch_products(batch_id).filter(pk=product_id)
         get_object_or_404(products.select_for_update().only("pk"))
         product = _batch_confirmation_rows(products).values(
-            "id", "updated_at", "version", "revision_updated_at", *BATCH_PRODUCT_FIELDS,
+            "id", "updated_at", "version", "revision_updated_at", "image_stored_name", *BATCH_PRODUCT_FIELDS,
         ).get()
         if marker != _batch_marker(batch, [product]):
             messages.error(request, "批次或商品资料已更新，请重新核对后保存。")
         else:
+            # The form always includes SKU. An unchanged SKU must not rematch a same-name image.
+            if changes["sku"] == product["sku"] and product["image_stored_name"]:
+                changes.pop("sku")
             WorkbenchService().update_product(product_id, changes, actor=f"enterprise_user:{request.user.pk}")
             transaction.on_commit(lambda: audit.info(
                 "batch_product_edit actor_id=%s target_id=%s batch_id=%s", request.user.pk, product_id, batch_id,
@@ -380,12 +526,15 @@ def batch_product_photo(request, batch_id, product_id):
     if not BATCH_ID.fullmatch(batch_id) or not PRODUCT_ID.fullmatch(product_id) or request.GET:
         raise Http404
     product = get_object_or_404(
-        _batch_photo_files(_batch_products(batch_id)).values("photo_name", "image_filename"), pk=product_id,
+        _batch_photo_files(_batch_products(batch_id)).values("id", "photo_name", "photo_id", "image_filename"), pk=product_id,
     )
-    if not product["photo_name"]:
+    if not product["photo_id"]:
         raise Http404
     try:
-        content, mime_type, _ = read_task_image(product["photo_name"], product["image_filename"])
+        content, mime_type, digest = read_task_image(product["photo_name"], product["image_filename"])
+        expected = _reviewed_photo_hashes(batch_id, [product]).get(product_id)
+        if expected is not None and digest != expected[0]:
+            raise Http404
     except (DeliveryStorageError, OSError):
         raise Http404 from None
     return HttpResponse(content, content_type=mime_type, headers={
@@ -502,6 +651,7 @@ def products_pane(request):
                 or any(len(request.POST.getlist(key)) != 1 for key in request.POST)):
             raise PermissionDenied
         try:
+            check_owner_sku_return_filters(request.POST)
             if action == "period_expenses_save":
                 save_period_expenses(request.user, request.POST)
                 success = "本市场本月的实际费用已保存。"
@@ -667,6 +817,7 @@ def products_pane(request):
             if action == "save":
                 period_keys = {"period_month", "period_market"}
                 allowed = period_keys | {"csrfmiddlewaretoken", "owner_sku_action", "owner_sku_id", "request_key", "sku",
+                           "variant_mm", "variant_color", "variant_process",
                            "name", "series", "sub_category", "size", "material", "active", "hs_code",
                            "price", "price_currency", "cost_cny", "freight_cny", "units", "commission",
                            "export_rebate_basis_cny", "export_rebate_rate",
@@ -686,8 +837,12 @@ def products_pane(request):
                     period_values = request.POST
                     for key in period_keys:
                         del values[key]
-                save_owner_sku(request.user, values)
-                return _read_business(request, "products", embedded=True, sku_success="SKU 已保存。",
+                check_owner_sku_return_filters(request.POST)
+                saved = save_owner_sku(request.user, values)
+                notice = "该保存请求已处理，本次未重复写入。" if saved["replayed"] else "SKU 已保存。"
+                if values.get("variant_mm", "").strip():
+                    notice += "本款编号为 " + saved["sku"].sku
+                return _read_business(request, "products", embedded=True, sku_success=notice,
                                       owner_sku_params=request.POST, owner_sku_period_values=period_values)
 
             allowed = {"csrfmiddlewaretoken", "owner_sku_action", "sku_import_key",
@@ -703,35 +858,52 @@ def products_pane(request):
             upload = files[0]
             if not upload.name.lower().endswith(".csv") or upload.size > 1024 * 1024:
                 raise OwnerSkuCatalogError("SKU CSV 须使用 .csv 文件，且不超过 1 MB。")
+            check_owner_sku_return_filters(request.POST)
             result = import_owner_skus(request.user, upload.read(), request.POST["sku_import_key"])
             status = (f"SKU CSV 导入完成：新增 {result['added']}，更新 {result['updated']}，"
                       f"跳过 {result['skipped']}，新增成本记录 {result['cost_entries']}。")
+            if result["replayed"]:
+                status = "该导入请求已处理，本次未重复写入。原回执：" + status
             return _read_business(request, "products", embedded=True, sku_success=status,
                                   owner_sku_params=request.POST)
         except OwnerSkuCatalogError as exc:
             return _read_business(request, "products", embedded=True, sku_error=str(exc), status=400,
                                   owner_sku_params=request.POST)
     if action in {"market_trial_create", "market_trial_outcome"}:
+        trial_filters = ""
+        focus = None
         try:
             common = {"csrfmiddlewaretoken", "owner_sku_action", "request_key"}
             if (request.content_type != "application/x-www-form-urlencoded" or request.GET or request.FILES
                     or any(len(request.POST.getlist(key)) != 1 for key in request.POST)):
                 raise MarketTrialError("市场试验表单无效，请刷新产品资料页后重试。")
+            if "market_trial_filters" in request.POST:
+                common.add("market_trial_filters")
+                try:
+                    trial_filters = signing.loads(request.POST["market_trial_filters"],
+                                                  salt=f"market-trial-filters:{request.user.pk}")
+                except signing.BadSignature:
+                    raise MarketTrialError("市场试验筛选条件无效，请刷新产品资料页后重试。") from None
             if action == "market_trial_create":
                 required = common | {"sku_id", "country", "cohort", "window_start", "window_end"}
                 optional = {"owner_moq_confirmed", "owner_moq_quantity", "owner_moq_unit", "margin_period_month",
                             "reviewed_product_sku", "reviewed_product_version"}
                 if not required.issubset(request.POST) or set(request.POST) - required - optional:
                     raise MarketTrialError("市场试验表单内容无效，请刷新产品资料页后重试。")
-                create_trial(request.user, request.POST)
-                return _read_business(request, "products", embedded=True, market_trial_success="市场试验已保存。")
+                trial = create_trial(request.user, request.POST)
+                return _read_business(request, "products", embedded=True, market_trial_success="市场试验已保存。",
+                                      trial_filters=trial_filters, trial_focus=trial.pk)
             allowed = common | {"trial_id", "stage", "occurred_on", "source_note"}
             if set(request.POST) != allowed:
                 raise MarketTrialError("进展表单内容无效，请刷新产品资料页后重试。")
-            record_outcome(request.user, request.POST)
-            return _read_business(request, "products", embedded=True, market_trial_success="已追加老板填写的试验进展。")
+            if re.fullmatch(r"[0-9a-f]{32}", request.POST["trial_id"]):
+                focus = request.POST["trial_id"]
+            outcome = record_outcome(request.user, request.POST)
+            return _read_business(request, "products", embedded=True, market_trial_success="已追加老板填写的试验进展。",
+                                  trial_filters=trial_filters, trial_focus=outcome.trial_id)
         except MarketTrialError as exc:
-            return _read_business(request, "products", embedded=True, market_trial_error=str(exc), status=400)
+            return _read_business(request, "products", embedded=True, market_trial_error=str(exc), status=400,
+                                  trial_filters=trial_filters, trial_focus=focus)
     service = WorkbenchService()
     try:
         if request.GET or request.content_type != "multipart/form-data":
@@ -761,38 +933,54 @@ def owner_market_trial_events(request, trial_id):
         "sku").first()
     if trial is None:
         raise Http404
+    # Carry only the product pane's existing signed, owner-bound filters.
+    params = request.POST if request.method == "POST" else request.GET
+    filters = params.getlist("market_trial_filters")
+    return_query = ""
+    if filters:
+        try:
+            if len(filters) != 1:
+                raise signing.BadSignature
+            return_query = signing.loads(filters[0], salt=f"market-trial-filters:{request.user.pk}")
+        except signing.BadSignature:
+            return HttpResponse("市场试验筛选条件无效，请返回产品资料页。", status=400)
+    navigation = {"trial_filters": filters[0] if filters else "", "return_query": return_query}
     if request.method == "POST":
         raw_page = request.POST.get("event_page", "1")
         if not re.fullmatch(r"[1-9][0-9]{0,4}", raw_page) or int(raw_page) > 10000:
             raise PermissionDenied
         page_number = int(raw_page)
+        fields = {"csrfmiddlewaretoken", "action", "request_key", "event_id", "explanation", "event_page"}
+        if filters:
+            fields.add("market_trial_filters")
         if (request.content_type != "application/x-www-form-urlencoded" or request.GET or request.FILES
-                or set(request.POST) != {"csrfmiddlewaretoken", "action", "request_key", "event_id", "explanation", "event_page"}
+                or set(request.POST) != fields
                 or request.POST.get("action") != "link_customer_event"
                 or any(len(request.POST.getlist(key)) != 1 for key in request.POST)):
             raise PermissionDenied
         try:
             link_customer_event(request.user, trial.pk, request.POST)
         except MarketTrialError as exc:
-            return _owner_market_trial_events_page(request, trial, error=str(exc),
+            return _owner_market_trial_events_page(request, trial, navigation, error=str(exc),
                 request_key=request.POST.get("request_key", new_market_trial_request_key()),
                 selected_event=request.POST.get("event_id", ""), explanation=request.POST.get("explanation", ""),
                 page_number=page_number, status=400)
-        return _owner_market_trial_events_page(request, trial,
+        return _owner_market_trial_events_page(request, trial, navigation,
             success="已追加关联客户事件；关联理由由老板填写，此记录不证明试验导致询盘或订单。",
             page_number=page_number)
-    if set(request.GET) - {"page"} or any(len(request.GET.getlist(key)) != 1 for key in request.GET):
+    if set(request.GET) - {"page", "market_trial_filters"} or any(len(request.GET.getlist(key)) != 1 for key in request.GET):
         return HttpResponse("查询参数无效。", status=400)
     raw_page = request.GET.get("page", "1")
     if not re.fullmatch(r"[1-9][0-9]{0,4}", raw_page) or int(raw_page) > 10000:
         return HttpResponse("页码无效。", status=400)
-    return _owner_market_trial_events_page(request, trial, page_number=int(raw_page))
+    return _owner_market_trial_events_page(request, trial, navigation, page_number=int(raw_page))
 
 
-def _owner_market_trial_events_page(request, trial, *, error="", success="", request_key=None,
+def _owner_market_trial_events_page(request, trial, navigation, *, error="", success="", request_key=None,
                                     selected_event="", explanation="", page_number=1, status=200):
     listing = trial_customer_event_choices(request.user, trial, page=page_number)
     return render(request, "enterprise_portal/owner_market_trial_events.html", {
+        **navigation,
         "trial": trial,
         "choices": listing["choices"],
         "has_previous": listing["has_previous"],
@@ -858,6 +1046,7 @@ def owner_sku_fx_reference(request):
                           owner_sku_cost_fx=fx_text[:64],
                           status=400 if error else 200)
 def _read_business(request, kind, *, embedded, import_error="", sku_error="", sku_success="",
+                   trial_filters="", trial_focus=None,
                    market_trial_error="", market_trial_success="", status=200, owner_sku_params=None,
                    owner_sku_cost_result=None, owner_sku_cost_sku_id="", owner_sku_cost_duty="",
                    owner_sku_cost_fx="", owner_sku_cost_error="", owner_sku_period_values=None,
@@ -880,12 +1069,21 @@ def _read_business(request, kind, *, embedded, import_error="", sku_error="", sk
         period_keys = {"period_market", "period_month"}
         advice_key = "owner_sku_market_advice"
         if embedded:
-            advice_values = request.GET.getlist(advice_key)
+            params = QueryDict(trial_filters) if trial_filters else request.GET
+            trial_pages = params.getlist("market_trial_page")
+            trial_ids = params.getlist("market_trial_id")
+            if (trial_pages or trial_ids) and not caps["batch_detail"]:
+                raise PermissionDenied
+            if (len(trial_pages) + len(trial_ids) > 1
+                    or trial_pages and not re.fullmatch(r"[1-9][0-9]{0,8}", trial_pages[0])
+                    or trial_ids and not re.fullmatch(r"[0-9a-f]{32}", trial_ids[0])):
+                return JsonResponse({"detail": "市场试验查询参数无效。"}, status=400)
+            advice_values = params.getlist(advice_key)
             if advice_values and advice_values != ["1"]:
                 return JsonResponse({"detail": "跨市场选品建议参数无效。"}, status=400)
             owner_sku_advice_requested = bool(advice_values)
-            for key, values in request.GET.lists():
-                if key == advice_key:
+            for key, values in params.lists():
+                if key in {advice_key, "market_trial_page", "market_trial_id"}:
                     continue
                 target = (owner_sku_request if key in owner_sku_keys else
                           period_request if key in period_keys else product_request)
@@ -938,6 +1136,16 @@ def _read_business(request, kind, *, embedded, import_error="", sku_error="", sk
                     active=owner_sku_filter_values["active"], page=owner_sku_page_number)
                 if caps["batch_detail"] else ([], None)
             )
+            # The official lookup can finish after another edit. Bind it to the snapshot on this page.
+            if owner_sku_duty_reference and not owner_sku_duty_reference_error:
+                history = next((row["cost_history"] for row in owner_sku_rows_page
+                                if row["sku"].pk == owner_sku_duty_reference_sku_id), None)
+                if not history or str(history[0].pk) != request.POST.get("cost_entry_id"):
+                    owner_sku_duty_reference = None
+                    owner_sku_duty_reference_error = "成本快照已更新，请核对当前税则编码后重新查询。"
+                    if history is None:
+                        sku_error = "原 SKU 已不在当前列表，请重新选择后查询税则。"
+                    status = 400
             period_market = ((owner_sku_period_values or period_request).get("period_market", "").strip().upper())
             period_month = ((owner_sku_period_values or period_request).get("period_month", "").strip()
                             or timezone.localdate().strftime("%Y-%m"))
@@ -997,6 +1205,7 @@ def _read_business(request, kind, *, embedded, import_error="", sku_error="", sk
                 "owner_sku_page": owner_sku_page.previous_page_number() if owner_sku_page and owner_sku_page.has_previous() else 1})
             owner_sku_next_query = urlencode({**owner_sku_query_values,
                 "owner_sku_page": owner_sku_page.next_page_number() if owner_sku_page and owner_sku_page.has_next() else 1})
+            trial_query = urlencode({**owner_sku_query_values, **({advice_key: "1"} if owner_sku_advice_requested else {})})
             histories = product_revision_history([product["id"] for product in rows])
             for product in rows:
                 product_display(product, can_view_batch=can_view_batch)
@@ -1050,7 +1259,12 @@ def _read_business(request, kind, *, embedded, import_error="", sku_error="", sk
                 "owner_sku_duty_reference_error": owner_sku_duty_reference_error,
                 "owner_sku_duty_reference_origin": owner_sku_duty_reference_origin,
                 "owner_market_trial_rows": trial_rows(request.user,
+                    page=params.get("market_trial_page", "1"), focus_id=trial_focus or params.get("market_trial_id"),
                     include_customer_events=owner_market_trial_event_access(caps)) if caps["batch_detail"] else [],
+                "owner_market_trial_query": trial_query,
+                "owner_market_trial_filters": signing.dumps(trial_query, salt=f"market-trial-filters:{request.user.pk}",
+                                                           compress=True) if caps["batch_detail"] and period_is_valid else "",
+                "owner_market_trial_follow_anchor": request.method == "GET" and not trial_ids,
                 "owner_market_trial_event_access": owner_market_trial_event_access(caps),
                 "owner_market_trial_request_key": new_market_trial_request_key(),
                 "owner_market_trial_error": market_trial_error,

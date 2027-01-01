@@ -21,7 +21,7 @@ html[data-tradeloom-desktop] .customer-context-nav[aria-label="产品与客户"]
   --wb-theme-accentStrong: LinkText;
   --wb-theme-accentSoft: Highlight;
   --wb-theme-teal: LinkText;
-  --wb-theme-danger: Mark;
+  --wb-theme-danger: #b42318;
   --wb-theme-dangerBackground: Canvas;
   --wb-theme-dangerBorder: GrayText;
   --wb-theme-warning: #B45309;
@@ -86,6 +86,7 @@ html[data-tradeloom-desktop] .customer-context-nav[aria-label="产品与客户"]
 
 html[data-color-scheme="dark"] {
   color-scheme: dark;
+  --wb-theme-danger: #ff9991;
 }
 
 * {
@@ -1390,6 +1391,24 @@ html[data-business-iframe="true"] [data-testid="product-result-count"].count-not
   cursor: pointer;
 }
 
+/* Keep workbook links and column headers legible before the desktop sends its palette. */
+@media (forced-colors: none) {
+  html[data-business-iframe="true"]:not([data-tradeloom-desktop]):has(#source-intake) {
+    --wb-theme-header: color-mix(in srgb, CanvasText 4%, Canvas);
+    --wb-theme-muted: color-mix(in srgb, CanvasText 68%, Canvas);
+    --wb-theme-accentSoft: color-mix(in srgb, LinkText 5%, Canvas);
+  }
+}
+
+a.intake-source-item {
+  color: var(--accent-strong);
+}
+
+a.intake-source-item:focus-visible {
+  /* Keep the focus ring inside the scrollable list, including its first row. */
+  outline-offset: -3px;
+}
+
 .intake-source-item:hover,
 .intake-candidate-item:hover,
 .intake-source-item[aria-current="true"],
@@ -1436,6 +1455,29 @@ html[data-business-iframe="true"] [data-testid="product-result-count"].count-not
   border-radius: 6px;
   color: var(--ink);
   background: var(--surface);
+}
+
+.intake-region-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--wb-space-2);
+  min-width: 0;
+}
+
+.intake-region-toolbar > form {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.intake-region-toolbar > .intake-preview-controls label {
+  flex: 0 1 110px;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.intake-region-toolbar > #workbook-pictures {
+  flex: 1 0 100%;
+  min-width: 0;
 }
 
 .intake-grid-wrap {
@@ -1513,6 +1555,45 @@ html[data-business-iframe="true"] [data-testid="product-result-count"].count-not
   font-family: "Cascadia Mono", Consolas, monospace;
 }
 
+/* The field picker sits inside a grid. Keep the wide sheet inside its own scroll area. */
+#intake-field-preview {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--wb-space-2);
+}
+
+#intake-field-preview .intake-grid-wrap {
+  max-height: clamp(180px, 50vh, 480px);
+}
+
+#intake-field-preview [data-intake-field-status] {
+  margin: 0;
+  min-height: 1.5em;
+  overflow-wrap: anywhere;
+}
+
+#intake-field-preview .intake-field-tools,
+#intake-field-preview .intake-range-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--wb-space-1);
+}
+
+#intake-field-preview .intake-field-tools {
+  flex-wrap: wrap;
+}
+
+#intake-field-preview [data-intake-map-cell][aria-pressed="true"] {
+  box-shadow: inset 0 0 0 1px var(--accent);
+  background: var(--accent-soft);
+}
+
+#intake-field-preview [data-intake-field-picker] select {
+  margin-inline-start: var(--wb-space-1);
+}
+
+[data-intake-map-cell],
 .intake-cell-pick {
   width: 100%;
   min-height: 34px;
@@ -1527,6 +1608,13 @@ html[data-business-iframe="true"] [data-testid="product-result-count"].count-not
   cursor: pointer;
 }
 
+[data-intake-map-cell]:disabled {
+  color: var(--muted);
+  cursor: not-allowed;
+}
+
+[data-intake-map-cell]:enabled:hover,
+[data-intake-map-cell]:focus-visible,
 .intake-cell-pick:hover,
 .intake-cell-pick[aria-pressed="true"] {
   background: var(--accent-soft);
@@ -3655,7 +3743,7 @@ html[data-business-iframe="true"][data-business-browser-mode] .file-view-switch 
 html[data-business-iframe="true"][data-business-browser-mode] .file-view-switch svg { width: 14px; height: 14px; }
 html[data-business-iframe="true"][data-business-browser-mode] .file-pane-tools .button.small { min-height: 24px; padding: 2px 5px; font-size: var(--wb-font-xs); }
 html[data-business-iframe="true"][data-business-browser-mode] .file-pane-tools [data-file-refresh] { width: 24px; min-width: 24px; min-height: 24px; display: grid; place-items: center; padding: 2px; }
-html[data-business-iframe="true"][data-business-browser-mode] .file-pane-tools [data-file-refresh] { display: none; }
+html[data-business-iframe="true"][data-business-browser-mode] [data-file-browser]:not([data-enterprise-files]) .file-pane-tools [data-file-refresh] { display: none; }
 html[data-business-iframe="true"][data-business-browser-mode] .file-pane-tools [data-file-refresh] svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.4; }
 html[data-business-iframe="true"][data-business-browser-mode] .file-list-group-title { margin: 7px 5px 3px; }
 html[data-business-iframe="true"][data-business-browser-mode] .file-list-scroll[data-display-mode="rows"] .file-list-item {
@@ -4308,6 +4396,22 @@ html[data-business-iframe="true"][data-business-browser-mode="deliverables"] .fi
   html[data-business-iframe="true"][data-business-browser-mode="deliverables"] .file-preview-pane { min-height: 130px; }
 }
 
+/* Delivery files use a separate viewer. Keep selected details and actions in the list. */
+html[data-business-iframe="true"] [data-enterprise-files] .file-browser-layout:has(.file-list-empty) {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(130px, 1fr);
+}
+html[data-business-iframe="true"] [data-enterprise-files] .file-browser-layout:has(.file-list-empty) .file-preview-pane {
+  display: none;
+}
+[data-enterprise-files] .delivery-selection-help { margin: auto; padding: 12px; color: var(--muted); }
+[data-enterprise-files] .delivery-selection-help :is(h3, p) { margin: 4px 0; }
+@container (max-width: 640px) {
+  html[data-business-iframe="true"] [data-enterprise-files] .file-browser-layout {
+    grid-template-rows: minmax(130px, 1fr) minmax(130px, max-content);
+  }
+}
+
 html[data-business-iframe="true"] .home-page,
 html[data-business-iframe="true"] .agent-center-page { gap: calc(8px * var(--wb-ui-scale)); }
 html[data-business-iframe="true"] .home-page .intro-panel .stat-grid { gap: calc(8px * var(--wb-ui-scale)); margin-top: calc(8px * var(--wb-ui-scale)); }
@@ -4953,6 +5057,17 @@ html[data-business-iframe="true"][data-business-browser-mode] .file-preview-empt
   margin: 0;
 }
 
+html[data-tradeloom-desktop="1"] .home-page > .filter-actions a[aria-current="location"] {
+  border-color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 0.25em;
+}
+
+html[data-tradeloom-desktop="1"] .home-page [data-overview-current] {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
 #owner-market-trials .market-trial-form-actions {
   display: flex;
   justify-content: flex-end;
@@ -4960,4 +5075,54 @@ html[data-business-iframe="true"][data-business-browser-mode] .file-preview-empt
   min-width: 0;
   padding-top: var(--wb-space-2);
   border-top: 1px solid var(--line);
+}
+
+/* The embedded owner title stays outside both the scrollport and the live snapshot. */
+@media screen {
+  html[data-business-iframe="true"] body:has(.owner-overview-heading),
+  html[data-business-iframe="true"] .app-shell:has(.owner-overview-heading) {
+    min-height: 0;
+    height: 100vh;
+    height: 100dvh;
+  }
+  #main-content:has(> .owner-overview-heading) {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: var(--wb-header-gap);
+    height: 100vh;
+    height: 100dvh;
+    scrollbar-gutter: auto;
+  }
+  .owner-overview-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--wb-space-2);
+  }
+  .owner-overview-heading h1 {
+    margin: 0;
+    font-size: var(--wb-font-heading);
+    line-height: 1.45;
+  }
+  .owner-overview-heading .customer-context-nav {
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  #main-content > .owner-overview-heading + .home-page {
+    min-height: 0;
+    height: auto;
+    grid-template-columns: minmax(0, 1fr);
+    grid-auto-rows: max-content;
+    align-content: start;
+    overflow: auto;
+    overscroll-behavior-y: contain;
+    scrollbar-gutter: stable;
+    scroll-padding-block: var(--wb-header-gap);
+  }
+  .owner-overview-heading + .home-page:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
 }

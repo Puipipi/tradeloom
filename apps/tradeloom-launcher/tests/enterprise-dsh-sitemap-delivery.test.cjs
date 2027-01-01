@@ -97,7 +97,7 @@ test('Product preload waits for the matching host readiness signal before its si
   const status = { hidden: true, textContent: '' }
   const root = { hidden: true, parentElement: { querySelector: () => status },
     querySelector: selector => selector === '[data-sitemap-delivery-list]' ? list : count }
-  const document = { visibilityState: 'hidden',
+  const document = { visibilityState: 'hidden', addEventListener() {}, removeEventListener() {},
     querySelector: selector => selector === '[data-owner-sitemap-deliveries]' ? root : null }
   const ipcRenderer = {
     on(name, listener) { listeners.set(name, listener) },

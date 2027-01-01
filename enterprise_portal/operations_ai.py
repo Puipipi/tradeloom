@@ -57,12 +57,10 @@ def route(message, user, *, consent=False):
     for prefix in ("发布公告", "替换公告"):
         if message.startswith(prefix):
             from .policy import is_enterprise_owner
-            from .website_notice import current
+            from .website_notice import current, notice_text
             if not is_enterprise_owner(user):
                 raise PermissionError("Owner required for notice drafts")
-            text = message[len(prefix):].lstrip(" \t\r\n:：").strip()
-            if not 1 <= len(text) <= 500 or any(ord(c) < 32 and c not in "\r\n\t" for c in text):
-                raise ValueError("Notice text must contain 1 to 500 plain-text characters")
+            text = notice_text(message[len(prefix):].lstrip(" \t\r\n:："))
             return {"result": {"detail": "已准备完整公告草稿；请核对正文并在公告表单明确确认发布。正文仅在本应用处理，未发送模型。"},
                     "effect": "proposal", "proposal": {"action": "prepare_website_notice", "text": text, "notice": current()}}
     if "登记员" in message:

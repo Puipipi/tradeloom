@@ -1,6 +1,7 @@
 import re
 from io import BytesIO
 from datetime import date
+from html import escape
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -71,12 +72,14 @@ class PrivateCustomerEvidenceReviewTests(EmailVerifiedTestCase):
         self.client.force_login(self.owner)
 
     @staticmethod
-    def _workbook(unit="roll", order_ref="SYNTHETIC-ORDER-REF", buyer="Synthetic buyer"):
+    def _workbook(unit="roll", order_ref="SYNTHETIC-ORDER-REF", buyer="Synthetic buyer", *, alternatives=False):
         book = Workbook()
         sheet = book.active
         sheet.title = "private-sheet-title"
         sheet.append([buyer, order_ref, 13.50, "CNY", "SYNTHETIC-PRIVATE-CELL",
                       "Synthetic ribbon", unit, 10])
+        if alternatives:
+            sheet.append([None, None, 9753.25, None, None, None, "m"])
         output = BytesIO()
         book.save(output)
         return output.getvalue()
@@ -88,12 +91,14 @@ class PrivateCustomerEvidenceReviewTests(EmailVerifiedTestCase):
             fields = {**fields, "csrfmiddlewaretoken": token.value}
         return client.post(url, fields)
 
-    def _owned_inquiry(self, unit="roll", order_ref="SYNTHETIC-ORDER-REF", buyer="Synthetic buyer", customer=None):
+    def _owned_inquiry(self, unit="roll", order_ref="SYNTHETIC-ORDER-REF", buyer="Synthetic buyer", customer=None,
+                       *, selections=None):
         existing_candidate_ids = set(WorkbookCustomerCandidate.objects.values_list("candidate_id", flat=True))
         listing = reverse("enterprise-workbench-sources")
         self.assertEqual(self.client.get(listing).status_code, 200)
+        workbook = self._workbook(unit, order_ref, buyer, alternatives=bool(selections))
         response = self._post(self.client, listing, {
-            "workbook": uploaded("synthetic-inquiry.xlsx", self._workbook(unit, order_ref, buyer)),
+            "workbook": uploaded("synthetic-inquiry.xlsx", workbook),
         })
         self.assertEqual(response.status_code, 302)
         mapping_url = response.url + "?tab=fields&type=commercial_source"
@@ -103,6 +108,7 @@ class PrivateCustomerEvidenceReviewTests(EmailVerifiedTestCase):
             "currency": "1:D1", "notes": "1:E1", "item_description": "1:F1", "unit": "1:G1",
             "quantity": "1:H1",
         }
+        coordinates.update(selections or {})
         mapping_fields = {
             f"field_{field}": coordinates.get(field, "")
             for field in FIELD_SCHEMAS["commercial_source"]
@@ -133,12 +139,81 @@ class PrivateCustomerEvidenceReviewTests(EmailVerifiedTestCase):
         self.assertEqual(self._post(self.client, record_url, event_data).status_code, 302)
         return customer, candidate, CustomerEvent.objects.get(source_candidate=candidate)
 
+    def test_multicell_prices_keep_field_order_without_pairing_or_private_values_on_customer_page(self):
+        customer, candidate, event = self._owned_inquiry(
+            unit="yd", selections={"unit_price": "1:C2\n1:C1", "unit": "1:G1\n1:G2"},
+        )
+        self.assertEqual(event.payload, candidate.typed_payload)
+        self.assertEqual(event.source_refs["provenance"], candidate.provenance)
+        mapping = WorkbookCustomerCandidate.objects.get(candidate=candidate).source.mapping
+        source = reverse("enterprise-workbench-source-detail", args=[mapping.workbook_id],
+                         query={"tab": "fields", "type": "commercial_source", "mapping": mapping.revision})
+        readback = self.client.get(source)
+        self.assertEqual(readback.status_code, 200)
+        by_field = {row["name"]: [(item["source"]["coordinate"], item["value"]) for item in row["values"]]
+                    for row in readback.context["candidate_rows"]}
+        self.assertEqual(by_field["单价"], [("C2", "9753.25"), ("C1", "13.5")])
+        self.assertEqual(by_field["单位"], [("G1", "yd"), ("G2", "m")])
+        detail = reverse("enterprise-workbench-customer-detail", args=[customer.pk])
+        page = self.client.get(detail)
+        for private in ("9753.25", "private-sheet-title", "SYNTHETIC-PRIVATE-CELL"):
+            self.assertNotContains(page, private)
+        self.assertContains(page, "单价：1:C2、1:C1")
+        self.assertContains(page, "单位：1:G1、1:G2")
+        self.assertContains(page, "单价与单位未逐项配对")
+        self.assertContains(page, 'href="' + source.replace("&", "&amp;") + '"')
+        peer = EmailVerifiedClient()
+        peer.force_login(self.peer)
+        self.assertNotContains(peer.get(detail), str(mapping.workbook_id))
+        self.assertEqual(peer.get(source).status_code, 404)
+        CustomerAlias.objects.filter(pk=event.alias_id).update(customer=None, decision=CustomerAlias.Decision.REJECTED)
+        self.assertNotContains(self.client.get(detail), "单价：1:C2、1:C1")
+        self.assertNotContains(self.client.get(detail), str(mapping.workbook_id))
+
+    def test_multicell_prices_never_seed_cost_or_choose_a_unit_from_alternatives(self):
+        for prices, units, expected_unit, expected_quantity in (
+            ("1:C2\n1:C1", "1:G1\n1:G2", "", ""),
+            ("1:C2\n1:C1", "1:G1", "yd", "10"),
+            ("1:C2", "1:G1\n1:G2", "", ""),
+        ):
+            with self.subTest(prices=prices, units=units):
+                customer, _, event = self._owned_inquiry(
+                    unit="yd", buyer=f"Synthetic buyer {len(prices)} {len(units)}",
+                    selections={"unit_price": prices, "unit": units},
+                )
+                detail = reverse("enterprise-workbench-customer-detail", args=[customer.pk])
+                saved = self._post(self.client, detail, {
+                    "operation": "save_customer_review", "event_id": event.pk,
+                    "reviewed_fields": ["party_text", "unit", "unit_price", "quantity"],
+                    "unsupported_fields": [], "assessment": "quote_ready", "note": "Synthetic review.",
+                })
+                self.assertEqual(saved.status_code, 302)
+                review = OwnerCustomerEvidenceReview.objects.get(event=event)
+                query = {"customer": customer.pk, "inquiry": event.pk, "review": review.pk}
+                quote = self.client.get(reverse("enterprise-owner-quote-drafts"), query)
+                sourcing = self.client.get(reverse("enterprise-owner-quote-sourcing"), query)
+                self.assertEqual(quote.status_code, 200)
+                self.assertEqual(sourcing.status_code, 200)
+                self.assertEqual(quote.context["new_initial"].get("quote_unit", ""), expected_unit)
+                self.assertEqual(quote.context["new_tier_rows"][0]["quantity"], expected_quantity)
+                self.assertFalse(any(row["cost"] for row in quote.context["new_tier_rows"]))
+                self.assertContains(quote, f'name="quote_unit" required maxlength="80" value="{expected_unit}"')
+                self.assertEqual(sourcing.context["initial"]["quote_unit"], expected_unit)
+                self.assertEqual(sourcing.context["tier_inputs"][0], expected_quantity)
+                self.assertEqual(re.findall(r'name="quote_unit" value="(\w+)" required checked',
+                                            sourcing.content.decode()), [expected_unit] if expected_unit else [])
+                for page, key in ((quote, "inquiry_origin"), (sourcing, "source_origin")):
+                    self.assertNotIn("unit_price", page.context[key]["field_sources"])
+                    self.assertNotContains(page, "9753.25")
+                self.assertContains(self.client.get(detail), "单价与单位未逐项配对")
+
     def test_owner_review_keeps_exact_private_source_and_blocks_other_owner_and_registrar(self):
         customer, candidate, event = self._owned_inquiry()
         detail_url = reverse("enterprise-workbench-customer-detail", args=[customer.pk])
         page = self.client.get(detail_url)
         self.assertEqual(page.status_code, 200)
         self.assertContains(page, 'data-testid="owner-customer-inquiry"')
+        self.assertNotContains(page, "单价与单位未逐项配对")
         self.assertContains(page, "1 / A1")
         for source_content in ("SYNTHETIC-ORDER-REF", "SYNTHETIC-PRIVATE-CELL", "private-sheet-title"):
             self.assertNotContains(page, source_content)
@@ -265,10 +340,13 @@ class PrivateCustomerEvidenceReviewTests(EmailVerifiedTestCase):
             "excerpt_text": (
                 "Buyer: SKU-EVIDENCE 用于礼盒包装，100 米定制样品下周要。\n"
                 "Seller: SKU-EVIDENCE 最低起订量 500 米，我们可以定制。\n"
+                "Buyer: SKU-EVIDENCE 目标价 USD 1.25/米，9月8日到货。\n"
                 "Observer: NOT-CITED-SYNTHETIC-LINE"
             ),
         })
         self.assertContains(response, "保存这份评估与引用行")
+        save_form = response.content.decode().split('name="confirmation"', 1)[0].rsplit("<form", 1)[-1]
+        self.assertIn(f'action="{escape(detail_url)}"', save_form)
         self.assertNotContains(response, "NOT-CITED-SYNTHETIC-LINE")
         value = re.search(rb'name="confirmation" value="([^"]+)"', response.content)
         self.assertIsNotNone(value)
@@ -295,6 +373,9 @@ class PrivateCustomerEvidenceReviewTests(EmailVerifiedTestCase):
         self.assertIn("no-store", page.headers["Cache-Control"])
         self.assertContains(page, 'data-testid="owner-inquiry-assessment-saved"')
         self.assertContains(page, '摘录第 2 行：“SKU-EVIDENCE 最低起订量 500 米')
+        self.assertContains(page, "买方需求速览")
+        self.assertContains(page, "目标价 USD 1.25/米（第 3 行）")
+        self.assertContains(page, "9月8日到货（第 3 行）")
         self.assertNotContains(page, "NOT-CITED-SYNTHETIC-LINE")
         self.assertEqual((OwnerCustomerEvidenceReview.objects.count(), OwnerCustomerInquiryFollowup.objects.count(),
                           BusinessQuoteDraft.objects.count(), BusinessQuoteRevision.objects.count()), counts)
@@ -466,7 +547,7 @@ class PrivateCustomerEvidenceReviewTests(EmailVerifiedTestCase):
         self.assertEqual(stale.status_code, 409)
         self.assertEqual(BusinessQuoteDraft.objects.filter(owner=self.owner).count(), 1)
 
-    def test_latest_quote_ready_inquiry_opens_supplier_sourcing_and_stop_blocks_new_linked_quote(self):
+    def _reviewed_sourcing_form(self):
         customer, _candidate, event = self._owned_inquiry(unit="yd")
         detail_url = reverse("enterprise-workbench-customer-detail", args=[customer.pk])
         self.assertEqual(self._post(self.client, detail_url, {
@@ -485,12 +566,93 @@ class PrivateCustomerEvidenceReviewTests(EmailVerifiedTestCase):
         self.assertEqual(origin["owner_id"], str(self.owner.pk))
         self.assertEqual(origin["review_id"], str(review.pk))
         self.assertEqual(start.context["initial"]["quote_unit"], "yd")
+        self.assertContains(start, 'name="quote_unit" value="yd" required checked')
+        return detail_url, event, route, start
+
+    def test_sourcing_retry_retains_review_and_edited_fields_until_corrected(self):
+        from html.parser import HTMLParser
+
+        class SourcingInputs(HTMLParser):
+            def handle_starttag(self, tag, attrs):
+                attrs = dict(attrs)
+                if tag == "input" and ("checked" in attrs or attrs.get("type") != "radio"):
+                    self.fields[attrs["name"]] = attrs.get("value", "")
+                elif tag == "option" and ("selected" in attrs or "mode" not in self.fields):
+                    self.fields["mode"] = attrs["value"]
+
+            def read(self, response):
+                self.fields = {}
+                self.feed(response.content.decode())
+                return self.fields
+
+        _, _, route, start = self._reviewed_sourcing_form()
+        fields = SourcingInputs().read(start)
+        self.assertEqual(fields["quantity_1"], "10")
+        fields.update(customer_label="Synthetic A & B", item_label='Ribbon "A" <blue>',
+                      specification="38 mm blue", mode="dye", quote_unit="m",
+                      quantity_1="12.50", quantity_2="20", quantity_3="30", quantity_4="40", quantity_5="50")
+
+        def submit(data):
+            return self.client.post(route, urlencode(data), content_type="application/x-www-form-urlencoded")
+
+        for field, mistake in (("quantity_2", "2O"), ("quantity_1", "0"), ("specification", "   ")):
+            with self.subTest(field=field):
+                attempted = {**fields, field: mistake}
+                failed = submit(attempted)
+                self.assertEqual(failed.status_code, 400)
+                self.assertFalse(OwnerQuoteSourcing.objects.exists())
+                retry = SourcingInputs().read(failed)
+                self.assertTrue(retry.get("source_token") == start.context["source_token"])
+                changed = [name for name, value in attempted.items()
+                           if name != "csrfmiddlewaretoken" and retry.get(name) != value]
+                self.assertEqual(changed, [])
+                self.assertContains(failed, "来源：当前已复核", status_code=400)
+                retry[field] = fields[field]
+                fields = retry
+
+        saved = submit(fields)
+        self.assertEqual(saved.status_code, 302)
+        self.assertEqual(submit(fields).url, saved.url)
+        sourcing = OwnerQuoteSourcing.objects.get()
+        self.assertEqual(sourcing.origin, start.context["source_origin"])
+        self.assertEqual(sourcing.requirements["quantities"], ["12.50", "20", "30", "40", "50"])
+        self.assertEqual(sourcing.requirements["quote_unit"], "m")
+        self.assertEqual(sourcing.requirements["mode"], "dye")
+
+    def test_sourcing_retry_never_reuses_invalid_or_foreign_evidence(self):
+        _, _, route, start = self._reviewed_sourcing_form()
+        peer = EmailVerifiedClient(enforce_csrf_checks=True)
+        peer.force_login(self.peer)
+        self.assertEqual(peer.get(route).status_code, 200)
+        token = start.context["source_token"]
+        for case, client, source, expected in (
+            ("tampered", self.client, token + "x", 409), ("duplicate", self.client, [token, token], 400),
+            ("foreign", peer, token, 400), ("empty", self.client, "", 409),
+        ):
+            with self.subTest(case=case):
+                fields = {"csrfmiddlewaretoken": client.cookies["csrftoken"].value,
+                          "action": "create_sourcing", "request_key": uuid4().hex, "source_token": source,
+                          "customer_label": "Synthetic buyer", "item_label": "Ribbon", "quote_unit": "yd",
+                          "specification": "38 mm", "mode": "stock", "quantity_1": "10",
+                          **{f"quantity_{i}": "" for i in range(2, 6)}}
+                failed = client.post(route, urlencode(fields, doseq=True), content_type="application/x-www-form-urlencoded")
+                self.assertEqual([row.origin["type"] for row in OwnerQuoteSourcing.objects.all()], [])
+                self.assertEqual(failed.status_code, expected)
+                self.assertFalse(b'name="source_token"' in failed.content)
+                self.assertFalse(b'value="create_sourcing"' in failed.content)
+
+    def test_latest_quote_ready_inquiry_opens_supplier_sourcing_and_stop_blocks_new_linked_quote(self):
+        detail_url, event, route, start = self._reviewed_sourcing_form()
+        amount = re.search(r'name="quantity_1"[^>]*value="([^"]*)"', start.content.decode())
+        self.assertIsNotNone(amount)
+        self.assertEqual(amount.group(1), "10")
+        origin = start.context["source_origin"]
         source_token = start.context["source_token"]
         key = uuid4().hex
         fields = {"csrfmiddlewaretoken": self.client.cookies["csrftoken"].value,
             "action": "create_sourcing", "request_key": key, "source_token": source_token,
             "customer_label": "Synthetic buyer", "item_label": "Synthetic ribbon", "quote_unit": "yd",
-            "specification": "38mm synthetic", "mode": "stock", "quantity_1": "10",
+            "specification": "38mm synthetic", "mode": "stock", "quantity_1": amount.group(1),
             **{f"quantity_{i}": "" for i in range(2, 6)}}
         saved = self.client.post(route, urlencode(fields), content_type="application/x-www-form-urlencoded")
         self.assertEqual(saved.status_code, 302, saved.content[:500])
@@ -506,6 +668,8 @@ class PrivateCustomerEvidenceReviewTests(EmailVerifiedTestCase):
         stale = {**fields, "request_key": uuid4().hex}
         blocked = self.client.post(route, urlencode(stale), content_type="application/x-www-form-urlencoded")
         self.assertEqual(blocked.status_code, 409)
+        self.assertFalse(b'name="source_token"' in blocked.content)
+        self.assertFalse(b'value="create_sourcing"' in blocked.content)
         self.assertEqual(OwnerQuoteSourcing.objects.filter(owner=self.owner).count(), 1)
         self.assertEqual(self.client.get(saved.url).status_code, 200)
         from enterprise_portal.owner_quotes import OwnerQuoteError
@@ -629,6 +793,264 @@ class PrivateCustomerEvidenceReviewTests(EmailVerifiedTestCase):
         self.assertEqual({row.order_reference for row in comparison["rows"]},
                          {"SYNTHETIC-ORDER-A", "SYNTHETIC-ORDER-B"})
 
+    def test_owner_evidence_query_growth_and_binding_guards(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        from enterprise_portal.customer_evidence import owner_customer_evidence_context, owner_customer_profile_context
+        from enterprise_portal.models import WorkbookFieldMapping
+
+        customer, candidate, first = self._owned_inquiry()
+        detail = reverse("enterprise-workbench-customer-detail", args=[customer.pk])
+        saved = self._post(self.client, detail, {
+            "operation": "save_owner_customer_profile_evidence", "event_id": first.pk,
+            "dimension": "price", "signal": "single_quote", "basis": "customer_stated",
+            "status": "confirmed", "stance": "supports", "source_fields": ["unit_price"],
+            "request_key": uuid4().hex, "expected_revision": "0", "note": "Synthetic.",
+        })
+        self.assertEqual(saved.status_code, 302)
+        # A current workbook alone cannot validate an order with broken event references.
+        CustomerEvent.objects.create(
+            customer=customer, alias=first.alias, source_candidate=candidate, event_type=CustomerEvent.Kind.ORDER,
+            occurred_on=timezone.localdate(), source_refs={}, dedupe_key=sha256(uuid4().bytes).hexdigest(),
+        )
+        ids = [first.pk]
+
+        def read():
+            with CaptureQueriesContext(connection) as queries:
+                profile = owner_customer_profile_context(self.owner, customer.pk)
+                evidence = owner_customer_evidence_context(self.owner, customer.pk)
+            self.assertEqual([row["id"] for row in profile["owner_profile_events"]], ids)
+            self.assertEqual([row["id"] for row in evidence["owner_inquiries"]], ids)
+            self.assertEqual(evidence["owner_inquiry_page"].paginator.count, len(ids))
+            return len(queries), profile
+
+        read()  # Warm permission checks.
+        for number in range(1, 5):
+            _, _, event = self._owned_inquiry(customer=customer, order_ref=f"Ref {number}", buyer=f"Buyer {number}")
+            ids.insert(0, event.pk)
+            if number == 1:
+                small, _ = read()
+        larger, profile = read()
+        self.assertEqual([row.event_id for row in profile["owner_profile_active"]], [first.pk])
+        self.assertLessEqual(larger, small)
+
+        mapping = candidate.workbook_customer_handoff.source.mapping
+        WorkbookFieldMapping.objects.create(
+            workbook=mapping.workbook, snapshot=mapping.snapshot, candidate_type=mapping.candidate_type,
+            revision=mapping.revision + 1, mapping=mapping.mapping, mapping_sha256=mapping.mapping_sha256,
+        )
+        ids.remove(first.pk)
+        CustomerAlias.objects.filter(pk=event.alias_id).update(customer=None, decision=CustomerAlias.Decision.REJECTED)
+        ids.remove(event.pk)
+        _, profile = read()
+        self.assertFalse(profile["owner_profile_active"])
+        self.assertTrue(profile["owner_profile_history"][0].profile_stale)
+
+    def test_private_inquiry_page_scopes_before_count_and_keeps_older_actions(self):
+        from enterprise_portal.customer_evidence import _owned_inquiry_source
+
+        customer, candidate, oldest = self._owned_inquiry(order_ref="Oldest", buyer="First")
+        detail = reverse("enterprise-workbench-customer-detail", args=[customer.pk])
+        for number in range(99):
+            self._owned_inquiry(customer=customer, order_ref=f"Ref {number}", buyer=f"Source {number}")
+        self.peer.user_permissions.add(*self.owner.user_permissions.all())
+        peer = EmailVerifiedClient()
+        peer.force_login(self.peer)
+        with patch.object(self, "client", peer):
+            _, foreign, other = self._owned_inquiry(customer=customer, order_ref="Foreign", buyer="Other owner")
+        boundary = self.client.get(detail)
+        with self.subTest(scope="100 own and one other"):
+            self.assertEqual(len(boundary.context["owner_inquiries"]), 100)
+            self.assertNotContains(boundary, 'data-testid="owner-inquiry-pagination"')
+            self.assertEqual(self.client.get(detail + "?inquiry_page=2").status_code, 404)
+        _, _, latest = self._owned_inquiry(customer=customer, order_ref="Newest", buyer="Latest")
+        filters = urlencode({"q": "A & B", "page": 3, "sort": "-created", "tab": "overview", "events": 2})
+        first = detail + "?" + filters
+        second = first + "&inquiry_page=2"
+        page = self.client.get(first)
+        with self.subTest(scope="newest first"):
+            ids = [item["id"] for item in page.context["owner_inquiries"]]
+            self.assertEqual(len(ids), 100)
+            self.assertEqual(ids[0], latest.pk)
+            self.assertNotIn(oldest.pk, ids)
+            self.assertNotIn(other.pk, ids)
+            self.assertContains(page, 'data-testid="owner-inquiry-pagination"')
+            self.assertContains(page, f'href="?{escape(filters)}&amp;inquiry_page=2#owner-customer-evidence-heading"')
+        with self.subTest(scope="peer"):
+            own = peer.get(detail)
+            self.assertEqual([i["id"] for i in own.context["owner_inquiries"]], [other.pk])
+            self.assertNotContains(own, 'data-testid="owner-inquiry-pagination"')
+            self.assertEqual(peer.get(detail + "?inquiry_page=2").status_code, 404)
+        with patch("enterprise_portal.customer_evidence._owned_inquiry_source", wraps=_owned_inquiry_source) as source:
+            page = self.client.get(second)
+        self.assertEqual(page.status_code, 200)
+        self.assertEqual([item["id"] for item in page.context["owner_inquiries"]], [oldest.pk])
+        self.assertEqual(source.call_count, 1)
+        self.assertContains(page, f'href="?{escape(filters)}&amp;inquiry_page=1#owner-customer-evidence-heading"')
+        self.assertContains(page, f'action="{escape(second)}"', count=2)
+        self.assertNotIn("inquiry_page", page.context["directory_url"])
+        self.assertEqual(page.context["event_page"].number, 2)
+        self.assertIn("inquiry_page=2", page.context["tab_urls"]["analysis"])
+        self.assertIn("events=2", page.context["tab_urls"]["analysis"])
+        origin = detail + f"?from_candidate={candidate.pk}&inquiry_page=2"
+        page = self.client.get(origin)
+        self.assertContains(page, "返回商业候选")
+        self.assertContains(page, f'action="{escape(origin)}"', count=2)
+        self.assertNotContains(self.client.get(origin.replace(candidate.pk, foreign.pk)), foreign.pk)
+        confirmation = self._inquiry_preview_confirmation(origin, oldest)
+        post = {"operation": "save_owner_inquiry_assessment", "event_id": oldest.pk, "confirmation": confirmation}
+        self.assertRedirects(self._post(self.client, origin, post), origin, fetch_redirect_response=False)
+        self.assertContains(self.client.get(origin), 'data-testid="owner-inquiry-assessment-saved"')
+        self.assertEqual(OwnerInquiryAssessment.objects.get().event_id, oldest.pk)
+        fields = {"operation": "save_customer_review", "assessment": "needs_information",
+                  "event_id": oldest.pk, "reviewed_fields": ["party_text"], "note": "Synthetic oldest"}
+        self.assertRedirects(self._post(self.client, second, fields), second, fetch_redirect_response=False)
+        review = OwnerCustomerEvidenceReview.objects.get()
+        self.assertEqual(review.event_id, oldest.pk)
+        reminder = {"operation": "create_owner_inquiry_followup", "review_id": review.pk,
+                    "reminder_text": "Synthetic reminder", "due_on": ""}
+        self.assertRedirects(self._post(self.client, second, reminder), second, fetch_redirect_response=False)
+        self.assertEqual(OwnerCustomerInquiryFollowup.objects.get().review_id, review.pk)
+        self.assertEqual(self._post(self.client, second, {**fields, "event_id": other.pk}).status_code, 404)
+        self.assertEqual(OwnerCustomerEvidenceReview.objects.count(), 1)
+
+    def test_inquiry_page_rejects_invalid_queries_before_saving(self):
+        customer, _, event = self._owned_inquiry()
+        detail = reverse("enterprise-workbench-customer-detail", args=[customer.pk])
+        fields = {"operation": "save_customer_review", "assessment": "needs_information",
+                  "event_id": event.pk, "reviewed_fields": ["party_text"], "note": "Invalid page"}
+        for value in ("", "0", "-1", "2.1", "x", "1&inquiry_page=2", "1000000000", "2"):
+            with self.subTest(value=value):
+                url = detail + "?inquiry_page=" + value
+                expected = 404 if value == "2" else 400
+                self.assertEqual(self.client.get(url).status_code, expected)
+                self.assertEqual(self._post(self.client, url, fields).status_code, expected)
+        self.assertFalse(OwnerCustomerEvidenceReview.objects.exists())
+
+    def test_off_page_reviews_and_reminders_batch_without_expanding_actions(self):
+        from django.core.paginator import Paginator
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        from enterprise_portal.customer_evidence import (
+            create_owner_customer_inquiry_followup, owner_customer_evidence_context, save_owner_customer_review,
+        )
+
+        customer = Customer.objects.create(display_name="Synthetic deep history")
+        events = [self._owned_inquiry(customer=customer, buyer=f"Buyer {i}", order_ref=f"Ref {i}")[2]
+                  for i in range(6)]
+
+        def review(event, assessment):
+            return save_owner_customer_review(
+                self.owner, customer.pk, event.pk, reviewed_fields=["party_text"], unsupported_fields=[],
+                assessment=assessment, note="",
+            )
+
+        def read():
+            # Use a smaller real paginator so the fixture can reach page two with six workbooks.
+            with patch("enterprise_portal.customer_evidence.Paginator", side_effect=lambda rows, size: Paginator(rows, 1)):
+                with CaptureQueriesContext(connection) as queries:
+                    result = owner_customer_evidence_context(self.owner, customer.pk, inquiry_page=2)
+            self.assertEqual([row["id"] for row in result["owner_inquiries"]], [events[4].pk])
+            return len(queries), result
+
+        reminder = review(events[0], "needs_information")
+        task = create_owner_customer_inquiry_followup(self.owner, customer.pk, reminder.pk, "Synthetic reminder")
+        small, result = read()
+        self.assertEqual([row.pk for row in result["owner_inquiry_followups"]], [task.pk])
+        for event in events[1:4]:
+            review(event, "quote_ready")
+        large, result = read()
+        self.assertEqual([row.event_id for row in result["owner_quote_ready_inquiry_reviews"]],
+                         [event.pk for event in reversed(events[1:4])])
+        self.assertLessEqual(large, small)
+
+        # A reminder can outlive its review window. It must not reopen an off-page quote.
+        review(events[0], "quote_ready")
+        for _ in range(50):
+            review(events[1], "stop_quote")
+        _, result = read()
+        self.assertTrue(result["owner_inquiry_followups"][0].is_stale)
+        self.assertFalse(result["owner_quote_ready_inquiry_reviews"])
+        CustomerAlias.objects.filter(pk=events[0].alias_id).update(customer=None, decision=CustomerAlias.Decision.REJECTED)
+        _, result = read()
+        self.assertFalse(result["owner_inquiry_followups"])
+        self.assertEqual(result["owner_inquiry_page"].paginator.count, 5)
+
+    def test_history_window_does_not_hide_current_actions_or_reuse_a_stopped_review(self):
+        from enterprise_portal.customer_evidence import (
+            create_owner_customer_inquiry_followup, owner_customer_inquiry_followups, save_owner_customer_review,
+        )
+
+        customer = Customer.objects.create(display_name="Synthetic long history")
+        detail = reverse("enterprise-workbench-customer-detail", args=[customer.pk])
+
+        def inquiry(key):
+            return self._owned_inquiry(customer=customer, buyer=f"Buyer {key}", order_ref=key, unit="yd")[2]
+
+        def review(event, assessment, note=""):
+            return save_owner_customer_review(
+                self.owner, customer.pk, event.pk, reviewed_fields=["party_text", "unit", "quantity"],
+                unsupported_fields=[], assessment=assessment, note=note,
+            )
+
+        ready = review(inquiry("Ready"), "quote_ready", "Earlier active evidence")
+        needs = review(inquiry("Missing"), "needs_information")
+        open_review = review(inquiry("Pending"), "needs_information")
+        active = create_owner_customer_inquiry_followup(self.owner, customer.pk, open_review.pk, "Open synthetic task")
+        with self.subTest(choice="current reminder readback"):
+            self.assertFalse(owner_customer_inquiry_followups(self.owner, customer.pk)[0].is_stale)
+        stopped = review(inquiry("Stopped"), "quote_ready")
+        review(stopped.event, "stop_quote")
+        for index in range(5):
+            event = inquiry(f"Rework {index}")
+            for version in range(10):
+                row = review(event, "needs_information")
+                create_owner_customer_inquiry_followup(self.owner, customer.pk, row.pk, f"Revision {version}")
+            review(event, "stop_quote")
+
+        page = self.client.get(detail)
+        history = page.context["owner_evidence_reviews"]
+        self.assertEqual(len(history), 50)
+        self.assertNotIn(ready, history)
+        query = {"customer": customer.pk, "inquiry": ready.event_id, "review": ready.pk}
+        links = {route: reverse(route, query=query) for route in (
+            "enterprise-owner-quote-drafts", "enterprise-owner-quote-sourcing",
+        )}
+        for route, url in links.items():
+            opened = self.client.get(url)
+            self.assertEqual(opened.status_code, 200)
+            origin = opened.context["inquiry_origin" if route.endswith("drafts") else "source_origin"]
+            self.assertEqual(origin["source_candidate_id"], str(ready.source_candidate_id))
+            with self.subTest(route=route):
+                self.assertContains(page, 'href="' + url.replace("&", "&amp;") + '"', count=1)
+        with self.subTest(choice="reminder"):
+            self.assertEqual(page.context["owner_inquiry_followup_reviews"], [needs])
+            self.assertContains(page, f'<option value="{needs.pk}">', count=1)
+        with self.subTest(choice="open"):
+            self.assertContains(page, f'name="followup_id" value="{active.pk}"', count=1)
+        with self.subTest(choice="older current evidence"):
+            self.assertContains(page, "Earlier active evidence", count=1)
+            self.assertContains(page, "复核字段：客户称呼、数量、单位")
+        self.assertNotContains(page, f"review={stopped.pk}")
+        peer = EmailVerifiedClient()
+        peer.force_login(self.peer)
+        other = peer.get(detail)
+        for marker in ("Earlier active evidence", "Open synthetic task", str(ready.pk), str(needs.pk)):
+            self.assertNotContains(other, marker)
+        for url in links.values():
+            self.assertEqual(peer.get(url).status_code, 404)
+        CustomerAlias.objects.filter(pk=ready.event.alias_id).update(customer=None, decision=CustomerAlias.Decision.REJECTED)
+        revoked = self.client.get(detail)
+        self.assertNotContains(revoked, "Earlier active evidence")
+        self.assertNotContains(revoked, f"review={ready.pk}")
+        for url in links.values():
+            self.assertEqual(self.client.get(url).status_code, 404)
+        completed = self._post(self.client, detail, {
+            "operation": "complete_owner_inquiry_followup", "followup_id": active.pk, "expected_status": "open",
+        })
+        self.assertEqual(completed.status_code, 302)
+        self.assertNotContains(self.client.get(detail), f'name="followup_id" value="{active.pk}"')
+
     def test_owner_confirmed_reminder_is_review_bound_private_and_idempotent(self):
         customer, _, event = self._owned_inquiry()
         detail_url = reverse("enterprise-workbench-customer-detail", args=[customer.pk])
@@ -728,6 +1150,79 @@ class PrivateCustomerEvidenceReviewTests(EmailVerifiedTestCase):
         )
         return candidate, event
 
+    def test_reorder_review_does_not_create_or_replay_stale_suggestions(self):
+        from enterprise_portal.customer_followups import reorder_review, evaluate_owner_silence_followup
+        from enterprise_portal.models import OwnerCustomerProfile, OwnerCustomerFollowupPrediction
+        today=timezone.localdate()
+        customer,_,_=self._owned_inquiry(order_ref="SOURCE")
+        for i in (60,50,40):
+            self._owned_order(customer,today-timedelta(days=i),f"PRIVATE-REORDER-{i}")
+        _,action=evaluate_owner_silence_followup(self.owner,customer.pk,today-timedelta(days=1))
+        self.assertIsNotNone(action)
+        target=reverse("enterprise-trade-operations")+"?report=risks"
+        self.assertContains(self.client.get(target),"待复查建议 1 条")
+        count=OwnerCustomerFollowupPrediction.objects.count()
+        page=self.client.get(target+"&review=1")
+        self.assertContains(page,"距最近一单 40 天")
+        self.assertNotContains(page,"PRIVATE-REORDER")
+        self.assertEqual(reorder_review(self.peer,today)["total"],0)
+        profile,_=OwnerCustomerProfile.objects.get_or_create(owner=self.owner,customer=customer)
+        profile.archived=True
+        profile.save()
+        self.assertEqual(reorder_review(self.owner,today)["total"],0)
+        profile.archived=False
+        profile.details={"outreach":"stop"}
+        profile.save()
+        self.assertEqual(reorder_review(self.owner,today)["total"],0)
+        self.assertIsNone(evaluate_owner_silence_followup(self.owner,customer.pk,today-timedelta(days=1))[1])
+        from enterprise_portal.customer_followups import transition_owner_followup_action
+        from workbench.customers.service import CustomerError
+        with self.assertRaises(CustomerError) as exc:
+            transition_owner_followup_action(self.owner,customer.pk,action.pk,"suggested","accept","stop-test")
+        self.assertEqual(exc.exception.code,"followup_paused")
+        profile.details={}
+        profile.save()
+        from workbench.models import Customer
+        old=Customer.objects.create(display_name="旧客户",merged_into=customer)
+        stop=OwnerCustomerProfile.objects.create(owner=self.owner,customer=old,details={"outreach":"stop"})
+        self.assertEqual(reorder_review(self.owner,today)["total"],0)
+        self.assertIsNone(evaluate_owner_silence_followup(self.owner,customer.pk,today-timedelta(days=1))[1])
+        with self.assertRaises(CustomerError) as exc:
+            transition_owner_followup_action(self.owner,customer.pk,action.pk,"suggested","accept","merge-test")
+        self.assertEqual(exc.exception.code,"followup_paused")
+        profile.details={"reviewed_stops":[stop.pk]}
+        profile.save()
+        self._owned_order(customer,today,"PRIVATE-REORDER-NEW")
+        result=reorder_review(self.owner,today,"1")
+        self.assertEqual(result["skipped"],1)
+        self.assertFalse(result["rows"])
+        self.assertEqual(OwnerCustomerFollowupPrediction.objects.count(),count)
+        evaluate_owner_silence_followup(self.owner,customer.pk,today)
+        self.assertEqual(reorder_review(self.owner,today)["total"],0)
+
+    def test_new_inquiry_refreshes_reorder_suggestion_without_doubling_directory_count(self):
+        from enterprise_portal.customer_followups import (
+            evaluate_owner_silence_followup, owner_open_followup_counts, reorder_review,
+        )
+        from enterprise_portal.models import OwnerCustomerFollowupAction, OwnerCustomerProfile
+
+        today = timezone.localdate()
+        buyer, _, _ = self._owned_inquiry(order_ref="REPEAT", buyer="Repeat synthetic")
+        for age in (37, 27, 17):
+            self._owned_order(buyer, today-timedelta(days=age), f"ORD-{age}")
+        old, first = evaluate_owner_silence_followup(self.owner, buyer.pk, today-timedelta(days=1))
+        new, current = evaluate_owner_silence_followup(self.owner, buyer.pk, today)
+        self.assertEqual(old.input_snapshot["orders"], new.input_snapshot["orders"])
+        self.assertNotEqual(first.pk, current.pk)
+        self.assertEqual(owner_open_followup_counts(self.owner, [buyer.pk])[buyer.pk], 1)
+        self.assertEqual(reorder_review(self.owner, today)["total"], 1)
+        profile, _ = OwnerCustomerProfile.objects.get_or_create(owner=self.owner, customer=buyer)
+        profile.details = {"outreach": "stop"}
+        profile.save()
+        self.assertEqual(owner_open_followup_counts(self.owner, [buyer.pk])[buyer.pk], 0)
+        self.assertEqual(reorder_review(self.owner, today)["total"], 0)
+        self.assertEqual(OwnerCustomerFollowupAction.objects.filter(owner=self.owner, customer=buyer).count(), 2)
+
     def test_owner_followup_uses_distinct_private_orders_is_idempotent_and_is_not_shared(self):
         detail_permission = Permission.objects.get(content_type__app_label="workbench", codename="change_customeraction")
         self.owner.user_permissions.remove(detail_permission)
@@ -790,6 +1285,24 @@ class PrivateCustomerEvidenceReviewTests(EmailVerifiedTestCase):
         self.assertEqual(getattr(caught.exception, "code", None), "prediction_stale")
         self.assertFalse(OwnerCustomerFollowupActionDecision.objects.exists())
 
+    def test_saved_prediction_labels_follow_stored_rule_and_hide_unknown_values(self):
+        customer, _, _ = self._owned_inquiry(order_ref="HISTORY-BASE")
+        self._owned_order(customer, date(2026, 1, 1), "HISTORY-ONE")
+        prediction, _ = evaluate_owner_silence_followup(self.owner, customer.pk, date(2026, 1, 1))
+        OwnerCustomerFollowupPrediction.objects.create(
+            owner=self.owner, customer=customer, predicted_on=date(2026, 1, 2),
+            rule_id=prediction.rule_id, rule_version="private-version", inputs_hash="b" * 64,
+            result=prediction.result, input_snapshot={"rule": {"threshold_days": "private-threshold"}},
+        )
+        url = reverse("enterprise-workbench-customer-detail", args=[customer.pk])
+        page = self.client.get(url, {"tab": "analysis"})
+        self.assertContains(page, "订单沉默期 · v1")
+        self.assertContains(page, "0 / —")
+        self.assertNotContains(page, prediction.rule_id)
+        self.assertNotContains(page, "private-version")
+        self.assertNotContains(page, "private-threshold")
+        self.assertEqual([row.rule_label for row in page.context["predictions"]], ["—", "订单沉默期 · v1"])
+
     def test_owner_backtest_replays_cutoff_orders_and_censors_unobserved_horizon(self):
         customer, _, _ = self._owned_inquiry(order_ref="SYNTHETIC-BASE")
         for day in (1, 11, 21):
@@ -808,6 +1321,39 @@ class PrivateCustomerEvidenceReviewTests(EmailVerifiedTestCase):
         censored = owner_followup_backtest(self.owner, customer.pk, later_cutoff, later_cutoff, 30)
         self.assertEqual(censored["rows"][0]["outcome"], "censored")
         self.assertGreater(date.fromisoformat(censored["rows"][0]["horizon_end"]), timezone.localdate())
+
+    def test_owner_backtest_uncertain_order_does_not_become_missed_sale(self):
+        customer, _, _ = self._owned_inquiry(order_ref="BASE-REVIEW")
+        for day in (1, 11, 21):
+            self._owned_order(customer, date(2026, 1, day), f"REVIEW-{day}")
+        cutoff = date(2026, 2, 10)
+        prediction, _ = evaluate_owner_silence_followup(self.owner, customer.pk, cutoff)
+        self._owned_order(customer, date(2026, 2, 18), "REVIEW-1")
+        self._owned_order(customer, date(2026, 4, 1), "AFTER-WINDOW")
+        replay = owner_followup_backtest(self.owner, customer.pk, cutoff, cutoff)
+        self.assertEqual(replay["rows"][0]["order_count"], 3)
+        self.assertTrue(replay["rows"][0]["needs_review"])
+        self.assertEqual(replay["rows"][0]["outcome"], "censored")
+        self.assertIsNone(replay["summary"]["hit_rate"])
+        self.assertEqual(reconcile_owner_followup_outcomes(self.owner, customer.pk)["resolved_count"], 0)
+        self.assertFalse(OwnerCustomerFollowupOutcome.objects.filter(prediction=prediction).exists())
+        self._owned_order(customer, date(2026, 3, 1), "ACTUAL")
+        self.assertEqual(reconcile_owner_followup_outcomes(self.owner, customer.pk)["resolved_count"], 1)
+        self.assertEqual(OwnerCustomerFollowupOutcome.objects.get(prediction=prediction).outcome,
+                         OwnerCustomerFollowupOutcome.Outcome.ORDER_PLACED)
+
+    def test_owner_backtest_limit_counts_endpoints_and_missing_references(self):
+        from workbench.customers.service import CustomerError
+        customer, _, _ = self._owned_inquiry(order_ref="BASE-MISSING")
+        cutoff = date(2026, 1, 1)
+        self._owned_order(customer, date(2026, 1, 5), "")
+        self._owned_order(customer, date(2026, 3, 1), "AFTER-WINDOW")
+        replay = owner_followup_backtest(self.owner, customer.pk, cutoff, cutoff + timedelta(days=99), 1)
+        self.assertEqual(len(replay["rows"]), 100)
+        self.assertTrue(replay["rows"][0]["needs_review"])
+        self.assertFalse(replay["rows"][6]["needs_review"])
+        with self.assertRaises(CustomerError):
+            owner_followup_backtest(self.owner, customer.pk, cutoff, cutoff + timedelta(days=100), 1)
 
     def test_owner_followup_excludes_orders_without_a_verified_document_reference(self):
         customer, _, _ = self._owned_inquiry(order_ref="SYNTHETIC-BASE")

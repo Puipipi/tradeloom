@@ -1,0 +1,19 @@
+{% load static %}<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>无法查看此页面 · 织贸企业服务</title>
+  <link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}">
+  <link rel="stylesheet" href="{% static 'enterprise_portal/portal.css' %}">
+</head>
+<body class="portal">
+  <main class="portal-content">
+    <section>
+      <h1>无法查看此页面</h1>
+      <p>{{ reason|default:"当前账号没有此页面的访问权限。" }}</p>
+      <a href="{% url 'enterprise-home' %}">返回企业首页</a>
+    </section>
+  </main>
+</body>
+</html>

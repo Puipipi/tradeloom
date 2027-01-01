@@ -1,0 +1,63 @@
+{% load static %}
+<!doctype html><html lang="zh-Hans"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ERPNext 业务核对 · 织贸</title>
+<link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}">
+<link rel="stylesheet" href="{% static 'enterprise_portal/bridge.css' %}">
+{% include "enterprise_portal/live_permissions.html" %}
+</head><body><main class="bridge">
+<header class="row"><div class="expand"><a href="{% url 'enterprise-trade-operations' %}?workspace=erp">‹ 业务 ERP</a>
+<h1>ERPNext 业务核对</h1></div>
+{% if conn %}<div><strong>{{ conn.company }}</strong> · {{ conn.currency }}<br><span class="tag{% if not conn.enabled %} wait{% endif %}">{% if conn.enabled %}已绑定{% else %}已暂停{% endif %}</span> 连接核验于 {{ conn.checked|date:"m-d H:i" }}</div>{% endif %}
+<a href="{% url 'enterprise-erpnext-status' %}">服务检查与原采购草稿</a></header>
+<nav>{% for key,title in tabs.items %}<a {% if key == tab %}aria-current="page"{% endif %} href="?tab={{ key }}{% if order %}&amp;order={{ order.pk }}{% endif %}">{{ title }}</a>{% endfor %}</nav>
+{% if error %}<p role="alert">{{ error }}</p>{% elif notice %}<p role="status">{{ notice }}</p>{% endif %}
+{% if order %}<section class="row"><a href="?tab=orders">全部订单</a><div class="expand"><strong>{{ order.number }} · {{ order.customer }}</strong>　{{ order.currency }}　交货 {{ order.due|date:"Y-m-d" }}</div>
+<a href="{% url 'enterprise-trade-operations' %}?order={{ order.pk }}">办理原单</a>
+{% if queue and conn.enabled %}<form method="post">{% include 'enterprise_portal/bridge_token.html' %}<button name="action" value="refresh">回读 ERP 状态</button></form>{% endif %}</section>
+{% if queue.error %}<p role="alert">{{ queue.error }}　可重试时间 {{ queue.retry_after|date:"m-d H:i:s" }}</p>{% endif %}{% endif %}
+{% if tab == 'connection' %}
+<section><h2>绑定 ERPNext 公司</h2><p>服务器由部署管理员指定。验证通过后，同一公司只需绑定一次。</p>
+<p><strong>{{ endpoint }}</strong>　实例 {{ instance }}</p>
+<form method="post" autocomplete="off">
+<div class="grid"><label>公司全名<input name="company" required maxlength="160" {% if conn %}value="{{ conn.company }}" readonly{% endif %}></label>
+<label>API Key<input type="password" name="api_key" autocomplete="new-password" maxlength="512"></label>
+<label>API Secret<input type="password" name="api_secret" autocomplete="new-password" maxlength="512"></label></div>
+<p>凭据留空时沿用现有设置。输入的新凭据由当前 Windows 服务账户加密保管。企业所有者可更换凭据，不能将原单据改绑至其他账套。</p>
+<label class="check"><input type="checkbox" name="environment" value="yes">切换到管理员配置的服务端凭据</label>
+{% include 'enterprise_portal/bridge_token.html' with explicit="已核对服务地址与公司" %}<button name="action" value="connect">验证并启用</button></form>
+{% if conn.enabled %}<hr><form method="post">{% include 'enterprise_portal/bridge_token.html' with explicit="暂停后仍保留织贸记录及原有关联" %}<button class="secondary" name="action" value="pause">暂停连接</button></form>{% endif %}</section>
+{% elif not conn %}<section><a href="?tab=connection{% if order %}&amp;order={{ order.pk }}{% endif %}">先绑定 ERPNext 公司</a>，已有织贸订单可直接纳入核对。</section>
+{% elif tab == 'masters' %}
+{% if conn.enabled and queue and order %}
+{% if catalog %}{% include 'enterprise_portal/bridge_catalog.html' %}
+{% else %}<section class="row"><a href="?tab=masters&amp;order={{ order.pk }}&amp;suggest=1">查找本单可复用的资料</a><span>先预览缺少的对应关系，确认后保存。</span></section>{% endif %}
+{% endif %}
+<section><h2>查找 ERPNext 资料</h2>
+<form class="row" method="get"><input type="hidden" name="tab" value="masters">{% if order %}<input type="hidden" name="order" value="{{ order.pk }}">{% endif %}
+<select aria-label="资料类别" name="field">{% for k,v in labels %}<option value="{{ k }}" {% if k == field %}selected{% endif %}>{{ v }}</option>{% endfor %}</select>
+<input name="q" aria-label="ERP 编码或名称" placeholder="编号或名称片段" value="{{ q }}"><button>查询</button></form>
+{% if field %}<p>{{ field_label }} · 至多显示 30 条，选择对应行中的候选值即可。</p>
+<datalist id="found">{% for name in matches %}<option value="{{ name }}">{% endfor %}</datalist>
+{% for name in matches %}<span class="tag">{{ name }}</span> {% empty %}没有匹配记录{% endfor %}{% endif %}</section>
+<section><h2>共用资料映射</h2><p>核验后供本公司订单复用。先选择物料，再确认库存单位与织贸单位一一对应。{% if not order %}从订单进入这里可核对该单的客户、供应商和物料。{% endif %}</p>
+{% if conn.mappings.received_not_billed %}<p>本公司启用永续盘存。采购入库后的发票沿用 ERPNext 已收货未开票科目 {{ conn.mappings.received_not_billed }}。</p>{% endif %}
+{% for r in rows %}<form class="row map" method="post">{% include 'enterprise_portal/bridge_token.html' %}
+<input type="hidden" name="field" value="{{ r.key }}"><input type="hidden" name="source" value="{{ r.source }}">
+<label for="field{{ forloop.counter }}">{{ r.label }}　<strong>{{ r.source }}</strong></label>
+<input id="field{{ forloop.counter }}" class="expand" required name="value" maxlength="255" {% if field == r.key %}list="found"{% endif %} value="{{ r.value }}" placeholder="ERPNext 完整名称或编号">
+<button class="secondary" name="action" value="mapping" {% if not conn.enabled %}disabled{% endif %}>核验并保存</button></form>{% endfor %}</section>
+{% elif tab == 'history' %}
+<section><h2>核对记录</h2>{% for event in page %}<article><strong>{{ event.event }}　{{ event.order.number }} {{ event.key }}</strong>
+　{{ event.actor.username|default:'定时核对' }}　{{ event.created|date:"Y-m-d H:i:s" }}<p>{{ event.evidence.name }} {{ event.evidence.source }} {{ event.evidence.previous }} {{ event.evidence.target }} {{ event.evidence.result }} {{ event.evidence.reason }}</p>
+<details><summary>查看记录依据</summary><code>{{ event.evidence }}</code></details></article>{% empty %}暂无核对记录。{% endfor %}</section>
+{% elif not order %}
+{% if conn.enabled and allow_inbound %}<section class="row"><a href="{% url 'enterprise-erp-inbound' %}">从 ERPNext 带入销售订单</a><span>先预览并确认，只在织贸建档，不会重复下单。</span></section>{% endif %}
+<section><form method="get" class="row"><input class="expand" name="q" value="{{ q }}" placeholder="织贸订单号、客户或 ERPNext 单号" aria-label="搜索"><button>查找订单</button></form>
+{% for o in page %}<article class="row"><div class="expand"><a href="?order={{ o.pk }}"><strong>{{ o.number }}</strong>　{{ o.customer }}</a><br>交货 {{ o.due|date:"Y-m-d" }}　{{ o.currency }}</div>
+{% if o.erp_tracking.error %}<span class="tag wait">连接待查</span>{% elif not o.erp_tracking %}尚未纳入{% elif o.erp_tracking.pending %}<span class="tag wait">待核对</span>{% else %}已核对 {{ o.erp_tracking.checked|date:"m-d H:i" }}{% endif %}
+<a href="?order={{ o.pk }}">查看单据 ›</a></article>{% empty %}<p>没有符合条件的订单。</p>{% endfor %}</section>
+{% elif not queue %}<section><h2>从现有订单开始</h2><p>将本单纳入核对后，新的业务记录会自动加入待办。此操作不会在 ERPNext 建单。</p><form method="post">{% include 'enterprise_portal/bridge_token.html' %}<button name="action" value="enroll" {% if not conn.enabled %}disabled{% endif %}>纳入核对</button></form></section>
+{% else %}{% include 'enterprise_portal/bridge_order.html' %}{% endif %}
+{% if page.has_other_pages %}<footer class="row">{% if page.has_previous %}<a href="?tab={{ tab }}&amp;q={{ q|urlencode }}&amp;order={{ order.pk }}&amp;page={{ page.previous_page_number }}">上一页</a>{% endif %} 第 {{ page.number }} / {{ page.paginator.num_pages }} 页 {% if page.has_next %}<a href="?tab={{ tab }}&amp;q={{ q|urlencode }}&amp;order={{ order.pk }}&amp;page={{ page.next_page_number }}">下一页</a>{% endif %}</footer>{% endif %}
+</main></body></html>

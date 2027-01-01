@@ -3,8 +3,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from django.db import transaction
+from django.db.models import Q
 
-from workbench.models import Product, ProductRevision, Task, TaskFile
+from workbench.models import HumanReview, Product, ProductRevision, Task, TaskFile
 
 
 LEGACY_FACT_FIELDS = (
@@ -49,6 +50,58 @@ def field_sources_from_product(product: Product) -> dict[str, str]:
     if product.image_stored_name:
         sources["image_filename"] = "legacy_task_file"
     return sources
+
+
+@dataclass(frozen=True)
+class ReviewedImage:
+    workflow_id: str
+    review_id: str
+    file_id: str
+    sha256: str
+
+
+def reviewed_images(products) -> dict[str, ReviewedImage | None]:
+    """Missing key means no decision for this source. None means its proof is unavailable."""
+    current = {p.pk: p for p in products if p.image_stored_name}
+    proofs = {}
+    # A later edit of text fields need not repeat the original image decision.
+    revisions = ProductRevision.objects.filter(product_id__in=current).filter(
+        Q(source_refs__has_key="human_image_selection") | Q(source_refs__has_key="human_image_upload")
+    ).order_by("-version").values_list("product_id", "source_refs")
+    for key, refs in revisions:
+        if key in proofs:
+            continue
+        for field_name in ("human_image_selection", "human_image_upload"):
+            proof = refs.get(field_name)
+            if isinstance(proof, dict) and proof.get("stored_name") == current[key].image_stored_name:
+                proofs[key] = proof
+                break
+    reviews = HumanReview.objects.filter(status="approved").select_related("task").in_bulk(
+        [proof.get("human_review_id") for proof in proofs.values()]
+    )
+    images = dict.fromkeys(proofs)
+    for key, proof in proofs.items():
+        product = current[key]
+        review = reviews.get(proof.get("human_review_id"))
+        file_id = proof.get("task_file_id")
+        if (not review or review.task.batch_id != product.task_id or not isinstance(file_id, str)
+                or proof.get("original_name") != product.image_filename):
+            continue
+        metadata = review.source_conflict
+        refs = metadata.get("source_refs") if isinstance(metadata, dict) else None
+        if not isinstance(refs, dict) or refs.get("product_id") != key:
+            continue
+        answer = review.answer.get("response") if isinstance(review.answer, dict) else None
+        if "upload_step_id" in proof:
+            expected = proof.get("sha256")
+            choice = {"type": "provide_image", "upload_step_id": proof["upload_step_id"]}
+        else:
+            hashes = metadata.get("candidate_sha256")
+            expected = hashes.get(file_id) if isinstance(hashes, dict) else None
+            choice = {"type": "select_image_candidate", "task_file_id": file_id}
+        if answer == choice and isinstance(expected, str) and expected:
+            images[key] = ReviewedImage(review.task_id, review.pk, file_id, expected)
+    return images
 
 
 def image_source_ref(product: Product) -> dict[str, str | None] | None:

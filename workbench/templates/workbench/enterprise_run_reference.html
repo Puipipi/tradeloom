@@ -2,7 +2,9 @@
 {% block source_additional_content %}
   {% if not record %}
   <section class="panel" aria-labelledby="reference-deliveries-title">
-    <div class="panel-heading"><h2 id="reference-deliveries-title">交付核验</h2></div>
+    <div class="panel-heading"><h2 id="reference-deliveries-title">交付核验</h2>
+      <a class="button secondary small" href="{% url 'enterprise-workbench-deliverables' %}">查看全部交付版本</a>
+    </div>
     {% for item in reference_deliveries %}
     <div class="intake-source-item">
       <strong>{{ item.filename }} · v{{ item.version }}</strong>

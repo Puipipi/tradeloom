@@ -1,0 +1,53 @@
+<details class="crm-details" id="buyer-routes"{% if buyer_routes or route_form.is_bound %} open{% endif %}>
+  <summary>下单方与终端买家{% if buyer_routes %} · {{ buyer_routes|length }} 条{% endif %}</summary>
+  <p>双方各有一份客户档案。这里记录谁替谁下单，仅当前账号可见。唛头或代号只是线索。</p>
+  {% for link in buyer_routes %}
+    <section class="panel">
+      <strong>下单方 <a href="{% url 'enterprise-workbench-customer-detail' link.ordering.pk %}?tab=profile">{{ link.ordering.display_name }}</a>
+        → 终端买家 <a href="{% url 'enterprise-workbench-customer-detail' link.terminal.pk %}?tab=profile">{{ link.terminal.display_name }}</a></strong>
+      <p>{% if link.conflict %}双方已合并，请复核并停用旧关系{% elif link.confirmed %}已核实{% else %}待核实{% endif %} · {{ link.evidence }}{% if link.mark %} · 唛头或代号 {{ link.mark }}{% endif %}</p>
+      {% if link.ordering.pk == customer.id and not crm_profile.archived %}
+      {% if link.sample_form %}
+      <details id="samples-{{ link.pk }}"{% if sample_route == link.pk or link.samples %} open{% endif %}>
+        <summary>每年何时启动打样 · {{ link.samples|length }} 次</summary>
+        {% for sample in link.samples %}
+        <form method="post">
+          {% csrf_token %}<input type="hidden" name="revision" value="{{ crm_revision }}">
+          <input type="hidden" name="route_id" value="{{ link.pk }}"><input type="hidden" name="record_id" value="{{ sample.id }}">
+          {{ sample.started }} · {{ sample.season }} · {{ sample.proof }}
+          <button type="submit" class="button secondary small" name="operation" value="void_sample">撤销错记</button>
+        </form>
+        {% endfor %}
+        <form method="post">
+          {% csrf_token %}<input type="hidden" name="revision" value="{{ crm_revision }}">
+          <input type="hidden" name="route_id" value="{{ link.pk }}">
+          {% if sample_route == link.pk %}{% include "workbench/enterprise_customer_fields.html" with form=sample_draft %}
+          {% else %}{% include "workbench/enterprise_customer_fields.html" with form=link.sample_form %}{% endif %}
+          <button type="submit" class="button secondary small" name="operation" value="start_sample">登记启动日</button>
+        </form>
+        <p>到去年启动月份仍无今年记录时，经营总览提醒核对。以启动年份为准，不填销售年份。</p>
+      </details>
+      {% endif %}
+      <form method="post">
+        {% csrf_token %}<input type="hidden" name="revision" value="{{ crm_revision }}">
+        <input type="hidden" name="route_id" value="{{ link.pk }}">
+        {% if not link.confirmed and not link.conflict %}
+        <button type="submit" class="button secondary small" name="operation" value="confirm_buyer_route">我已核实双方关系，启用打样记录</button>
+        {% endif %}
+        <button type="submit" class="button secondary small" name="operation" value="retire_buyer_route">停用这条关系</button>
+      </form>
+      {% endif %}
+    </section>
+  {% endfor %}
+  {% if not crm_profile.archived %}
+  <details{% if route_form.is_bound %} open{% endif %}>
+    <summary>以当前客户为下单方，登记终端买家</summary>
+    <form method="post">
+      {% csrf_token %}<input type="hidden" name="operation" value="add_buyer_route">
+      <input type="hidden" name="revision" value="{{ crm_revision }}">
+      {% include "workbench/enterprise_customer_fields.html" with form=route_form %}
+      <button type="submit" class="button secondary small">保存买家关系</button>
+    </form>
+  </details>
+  {% endif %}
+</details>

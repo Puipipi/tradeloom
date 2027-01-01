@@ -1,0 +1,67 @@
+{% load static %}
+<!doctype html>
+<html lang="zh-Hans"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>应收应付核销 · 织贸工作台</title>
+<link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}">
+<link rel="stylesheet" href="{% static 'enterprise_portal/trade.css' %}">
+{% include "enterprise_portal/live_permissions.html" %}</head>
+<body><main class="trade">
+<header><div><h1>{{ number }} · 应收应付核销</h1><small>第 {{ ledger.revision }} 版 · {{ today|date:"Y-m-d" }}</small></div>
+{% if erp_queue %}<a href="{{ erp_queue }}">返回 ERP 工作台</a>{% else %}<a href="{{ request.path }}">返回{% if limited %}我的待办{% else %}出货与收款{% endif %}</a>{% endif %}</header>
+<nav class="tabs" aria-label="本单工作">{% for k,title in tabs %}<a href="?order={{ order_id }}&amp;tab={{ k }}{{ erp_suffix }}"{% if k == "reconcile" %} aria-current="page"{% endif %}>{{ title }}</a>{% endfor %}</nav>
+{% if warning %}<aside role="alert">未保存。{{ warning }}</aside>{% endif %}
+<p>待收、待付按已登记的流水与采购关联计算。业务核销须由另一人对照凭据逐笔确认，不会再次收付款，也不代表银行自动验证或授权放单。</p>
+{% if not limited %}<p>财务在「到账与支出」登记，采购付款另在「供应商账期」关联。本人登记的流水请<a href="{% url 'enterprise-trade-operations' %}?order={{ order_id }}&amp;tab=assign">分配本单业务核销</a>给其他同事。</p>{% endif %}
+<section>
+<h2>客户应收 · {{ ledger.currency }}</h2>
+{% if ar.issue %}<aside>{{ ar.issue }}</aside>{% else %}
+<div class="metrics">
+{% if ar.credit %}<div>原合同总额<b>{{ ar.gross_total }}</b></div><div>已确认红字<b>{{ ar.credit }}</b></div><div>调整后应收<b>{{ ar.total }}</b></div>{% else %}<div>合同总额<b>{{ ar.total }}</b></div>{% endif %}<div>登记净收<b>{{ ar.net }}</b></div>
+<div>已核销净收<b>{{ ar.verified_net }}</b></div>
+<div>{% if ar.excess %}超收<b>{{ ar.excess }}</b>{% else %}待收<b>{{ ar.open }}</b>{% endif %}</div>
+</div>
+<p>定金 {{ ar.deposit }} · 待收 {{ ar.deposit_open }}{% if ar.deposit_due %} · 到期 {{ ar.deposit_due|date:"Y-m-d" }}{% if ar.deposit_open and ar.deposit_due < today %} · 已逾期{% endif %}{% endif %}</p>
+<p>尾款 {{ ar.balance }} · 待收 {{ ar.balance_open }} · 到期 {{ ar.balance_due|date:"Y-m-d" }}{% if ar.balance_open and ar.balance_due < today %} · 已逾期{% endif %}</p>
+<strong>{% if ar.cleared %}收退款已逐笔核销，金额相符{% elif ar.excess %}超收待核对{% elif not ar.open %}登记金额相符，待业务核销{% else %}尚未收齐{% endif %}</strong>
+<small>先抵定金，再抵尾款。客户退款冲减净收，支出单独核对。</small>
+{% endif %}</section>
+<section><h2>供应商应付 · CNY</h2>
+{% if ledger.ap_issue %}<aside>{{ ledger.ap_issue }}</aside>{% else %}
+{% for b in ledger.ap %}<article class="order">
+<div><strong>{{ b.vendor }} · {{ b.purchase }}</strong>　约定 #{{ b.terms_id }} · {% if b.adjustment %}原约定 {{ b.gross_total }} · 已核减 {{ b.adjustment }} · 调整后应付 {{ b.total }}{% else %}总额 {{ b.total }}{% endif %} · 已关联 {{ b.paid }} · 已核销 {{ b.verified_paid }}
+{% if b.adjustment_hold %}
+<aside>{% if b.adjustment_excess %}已关联金额超出调整后应付 {{ b.adjustment_excess }} 元。{% endif %}应付调整待复核，暂停新增付款关联。原关联可在采购账期整笔撤回。</aside>
+{% else %} · 待付 {{ b.open }}
+<p>定金 {{ b.advance }} · 待付 {{ b.advance_open }}{% if b.advance_due %} · 到期 {{ b.advance_due|date:"Y-m-d" }}{% if b.advance_open and b.advance_due < today %} · 已逾期{% endif %}{% endif %}</p>
+<p>尾款 {{ b.remaining }} · 待付 {{ b.balance_open }} · 全部合格收齐后 {{ b.credit_days }} 天内
+{% if b.full %} · 合格收齐 {{ b.full|date:"Y-m-d" }} · 到期 {{ b.due|date:"Y-m-d" }}{% if b.balance_open and b.due < today %} · 已逾期{% endif %}{% else %} · 尾款未起算{% endif %}</p>
+{% if b.cleared %}付款已逐笔核销{% elif not b.open %}已关联全额，待业务核销{% endif %}
+{% endif %}</div></article>
+{% empty %}<p>尚未登记采购账期。</p>{% endfor %}{% endif %}</section>
+<section><h2>流水与业务核对</h2>
+<small>按原记账日归属月份，核销时间单独保留。跨月未核销项排在前面。撤销核销只撤回确认，退款按实际发生另记，采购关联错误请在供应商账期撤回后重配。</small>
+{% for p in ledger.payments %}
+<article id="payment-{{ p.id }}" class="order"><div>
+<strong>#{{ p.id }} · {{ p.day|date:"Y-m-d"|default:"日期待核对" }} · {{ p.direction }} {{ p.amount|default_if_none:"待核对" }} {{ p.currency }} · {{ p.ref|default:"凭证待核对" }}</strong>
+<small>登记人 #{{ p.actor_id }}{% if p.basis.contract %} · 销售合同记录 #{{ p.basis.contract }}{% endif %}{% if p.carried %} · 跨月待核销{% endif %}</small>
+{% for a in p.allocations %}<p>付款关联 #{{ p.basis.settle }} · {{ a.vendor }} · {{ a.purchase }} · {{ a.amount_cny }} CNY</p>{% endfor %}
+{% if p.issue %}<aside>{{ p.issue }}</aside>{% elif not p.eligible %}{% if p.direction == "实际支出" %}无有效采购关联，未计入采购核销{% else %}请先核对合同及流水{% endif %}
+{% else %}<p><b>{{ p.status }}</b>{% if p.own and not p.verified %} · 不能核销本人登记的流水{% endif %}</p>{% endif %}
+{% if p.allowed %}
+<form method="post" action="{{ target }}">{% csrf_token %}
+<input type="hidden" name="revision" value="{{ ledger.revision }}"><input type="hidden" name="payment_id" value="{{ p.id }}">
+<input type="hidden" name="action" value="finance_review">
+<div class="fields">
+{% if "verify" in p.allowed %}<label>凭证分到本单的金额（{{ p.currency }}，退回请留空）<input name="checked_amount" inputmode="decimal" autocomplete="off"{% if "return" not in p.allowed %} required{% endif %}></label>{% endif %}
+<label>核对依据或原因（退回原因会给登记人看，请勿填账号）<input name="reason" maxlength="180" required></label></div>
+<div class="bar"><label><input type="checkbox" name="confirmed" required>已对照原凭据、金额、订单及分配，确认本次操作</label>
+{% if "verify" in p.allowed %}<button name="decision" value="verify">确认核销</button>{% endif %}
+{% if "return" in p.allowed %}<button name="decision" value="return">退回核对</button>{% endif %}
+{% if "withdraw" in p.allowed %}<button name="decision" value="withdraw">撤销核销</button>{% endif %}</div></form>
+{% endif %}
+{% if p.history %}<details><summary>核对记录 · {{ p.history|length }}</summary>
+{% for h in p.history reversed %}<p>#{{ h.id }} · {{ h.when|date:"Y-m-d H:i" }} · 经办 #{{ h.actor_id }} · {{ h.result }} · {{ h.reason }}{% if not h.current %} · 原依据已变化{% endif %}</p>{% endfor %}</details>{% endif %}
+</div></article>
+{% empty %}<p>尚未登记流水。</p>{% endfor %}
+</section></main></body></html>

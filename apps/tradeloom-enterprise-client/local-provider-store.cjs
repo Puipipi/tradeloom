@@ -40,8 +40,8 @@ function createLocalProviderStore(profile, encryption) {
       return false
     }
   }
-  function decrypt(file) {
-    const envelope = JSON.parse(encryption.decryptString(fs.readFileSync(file)))
+  function decrypt(file, bytes = fs.readFileSync(file)) {
+    const envelope = JSON.parse(encryption.decryptString(bytes))
     if (envelope?.scope !== path.basename(file) || typeof envelope.value !== 'string' || !valuePattern.test(envelope.value)) {
       throw new Error('Invalid provider credential')
     }
@@ -69,6 +69,11 @@ function createLocalProviderStore(profile, encryption) {
       const pending = file + '.' + randomUUID() + '.tmp'
       try {
         fs.writeFileSync(pending, bytes, { flag: 'wx', mode: 0o600 })
+        // Check the staged bytes against the final scope before replacing a working setting.
+        const saved = fs.readFileSync(pending)
+        if (!saved.length || saved.length > 16384 || !bytes.equals(saved) || decrypt(file, saved) !== value) {
+          throw new Error('Provider credential verification failed')
+        }
         fs.renameSync(pending, file)
       } finally { fs.rmSync(pending, { force: true }) }
     },

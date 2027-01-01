@@ -1,0 +1,106 @@
+{% load static %}
+<nav class="tabs"><a href="?report=styles">← 同类款式与价格</a><a href="?report=risks">经营总览</a><a href="{{ request.path }}">全部单据</a></nav>
+<section>
+  <h2>查历次报价、标签和箱规</h2>
+  <p>用空格分开条件，最多六个。可在开头加“去年”“今年”或“2025年”。款式按登记时间，报价按报价日期。只查本人订单和报价草稿，未搜索附件或聊天软件。</p>
+  <form method="post" action="?report=recall">{% csrf_token %}
+    {{ recall_form.words.errors }}<label>{{ recall_form.words.label }}{{ recall_form.words }}</label>
+    <button class="primary" type="submit">查找历史</button>
+  </form>
+  {% if recall_terms %}<p>同时包含 · {{ recall_terms|join:"、" }}{% if recall_year %} · {{ recall_year }} 年{% endif %}</p>{% endif %}
+</section>
+<section id="cell-lookup">
+  <h2>按单元格查原表</h2>
+  <p>只查本人导入的工作簿。完整匹配文字或 15 位以内的非负整数，文字前导零须保留，跳过公式。每批最多查 3 份，从最近导入的开始。</p>
+  <form method="post" action="?report=recall#cell-lookup" autocomplete="off">{% csrf_token %}
+    {{ cell_form.cell_page.errors }}{{ cell_form.cell_cursor.errors }}
+    <div class="fields">
+      <label>{{ cell_form.cell_value.label }}{{ cell_form.cell_value }}{{ cell_form.cell_value.errors }}</label>
+      <label>{{ cell_form.cell_book.label }}{{ cell_form.cell_book }}{{ cell_form.cell_book.errors }}</label>
+    </div>
+    <button class="primary" type="submit">查找单元格</button>
+  </form>
+  {% if cell_batch != None %}
+    {% for book in cell_batch %}
+      <p><strong>{{ book.display_name }}</strong> · 导入编号尾号 {{ book.pk|stringformat:"s"|slice:"-8:" }}
+        {% if book.unavailable %} · 原表暂不可用，未核对
+        {% else %}
+          {% for hit in book.hits %} · <a href="{{ hit.url }}">{{ hit.title }} {{ hit.coordinate }}</a>
+          {% empty %} · 未找到相同内容{% endfor %}
+          {% if book.next_cursor and not book.previous_cursor %} · 本页仅列前 5 处{% endif %}
+        {% endif %}
+      </p>
+      {% if book.previous_cursor or book.next_cursor %}
+      <form method="post" class="bar" action="?report=recall#cell-lookup" aria-label="{{ book.display_name }} 尾号 {{ book.pk|stringformat:'s'|slice:'-8:' }} 的匹配位置">{% csrf_token %}
+        <input type="hidden" name="cell_value" value="{{ cell_form.cell_value.value }}">
+        <input type="hidden" name="cell_book" value="{{ cell_form.cell_book.value|default:'' }}">
+        <input type="hidden" name="cell_page" value="{{ cell_batch.number }}">
+        {% if book.previous_cursor %}<button name="cell_cursor" value="{{ book.previous_cursor }}">上 5 处</button>{% endif %}
+        {% if book.next_cursor %}<button name="cell_cursor" value="{{ book.next_cursor }}">下 5 处</button>{% endif %}
+      </form>
+      {% endif %}
+    {% empty %}<p>没有符合文件名条件的工作簿。</p>{% endfor %}
+    {% if cell_batch.has_other_pages %}
+      <form method="post" class="bar" action="?report=recall#cell-lookup">{% csrf_token %}
+        <input type="hidden" name="cell_value" value="{{ cell_form.cell_value.value }}">
+        <input type="hidden" name="cell_book" value="{{ cell_form.cell_book.value|default:'' }}">
+        {% if cell_batch.has_previous %}<button name="cell_page" value="{{ cell_batch.previous_page_number }}">上一批</button>{% endif %}
+        第 {{ cell_batch.number }} / {{ cell_batch.paginator.num_pages }} 批
+        {% if cell_batch.has_next %}<button name="cell_page" value="{{ cell_batch.next_page_number }}">下一批</button>{% endif %}
+      </form>
+    {% endif %}
+  {% endif %}
+</section>
+<section id="swatch-search">
+  <h2>按布样照片找旧图</h2>
+  <p>只比对本人已导入工作簿的图片。请尽量拍满画面，避开背景和反光。照片留在本机。填写款号后，会同时在本人导入的工作簿中查找完整匹配的单元格。</p>
+  <div class="fields">
+    <label>布样照片 · JPG 或 PNG，最多 8 MB<input type="file" accept="image/jpeg,image/png" id="swatch-sample"></label>
+    <label>款号（可留空）<input type="text" maxlength="120" id="swatch-code" autocomplete="off" placeholder="例如 00603，保留前导零"></label>
+    <label>工作簿名含有（可留空）<input type="text" maxlength="100" id="swatch-name" placeholder="例如 广交会"></label>
+  </div>
+  <div class="bar">
+    <img id="swatch-preview" width="48" height="48" alt="本机样图" hidden>
+    <button type="button" class="primary" id="swatch-run">查找相似图片</button>
+    <button type="button" id="swatch-clear">清空</button>
+    <span role="status" id="swatch-status"></span>
+  </div>
+  <div id="swatch-exact" hidden>
+    <h3>与款号完全匹配的单元格</h3>
+    <p>图片单独比对，请点开原表核对对应关系。原表更新后请重新查找。</p>
+    <div id="swatch-matches" class="fields"></div>
+    <a id="swatch-more" href="#cell-lookup" hidden>这里只列前六处，按单元格查更多 →</a>
+  </div>
+  <p id="swatch-hint" hidden>按颜色和纹理粗排，最多展示前六张。结果不能证明同款或同色号，点图回原表核对。</p>
+  <div id="swatch-hits" class="fields"></div>
+  <noscript>请开启脚本后使用本机照片比对。</noscript>
+</section>
+<script defer src="{% static 'enterprise_portal/swatch-search.js' %}?v=2"></script>
+{% if recall_terms %}
+<section><h2>客户报价草稿 · {{ quote_total }} 个版本</h2>
+  <p>按客户称呼和报价品名查找。草稿不能证明已发给客户或已成交。</p>
+  {% for q in recall_quotes %}{% with d=q.snapshot %}
+    <details open><summary>{{ d.quote_date }} · {{ d.customer_label }} · {{ d.item_label }} · 第 {{ q.revision }} 版{% if q.revision != q.draft.latest_revision %}（历史）{% endif %}</summary>
+      {% for tier in d.calculation.tiers %}<p>{{ tier.quantity }} {{ d.quote_unit }} · 单价 {{ tier.unit_price }} {{ d.quote_currency }}/{{ d.quote_unit }}</p>{% endfor %}
+      <a href="{% url 'enterprise-owner-quote-drafts' %}?draft={{ q.draft_id }}&amp;revision={{ q.revision }}">核对这版报价 →</a>
+    </details>
+  {% endwith %}{% empty %}<p>此页没有匹配的报价版本。</p>{% endfor %}
+</section>
+<section><h2>订单款式 · {{ design_total }} 条登记</h2>
+  {% for s in recall_styles %}{% with d=s.details %}
+    <details open><summary>{{ s.created|date:"Y-m-d" }} · {{ s.order.customer }} · {{ s.order.number }} · {{ d.item }} · {{ d.name }}{% if s.superseded %}（已有新版，请勿照用）{% endif %}</summary>
+      <p>客户货号 {{ d.customer_part|default:"—" }} · 颜色 {{ d.color }} · 每箱 {{ d.per_box }} 件 · {{ d.spec }}</p>
+      <p>单件条码 {{ d.code|default:"—" }} · 外箱条码 {{ d.carton_code|default:"—" }}</p>
+      <p>包装 {{ d.paper|default:"—" }} · 印刷与唛头 {{ d.print_note|default:"—" }} · 样板 {{ d.sample }}</p>
+      <a href="?order={{ s.order_id }}&amp;tab=design">打开本单核对最新款式 →</a>
+    </details>
+  {% endwith %}{% empty %}<p>此页没有匹配的款式登记。</p>{% endfor %}
+</section>
+{% if recall_pages.paginator.num_pages > 1 %}
+<form method="post" class="bar" action="?report=recall">{% csrf_token %}
+  <input type="hidden" name="words" value="{{ recall_form.words.value }}">
+  {% if recall_pages.has_previous %}<button name="page" value="{{ recall_pages.previous_page_number }}">上一页</button>{% endif %}
+  第 {{ recall_pages.number }} / {{ recall_pages.paginator.num_pages }} 页
+  {% if recall_pages.has_next %}<button name="page" value="{{ recall_pages.next_page_number }}">下一页</button>{% endif %}
+</form>
+{% endif %}{% endif %}

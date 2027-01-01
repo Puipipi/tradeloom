@@ -111,25 +111,25 @@
 }
 
 #customer-detail-page button.status-chip.active.is-active {
-  color: var(--success);
+  color: color-mix(in srgb, var(--success) 70%, var(--ink));
   border-color: var(--success);
   background: var(--success-bg);
 }
 
 #customer-detail-page button.status-chip.lead.is-active {
-  color: var(--teal);
+  color: color-mix(in srgb, var(--teal) 70%, var(--ink));
   border-color: var(--teal);
   background: color-mix(in srgb, var(--teal) 10%, transparent);
 }
 
 #customer-detail-page button.status-chip.dormant.is-active {
-  color: var(--warning);
+  color: color-mix(in srgb, var(--warning) 70%, var(--ink));
   border-color: var(--warning);
   background: var(--warning-bg);
 }
 
 #customer-detail-page button.status-chip.blacklist.is-active {
-  color: var(--danger);
+  color: color-mix(in srgb, var(--danger) 70%, var(--ink));
   border-color: var(--danger);
   background: var(--danger-bg);
 }
@@ -330,7 +330,7 @@
 
 /* 有待处理建议时，概览标签上的计数变成警示色。 */
 .customer-tab.is-attention .tab-badge {
-  color: var(--warning);
+  color: color-mix(in srgb, var(--warning) 70%, var(--ink));
   background: var(--warning-bg);
 }
 

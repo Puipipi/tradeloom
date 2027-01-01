@@ -249,7 +249,18 @@
   outline-offset: 2px;
 }
 
+html.reduce-motion .panel.panel-expanded,
+html.reduce-motion .panel.panel-expanded::after {
+  animation: none;
+  transition: none;
+}
 @media (prefers-reduced-motion: reduce) {
+  .panel.panel-expanded,
+  .panel.panel-expanded::after,
+  .panel-expand svg g {
+    animation: none;
+    transition: none;
+  }
   .pi-toast {
     transition-duration: 0.01ms;
   }

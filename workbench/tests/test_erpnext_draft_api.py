@@ -10,9 +10,11 @@ from unittest.mock import patch
 from django.core.exceptions import ValidationError
 from django.db import close_old_connections, connection
 from django.db.models.signals import pre_save
-from django.test import Client, TestCase, TransactionTestCase, override_settings
+from django.test import Client, RequestFactory, TestCase, TransactionTestCase, override_settings
+from django.urls import Resolver404, resolve
 from django.utils import timezone
 
+from workbench.erpnext import api as erpnext_api
 from workbench.erpnext.client import ErpNextClient, ErpNextConfig, ErpNextError
 from workbench.models import ErpNextDraftOperation, EventLog, Task, WorkflowTask
 
@@ -798,8 +800,17 @@ class PurchaseOrderDraftApiTests(TestCase):
         self.workflow = WorkflowTask.objects.create(
             batch=self.batch, user_goal="准备采购", task_type="prepare_product_data",
         )
-        self.url = "/api/erpnext/po-drafts"
+        self.requests = RequestFactory()
         self.client_stub = PODraftClient()
+
+    def test_legacy_purchase_routes_remain_unregistered_in_workbench(self):
+        for path in ("/api/erpnext/po-drafts", "/api/erpnext/po-drafts/" + "a" * 32):
+            with self.subTest(path=path), self.assertRaises(Resolver404):
+                resolve(path, urlconf="config.urls")
+
+    def _json(self, response):
+        self.assertEqual(response["Content-Type"], "application/json")
+        return json.loads(response.content)
 
     def post(self, *, key="po-create-1", payload=None, workflow_id=None, extra=None):
         body = {"idempotency_key": key, "payload": payload or purchase_order_input()}
@@ -808,7 +819,9 @@ class PurchaseOrderDraftApiTests(TestCase):
         if extra:
             body.update(extra)
         with patch("workbench.erpnext.api._client_from_settings", return_value=self.client_stub):
-            return self.client.post(self.url, data=json.dumps(body), content_type="application/json")
+            # The legacy workflow contract is internal. Public PO requests use the verified enterprise gateway.
+            request = self.requests.post("/", data=json.dumps(body), content_type="application/json")
+            return erpnext_api.po_drafts(request)
 
     def put(self, target_operation_id, *, key="po-update-1", expected_modified="2026-10-21 12:00:00.000000", payload=None, workflow_id=None, extra=None):
         body = {
@@ -821,10 +834,8 @@ class PurchaseOrderDraftApiTests(TestCase):
         if extra:
             body.update(extra)
         with patch("workbench.erpnext.api._client_from_settings", return_value=self.client_stub):
-            return self.client.put(
-                f"{self.url}/{target_operation_id}",
-                data=json.dumps(body), content_type="application/json",
-            )
+            request = self.requests.put("/", data=json.dumps(body), content_type="application/json")
+            return erpnext_api.po_draft_operation(request, target_operation_id)
 
     def test_create_reserves_operation_before_network_and_returns_fixed_draft_receipt(self):
         def assert_reserved_before_remote_call():
@@ -837,7 +848,7 @@ class PurchaseOrderDraftApiTests(TestCase):
         response = self.post(workflow_id=self.workflow.id)
 
         self.assertEqual(response.status_code, 201)
-        payload = response.json()
+        payload = self._json(response)
         self.assertEqual(payload["doctype"], "Purchase Order")
         operation = ErpNextDraftOperation.objects.get(pk=payload["operation_id"])
         self.assertEqual(operation.doctype, "Purchase Order")
@@ -856,13 +867,13 @@ class PurchaseOrderDraftApiTests(TestCase):
     def test_same_key_and_fingerprint_replays_immutable_receipt_without_second_create(self):
         first = self.post()
         self.assertEqual(first.status_code, 201)
-        operation_id = first.json()["operation_id"]
+        operation_id = self._json(first)["operation_id"]
         original_receipt = deepcopy(ErpNextDraftOperation.objects.get(pk=operation_id).receipt)
 
         second = self.post()
 
         self.assertEqual(second.status_code, 200)
-        self.assertEqual(second.json()["operation_id"], operation_id)
+        self.assertEqual(self._json(second)["operation_id"], operation_id)
         self.assertEqual(len(self.client_stub.create_calls), 1)
         operation = ErpNextDraftOperation.objects.get(pk=operation_id)
         self.assertEqual(operation.receipt, original_receipt)
@@ -874,20 +885,20 @@ class PurchaseOrderDraftApiTests(TestCase):
         response = self.post(payload=changed)
 
         self.assertEqual(response.status_code, 409)
-        self.assertEqual(response.json()["error_code"], "idempotency_conflict")
+        self.assertEqual(self._json(response)["error_code"], "idempotency_conflict")
         self.assertEqual(len(self.client_stub.create_calls), 1)
         self.assertEqual(ErpNextDraftOperation.objects.count(), 1)
 
     def test_update_uses_new_operation_and_preserves_create_receipt(self):
         created = self.post(workflow_id=self.workflow.id)
-        target_id = created.json()["operation_id"]
+        target_id = self._json(created)["operation_id"]
         target = ErpNextDraftOperation.objects.get(pk=target_id)
         original_receipt = deepcopy(target.receipt)
 
         response = self.put(target_id, workflow_id=self.workflow.id)
 
         self.assertEqual(response.status_code, 200)
-        result = response.json()
+        result = self._json(response)
         self.assertEqual(result["doctype"], "Purchase Order")
         update = ErpNextDraftOperation.objects.get(pk=result["operation_id"])
         target.refresh_from_db()
@@ -904,17 +915,17 @@ class PurchaseOrderDraftApiTests(TestCase):
         self.assertEqual(len(self.client_stub.create_calls), 1)
 
     def test_update_version_conflict_is_terminal_and_replay_does_not_resend(self):
-        target = self.post().json()["operation_id"]
+        target = self._json(self.post())["operation_id"]
         self.client_stub.update_error = ErpNextError("conflict", "remote timestamp mismatch")
 
         first = self.put(target)
         replay = self.put(target)
 
         self.assertEqual(first.status_code, 409)
-        self.assertEqual(first.json()["status"], ErpNextDraftOperation.Status.CONFLICT)
-        self.assertEqual(first.json()["error_code"], "conflict")
+        self.assertEqual(self._json(first)["status"], ErpNextDraftOperation.Status.CONFLICT)
+        self.assertEqual(self._json(first)["error_code"], "conflict")
         self.assertNotIn("remote timestamp mismatch", first.content.decode())
-        self.assertEqual(replay.json()["operation_id"], first.json()["operation_id"])
+        self.assertEqual(self._json(replay)["operation_id"], self._json(first)["operation_id"])
         self.assertEqual(len(self.client_stub.update_calls), 1)
 
     def test_unknown_outcome_is_reconciled_by_later_replay_readback(self):
@@ -922,9 +933,9 @@ class PurchaseOrderDraftApiTests(TestCase):
 
         first = self.post()
         self.assertEqual(first.status_code, 202)
-        self.assertEqual(first.json()["status"], ErpNextDraftOperation.Status.OUTCOME_UNKNOWN)
+        self.assertEqual(self._json(first)["status"], ErpNextDraftOperation.Status.OUTCOME_UNKNOWN)
         self.assertEqual(
-            ErpNextDraftOperation.objects.get(pk=first.json()["operation_id"]).remote_name,
+            ErpNextDraftOperation.objects.get(pk=self._json(first)["operation_id"]).remote_name,
             "PUR-ORD-2026-00001",
         )
 
@@ -932,10 +943,10 @@ class PurchaseOrderDraftApiTests(TestCase):
         second = self.post()
 
         self.assertEqual(second.status_code, 200)
-        self.assertEqual(second.json()["operation_id"], first.json()["operation_id"])
-        self.assertEqual(second.json()["status"], ErpNextDraftOperation.Status.SUCCEEDED)
+        self.assertEqual(self._json(second)["operation_id"], self._json(first)["operation_id"])
+        self.assertEqual(self._json(second)["status"], ErpNextDraftOperation.Status.SUCCEEDED)
         self.assertEqual(len(self.client_stub.create_calls), 1)
-        operation = ErpNextDraftOperation.objects.get(pk=first.json()["operation_id"])
+        operation = ErpNextDraftOperation.objects.get(pk=self._json(first)["operation_id"])
         self.assertEqual(operation.status, ErpNextDraftOperation.Status.SUCCEEDED)
         self.assertEqual(operation.remote_name, "PUR-ORD-2026-00001")
         self.assertIsNotNone(operation.receipt)
@@ -948,10 +959,10 @@ class PurchaseOrderDraftApiTests(TestCase):
 
         self.assertEqual(first.status_code, 202)
         self.assertEqual(second.status_code, 202)
-        self.assertEqual(second.json()["operation_id"], first.json()["operation_id"])
+        self.assertEqual(self._json(second)["operation_id"], self._json(first)["operation_id"])
         self.assertEqual(len(self.client_stub.create_calls), 1)
         self.assertEqual(self.client_stub.read_calls, [])
-        operation = ErpNextDraftOperation.objects.get(pk=first.json()["operation_id"])
+        operation = ErpNextDraftOperation.objects.get(pk=self._json(first)["operation_id"])
         self.assertEqual(operation.status, ErpNextDraftOperation.Status.OUTCOME_UNKNOWN)
         self.assertEqual(operation.remote_name, "")
         self.assertNotIn("secret raw remote response", first.content.decode())
@@ -962,7 +973,7 @@ class PurchaseOrderDraftApiTests(TestCase):
         response = self.post()
 
         self.assertEqual(response.status_code, 202)
-        operation = ErpNextDraftOperation.objects.get(pk=response.json()["operation_id"])
+        operation = ErpNextDraftOperation.objects.get(pk=self._json(response)["operation_id"])
         self.assertEqual(operation.status, ErpNextDraftOperation.Status.OUTCOME_UNKNOWN)
         self.assertEqual(operation.remote_name, "PUR-ORD-2026-00001")
         self.assertIsNone(operation.receipt)
@@ -971,11 +982,11 @@ class PurchaseOrderDraftApiTests(TestCase):
         self.client_stub.read_error = None
         self.client_stub.read_result = po_record()
         with patch("workbench.erpnext.api._client_from_settings", return_value=self.client_stub):
-            reconciled = self.client.get(f"{self.url}/{operation.id}")
+            reconciled = erpnext_api.po_draft_operation(self.requests.get("/"), operation.id)
 
         self.assertEqual(reconciled.status_code, 200)
-        self.assertEqual(reconciled.json()["doctype"], "Purchase Order")
-        self.assertEqual(reconciled.json()["status"], ErpNextDraftOperation.Status.SUCCEEDED)
+        self.assertEqual(self._json(reconciled)["doctype"], "Purchase Order")
+        self.assertEqual(self._json(reconciled)["status"], ErpNextDraftOperation.Status.SUCCEEDED)
         self.assertEqual(len(self.client_stub.create_calls), 1)
         operation.refresh_from_db()
         self.assertEqual(operation.status, ErpNextDraftOperation.Status.SUCCEEDED)
@@ -989,8 +1000,8 @@ class PurchaseOrderDraftApiTests(TestCase):
         response = self.post()
 
         self.assertEqual(response.status_code, 202)
-        self.assertEqual(response.json()["status"], ErpNextDraftOperation.Status.OUTCOME_UNKNOWN)
-        operation = ErpNextDraftOperation.objects.get(pk=response.json()["operation_id"])
+        self.assertEqual(self._json(response)["status"], ErpNextDraftOperation.Status.OUTCOME_UNKNOWN)
+        operation = ErpNextDraftOperation.objects.get(pk=self._json(response)["operation_id"])
         self.assertEqual(operation.remote_name, "PUR-ORD-2026-00001")
         self.assertIsNone(operation.receipt)
 

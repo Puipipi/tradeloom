@@ -1,0 +1,26 @@
+{% load static %}<!doctype html><html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>停工与等待 · 织贸工作台</title>
+<link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}">
+<link rel="stylesheet" href="{% static 'enterprise_portal/trade.css' %}">
+{% include "enterprise_portal/live_permissions.html" %}</head><body><main class="trade">
+<header><div><small>订单 {{ order.number }}</small><h1>停工与等待</h1></div>
+<a href="?order={{ order.pk }}&amp;tab=report">← 返回生产日报</a>
+<a class="tl-home" href="{% url 'enterprise-workbench-overview' %}">返回工作总览</a></header>
+<p>本单累计 {{ total }} 人分钟。两个人各等 15 分钟记 30 人分钟。跨夜按开始日统计。同一批人同一段时间请只记一次。记录不会直接扣工资、扣产量或更改排期。</p>
+{% if writable %}
+<section><h2>登记已结束的停工时段</h2>
+<form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
+{% include "enterprise_portal/trade_fields.html" with form=form %}
+<button class="primary" name="action" value="idle">确认登记</button></form></section>
+{% if not limited and entries %}<section><details {% if cancel.is_bound %}open{% endif %}><summary>更正误报 · 先撤回，再重新登记</summary>
+<form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
+{% include "enterprise_portal/trade_fields.html" with form=cancel %}
+<button name="action" value="idle_cancel">撤回并保留原记录</button></form></details></section>{% endif %}
+{% else %}<p>需要本单已安排工序且尚未放单才能登记。</p>{% endif %}
+{% for row in entries %}<section>
+<b>{{ row.label }} · {{ row.data.reason }}</b>
+<p>{{ row.data.start }} 至 {{ row.data.end }}　{{ row.data.people }} 人 × {{ row.data.minutes }} 分钟　{{ row.data.note }}</p>
+{% if row.void %}<small>已撤回，不计入统计 · {{ row.void }}</small>{% endif %}
+</section>{% empty %}<p>尚未登记停工，不能据此判断现场是否一直正常。</p>{% endfor %}
+</main></body></html>

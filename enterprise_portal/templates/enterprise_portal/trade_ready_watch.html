@@ -1,0 +1,9 @@
+{% load static %}
+<div id="readiness-board" data-readiness-scope="{{ readiness_scope }}" data-mode="{% if ready_summary %}summary{% else %}queue{% endif %}" data-page="{{ readiness_page.number|default:1 }}">
+<small>页面可见时每 30 秒核对一次 · <button type="button" data-readiness-refresh>立即核对</button> <span role="status" data-ready-status>当前显示打开时的记录</span></small>
+<div data-ready-content>
+{% include "enterprise_portal/trade_ready_warning.html" %}
+{% if not ready_summary %}{% include "enterprise_portal/trade_readiness.html" %}{% endif %}
+</div>
+</div>
+<script src="{% static 'enterprise_portal/trade-readiness.js' %}" defer></script>

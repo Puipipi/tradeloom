@@ -1,0 +1,28 @@
+<section>
+<h2>哪些渠道带来了新客户</h2>
+<p>同一单据首次登记跟进算一条询盘，按首次来源分组。成单率只看这批询盘截至所选日期已登记合同的比例。</p>
+<p>签约时还没登记来源的新客，计入「未登记来源」。签约后补记的跟进仍算询盘，不改变这笔获客费用的分摊。</p>
+<p>新客按期间内首次登记合同计算，含早期询盘在本期的首次成交。签约前将来源标为「老客户」或将进展标为「老客维护」的单据，不计新客，询盘与成单仍按首次来源统计。签约后补记不改变原来的新客统计。签约前在「客户跟进」选择档案，按最后选定的档案及确认合并关系去重。未关联的单据单独按客户简称去重，忽略大小写和多余空格。同名、别名和只关联部分单据的情况请另核。</p>
+<form method="post">{% csrf_token %}{% include "enterprise_portal/trade_fields.html" with form=channel_form %}
+<small>费用可包括展位、差旅、推广和销售人工。收益请先扣除商品等其他成本，保留获客费用待扣。两项都以人民币填写，仅用于试算。</small>
+<button>查看渠道结果</button></form></section>
+{% if channel_report %}{% with r=channel_report b=channel_report.basis %}
+<section><h2>{{ r.start|date:"Y-m-d" }} 至 {{ r.end|date:"Y-m-d" }}</h2>
+<p><strong>新增计数 {{ b.total }} 项</strong> · 已关联档案 {{ b.linked }} 份 · 未关联简称 {{ b.labels }} 个</p>
+<p>档案和未关联简称分别计数，不能据此确认实际客户家数。只关联部分单据或使用不同简称时，同一客户可能重复计入。未关联的客户同名也可能少计。</p>
+{% if r.unresolved %}<p>截至期末（含往期）有 {{ r.unresolved }} 笔合同的客户档案待核对，暂不计入新客。</p>{% endif %}
+{% for row in b.rows %}<p><strong>{{ row.name }}</strong>　询盘 {{ row.inquiries }} 条，成单 {{ row.converted }} 条{% if row.rate != None %}（{{ row.rate }}%）{% endif %}{% if not row.new %}，新增计数 0 项{% elif b.mixed %}，新增计数 {{ row.new }} 项（档案 {{ row.linked }} 份，简称 {{ row.labels }} 个）{% else %}，新客 {{ row.new }} 家（按{% if row.linked %}档案{% else %}简称{% endif %}暂估）{% endif %}</p>{% endfor %}
+{% if r.spend != None %}<h3>{{ r.channel }} · 费用 {{ r.spend }} 元</h3>
+<p>{% if r.cost != None %}{% if b.mixed %}按 {{ r.acquired }} 项试算，每项获客费用{% else %}按 {{ r.acquired }} {% if b.linked %}份档案{% else %}个简称{% endif %}暂估，每家新客花费{% endif %} {{ r.cost }} 元{% elif b.pending %}本渠道有 {{ b.pending }} 单客户身份待核对，暂无可计入的新增项，无法计算单客成本{% else %}按上述计数口径，本渠道没有新客，无法计算单客成本{% endif %}</p>
+{% if r.profit != None %}<p>扣除获客费用后剩余 {{ r.profit }} 元。{% if r.roi != None %}每投入 100 元，净回报 {{ r.roi }} 元。{% else %}费用为零，无法计算回报率。{% endif %}</p>{% endif %}
+{% endif %}
+{% if b.groups %}
+<h3>核对本期首次签约的 {{ b.signed }} 张单据</h3>
+<p>按签约时的首次来源列出，每单一次。询盘按首次跟进日期入选，两处单数可能不同。</p>
+{% for group in b.groups %}<details>
+<summary>{{ group.name }} · 签约 {{ group.signed }} 单 · 计入档案 {{ group.linked }} 份 · 暂计简称 {{ group.labels }} 个 · 未另计 {{ group.excluded }} 单</summary>
+{% for item in group.reasons %}<p>{{ item.reason }} {{ item.count }} 单</p>{% endfor %}
+{% if group.omitted %}<p>仅列最近 {{ group.orders|length }} 单，另有 {{ group.omitted }} 单未列出。上方统计包含全部单据。</p>{% endif %}
+<ul>{% for item in group.orders %}<li><a href="?order={{ item.id }}&amp;tab=lead">{{ item.number }}</a> · {{ item.reason }}</li>{% endfor %}</ul>
+</details>{% endfor %}
+{% endif %}</section>{% endwith %}{% endif %}

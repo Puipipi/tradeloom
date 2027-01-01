@@ -1,3 +1,22 @@
+.modal:has(.tl-owner-provider) { width:min(500px,92vw); }
+.tl-owner-provider { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; line-height:1.6; }
+.tl-owner-provider p, .tl-owner-provider [role=status] { color:var(--text-2); }
+.tl-owner-provider .tl-key-heading, .tl-owner-provider .tl-key-actions {
+  display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; margin-top:8px;
+}
+.tl-owner-provider .tl-key-heading { justify-content:space-between; }
+.tl-owner-provider label { font-weight:600; }
+.tl-owner-provider input, .tl-owner-provider button {
+  min-height:36px; padding:6px 12px; border:1px solid var(--line-2); border-radius:7px; font:inherit; color:var(--text);
+}
+.tl-owner-provider input { width:100%; min-width:0; background:var(--input); }
+.tl-owner-provider input::placeholder { color:var(--text-dim); }
+.tl-owner-provider .tl-key-actions { justify-content:flex-end; }
+.tl-owner-provider button[type=submit] { background:var(--accent); color:var(--accent-ink); border-color:transparent; }
+.tl-owner-provider button:enabled:hover { box-shadow:0 0 0 2px var(--focus-edge); }
+.tl-owner-provider :focus-visible { outline:2px solid var(--cyan); outline-offset:2px; }
+.tl-owner-provider :disabled { cursor:not-allowed; opacity:.55; }
+
 /* A single scale for every scene. At normal size the original desktop
    hierarchy is 13 / 11.5 / 10.5 / 10 px (scene, title, action, path). */
 #grid {
@@ -9,6 +28,35 @@
 .tl-workflow-directory-host { display:flex; flex-direction:column; min-height:0 }
 .tl-workflow-directory { position:relative; display:flex; flex:1 1 auto; flex-direction:column; min-height:0; overflow:hidden; color:var(--text); padding:0 }
 .tl-workflow-directory[hidden], .tl-workflow-directory [hidden] { display:none }
+.tl-node-file {
+  display:flex; flex:none; align-items:center; gap:5px; min-width:0;
+  padding:4px 7px; color:var(--text); font-size:var(--tl-caption-size);
+  background:color-mix(in srgb,var(--accent) 8%,var(--bg-panel));
+  border-bottom:1px solid var(--border);
+}
+.tl-node-file span {flex:1; min-width:0; text-overflow:ellipsis; overflow:hidden; white-space:nowrap}
+.tl-node-file button {flex:none}
+.tl-node-file .tl-node-file-recall, .tl-node-file-previous {
+  min-width:0; flex:0 1 auto; max-width:50%; color:var(--text); gap:6px;
+}
+.tl-node-file .tl-node-file-recall { justify-content:flex-start; }
+.tl-node-file bdi { min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.tl-node-file .tl-node-file-recall bdi { font-weight:600; }
+.tl-node-file .tl-node-file-previous { color:var(--text-2); }
+.tl-node-file button:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+@container tl-preview (max-width:440px) {
+  .tl-node-file:has(.tl-node-file-recall, .tl-node-file-previous) { flex-wrap:wrap; row-gap:3px; }
+  .tl-node-file .tl-node-file-recall, .tl-node-file .tl-node-file-previous {
+    order:1; flex-basis:100%; max-width:100%;
+  }
+}
+.tl-preview-unavailable {
+  position:fixed; z-index:1000; top:3px; left:50%; transform:translateX(-50%);
+  box-sizing:border-box; max-width:calc(100vw - 16px); width:max-content;
+  border:1px solid var(--border); border-radius:6px; padding:4px 9px;
+  color:var(--text); background:var(--bg-panel); font-size:var(--ui-font-title-size,12px);
+  pointer-events:none;
+}
 .panel-header.tl-file-companion-header { gap:3px; padding-right:5px; }
 .panel-header.tl-file-companion-header .panel-controls { flex:0 0 auto; gap:1px; }
 .panel-header.tl-file-companion-header .panel-identity { min-width:0; gap:4px; }
@@ -32,7 +80,7 @@
 .tl-workflow-directory-pathbar { display:flex; flex:0 0 auto; flex-wrap:wrap; align-items:center; gap:5px; min-width:0; padding:5px 9px; border-bottom:1px solid var(--border); }
 .tl-workflow-directory-fullpath { flex:1 1 auto; min-width:0; overflow:hidden; color:var(--text-dim); font:11px/1.35 var(--mono,monospace); direction:rtl; text-align:left; text-overflow:ellipsis; white-space:nowrap; }
 .tl-workflow-directory-actions, .tl-workflow-directory-selected-actions { display:flex; flex:0 0 auto; flex-wrap:wrap; gap:4px; max-width:100%; }
-.tl-workflow-directory-selected-actions { flex:0 0 100%; justify-content:flex-end; padding-top:2px; }
+.tl-workflow-directory-selected-actions { margin-inline-start:auto; justify-content:flex-end; padding-top:0; }
 .tl-workflow-directory-body { flex:1 1 auto; min-height:0; overflow:auto; padding:2px 6px 6px; }
 .tl-workflow-directory-body[data-list-view="cards"] { overflow:hidden; padding:0; }
 .tl-workflow-directory[data-directory-view="files"] .tl-workflow-directory-body { display:flex; flex-direction:column; }
@@ -41,16 +89,39 @@
 .tl-workflow-directory-preview-empty { box-sizing:border-box; width:100%; padding:16px; border:1px solid var(--border); border-radius:9px; background:var(--bg-panel); color:var(--text-dim); text-align:center; }
 .tl-workflow-directory-preview-empty strong { display:block; color:var(--text); font-size:14px; }
 .tl-workflow-directory-preview-empty p { margin:8px 0 0; font-size:12px; line-height:1.5; }
+.tl-workflow-directory-preview-empty p:only-child { margin:0; color:var(--text-2); font-size:var(--ui-font-size,13px); }
 .tl-workflow-directory[data-directory-view="files"] .tl-workflow-directory-row {
-  display:flex; flex:0 0 auto; align-items:center; gap:8px; width:100%; min-height:27px; padding:4px 8px;
-  border:0; border-radius:6px; background:transparent; color:var(--text); text-align:left;
-  font:12px/1.35 var(--mono,monospace); cursor:pointer;
+  display:grid; grid-template-columns:18px minmax(0,1fr) auto; flex:0 0 auto; align-items:center; gap:0 6px;
+  width:100%; min-height:28px; padding:3px 8px; border:0; border-radius:5px;
+  background:transparent; color:var(--text); text-align:left; cursor:pointer;
+  font:calc(var(--ui-font-size,13px) - 1px)/1.35 var(--mono,monospace);
 }
-.tl-workflow-directory[data-directory-view="files"] .tl-workflow-directory-row:hover,
-.tl-workflow-directory[data-directory-view="files"] .tl-workflow-directory-row[aria-current="true"] { background:var(--bg-panel-hover); }
-.tl-workflow-directory-row .tl-workflow-directory-icon { flex:0 0 18px; width:18px; color:var(--text-dim); text-align:center; font-size:13px; }
-.tl-workflow-directory-row .tl-workflow-directory-name { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.tl-workflow-directory-row-modified { flex:0 0 auto; color:var(--text-dim); font:10px/1.3 var(--mono,monospace); opacity:.72; text-align:right; white-space:nowrap; }
+.tl-workflow-directory[data-directory-view="files"] .tl-workflow-directory-row:hover {
+  background:color-mix(in srgb,var(--accent) 7%,transparent);
+}
+.tl-workflow-directory[data-directory-view="files"] .tl-workflow-directory-row[aria-current="true"] {
+  background:var(--surface-context);
+  box-shadow:inset 3px 0 var(--cyan), inset 0 0 0 1px color-mix(in srgb,var(--cyan) 40%,transparent);
+}
+.tl-workflow-directory[data-directory-view="files"] .tl-workflow-directory-row:focus-visible {
+  outline:2px solid var(--accent); outline-offset:-2px;
+}
+.tl-workflow-directory-row .tl-workflow-directory-icon { color:var(--text-dim); text-align:center; font-size:var(--ui-font-size,13px); }
+.tl-workflow-directory-row .tl-workflow-directory-name { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.tl-workflow-directory-row-modified {
+  color:color-mix(in srgb,var(--text-dim) 75%,var(--text)); opacity:1;
+  font:max(10px,var(--tl-tool-size,10.5px))/1.3 var(--mono,monospace); text-align:right; white-space:nowrap;
+}
+@container (max-width:275px) {
+  .tl-workflow-directory[data-directory-view="files"] .tl-workflow-directory-row { grid-template-columns:18px minmax(0,1fr); }
+  .tl-workflow-directory-row-modified { grid-column:2; text-align:left; white-space:normal; overflow-wrap:anywhere; }
+}
+.tl-file-node-hint {
+  min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis;
+  font-size:var(--tl-caption-size,12px); line-height:1.4; color:var(--text-2,var(--text));
+}
+.tl-workflow-directory-row .tl-file-node-hint { grid-column:2/-1; }
+.tl-workflow-directory-card .tl-file-node-hint { flex:none; align-self:stretch; padding:0 8px 7px; }
 .tl-workflow-directory-cards {
   display:grid; flex:1 1 auto; min-height:0; overflow:auto; grid-template-columns:repeat(auto-fill,minmax(136px,1fr));
   grid-auto-rows:max-content; gap:9px; align-content:start; padding:10px;
@@ -64,10 +135,17 @@
 .tl-workflow-directory-card .tl-workflow-directory-icon { display:flex; flex:0 0 auto; min-height:66px; align-self:stretch; align-items:center; justify-content:center; margin:13px 8px 4px; }
 .tl-workflow-directory-folder-badge, .tl-workflow-directory-type-badge { display:inline-flex; flex:0 0 auto; width:max-content; min-width:46px; align-items:center; justify-content:center; align-self:center; }
 .tl-workflow-directory-folder-badge { min-height:32px; border:1px solid rgba(224,179,65,.36); border-radius:9px; background:rgba(224,179,65,.14); color:#ffd479; font-size:17px; }
-.tl-workflow-directory-type-badge { min-height:32px; padding:7px 12px; border:1px solid rgba(77,226,255,.34); border-radius:9px; background:rgba(77,226,255,.13); color:#7fe3ff; font:700 14px/1.2 var(--mono,monospace); letter-spacing:.6px; text-transform:uppercase; }
+.tl-workflow-directory-type-badge { min-height:32px; padding:7px 12px; border:1px solid color-mix(in srgb,var(--accent) 38%,var(--border)); border-radius:9px; background:color-mix(in srgb,var(--accent) 9%,var(--bg-panel)); color:var(--text); font:700 14px/1.2 var(--mono,monospace); letter-spacing:.6px; text-transform:uppercase; }
 .tl-workflow-directory-card .tl-workflow-directory-name { flex:0 0 auto; display:-webkit-box; min-height:15px; overflow:hidden; padding:6px 8px 2px; color:var(--text); font-size:11px; line-height:1.35; white-space:normal; word-break:break-all; -webkit-box-orient:vertical; -webkit-line-clamp:2; }
 .tl-workflow-directory-kind { flex:0 0 auto; padding:0 8px 7px; color:var(--text-dim); font:10px/1.3 var(--mono,monospace); white-space:nowrap; }
-.tl-workflow-directory-status { position:absolute; z-index:5; top:4px; right:7px; max-width:min(75%,340px); margin:0; padding:4px 8px; border:1px solid var(--border); border-radius:6px; background:var(--bg-panel); box-shadow:0 3px 12px rgb(0 0 0 / 28%); color:var(--text-dim); font-size:10px; line-height:1.35; pointer-events:none; }
+.tl-workflow-directory[data-directory-view] .tl-workflow-directory-status {
+  position:static; z-index:auto; max-width:none; box-shadow:none;
+  flex:none; margin:0 6px 3px; padding:4px 6px; border:1px solid var(--border); border-radius:6px;
+  background:var(--bg-panel); color:var(--text); font-size:var(--tl-caption-size); line-height:1.35;
+  white-space:normal; overflow-wrap:anywhere;
+}
+/* Keep the first filename visible and stable during reads and transient notices. */
+.tl-workflow-directory[data-directory-view="files"] .tl-workflow-directory-status { order:1; }
 .tl-workflow-directory-status[hidden] { display:none; }
 .tl-workflow-directory button:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
 .tl-workflow-directory-body pre { white-space:pre-wrap; overflow-wrap:anywhere }
@@ -104,7 +182,7 @@
    first row; optional controls occupy tracks before the shared buttons. */
 #grid .panel-header:has(> .pi-component-tabs) {
   display:grid; align-items:center; gap:0; height:auto; flex:0 0 auto; padding:0 5px;
-  grid-template-columns:auto auto minmax(0,1fr) repeat(8,auto);
+  grid-template-columns:auto minmax(0,max-content) minmax(30px,1fr) repeat(8,auto);
   grid-template-rows:minmax(max(28px,var(--ui-panel-header-height,28px)),auto);
 }
 #grid .panel-header:has(> .pi-component-tabs) > :is(.panel-identity,.panel-controls) { display:contents; }
@@ -112,8 +190,8 @@
   grid-row:1; margin:0 1px;
 }
 #grid .panel-header > .grip { grid-column:1; }
-#grid .panel-header .panel-expand { grid-column:2; }
-#grid .panel-header > .pi-component-tabs { grid-column:3; min-width:0; }
+#grid .panel-header .panel-expand { grid-column:3; justify-self:start; }
+#grid .panel-header > .pi-component-tabs { grid-column:2; min-width:0; }
 #grid .panel-header > .enterprise-local-route { grid-column:4; }
 #grid .panel-header .business-native-skills { grid-column:5; }
 #grid .panel-header .business-native-placement { grid-column:6; }
@@ -130,7 +208,7 @@
    session strip only when it offers another seat to switch to. */
 #grid .panel-header:has(.pi-component-tabs) .business-assistant-tab-row:not(:has(.business-assistant-tab,.business-assistant-tab-current)) { display:none; }
 #grid .panel-header:has(.pi-component-tabs[aria-hidden=true]) .business-assistant-tab-row:not([hidden]) {
-  grid-column:3; grid-row:1; display:flex; padding-block:0;
+  grid-column:2; grid-row:1; display:flex; padding-block:0;
 }
 #grid .panel-header:has(.pi-component-tabs) .panel-title { display:none; }
 @container (max-width:440px) {
@@ -139,25 +217,129 @@
   #grid .panel-header:has(.pi-component-tabs) .grip { display:inline-block; }
   #grid .panel-header:has(.pi-component-tabs) .pi-fullscreen { display:inline-flex; }
   #grid .panel-header .enterprise-local-route { padding-inline:3px; }
+  /* Match the file toolbar row when the preview shares a narrow tab strip. */
+  #grid .panel-header:has(> .pi-component-tabs) > .enterprise-local-route {
+    grid-column:1 / -1; grid-row:2; justify-self:end; margin-block:0 3px;
+  }
   #grid .panel-header .pi-component-tabs button { padding-inline:4px; }
+}
+@container (max-width:324px) {
+  #grid .panel-header .pi-component-tabs button { padding-inline:2px; }
 }
 @container (max-width:246px) {
   #grid .panel-header:has(.pi-component-tabs) .icon-control { width:17px; }
+  /* Make room for the fixed seat label without moving any window controls. */
+  #grid .panel-header:has(> .pi-component-tabs[aria-hidden=true])
+    .business-assistant-tab-row:not(:has(.business-assistant-tab,.business-assistant-tab-current)) { padding-inline-end:0; }
   #grid .panel-header:has(.pi-component-tabs) { padding-inline:2px; }
-  #grid .panel-header:has(.pi-component-tabs) > .enterprise-local-route { grid-column:1 / -1; grid-row:2; justify-self:end; }
-  #grid .panel-header .pi-component-tabs button { padding-inline:2px; }
 }
+/* Keep the last component (often the assistant) reachable in a narrow
+   split. Preserve the shared window buttons, then show the complete tab
+   strip before any file, workflow or session controls. */
+@container (max-width:360px) {
+  #grid .panel-header > .pi-component-tabs:has(> [data-component-tab]:nth-child(3)) {
+    grid-column:1 / -1; grid-row:2; min-height:var(--ui-panel-header-height,28px);
+  }
+  #grid .panel-header:has(> .pi-component-tabs > [data-component-tab]:nth-child(3))
+    :is(.tl-workflow-file-head-actions,.enterprise-local-route,.workflow-header-actions,.business-assistant-tab-row) {
+    grid-row:3;
+  }
+}
+/* Let a single assistant use the available label space in a fitted slot. */
+@container (max-width:220px) {
+  #grid .pi-closed-reflow > .panel-header:has(> .pi-component-tabs[aria-hidden=true])
+    .business-assistant-tab-row:not(:has(.business-assistant-tab,.business-assistant-tab-current))
+    button[data-assistant-fixed] { max-width:100%; }
+}
+/* Foreground and panel background must switch palettes in the same frame. */
 #grid .pi-component-tabs button, #grid .panel-header .icon-control, #grid .panel-header .grip {
-  transition:background-color .14s ease,color .14s ease,border-color .14s ease,box-shadow .14s ease;
+  transition:background-color .14s ease,border-color .14s ease,box-shadow .14s ease;
 }
+#grid .panel-header .panel-expand { transition-property:border-color,background-color; }
 #grid .panel-header:hover .grip { color:var(--accent); }
 #grid .pi-component-tabs button:active { background-color:var(--accent-soft); }
 #grid .tl-workflow-directory-preview-empty button { margin-top:8px; color:var(--text); font-size:var(--tl-tool-size); padding:3px 8px; }
 #grid .tl-workflow-directory-bar[hidden], #grid .tl-workflow-directory-pathbar[hidden] { display:none; }
 
+/* A short split must still leave space for the selected file. The path and
+   all file actions stay directly accessible in an ordinary preview. */
+.tl-workflow-directory[data-directory-view="preview"] { container:tl-preview / size; }
+/* In a shallow split, put the type beside the file. Leave the name and
+   its node on screen without shrinking text or hiding file actions. */
+@container tl-preview (max-height:260px) {
+  .tl-workflow-directory-pathbar:has(~ .tl-workflow-directory-body[data-list-view="cards"]) {
+    padding:3px 6px;
+  }
+  .tl-workflow-directory-pathbar:has(~ .tl-workflow-directory-body[data-list-view="cards"]) .tl-workflow-directory-fullpath {
+    flex-basis:4em;
+  }
+  .tl-workflow-directory-cards {
+    grid-template-columns:repeat(auto-fill,minmax(min(195px,100%),1fr)); gap:5px; padding:4px 6px;
+  }
+  .tl-workflow-directory button.tl-workflow-directory-card {
+    display:grid; grid-template-columns:auto minmax(0,1fr); align-items:center;
+    column-gap:7px; padding:3px 6px;
+  }
+  .tl-workflow-directory-card .tl-workflow-directory-icon { grid-row:1/3; min-height:0; margin:0; }
+  .tl-workflow-directory-card .tl-workflow-directory-type-badge { padding:4px; font-size:var(--tl-caption-size); }
+  .tl-workflow-directory-card .tl-workflow-directory-name,
+  .tl-workflow-directory-card .tl-file-node-hint,
+  .tl-workflow-directory-card .tl-workflow-directory-kind {
+    display:block; padding:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+    font-size:var(--tl-caption-size); min-width:0;
+  }
+}
+.tl-workflow-directory-tool.tl-preview-actions-toggle { display:none; }
+@container tl-preview (max-height:215px) {
+  .tl-workflow-directory-body pre { margin:2px 0; }
+  .tl-workflow-directory-tool.tl-preview-actions-toggle { display:inline-flex; }
+  .tl-workflow-directory-bar:not([hidden]) ~ .tl-workflow-directory-pathbar {
+    box-sizing:border-box; max-height:60cqh; overflow:auto;
+  }
+  .tl-workflow-directory-bar:not([hidden]) ~ .tl-workflow-directory-pathbar[data-expanded="false"] {
+    display:none;
+  }
+}
+
+/* In very short previews, reserve space for text before wrapping the file actions. */
+@container tl-preview (max-height:10em) {
+  .tl-node-file:not([hidden]) ~ .tl-workflow-directory-pathbar[data-expanded="true"] .tl-workflow-directory-fullpath {
+    display:none;
+  }
+  .tl-workflow-directory-bar { padding:2px 6px; }
+  .tl-workflow-directory-pathbar:has(.tl-workflow-directory-selected-actions) { padding:1px 6px; row-gap:4px; }
+  .tl-workflow-directory-pathbar:has(.tl-workflow-directory-selected-actions) .tl-workflow-directory-tool { padding-inline:5px; }
+}
+
+/* Keep the full labels and tab order. Only the shortest narrow split needs paging. */
+.tl-preview-action-track, .tl-preview-action-pair { display:contents; }
+.tl-workflow-directory-tool.tl-preview-page { display:none; }
+@container tl-preview (max-height:215px) and (max-width:440px) {
+  .tl-node-file { padding:2px 6px; row-gap:2px; }
+  .tl-workflow-directory-pathbar:has(.tl-workflow-directory-selected-actions) .tl-workflow-directory-tool { padding-inline:5px; }
+  .tl-workflow-directory-bar:has(~ .tl-workflow-directory-pathbar[data-expanded="true"]) { padding-bottom:1px; }
+  .tl-workflow-directory-pathbar[data-expanded="true"]:has(.tl-workflow-directory-selected-actions) {
+    display:grid; grid-template-columns:24px minmax(0,1fr) 24px; padding:0; gap:0; border-bottom:0;
+  }
+  .tl-workflow-directory-pathbar:has(.tl-workflow-directory-selected-actions) .tl-workflow-directory-fullpath {
+    grid-column:1 / -1; margin-inline:6px;
+  }
+  .tl-preview-action-track {
+    display:flex; grid-column:2; grid-row:2; min-width:0; overflow-x:auto; scrollbar-width:none; scroll-snap-type:x mandatory;
+  }
+  .tl-preview-action-track .tl-workflow-directory-selected-actions { display:contents; }
+  .tl-preview-action-track .tl-workflow-directory-actions, .tl-preview-action-pair {
+    display:flex; flex:0 0 100%; flex-wrap:nowrap; justify-content:center; gap:4px; scroll-snap-align:start;
+  }
+  .tl-workflow-directory-tool.tl-preview-page {
+    display:inline-flex; grid-row:2; align-self:stretch; font-size:var(--tl-folder-icon-size); line-height:1; font-weight:600;
+  }
+}
+
 /* Keep hit areas fixed when Windows changes the maximize/restore state. */
 .titlebar-window-controls .tb-window-btn {
   flex:0 0 46px; height:100%; color:var(--text); border-radius:0;
+  transition-property:background-color;
   -webkit-app-region:no-drag;
 }
 .tb-window-btn svg { width:12px; height:12px; pointer-events:none; }
@@ -175,7 +357,7 @@
    the same curve so the icon stays still while the text folds away. */
 #scenario-tabs .tab { padding-inline:7px; gap:6px; overflow:hidden; }
 #scenario-tabs .tab:not(.tab-dragging) {
-  transition:color .15s, background-color .15s, border-color .15s,
+  transition:background-color .15s, border-color .15s,
     width .24s cubic-bezier(.2,.8,.2,1), gap .24s cubic-bezier(.2,.8,.2,1),
     transform .18s cubic-bezier(.2,.8,.2,1);
 }
@@ -195,9 +377,34 @@
   justify-self:start; width:100%; min-width:0;
 }
 #grid .tl-workflow-file-path-badge { flex:0 1 auto; }
+#grid .tl-workflow-file-path-badge[tabindex="0"]:focus {
+  overflow-x:auto; scrollbar-width:none; text-overflow:clip;
+  outline:2px solid var(--accent); outline-offset:-2px;
+}
 #grid .tl-workflow-directory-tool:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
 @container (min-width:590px) {
   #grid .panel-header.tl-workflow-file-header:has(.pi-component-tabs) .tl-workflow-file-head-actions {
     grid-column:4; grid-row:1; width:auto; max-width:min(43cqw,350px); padding:0 4px;
   }
+}
+/* A narrow split can run out of tab space even with just Files and Preview. */
+@container (max-width:230px) {
+  #grid .panel-header.tl-workflow-file-header > .pi-component-tabs {
+    grid-column:1 / -1; grid-row:2;
+  }
+  #grid .panel-header.tl-workflow-file-header:has(> .pi-component-tabs) .tl-workflow-file-head-actions {
+    grid-row:3;
+  }
+}
+@container (max-width:180px) {
+  /* Keep the first file accessible in short splits as the path wraps. */
+  #grid .panel-header.tl-workflow-file-header:has(> .pi-component-tabs) { grid-template-rows:auto; }
+  #grid .panel-header.tl-workflow-file-header:has(> .pi-component-tabs) > .pi-component-tabs { min-height:0; }
+  #grid .panel-header.tl-workflow-file-header .pi-action { min-width:20px; }
+  #grid .tl-workflow-file-head-tools { gap:1px; }
+  #grid .tl-workflow-file-head-tools button { width:23px; min-width:23px; padding-inline:0; }
+  #grid .panel-header.tl-workflow-file-header .tl-workflow-file-head-actions:has(.enterprise-local-route) {
+    flex-wrap:wrap; row-gap:1px; padding-block:0;
+  }
+  #grid .tl-workflow-file-head-actions:has(.enterprise-local-route) .tl-workflow-file-path-badge { flex-basis:100%; padding-block:0; }
 }

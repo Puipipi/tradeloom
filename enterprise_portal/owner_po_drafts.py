@@ -3,10 +3,12 @@ from datetime import date
 from decimal import Decimal
 from uuid import uuid4
 
+from django.core.paginator import Paginator
 from django.shortcuts import render
 
 from workbench.erpnext import api as erpnext_api
 from workbench.erpnext.client import ErpNextError
+from workbench.erpnext.service import purchase_schedule_errors
 from workbench.erpnext.drafts import (
     DraftOperationError,
     create_purchase_order_draft,
@@ -35,7 +37,7 @@ _ERROR_TEXT = {
 }
 
 
-def _date_text(value):
+def _payload_text(value):
     if isinstance(value, date):
         return value.isoformat()
     if isinstance(value, Decimal):
@@ -48,20 +50,34 @@ def _form_payload(form, formset):
     for field in ("transaction_date", "schedule_date", "currency"):
         value = form.cleaned_data.get(field)
         if value not in (None, ""):
-            values[field] = _date_text(value)
+            values[field] = _payload_text(value)
     rows = []
     for row_form in formset.forms:
         row = row_form.cleaned_data
         if not row or row.get("DELETE") or not row_form.has_changed():
             continue
-        item = {"item_code": row["item_code"], "qty": row["qty"]}
+        item = {"item_code": row["item_code"], "qty": _payload_text(row["qty"])}
         for field in ("rate", "uom", "schedule_date", "warehouse"):
             value = row.get(field)
             if value not in (None, ""):
-                item[field] = _date_text(value)
+                item[field] = _payload_text(value)
         rows.append(item)
     values["items"] = rows
     return values
+
+
+def _valid_order(form, itemset):
+    header_ok, rows_ok = form.is_valid(), itemset.is_valid()
+    if not header_ok or not rows_ok:
+        return False
+    dates = [row.cleaned_data.get("schedule_date") if not row.cleaned_data.get("DELETE") else None
+             for row in itemset.forms]
+    errors = purchase_schedule_errors(form.cleaned_data.get("transaction_date"),
+                                      form.cleaned_data.get("schedule_date"), dates)
+    for index, message in errors.items():
+        target = form if index is None else itemset.forms[index]
+        target.add_error("schedule_date", message)
+    return not errors
 
 
 def _new_create_forms(*, data=None):
@@ -71,18 +87,20 @@ def _new_create_forms(*, data=None):
     return form, itemset
 
 
-def _recent(owner):
+def _recent(owner, page_number):
     rows = ErpNextDraftOperation.objects.filter(
         owner_id=owner.pk, doctype="Purchase Order",
-    ).order_by("-created_at", "-id")[:20]
-    return [{
+    ).defer("receipt", "result_ref").order_by("-created_at", "-id")
+    page = Paginator(rows, 20).get_page(page_number)
+    page.object_list = [{
         "operation": row,
         "status_text": _STATUS_TEXT.get(row.status, "操作状态待核对"),
         "supplier": (row.request_payload or {}).get("supplier", "")
         if isinstance(row.request_payload, dict) else "",
         "company": (row.request_payload or {}).get("company", "")
         if isinstance(row.request_payload, dict) else "",
-    } for row in rows]
+    } for row in page.object_list]
+    return page
 
 
 def _editor(operation, remote_current, *, bound=None):
@@ -119,7 +137,8 @@ def _render(request, *, message="", state=None, create_form=None, itemset=None,
         "state": state,
         "show_order_tools": can_view_business_workflows(request.user),
         "message": message,
-        "recent_operations": _recent(request.user),
+        "history_selected": request.POST.get("action") == "history",
+        "recent_operations": _recent(request.user, request.POST.get("history_page", "1")),
         "create_form": create_form,
         "create_items": itemset,
         "create_error": create_error,
@@ -157,12 +176,15 @@ def _operation_message(operation, result=None):
 
 def status_post(request):
     action = request.POST.get("action", "")
+    if action == "history":
+        # Paging local records must also work when the ERP is disconnected.
+        return _render(request)
     if action not in {"create", "read", "update"}:
         return _render(request, message="操作无效，请重新载入页面。", status=400)
     client, client_error = _adapter()
     if action == "create":
         form, itemset = _new_create_forms(data=request.POST)
-        if not form.is_valid() or not itemset.is_valid():
+        if not _valid_order(form, itemset):
             return _render(request, message="请检查标出的内容。", create_form=form, itemset=itemset,
                            create_error=True)
         try:
@@ -198,6 +220,19 @@ def status_post(request):
             editor = _editor(result.operation, result.remote_current)
             if editor is None:
                 message = "本地记录仍可查看，但 ERPNext 未返回完整的未提交草稿，当前不能编辑。"
+                if client and result.remote_error == "invalid_response" and result.operation.remote_name:
+                    from .bridge_remote import get, Problem
+                    op = result.operation
+                    try:
+                        if op.instance_id == client.instance_id:
+                            current = get(client, "Purchase Order", op.remote_name)
+                            if (current.get("company") == op.request_payload.get("company") and
+                                    current.get("supplier") == op.request_payload.get("supplier") and
+                                    current.get("docstatus") in (1, 2)):
+                                status = "已提交" if current["docstatus"] == 1 else "已撤销"
+                                message = f"采购订单 {op.remote_name} {status}，当前不能编辑。远端状态为 {current.get('status', '')}。"
+                    except (ErpNextError, Problem, AttributeError, TypeError):
+                        pass
         return _render(request, message=message, editor=editor)
 
     if action == "update":
@@ -210,7 +245,7 @@ def status_post(request):
             return _render(request, message=_ERROR_TEXT["not_found"])
         form = PurchaseOrderDraftForm(request.POST, prefix=f"update-{target.pk}")
         itemset = PurchaseOrderItemsFormSet(request.POST, prefix=f"update-items-{target.pk}")
-        if not form.is_valid() or not itemset.is_valid():
+        if not _valid_order(form, itemset):
             return _render(request, message="请检查标出的内容。", editor=_editor(
                 target, target.receipt, bound=(form, itemset),
             ))

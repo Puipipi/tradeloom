@@ -1,0 +1,28 @@
+<section id="capacity-backplan">
+<h2>正常白班能否按期交货</h2>
+<p>出货交期 {{ order.due|date:"Y-m-d" }}，距今天 {{ backplan.span }} 个自然日。淡季参考 30–40 天，旺季 40–60 天、最长参考 90 天。按本单交期倒推，不自动延长。</p>
+{% if backplan.overload %}<aside>有工序白班产能不足，按当前条件不能按期完成。请核对下表缺口。</aside>{% elif backplan.stopped or backplan.contention %}<aside>无法确认按期交货，请先核对停机或共用设备。</aside>{% else %}<p>按已排工序单独测算，白班产能足够。未排工序及未明确绑定的设备冲突另行核对。</p>{% endif %}
+<small>各款按工序顺序整批交接，给下道工序预留生产日。白班按并行工位数 × 单工位日产量，扣除今日已报合格件数，按排班、停工与补班计日。另核对齐料、出勤、检验和出货缓冲。</small>
+{% if backplan.stopped %}
+<aside>指定设备停机中。受影响工序和后续工序完工待定，下方原排期仅作名义参考。</aside>
+<form method="get" action="#capacity-backplan">
+<input type="hidden" name="order" value="{{ order.pk }}"><input type="hidden" name="tab" value="{{ tab }}">
+<label>假设停机设备首个完整复工日<input type="date" name="resume_on" required min="{{ backplan.tomorrow|date:'Y-m-d' }}" max="2100-12-31" value="{{ backplan.restart|date:'Y-m-d' }}"></label>
+<button>试算复工影响</button> <a href="?order={{ order.pk }}&amp;tab={{ tab }}#capacity-backplan">清除假设</a>
+</form>
+{% if backplan.invalid %}<aside>请填明天起至 2100 年底的一个日期。</aside>{% endif %}
+{% endif %}
+<div class="scroll"><table><thead><tr><th>款号 / 工序</th><th>白班日产（件）</th><th>最晚开工 → 工序期限</th><th>可用白班与余量</th><th>产能判断</th></tr></thead><tbody>
+{% for r in backplan.rows %}{% with p=r.plan d=r.plan.details %}
+<tr><td>{{ d.item }} · {{ d.process }}{% if d.machine_snapshot %}<small>{{ d.machine_snapshot.code }}</small>{% endif %}</td>
+<td>{{ d.machines }} × {{ d.rate }} = {{ r.daily }}{% if d.batch_pieces %}<small>每次 {{ d.batch_pieces }} 件 × 每班 {{ d.daily_cycles }} 次</small>{% endif %}</td>
+<td>{{ p.latest|date:"Y-m-d" }} → {{ r.deadline|date:"Y-m-d" }}</td>
+<td>{% if r.blocked %}{% if backplan.restart %}复工试算{% else %}名义排期{% endif %} · {% endif %}{{ r.begin|date:"Y-m-d" }} 起至工序期限 {{ r.available }} 个白班，可做 {{ r.slots }} 件，待做 {{ p.left }} 件</td>
+<td>{% if r.blocked %}{% if r.stopped %}本机{% else %}前道{% endif %}停机，完工待定。{% if backplan.restart %}假设复工后预计完成 {{ r.finish|date:"Y-m-d" }}。{% endif %}{% endif %}
+{% if r.short %}<strong>白班缺口 {{ r.short }} 件</strong>，请评估提前开工、加班、增开晚班或补人。{% elif not r.blocked and not r.contention %}按本工序独占产能，白班可按期完成。{% endif %}
+{% if r.shared %}<small>同机原排期 · {{ r.shared.day|date:"Y-m-d" }} {% if r.shared.mixed %}并行分摊或日产口径不明，须逐单核对。{% else %}合计峰值 {{ r.shared.demand }} 件 / 白班 {{ r.shared.rate }} 件{% if r.shared.short %}，超出 {{ r.shared.short }} 件，请评估错峰、加班、增开晚班或补人。{% endif %}{% endif %}</small>{% endif %}
+{% if r.contention %}本工序或前道共用设备，交期待核对。{% endif %}</td></tr>
+{% endwith %}{% endfor %}
+</tbody></table></div>
+<small>同机峰值仅核对明确指定同一设备的原排期，含今日已报合格量。未指定设备的同名工位不能据此合并。复工假设不重排其他订单，不登记复工或派工。</small>
+</section>

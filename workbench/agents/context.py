@@ -446,7 +446,7 @@ def _match_image_candidates(
                 or image_ref.get("stored_name") != task_file.stored_name
             ):
                 raise InputContractError("当前产品的人工作图与产品版本或批次文件不一致")
-            from workbench.workflows.validation import frozen_image_candidates_for_review
+            from workbench.workflows.validation import frozen_image_candidates_for_review, matches_review_image
 
             review = HumanReview.objects.filter(
                 pk=manual_selection["human_review_id"],
@@ -481,6 +481,12 @@ def _match_image_candidates(
                 or chosen_candidate["stored_name"] != task_file.stored_name
             ):
                 raise InputContractError("当前产品的人工作图没有对应的同批已应用审核回执")
+            if not matches_review_image(review, chosen_candidate):
+                # The prior answer cannot choose new content. Reopen the same verified candidate set.
+                result[product.id] = [
+                    {**item, "match_types": ["review_required"]} for item in frozen_candidates
+                ]
+                continue
             result[product.id] = [
                 {
                     "task_file_id": task_file.id,

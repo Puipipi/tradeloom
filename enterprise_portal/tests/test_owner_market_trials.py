@@ -74,10 +74,10 @@ class OwnerMarketTrialTests(EmailVerifiedTestCase):
                            content_type="application/x-www-form-urlencoded")
 
     @staticmethod
-    def _workbook_bytes(user):
+    def _workbook_bytes(user, suffix=""):
         book = Workbook()
         sheet = book.active
-        sheet.append([f"Synthetic customer {user.pk}", "SYNTHETIC-REF", 3.25, "USD", "private synthetic cell",
+        sheet.append([f"Synthetic customer {user.pk}{suffix}", "SYNTHETIC-REF"+suffix, 3.25, "USD", "private synthetic cell",
                       "Trial ribbon", "roll", 10])
         output = BytesIO()
         book.save(output)
@@ -91,13 +91,13 @@ class OwnerMarketTrialTests(EmailVerifiedTestCase):
             return client.post(url, payload)
         return client.post(url, urlencode(payload), content_type="application/x-www-form-urlencoded")
 
-    def create_source_event(self, user):
+    def create_source_event(self, user, *, suffix="", customer=None, days_ago=0):
         client, _csrf = self.verified_client(user)
         existing = set(WorkbookCustomerCandidate.objects.values_list("candidate_id", flat=True))
         listing = reverse("enterprise-workbench-sources")
         self.assertEqual(client.get(listing).status_code, 200)
         response = self._post_with_csrf(client, listing, {"workbook": SimpleUploadedFile("synthetic-event.xlsx",
-            self._workbook_bytes(user), content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")})
+            self._workbook_bytes(user, suffix), content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")})
         self.assertEqual(response.status_code, 302)
         mapping_url = response.url + "?tab=fields&type=commercial_source"
         self.assertEqual(client.get(mapping_url).status_code, 200)
@@ -115,10 +115,10 @@ class OwnerMarketTrialTests(EmailVerifiedTestCase):
         candidate = WorkbookCustomerCandidate.objects.exclude(candidate_id__in=existing).order_by(
             "-created_at", "-candidate_id").first().candidate
         record_url = reverse("enterprise-workbench-customer-record-event", args=[candidate.pk])
-        event_data = {"event_type": "inquiry", "occurred_on": timezone.localdate().isoformat()}
+        event_data = {"event_type": "inquiry", "occurred_on": (timezone.localdate()-timedelta(days=days_ago)).isoformat()}
         self.assertEqual(self._post_with_csrf(client, record_url, event_data).status_code, 302)
         alias = CustomerAlias.objects.get(source_candidate=candidate)
-        customer = Customer.objects.create(display_name=f"Synthetic owner {user.pk}")
+        customer = customer or Customer.objects.create(display_name=f"Synthetic owner {user.pk}")
         self.assertEqual(self._post_with_csrf(client, reverse("enterprise-workbench-customer-decide-alias", args=[candidate.pk]), {
             "alias_id": alias.pk, "decision": "confirm", "customer_id": customer.pk}).status_code, 302)
         self.assertEqual(self._post_with_csrf(client, record_url, event_data).status_code, 302)
@@ -511,6 +511,75 @@ class OwnerMarketTrialTests(EmailVerifiedTestCase):
                         self.link_fields(trial, event, explanation="explicit scope must match"))
                 self.assertEqual(response.status_code, 400)
         self.assertFalse(OwnerMarketTrialOutcome.objects.exists())
+
+    def test_trial_counts_unique_buyers_with_later_orders_only(self):
+        from enterprise_portal.market_trials import trial_rows, _buyer_conversion
+        client, candidate, customer, inquiry = self.create_source_event(self.owner, days_ago=3)
+        _, _, _, second = self.create_source_event(self.owner, suffix="-2", customer=customer, days_ago=2)
+        today = timezone.localdate()
+        trial = self.create_trial(start=today-timedelta(days=4))
+        route = reverse("enterprise-owner-market-trial-events", args=[trial.pk])
+        def order(source, days):
+            return CustomerEvent.objects.create(customer=customer, alias=source.alias,
+                source_candidate=source.source_candidate, event_type=CustomerEvent.Kind.ORDER,
+                occurred_on=today-timedelta(days=days), payload=source.source_candidate.typed_payload,
+                source_refs=source.source_refs, dedupe_key=uuid4().hex)
+        def link(event):
+            self.assertEqual(self._post_with_csrf(client, route, self.link_fields(trial, event)).status_code, 200)
+        def metric():
+            return trial_rows(self.owner)[0].buyer_conversion
+        link(order(inquiry, 3))
+        self.assertIsNone(metric()["percent"])
+        self.assertEqual(metric()["unmatched"], 1)
+        link(inquiry)
+        self.assertEqual(metric()["same_day"], 1)
+        link(second)
+        link(order(second, 0))
+        self.assertEqual(metric(), {"buyers": 1, "later": 1, "same_day": 0, "unmatched": 0, "percent": 100})
+        self.assertContains(client.get(reverse("enterprise-workbench-products")), "后续下单 1 家")
+        self.assertFalse(hasattr(trial_rows(self.owner, include_customer_events=False)[0], "buyer_conversion"))
+        check = _buyer_conversion({"a": today, "b": today-timedelta(days=1)},
+                                  {"a": today-timedelta(days=2), "b": today, "c": today})
+        self.assertEqual((check["percent"], check["unmatched"]), (50, 2))
+
+    def test_reassigned_alias_keeps_trial_history_without_a_current_verified_label(self):
+        from enterprise_portal.market_trials import trial_rows
+
+        client, _, original, event = self.create_source_event(self.owner)
+        target = Customer.objects.create(display_name="Other synthetic buyer")
+        trial = self.create_trial()
+        products = reverse("enterprise-workbench-products")
+        route = reverse("enterprise-owner-market-trial-events", args=[trial.pk])
+        data = self.link_fields(trial, event, explanation="Synthetic original trial note")
+        self.assertEqual(self._post_with_csrf(client, route, data).status_code, 200)
+        initial = trial.outcomes.get()
+        self.assertContains(client.get(products), f"关联已核验的 {original.display_name}")
+        self.assertEqual(trial_rows(self.owner)[0].buyer_conversion["buyers"], 1)
+
+        detail = reverse("enterprise-workbench-customer-detail", args=[original.pk])
+        profile = client.get(detail, {"tab": "profile"})
+        self.assertContains(profile, 'value="reassign_alias"')
+        self.assertContains(profile, f'value="{target.pk}"')
+        moved = self._post_with_csrf(client, detail, {
+            "operation": "reassign_alias", "alias_id": event.alias_id,
+            "expected_customer_id": original.pk, "expected_version": event.alias.updated_at.isoformat(),
+            "target_customer_id": target.pk, "confirm": "yes",
+        })
+        self.assertEqual(moved.status_code, 302)
+        event.refresh_from_db()
+        self.assertEqual((event.customer_id, event.alias.customer_id), (original.pk, target.pk))
+        self.assertEqual(self._post_with_csrf(client, route, data).status_code, 400)
+        self.assertEqual(trial_rows(self.owner)[0].buyer_conversion["buyers"], 0)
+        saved = trial.outcomes.get()
+        self.assertEqual((saved.pk, saved.source_reference), (initial.pk, initial.source_reference))
+        page = client.get(products)
+        self.assertContains(page, "已核对询盘 0 家")
+        self.assertContains(page, "Synthetic original trial note")
+        self.assertFalse(f"关联已核验的 {original.display_name}" in page.content.decode(),
+                         "History still labels the reassigned event as verified despite zero eligible buyers.")
+        self.assertNotContains(page, f"关联已核验的 {target.display_name}")
+        self.assertContains(page, "历史关联待复核，未计入询盘转化统计")
+        self.assertNotContains(page, "private synthetic cell")
 
     def test_order_event_is_linked_as_order_with_server_event_date(self):
         client, candidate, customer, inquiry = self.create_source_event(self.owner)

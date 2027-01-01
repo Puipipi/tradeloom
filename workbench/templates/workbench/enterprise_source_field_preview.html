@@ -1,3 +1,4 @@
+{% load l10n %}
 <section id="intake-field-preview">
   <form method="get" class="intake-preview-controls" aria-label="切换工作表和预览区域" data-intake-field-window>
     <input type="hidden" name="tab" value="fields">
@@ -11,13 +12,22 @@
     <label>起始行<input type="number" name="row" value="{{ preview_row }}" min="1" max="1048576" required></label>
     <label>起始列<input type="number" name="column" value="{{ preview_column }}" min="1" max="16384" required></label>
     <button class="button secondary small" type="submit">查看区域</button>
+    {# This link travels with the displayed grid, even when only this fragment is refreshed. #}
+    <a class="button secondary small" href="{% url source_detail_route record.pk %}?sheet={{ sheet.sheet_index }}{% if preview_row != 1 or preview_column != 1 %}&amp;row_start={{ preview_row|unlocalize }}&amp;col_start={{ preview_column|unlocalize }}{% endif %}">返回来源预览</a>
   </form>
   {% if not historical_mapping %}
-  <label hidden data-intake-field-picker>目标字段
-    <select data-intake-assign-field>
-      {% for name, label, kind, value in field_inputs %}<option value="{{ name }}">{{ label }}</option>{% endfor %}
-    </select>
-  </label>
+  <div class="intake-field-tools">
+    <label hidden data-intake-field-picker>目标字段
+      <select data-intake-assign-field>
+        {% for name, label, kind, value in field_inputs %}<option value="{{ name }}">{{ label }}</option>{% endfor %}
+      </select>
+    </label>
+    <div class="intake-range-actions">
+      <button class="button secondary small" type="button" hidden data-intake-range-start>按列多选</button>
+      <button class="button primary small" type="button" hidden data-intake-range-apply>添加</button>
+      <button class="button secondary small" type="button" hidden data-intake-range-cancel>取消</button>
+    </div>
+  </div>
   {% endif %}
   <p role="status" aria-live="polite" data-intake-field-status></p>
   <div class="intake-grid-wrap" data-testid="intake-preview-grid" tabindex="0" aria-label="工作簿单元格网格">
@@ -28,7 +38,7 @@
           {% for coordinate, label in row %}<td>
             {% if label is not None %}
               {% if not historical_mapping %}
-              <button type="button" hidden data-intake-map-cell="{{ sheet.sheet_index }}:{{ coordinate }}" aria-label="{{ coordinate }} {{ label }}">{{ label|default:"空白" }}</button>
+              <button type="button" hidden{% if not label %} data-intake-empty{% endif %} data-intake-map-cell="{{ sheet.sheet_index }}:{{ coordinate }}" aria-label="{{ coordinate }} {{ label }}">{{ label|default:"空白" }}</button>
               <span data-intake-cell-label>{{ label }}</span>
               {% else %}{{ label }}{% endif %}
             {% endif %}

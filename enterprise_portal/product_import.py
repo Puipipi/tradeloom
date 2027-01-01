@@ -53,9 +53,10 @@ def validate_import(request, service):
         raise UploadValidationError("最多上传 100 张图片，文件合计不超过 32 MB。")
 
     csv_bytes = csv_file.read()
-    rows = service.parse_csv(csv_bytes, strict=True, max_rows=CSV_MAX_ROWS)
+    source_lines = []
+    rows = service.parse_csv(csv_bytes, strict=True, max_rows=CSV_MAX_ROWS, source_lines=source_lines)
     skus = set()
-    for index, row in enumerate(rows, start=2):
+    for index, row in zip(source_lines, rows, strict=True):
         if not any(row[field] for field in FIELD_LABELS):
             raise UploadValidationError(f"CSV 第 {index} 行没有商品资料。")
         for field, maximum in _FIELD_LENGTHS.items():

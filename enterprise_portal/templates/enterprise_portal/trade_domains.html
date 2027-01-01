@@ -1,0 +1,46 @@
+{% load static %}
+<!doctype html>
+<html lang="zh-Hans"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ title }} · 织贸工作台</title>
+<link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}">
+<link rel="stylesheet" href="{% static 'enterprise_portal/trade.css' %}">
+{% include "enterprise_portal/live_permissions.html" %}</head>
+<body><main class="trade">
+{% if retry_order %}
+<section role="alert"><h1>{{ title }}</h1>
+<p>款式已变或与所选记录不一致，本次没有保存。</p>
+<a href="{% url 'enterprise-trade-operations' %}?order={{ retry_order }}&amp;tab=design">返回本单款式</a></section>
+{% elif disabled %}
+<section role="alert">
+  <h1>{{ title }}</h1>
+  <p>本次没有保存。{% if member %}请向负责人核对当前分工。{% else %}请先核对业务启用范围。{% endif %}</p>
+  {% if member %}<a href="{% url 'enterprise-trade-tasks' %}">返回我的待办</a>
+  {% else %}<a href="{% url 'enterprise-trade-operations' %}?report=domains">查看业务启用</a>{% endif %}
+  <a class="tl-home" href="{% url 'enterprise-workbench-overview' %}">返回工作总览</a>
+</section>
+{% else %}
+<header><h1>业务启用</h1><a href="{{ target }}">{% if order %}返回本单款式{% else %}返回单据列表{% endif %}</a></header>
+<section>
+  <h2>当前 · {{ domains.label }}</h2>
+  {% if conflict %}<p role="alert">范围或单据已变，本次没有保存。请核对当前范围后重新选择。</p>{% endif %}
+  <p>适用于本人全部业务单据{% if order %}，包括 {{ order.number }}{% endif %}。随时可以增开另一项，沿用同一单号和款号，无需再建单。</p>
+  <form method="post">
+    {% csrf_token %}
+    <input type="hidden" name="scope_version" value="{{ scope_version }}">
+    <fieldset><legend>选择现在要用的环节</legend>
+    {% for code,label in choices %}
+      <label><input type="radio" name="mode" value="{{ code }}" required{% if code == domains.mode %} checked{% endif %}>{{ label }}
+      {% if code == "sales" %} · 客户跟进、询价、报价与合同
+      {% elif code == "production" %} · 指令、备料、排产、报工、质检与装箱
+      {% else %} · 从报价到生产，按同一张单接续{% endif %}</label>
+    {% endfor %}
+    </fieldset>
+    <p>建单、款式、样品、工时测算和分工共用。财务、出运和原有资料的查阅权限仍按原规则执行。需要核价的特殊工艺仍须完成核价。</p>
+    <p>暂停生产后，原备料、核对、仓库和日报分工暂不可用。重新启用会恢复未撤回的分工。可在本单“分配工作”撤回。</p>
+    <label><input type="checkbox" name="confirm_phase" required autocomplete="off">已核对全部单据和分工的影响</label>
+    <button class="primary" type="submit">保存启用范围</button>
+  </form>
+</section>
+{% endif %}
+</main></body></html>

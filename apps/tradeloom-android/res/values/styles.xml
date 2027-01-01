@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">织贸企业</string>
+    <color name="jade">#0A504B</color>
+    <style name="Loom" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowBackground">#F2F6F4</item>
+        <item name="android:colorAccent">#08786B</item>
+        <item name="android:statusBarColor">#F2F6F4</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:navigationBarColor">#0A3437</item>
+        <item name="android:windowNoTitle">true</item>
+    </style>
+</resources>

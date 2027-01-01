@@ -479,11 +479,35 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
   function applyClosedPanelReflow(grid, info, projection) {
     const region = gridContentBounds(grid)
     const scale = gridScale(grid)
-    const rects = projection && scale.x > 0 && scale.y > 0
-      ? treeRects(projection, region, { x: sceneGridGap(grid, 'x'), y: sceneGridGap(grid, 'y') }) : null
     const slots = new Map([...activePanelSlots(info)].map(([slot, id]) => [id, slot]))
+    const tree = projection || (info.panels.some(panel => panel.dataset.splitTreeManaged === 'true' &&
+      panel.classList.contains('panel-expanded')) && resizeTrees.get(info.sceneId)?.tree)
+    const gaps = tree && { x: sceneGridGap(grid, 'x'), y: sceneGridGap(grid, 'y') }
+    const rects = tree && scale.x > 0 && scale.y > 0
+      ? treeRects(assistantDisplayTree(tree, region.width - gaps.x, scale.x,
+        id => info.panels.find(panel => slots.get(panel.dataset.panelId) === id)), region, gaps) : null
+    // Native guests cannot draw through even a partial overlap. Temporarily align
+    // the diagonally covered panel with the free column, keeping the saved split.
+    let fitted
+    if (rects?.size === 4 && tree.axis === 'y' && tree.first.axis === 'x' && tree.second.axis === 'x') {
+      // More than one column can be extended. Only one diagonal can
+      // overlap, and only its docked end can borrow the free column.
+      const expanded = new Set(info.panels
+        .filter(panel => panel.classList.contains('panel-expanded'))
+        .map(panel => slots.get(panel.dataset.panelId)))
+      for (const [row, other] of [[tree.first, tree.second], [tree.second, tree.first]]) {
+        const left = row.first.id, right = other.second.id
+        const fromLeft = expanded.has(left)
+        if (fromLeft === expanded.has(right) || rects.get(left).right <= rects.get(right).left) continue
+        fitted = fromLeft ? right : left
+        const free = rects.get(fromLeft ? row.second.id : other.first.id)
+        rects.set(fitted, { ...rects.get(fitted), left: free.left, right: free.right, width: free.width })
+        break
+      }
+    }
     for (const panel of info.panels) {
-      const rect = rects?.get(slots.get(panel.dataset.panelId))
+      const slot = slots.get(panel.dataset.panelId)
+      const rect = (projection || slot === fitted) && rects?.get(slot)
       panel.classList.toggle('pi-closed-reflow', Boolean(rect))
       if (rect) {
         panel.style.setProperty('--pi-reflow-left', `${(rect.left - region.left) / scale.x}px`)
@@ -595,7 +619,21 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
     return [...(grid?.querySelectorAll(':scope > .panel') || [])].filter(panel => !panel.classList.contains('pi-closed'))
   }
 
-  function closePanel(panel) {
+  function focusVisibleTab(panel) {
+    const grid = panel.closest('#grid')
+    if (!grid?.isConnected) return
+    const info = sceneGridInfo(grid)
+    if (!info) return
+    const group = window.sourcePanelTabs?.groups(info).find(item => item.tabs.includes(panel.dataset.panelId))
+    const hidden = '[hidden], [inert], [aria-hidden="true"]'
+    const visible = info.panels.filter(item => activePanelGrid(item) && !item.closest(hidden))
+    const next = visible.find(item => item === panel || group?.tabs.includes(item.dataset.panelId)) ?? visible[0]
+    const tab = next?.querySelector(':scope > .panel-header .pi-component-tabs [aria-selected="true"]')
+    const control = tab && !tab.closest(hidden) ? tab : next?.querySelector(':scope > .panel-header .pi-more')
+    control?.focus({ preventScroll: true })
+  }
+
+  function closePanel(panel, moveFocus = panel?.contains?.(document.activeElement)) {
     const grid = panel?.closest?.('#grid')
     const sceneKey = sceneKeyFor(panel)
     const panelId = panel?.dataset?.panelId
@@ -610,11 +648,12 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
     recordClosedPanel(sceneKey, panelId, true)
     applyClosedPanels(grid)
     updateResizeHandles()
+    if (moveFocus) focusVisibleTab(panel)
     announce(`已关闭面板 ${panelId}；右键点击场景栏或面板标题即可恢复。`)
     return true
   }
 
-  function restorePanel(panelId, grid) {
+  function restorePanel(panelId, grid, moveFocus = false) {
     const sceneKey = grid ? sceneGridInfo(grid)?.sceneId : ''
     const target = grid?.querySelector(`:scope > .panel[data-panel-id="${panelId}"]`)
     if (!target) { announce('未找到要恢复的面板。'); return false }
@@ -622,6 +661,7 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
     recordClosedPanel(sceneKey, panelId, false)
     applyClosedPanels(grid)
     updateResizeHandles()
+    if (moveFocus) focusVisibleTab(target)
     announce(`已恢复面板 ${panelId}。`)
     return true
   }
@@ -652,7 +692,8 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
   }
 
   function dismissMenu(element) {
-    if (menu?.element === element) closeMenu()
+    // Scene teardown has no surviving owner. A caller with an element owns only that menu.
+    if (menu && (arguments.length === 0 || menu.element === element)) closeMenu()
     else element?.remove?.()
   }
 
@@ -685,7 +726,7 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
     if (!info) return []
     return [
       { label: '保存当前为预设', presetAction: 'save' },
-      { label: '使用已保存预设', presetAction: 'apply', disabled: !Object.hasOwn(readLayoutPresets(), info.sceneId) },
+      { label: '使用已保存预设', presetAction: 'apply', disabled: !Object.hasOwn(readLayoutPresets() ?? {}, info.sceneId) },
       { label: '恢复默认预设', presetAction: 'default' },
     ]
   }
@@ -720,16 +761,29 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
   }
 
   function activateMenuEntry(entry, item) {
+    // A queued action belongs only to the menu that created the item.
+    if (!menu || !menu.element.contains(item) || item.isConnected === false || menu.panel?.isConnected === false) return
     const { label, explanation, forwardButton, restorePanelId, presetAction, arrangementAxis, arrangementPanelId } = entry
     const ownerPanel = menu?.panel
+    const previous = menu?.previous
+    const moveFocus = menu?.element.contains(document.activeElement)
+    function restoreLayoutFocus() {
+      if (!moveFocus || document.activeElement !== document.body) return
+      // A preset can hide the opener or select a different tab in its group.
+      const panel = ownerPanel ?? previous?.closest?.('#grid > .panel')
+      if (panel) focusVisibleTab(panel)
+      else previous?.focus?.({ preventScroll: true })
+    }
     const itemRect = item.getBoundingClientRect()
     closeMenu()
     if (presetAction) {
       runLayoutPreset(document.getElementById('grid'), presetAction, entry.sceneId)
+      restoreLayoutFocus()
       return
     }
     if (arrangementAxis) {
       arrangeSceneGroup(entry.sceneId, arrangementPanelId, arrangementAxis)
+      restoreLayoutFocus()
       return
     }
     if (forwardButton) {
@@ -737,7 +791,7 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
       return
     }
     if (restorePanelId) {
-      restorePanel(restorePanelId, ownerPanel?.closest?.('#grid') ?? document.getElementById('grid'))
+      restorePanel(restorePanelId, ownerPanel?.closest?.('#grid') ?? document.getElementById('grid'), moveFocus)
       return
     }
     if (label === '添加助手') {
@@ -753,7 +807,7 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
       return
     }
     if (label === '关闭面板') {
-      closePanel(ownerPanel)
+      closePanel(ownerPanel, moveFocus)
       return
     }
     const nativeUtility = { '场景记忆': 'scene-memory', '回复朗读控制': 'session-speech' }[label]
@@ -770,11 +824,11 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
         return
       }
       Promise.resolve(requestPlacement(ownerPanel)).then(result => {
-        if (result?.ok) return
+        if (result?.ok || !ownerPanel?.isConnected) return
         announce(result?.reason === 'unsupported' ? '此面板不支持独立窗口。'
           : result?.reason === 'pending' ? '独立窗口操作正在进行。'
             : '独立窗口操作暂不可用。')
-      }).catch(() => announce('独立窗口操作暂不可用。'))
+      }).catch(() => { if (ownerPanel?.isConnected) announce('独立窗口操作暂不可用。') })
       return
     }
     if (label === '打开原生会话') {
@@ -953,9 +1007,11 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
 
   function readLayoutPresets() {
     try {
-      const value = JSON.parse(localStorage.getItem(LAYOUT_PRESETS_STORAGE_KEY) || '{}')
-      return value && typeof value === 'object' && !Array.isArray(value) ? value : {}
-    } catch { return {} }
+      const raw = localStorage.getItem(LAYOUT_PRESETS_STORAGE_KEY)
+      if (raw === null) return {}
+      const value = JSON.parse(raw)
+      return value && typeof value === 'object' && !Array.isArray(value) ? value : null
+    } catch { return null }
   }
 
   function updateConfiguredGeometry({ detail }) {
@@ -966,7 +1022,7 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
     for (const { sceneId, before, after } of detail) {
       resizeTrees.delete(sceneId)
       const record = stored.scenes[sceneId]
-      if (!Array.isArray(record?.geometry)) continue
+      if (!Array.isArray(record?.geometry) || record.geometry.some(panel => !panel?.id)) continue
       const old = new Map(record.geometry.map(panel => [panel.id, panel]))
       const original = new Map(before.map(panel => [panel.id, panel]))
       const geometry = after.map(panel => {
@@ -992,16 +1048,8 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
     if (closedChanged) persistClosedPanelStore(closed)
   }
 
-  function validPresetGeometry(info, geometry) {
-    return Array.isArray(geometry) && geometry.length === info.panels.length
-      && new Set(geometry.map(item => item?.id)).size === geometry.length
-      && info.panels.every(panel => geometry.some(item => item?.id === panel.dataset.panelId
-        && ['col', 'row', 'w', 'h'].every(key => Number.isSafeInteger(item[key]) && item[key] > 0)
-        && item.col + item.w - 1 <= info.columns && item.row + item.h - 1 <= info.rows))
-  }
-
   function componentGeometry(info, previous) {
-    if (!Array.isArray(previous)) return null
+    if (!Array.isArray(previous) || previous.some(item => !item?.id)) return null
     const instance = id => /^component-[a-z0-9-]{1,38}$/.test(id)
     const old = new Map(previous.map(item => [item.id, item]))
     const ids = new Set(info.geometry.map(item => item.id))
@@ -1065,10 +1113,29 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
 
   function writeActiveLayoutPreset(info, preset, useDefaults) {
     const sceneId = info.sceneId
-    const closed = closedPanelStore()
+    // Read each store once. A failed read must never become an empty replacement for other scenes.
+    const previous = new Map()
+    const read = (key, version) => {
+      const raw = localStorage.getItem(key)
+      previous.set(key, raw)
+      if (raw === null) return version ? { version, scenes: {} } : {}
+      const value = JSON.parse(raw)
+      const scenes = version ? value?.scenes : value
+      if (!scenes || typeof scenes !== 'object' || Array.isArray(scenes) || (version && value.version !== version)) {
+        throw new Error('Invalid layout storage')
+      }
+      return value
+    }
+    const tabs = window.sourcePanelTabs
+    let closed, tracks, trees, groups
+    try {
+      closed = read(CLOSED_PANELS_STORAGE_KEY)
+      tracks = read(TRACK_STORAGE_KEY, 1)
+      trees = read(SPLIT_TREE_STORAGE_KEY, 2)
+      if (tabs) groups = read(tabs.storageKey)
+    } catch { return false }
     if (preset.closedPanelIds.length || defaultClosedPanelIds(info).length) closed[sceneId] = preset.closedPanelIds
     else delete closed[sceneId]
-    const tracks = readTrackPreferences(), trees = readSplitTrees()
     const legacyWorkflowV1 = trees.scenes[sceneId]?.legacyWorkflowV1
     if (useDefaults) {
       delete tracks.scenes[sceneId]
@@ -1081,14 +1148,12 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
         projection: preset.projection, legacyWorkflowV1 }
     }
     const changes = [[TRACK_STORAGE_KEY, tracks], [SPLIT_TREE_STORAGE_KEY, trees], [CLOSED_PANELS_STORAGE_KEY, closed]]
-    const tabs = window.sourcePanelTabs
-    if (tabs) changes.push([tabs.storageKey, tabs.nextStore(info, useDefaults ? undefined : preset.groups)])
+    if (tabs) changes.push([tabs.storageKey, tabs.nextStore(info, useDefaults ? undefined : preset.groups, groups)])
     const written = []
     try {
       for (const [key, next] of changes) {
-        const prior = localStorage.getItem(key)
         localStorage.setItem(key, JSON.stringify(next))
-        written.push([key, prior])
+        written.push([key, previous.get(key)])
       }
     } catch {
       for (const [key, prior] of written.reverse()) {
@@ -1109,6 +1174,7 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
       return
     }
     const saved = readLayoutPresets()
+    if (!saved && action !== 'default') { announce('布局预设读取失败，已保留当前布局和预设。'); return }
     if (action === 'save') {
       const projection = closedPanelProjectionFor(info)?.tree
       const liveTree = resizeTrees.get(info.sceneId)
@@ -1146,8 +1212,12 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
   }
 
   function validSplitTree(tree, panelIds) {
-    if (!tree || typeof tree !== 'object') return false
     const leaves = []
+    return validSplitStructure(tree, leaves) && leaves.length === panelIds.length
+      && JSON.stringify([...leaves].sort()) === JSON.stringify([...panelIds].sort())
+  }
+
+  function validSplitStructure(tree, leaves = []) {
     const visit = (node, depth = 0) => {
       if (!node || typeof node !== 'object' || depth > 12) return false
       if (node.kind === 'leaf') {
@@ -1158,9 +1228,15 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
         || !Number.isSafeInteger(node.boundary) || typeof node.path !== 'string') return false
       return visit(node.first, depth + 1) && visit(node.second, depth + 1)
     }
-    if (!visit(tree)) return false
-    return leaves.length === panelIds.length && new Set(leaves).size === leaves.length
-      && JSON.stringify([...leaves].sort()) === JSON.stringify([...panelIds].sort())
+    return visit(tree) && new Set(leaves).size === leaves.length
+  }
+
+  function validPresetGeometry(info, geometry) {
+    return Array.isArray(geometry) && geometry.length === info.panels.length
+      && new Set(geometry.map(item => item?.id)).size === geometry.length
+      && info.panels.every(panel => geometry.some(item => item?.id === panel.dataset.panelId
+        && ['col', 'row', 'w', 'h'].every(key => Number.isSafeInteger(item[key]) && item[key] > 0)
+        && item.col + item.w - 1 <= info.columns && item.row + item.h - 1 <= info.rows))
   }
 
   function saveSplitTree(sceneId, tree) {
@@ -1281,8 +1357,7 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
     if (stored?.configurationGeometryUpdated) return null
     const panelIds = info.geometry.map(item => item.id)
     if (!stored?.topology || !validSplitTree(stored.tree, panelIds) || stored.topology !== treeTopology(stored.tree)) return null
-    if (!Array.isArray(stored.geometry) || stored.geometry.length !== panelIds.length
-      || stored.geometry.some(item => !panelIds.includes(item.id) || !['col', 'row', 'w', 'h'].every(key => Number.isSafeInteger(item[key]) && item[key] > 0))) return null
+    if (!validPresetGeometry(info, stored.geometry)) return null
     return stored
   }
 
@@ -1302,19 +1377,30 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
         resizeTrees.set(info.sceneId, state)
         return state
       }
+      // A replacement mount must measure its own grid when the saved slots no longer fit.
+      resizeTrees.delete(info.sceneId)
+      state = undefined
     }
-    if (state && validSplitTree(state.tree, info.geometry.map(item => item.id))
-      && state.topology === treeTopology(state.tree) && state.geometrySignature === info.signature) return state
+    const intact = state && validSplitTree(state.tree, info.geometry.map(item => item.id))
+      && state.topology === treeTopology(state.tree)
+    if (intact && state.geometrySignature === info.signature) return state
     if (state && state.geometrySignature !== info.signature) {
-      const hasPersistedTree = Boolean(savedTree(info))
-      const priorRatios = hasPersistedTree
-        ? new Map(treeNodes(state.tree).map(node => [`${node.axis}:${node.boundary}`, node.ratio]))
+      const persisted = savedTree(info)
+      // A size change alone must not elect a different root from the new pixel areas.
+      if (intact && (state.reconciled || persisted?.topology === state.topology) &&
+          JSON.stringify(state.geometry) === JSON.stringify(info.geometry)) {
+        state.geometrySignature = info.signature
+        return state
+      }
+      // Two rows can split at the same column, or two columns at the same row.
+      const priorRatios = persisted
+        ? new Map(treeNodes(state.tree).map(node => [treeTopology(node), node.ratio]))
         : null
       const rebuilt = buildMeasuredTree(info.panels)
       if (rebuilt) {
         if (priorRatios) {
           for (const node of treeNodes(rebuilt)) {
-            const ratio = priorRatios.get(`${node.axis}:${node.boundary}`)
+            const ratio = priorRatios.get(treeTopology(node))
             if (Number.isFinite(ratio)) node.ratio = ratio
           }
         }
@@ -1342,7 +1428,8 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
     }
     const old = readSplitTrees().scenes[info.sceneId]
     const compatible = componentGeometry(info, old?.geometry)
-    if (old?.configurationGeometryUpdated && validPresetGeometry(info, old.geometry)) {
+    const configured = old?.configurationGeometryUpdated && validPresetGeometry(info, old.geometry)
+    if (configured) {
       applyPresetGeometry(info, old.geometry)
       info = sceneGridInfo(document.getElementById('grid'))
     }
@@ -1356,14 +1443,20 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
     }
     const tree = buildMeasuredTree(info.panels)
     if (!tree || !validSplitTree(tree, info.geometry.map(item => item.id))) return null
-    if ((compatible || old?.configurationGeometryUpdated) && old.tree) {
+    // A configuration update may change the set of IDs. Validate the old branches
+    // before reading their topology and reuse only exact matches in this grid.
+    let reconciled = false
+    if ((compatible || configured) && validSplitStructure(old.tree) && old.topology === treeTopology(old.tree)) {
       const priorRatios = new Map(treeNodes(old.tree).map(node => [treeTopology(node), node.ratio]))
       for (const node of treeNodes(tree)) {
         const ratio = priorRatios.get(treeTopology(node))
-        if (Number.isFinite(ratio)) node.ratio = ratio
+        if (Number.isFinite(ratio)) {
+          node.ratio = ratio
+          reconciled = true
+        }
       }
     }
-    state = { tree, topology: treeTopology(tree), geometrySignature: info.signature, geometry: info.geometry.map(item => ({ ...item })), panelRefs: [...info.panels] }
+    state = { tree, reconciled, topology: treeTopology(tree), geometrySignature: info.signature, geometry: info.geometry.map(item => ({ ...item })), panelRefs: [...info.panels] }
     resizeTrees.set(info.sceneId, state)
     return state
   }
@@ -1391,6 +1484,26 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
       treeRects(node.second, { ...rect, top: secondTop, height: secondExtent, bottom: rect.bottom }, gaps, output)
     }
     return output
+  }
+
+  // The lower-right assistant borrows the upper-right width on vertical
+  // extension. Keep both right columns usable before and during the move.
+  // The compact header needs 160px of controls plus its title and insets.
+  function assistantColumnLimit(tree, available, scale, panelAt) {
+    if (tree.axis !== 'y' || available <= 0 || ![tree.first, tree.second].every(row =>
+      row.axis === 'x' && row.first.kind === 'leaf' && row.second.kind === 'leaf')) return 1
+    const assistant = panelAt(tree.second.second.id)
+    if (!assistant?.querySelector?.('.business-assistant-tab-row:not([hidden])')) return 1
+    // Do not take more width than the default file column on a narrow grid.
+    return Math.max(.75, 1 - 218 * scale / available)
+  }
+
+  function assistantDisplayTree(tree, available, scale, panelAt) {
+    const max = assistantColumnLimit(tree, available, scale, panelAt)
+    if (max === 1 || (tree.first.ratio <= max && tree.second.ratio <= max)) return tree
+    // A smaller viewport must not overwrite the user's saved ratios.
+    const fit = row => row.ratio > max ? { ...row, ratio: max } : row
+    return { ...tree, first: fit(tree.first), second: fit(tree.second) }
   }
 
   function gridContentBounds(grid) {
@@ -1432,12 +1545,17 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
     const panels = [...grid.querySelectorAll(':scope > .panel')]
     if (!panels.length) return null
     const region = gridContentBounds(grid)
-    const rects = treeRects(tree, region, { x: sceneGridGap(grid, 'x'), y: sceneGridGap(grid, 'y') })
     const scale = gridScale(grid)
-    for (const panel of panels) {
-      const rect = rects.get(panel.dataset.panelId)
+    const gaps = { x: sceneGridGap(grid, 'x'), y: sceneGridGap(grid, 'y') }
+    const display = assistantDisplayTree(tree, region.width - gaps.x, scale.x, id => panels.find(panel => panel.dataset.panelId === id))
+    const rects = treeRects(display, region, gaps)
+    for (const leaf of panels) {
+      const rect = rects.get(leaf.dataset.panelId)
       if (!rect) return null
-      panel.dataset.splitTreeManaged = 'true'
+      // Keep the live extension fixed. Its slot owns the split rectangle until restore.
+      const panel = leaf.classList.contains('panel-expanded') ? window.expandedStateOf?.(leaf)?.slot : leaf
+      if (!panel) continue // Already folding.
+      if (panel === leaf) panel.dataset.splitTreeManaged = 'true'
       panel.style.position = 'absolute'
       // Absolute grid items use their definite grid area as containing block.
       // Span the unchanged grid canvas so the stored rectangles are viewport-relative.
@@ -1485,7 +1603,8 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
     const available = (node.axis === 'x' ? region.width - sceneGridGap(grid, 'x') : region.height - sceneGridGap(grid, 'y'))
     if (available <= 0) return
     const panels = panelsBySlot(info)
-    node.ratio = clampSplitRatio(node, node.ratio + delta / available, region, panels, { x: sceneGridGap(grid, 'x'), y: sceneGridGap(grid, 'y') })
+    node.ratio = clampSplitRatio(node, delta, region, panels,
+      { x: sceneGridGap(grid, 'x'), y: sceneGridGap(grid, 'y') }, state.tree, gridScale(grid).x)
   }
 
   function applyTreeState(info, state) {
@@ -1519,18 +1638,21 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
     return sameAxis ? first + second + gap : Math.min(first, second)
   }
 
-  function clampSplitRatio(node, ratio, region, panels, gaps) {
+  function clampSplitRatio(node, delta, region, panels, gaps, tree, scale) {
     const widthAxis = node.axis === 'x'
     const extent = widthAxis ? region.width : region.height
     const gap = widthAxis ? gaps.x : gaps.y
     const available = Math.max(0, extent - gap)
+    const limit = widthAxis ? assistantColumnLimit(tree, available, scale, id => panels.get(id)) : 1
+    if (limit < 1 && node.ratio >= limit && delta >= 0) return node.ratio
+    const ratio = Math.min(node.ratio, limit) + delta / Math.max(1, available)
     const property = widthAxis ? 'width' : 'height'
     const minimum = subtreeConstraint(node.first, panels, property, `min-${property}`, gaps.x, gaps.y)
     const maximum = subtreeConstraint(node.first, panels, property, `max-${property}`, gaps.x, gaps.y)
     const otherMinimum = subtreeConstraint(node.second, panels, property, `min-${property}`, gaps.x, gaps.y)
     const otherMaximum = subtreeConstraint(node.second, panels, property, `max-${property}`, gaps.x, gaps.y)
     const lower = Math.max(0, minimum / Math.max(1, available), 1 - otherMaximum / Math.max(1, available))
-    const upper = Math.min(1, maximum / Math.max(1, available), 1 - otherMinimum / Math.max(1, available))
+    const upper = Math.min(limit, maximum / Math.max(1, available), 1 - otherMinimum / Math.max(1, available))
     return Math.min(upper, Math.max(lower, ratio))
   }
 
@@ -1582,8 +1704,8 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
     const panelMap = panelsBySlot(info)
     const bounds = gridContentBounds(grid)
     const gaps = { x: sceneGridGap(grid, 'x'), y: sceneGridGap(grid, 'y') }
-    const rects = treeRects(state.tree, bounds, gaps)
     const scale = gridScale(grid), gridRect = grid.getBoundingClientRect()
+    const tree = assistantDisplayTree(state.tree, bounds.width - gaps.x, scale.x, id => panelMap.get(id))
     const set = (button, rect, node) => {
       button.style.left = `${(rect.left - gridRect.left) / scale.x}px`
       button.style.top = `${(rect.top - gridRect.top) / scale.y}px`
@@ -1600,7 +1722,7 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
       const match = button.dataset.resizeKey.match(/^t(x|y):(.+)$/)
       const xy = button.dataset.resizeKey.match(/^txy:(.+):(.+)$/)
       if (match) {
-        const node = treeNodes(state.tree).find(item => item.path === match[2])
+        const node = treeNodes(tree).find(item => item.path === match[2])
         if (!node) continue
         const nodeRect = envelope([...treeLeafIds(node).map(id => panelMap.get(id)).filter(Boolean)])
         if (node.axis === 'x') {
@@ -1615,8 +1737,8 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
           set(button, { left: nodeRect.left, top: top - RESIZE_HIT_CSS_PX / 2 * scale.y, width: nodeRect.width, height: RESIZE_HIT_CSS_PX * scale.y }, node)
         }
       } else if (xy) {
-        const xNode = treeNodes(state.tree).find(item => item.path === xy[1])
-        const yNode = treeNodes(state.tree).find(item => item.path === xy[2])
+        const xNode = treeNodes(tree).find(item => item.path === xy[1])
+        const yNode = treeNodes(tree).find(item => item.path === xy[2])
         if (!xNode || !yNode) continue
         const a = envelope(treeLeafIds(xNode.first).map(id => panelMap.get(id)).filter(Boolean))
         const b = envelope(treeLeafIds(xNode.second).map(id => panelMap.get(id)).filter(Boolean))
@@ -1827,15 +1949,25 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
       if (typeof ResizeObserver === 'function') {
         resizeObserver = new ResizeObserver(() => {
           const current = sceneGridInfo(grid)
-          if (activeTreeResize?.info.sceneId === current?.sceneId) {
+          if (!current) return
+          if (activeTreeResize?.info.sceneId === current.sceneId) {
             if (activeTreeResize.previewTree) positionResizingPanels(activeTreeResize, activeTreeResize.previewTree)
             return
           }
-          if (current?.panels.some(panel => panel.classList.contains('panel-expanded') || panel.classList.contains('pi-maximized'))) return
+          if (current?.panels.some(panel => panel.classList.contains('pi-maximized'))) return
+          if (current?.panels.some(panel => panel.classList.contains('panel-expanded'))) {
+            // Grid-only resizes have no window event. Skip an already handled viewport change.
+            const active = resizeTrees.get(current.sceneId)
+            if (active?.geometrySignature !== current.signature && (active?.reconciled || savedTree(current))) {
+              updateResizeHandles()
+              for (const panel of current.panels) window.expandedStateOf?.(panel)?.onResize()
+            }
+            return
+          }
           if (current && updateClosedProjectionHandles(grid, current)) return
           const tree = current && treeFor(current)
           if (current && tree) {
-            if (savedTree(current)) applyTreeState(current, tree)
+            if (tree.reconciled || savedTree(current)) applyTreeState(current, tree)
             updateTreeHandles(current, tree)
           } else if (current) positionResizeHandles(current)
         })
@@ -1852,17 +1984,21 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
     if (state) {
       if (info.panels.some(panel => panel.classList.contains('panel-expanded') || panel.classList.contains('pi-maximized'))) {
         resizeLayer.hidden = true
+        if ((state.reconciled || persistedTree) && !info.panels.some(panel => panel.classList.contains('pi-maximized'))) {
+          positionTreePanels(grid, state.tree)
+        }
         return
       }
       resizeLayer.hidden = false
-      if (persistedTree) applyTreeState(info, state)
+      if (state.reconciled || persistedTree) applyTreeState(info, state)
       updateTreeHandles(info, state)
       if (persistedTree) {
         if (state.topology !== persistedTree.topology || JSON.stringify(state.geometry) !== JSON.stringify(persistedTree.geometry)) saveSplitTree(info.sceneId, state)
       }
       return
     }
-    if (activeGridResize?.info.sceneId !== info.sceneId) applyGridTracks(grid, tracks)
+    // Unsaved tracks were applied before measuring the split tree.
+    if (persistedTree && activeGridResize?.info.sceneId !== info.sceneId) applyGridTracks(grid, tracks)
     if (resizeSignature !== info.signature) {
       const wanted = new Set()
       const vertical = new Map()
@@ -2064,9 +2200,9 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
       const grid = active.grid
       const region = collectTreeRegions(liveState.tree, gridContentBounds(grid), { x: sceneGridGap(grid, 'x'), y: sceneGridGap(grid, 'y') }).get(path)
       if (!region) return false
-      const available = (node.axis === 'x' ? region.width - sceneGridGap(grid, 'x') : region.height - sceneGridGap(grid, 'y'))
       const panels = panelsBySlot(active.info)
-      node.ratio = clampSplitRatio(node, node.ratio + delta / Math.max(1, available), region, panels, { x: sceneGridGap(grid, 'x'), y: sceneGridGap(grid, 'y') })
+      node.ratio = clampSplitRatio(node, delta, region, panels,
+        { x: sceneGridGap(grid, 'x'), y: sceneGridGap(grid, 'y') }, currentTree, active.startScale.x)
       return true
     }
     let changed = false
@@ -2192,20 +2328,26 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
     finishGridResize(true)
   }
 
-  function transitionDone(panel, callback) {
-    let finished = false
-    const finish = () => {
-      if (finished) return
-      finished = true
+  function transitionDone(panel, state, apply, callback) {
+    let fallback
+    const finish = outcome => {
+      if (state.finishTransition !== finish) return
+      state.finishTransition = undefined
+      cancelAnimationFrame(frame)
       panel.removeEventListener('transitionend', onEnd)
       clearTimeout(fallback)
-      callback()
+      callback(outcome)
     }
     const onEnd = event => {
       if (event.target === panel && ['width', 'height', 'left', 'top'].includes(event.propertyName)) finish()
     }
-    const fallback = setTimeout(finish, 360)
-    panel.addEventListener('transitionend', onEnd)
+    state.finishTransition = finish
+    const frame = requestAnimationFrame(() => {
+      if (!activePanelGrid(panel)) { cleanupDetached(panel); return }
+      if (apply() === false) { finish(); return }
+      fallback = setTimeout(finish, 360)
+      panel.addEventListener('transitionend', onEnd)
+    })
   }
 
   function prefersReducedMotion() {
@@ -2215,7 +2357,29 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
   }
 
   const panelMotions = new WeakMap()
-  const pendingPanelMotions = new WeakSet()
+  // Only the latest handoff between the height and fullscreen controls may run.
+  const pendingPanelMotions = new Map()
+
+  function activePanelGrid(panel) {
+    return panel.isConnected && !panel.hidden && !panel.classList.contains('pi-closed')
+      && !panel.classList.contains('pi-tab-inactive') && panel.closest('#grid')
+  }
+
+  function deferPanelAction(panel, delay, action, busyButton) {
+    if (!activePanelGrid(panel)) return
+    busyButton?.setAttribute('aria-busy', 'true')
+    const cancel = () => {
+      clearTimeout(timer)
+      busyButton?.removeAttribute('aria-busy')
+      pendingPanelMotions.delete(panel)
+    }
+    const timer = setTimeout(() => {
+      if (pendingPanelMotions.get(panel) !== cancel) return
+      cancel()
+      if (activePanelGrid(panel)) action()
+    }, delay)
+    pendingPanelMotions.set(panel, cancel)
+  }
 
   function preparePanelMotion(panel) {
     let hold = panelMotions.get(panel)?.hold
@@ -2282,6 +2446,7 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
     state.pending = true
     if (prefersReducedMotion()) {
       const motion = panelMotions.has(panel) ? preparePanelMotion(panel) : undefined
+      state.finishTransition?.('superseded')
       state.finishShellAnimation?.('superseded')
       const endGeometry = panelGeometryProof.begin([panel], 'restore')
       finishRestore(panel, state)
@@ -2291,13 +2456,14 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
     }
 
     const motion = preparePanelMotion(panel)
+    state.finishTransition?.('superseded')
     let endGeometry = motion ? undefined : panelGeometryProof.begin([panel], 'restore')
     // Reverse from the current visual rectangle without revealing the shared held guest.
     const reversed = state.finishShellAnimation ? panel.getBoundingClientRect() : undefined
     state.finishShellAnimation?.('superseded')
     const held = motion ? await motion.hold.ready : undefined
-    if (!panel.isConnected || states.get(panel) !== state) {
-      cleanupDetached(panel)
+    if (!activePanelGrid(panel) || states.get(panel) !== state) {
+      if (states.get(panel) === state) cleanupDetached(panel)
       endGeometry?.('detached')
       motion?.finish(false)
       return
@@ -2320,18 +2486,15 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
       motion?.finish(true)
       return
     }
-    requestAnimationFrame(() => {
-      if (states.get(panel) !== state || !state.pending) { endGeometry('superseded'); motion?.finish(false); return }
-      if (!panel.isConnected) { cleanupDetached(panel); endGeometry('detached'); motion?.finish(false); return }
+    transitionDone(panel, state, () => {
       const latest = state.slot?.getBoundingClientRect()
-      if (!latest) { finishRestore(panel, state); endGeometry(); motion?.finish(true); return }
+      if (!latest) return false
       setRect(panel, latest)
-      transitionDone(panel, () => {
-        const settled = states.get(panel) === state && panel.isConnected
-        finishRestore(panel, state)
-        endGeometry()
-        motion?.finish(settled)
-      })
+    }, outcome => {
+      const settled = !outcome && states.get(panel) === state && panel.isConnected
+      finishRestore(panel, state)
+      endGeometry(outcome)
+      motion?.finish(settled)
     })
   }
 
@@ -2344,15 +2507,18 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
     states.delete(panel)
     setFullscreenButton(state.fullButton, false)
     updateResizeHandles()
-    if (state.expandAfterRestore) setTimeout(() => {
-      if (panel.isConnected && !states.has(panel)) state.expandAfterRestore.click()
-    }, 0)
+    if (state.expandAfterRestore) deferPanelAction(panel, 0, () => {
+      if (!states.has(panel) && !panel.classList.contains('panel-expanded')) state.expandAfterRestore.click()
+    })
   }
 
   async function maximize(panel, button) {
-    if (pendingPanelMotions.has(panel)) return
+    if (pendingPanelMotions.has(panel) && panelMotions.has(panel)) return
+    pendingPanelMotions.get(panel)?.()
+    if (!activePanelGrid(panel)) return
     const current = states.get(panel)
     if (current) {
+      current.expandAfterRestore = undefined
       restore(panel)
       return
     }
@@ -2364,11 +2530,10 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
         return
       }
       window.collapsePanel(panel)
-      button.setAttribute('aria-busy', 'true')
-      setTimeout(() => {
-        button.removeAttribute('aria-busy')
-        if (panel.isConnected && !panel.classList.contains('panel-expanded')) maximize(panel, button)
-      }, 360)
+      if (!panel.classList.contains('panel-expanded')) return maximize(panel, button)
+      deferPanelAction(panel, 360, () => {
+        if (!panel.classList.contains('panel-expanded')) maximize(panel, button)
+      }, button)
       return
     }
 
@@ -2378,9 +2543,15 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
     const motion = prefersReducedMotion() ? undefined : preparePanelMotion(panel)
     let held
     if (motion) {
-      pendingPanelMotions.add(panel)
-      try { held = await motion.hold.ready } finally { pendingPanelMotions.delete(panel) }
-      if (!panel.isConnected || panel.closest('#grid') !== grid) {
+      const cancel = () => { pendingPanelMotions.delete(panel); motion.finish(false) }
+      pendingPanelMotions.set(panel, cancel)
+      try {
+        held = await motion.hold.ready
+        if (pendingPanelMotions.get(panel) !== cancel) return
+      } finally {
+        if (pendingPanelMotions.get(panel) === cancel) pendingPanelMotions.delete(panel)
+      }
+      if (activePanelGrid(panel) !== grid || panel.classList.contains('panel-expanded')) {
         motion.finish(false)
         return
       }
@@ -2438,33 +2609,39 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
     // Commit viewport start geometry before enabling left/top transitions.
     panel.getBoundingClientRect()
     setFullscreenButton(button, true)
-    requestAnimationFrame(() => {
-      if (states.get(panel) !== state || state.pending) { endGeometry('superseded'); motion?.finish(false); return }
-      if (!panel.isConnected) { cleanupDetached(panel); endGeometry('detached'); motion?.finish(false); return }
+    transitionDone(panel, state, () => {
       panel.classList.add('panel-anim')
       const latest = grid.getBoundingClientRect()
       setRect(panel, latest)
-      transitionDone(panel, () => {
-        if (states.get(panel) !== state || state.pending || !panel.isConnected) {
-          if (!panel.isConnected) cleanupDetached(panel)
-          endGeometry('superseded')
-          motion?.finish(false)
-          return
-        }
-        panel.classList.remove('panel-anim')
-        updateResizeHandles()
-        endGeometry()
-        motion?.finish(true)
-      })
+      updateResizeHandles()
+    }, outcome => {
+      if (outcome || states.get(panel) !== state || state.pending || !panel.isConnected) {
+        if (!panel.isConnected) cleanupDetached(panel)
+        endGeometry(outcome || 'superseded')
+        motion?.finish(false)
+        return
+      }
+      panel.classList.remove('panel-anim')
+      updateResizeHandles()
+      endGeometry()
+      motion?.finish(true)
     })
-    requestAnimationFrame(updateResizeHandles)
   }
 
   function cleanupDetached(panel) {
+    pendingPanelMotions.get(panel)?.()
+    panelMotions.get(panel)?.finish(false)
     const state = states.get(panel)
     if (!state) return
+    state.expandAfterRestore = undefined
+    state.finishTransition?.('detached')
     state.finishShellAnimation?.('detached')
     finishRestore(panel, state)
+  }
+
+  function retireInactivePanels() {
+    for (const panel of pendingPanelMotions.keys()) if (!activePanelGrid(panel)) cleanupDetached(panel)
+    for (const panel of states.keys()) if (!activePanelGrid(panel)) cleanupDetached(panel)
   }
 
   function installPanel(panel) {
@@ -2508,17 +2685,21 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
   }
 
   function scan(root) {
+    // The observer sees one settled DOM for a whole delivery, including the
+    // controls added by our previous scan. Only new panels need installation.
+    const panels = new Set()
+    for (const node of Array.isArray(root) ? root : [root]) {
+      if (node.matches?.('.panel')) panels.add(node)
+      node.querySelectorAll?.('.panel').forEach(panel => panels.add(panel))
+    }
     if (activeTreeResize) {
       const current = sceneGridInfo(document.getElementById('grid'))
       if (!current || current.sceneId !== activeTreeResize.info.sceneId) finishTreeResize(true)
     }
-    applyClosedPanels(document.getElementById('grid'))
-    if (root.matches?.('.panel')) installPanel(root)
-    root.querySelectorAll?.('.panel').forEach(installPanel)
-    for (const panel of [...states.keys()]) {
-      if (!panel.isConnected) cleanupDetached(panel)
-    }
     if (menu && menu.panel && !menu.panel.isConnected) closeMenu()
+    if (root !== document && !panels.size) return
+    applyClosedPanels(document.getElementById('grid'))
+    for (const panel of panels) installPanel(panel)
     updateResizeHandles()
   }
 
@@ -2537,11 +2718,18 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
     event.preventDefault()
     event.stopPropagation()
     const button = panel.querySelector('.pi-fullscreen')
-    if (button) { maximize(panel, button); requestAnimationFrame(updateResizeHandles) }
+    if (button) maximize(panel, button)
   }
 
   function onContextMenu(event) {
     const point = { x: event.clientX, y: event.clientY }
+    // Coordinate-less keyboard requests belong to the focused control.
+    // Keep a genuine secondary click at the screen origin unchanged.
+    if (point.x === 0 && point.y === 0 && !event.pointerType &&
+        (event.button === 0 || event.pointerId === -1) && event.target === document.activeElement) {
+      const rect = event.target?.getBoundingClientRect?.()
+      if (rect) { point.x = rect.right; point.y = rect.bottom }
+    }
     const header = event.target?.closest?.('.panel-header')
     if (header) {
       const panel = header.closest('.panel')
@@ -2571,11 +2759,12 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
   function onExistingExpandClick(event) {
     const button = event.target.closest?.('.panel-expand')
     const panel = button?.closest('.panel')
+    if (panel) pendingPanelMotions.get(panel)?.()
     const state = panel && states.get(panel)
     if (!button || !state) return
     event.preventDefault()
     event.stopImmediatePropagation()
-    state.expandAfterRestore = button
+    state.expandAfterRestore = state.expandAfterRestore ? undefined : button
     void restore(panel)
   }
 
@@ -2595,14 +2784,17 @@ window.sourcePanelLayoutEngine = Object.freeze((() => {
     if (window.sourcePanelTabs) Object.assign(window.sourcePanelTabs, { getSceneInfo: sceneGridInfo, slotRects: releasedSlotRects })
     scan(document)
     observer = new MutationObserver(records => {
+      if ((pendingPanelMotions.size || states.size) && records.some(record => record.removedNodes.length)) retireInactivePanels()
+      const added = []
       for (const record of records) {
-        record.addedNodes.forEach(node => { if (node.nodeType === Node.ELEMENT_NODE) scan(node) })
+        for (const node of record.addedNodes) if (node.nodeType === Node.ELEMENT_NODE && node.isConnected) added.push(node)
       }
+      if (added.length) scan(added)
     })
     observer.observe(document.body, { childList: true, subtree: true })
     const grid = document.getElementById('grid')
     if (grid && typeof MutationObserver === 'function') {
-      resizeClassObserver = new MutationObserver(updateResizeHandles)
+      resizeClassObserver = new MutationObserver(() => { retireInactivePanels(); updateResizeHandles() })
       resizeClassObserver.observe(grid, { attributes: true, attributeFilter: ['class', 'data-col', 'data-row', 'data-w', 'data-h'], subtree: true })
     }
     document.addEventListener('pointerdown', onPointerDown, true)

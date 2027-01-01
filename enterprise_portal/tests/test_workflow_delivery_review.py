@@ -79,6 +79,13 @@ class WorkflowDeliveryReviewTests(EmailVerifiedTestCase):
         self.client.force_login(owner)
         self.assertContains(self.client.get(detail), "批准交付包")
         self.assertEqual(self.client.post(wrong_action, {"decision": "approve"}).status_code, 404)
+        catalog = ArtifactVersion.objects.get(artifact__task_id=workflow, artifact__artifact_type="catalog_html")
+        path = Path(settings.TRADELOOM_ARTIFACT_ROOT) / catalog.file_path
+        original = path.read_bytes()
+        path.write_bytes(original + b"changed")
+        self.assertEqual(self.client.post(action, {"decision": "approve"}).status_code, 409)
+        self.assertFalse(ArtifactVersion.objects.filter(artifact__task_id=workflow, status="approved").exists())
+        path.write_bytes(original)
         submitted = self.client.post(action, {"decision": "approve"})
         target = urlsplit(submitted["Location"])
         self.assertEqual(target.path, detail)

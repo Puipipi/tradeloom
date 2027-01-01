@@ -1,0 +1,23 @@
+<section id="bill"><details {% if bill_form.is_bound %}open{% endif %}>
+<summary>按卷长和装箱率算料 · 主料、包材与标签</summary>
+<p>仅计算所选款式的总需求，不扣库存。主料按单卷长度另加备料，包材按出货数量算，尾箱和未装满的胶袋也各算一个。不使用的包材填 0。</p>
+<form method="post" action="#bill">{% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
+{% include "enterprise_portal/trade_fields.html" with form=bill_form %}
+<button name="action" value="bill_trial">试算所需物料</button>
+<button name="action" value="bill_book">按当前填写导出采购需求草稿（Excel）</button>
+<small>另列本单已登记的备料，便于核对重复采购。未扣库存，不会发给供应商。</small></form>
+{% if bill %}
+{% if bill.needs_length %}<aside>主料尚未算全。请回「款式与包装」核对 {{ bill.needs_length|join:"、" }} 的卷长，例如 3米/卷 或 5码/卷。这些款仅计包材。</aside>{% endif %}
+<h2>{{ bill.lines|length }} 款 · {{ bill.totals.qty }} 卷 · {{ bill.totals.boxes }} 箱</h2>
+<div class="scroll"><table><tr><th>款号</th><th>卷数</th><th>净用米数</th><th>含备米数</th><th>纸管</th><th>圆片</th><th>胶袋</th><th>卷标</th><th>箱标</th><th>外箱</th></tr>
+{% for r in bill.lines %}<tr><td>{{ r.code }}</td><td>{{ r.qty }}</td>
+<td>{{ r.net|floatformat:"-6"|default:"待核" }}</td><td>{{ r.gross|floatformat:"-6"|default:"待核" }}</td>
+<td>{{ r.tubes }}</td><td>{{ r.discs }}</td><td>{{ r.bags }}</td><td>{{ r.roll_labels }}</td><td>{{ r.box_labels }}</td><td>{{ r.boxes }}</td></tr>{% endfor %}
+{% with t=bill.totals %}<tr><th>合计</th><th>{{ t.qty }}</th>{% if bill.needs_length %}<th colspan="2">卷长未齐</th>{% else %}<th>{{ t.net|floatformat:"-6" }}</th><th>{{ t.gross|floatformat:"-6" }}</th>{% endif %}
+<th>{{ t.tubes }}</th><th>{{ t.discs }}</th><th>{{ t.bags }}</th><th>{{ t.roll_labels }}</th><th>{{ t.box_labels }}</th><th>{{ t.boxes }}</th></tr>{% endwith %}
+</table></div>
+<details><summary>按品名、带宽和颜色汇总 · 已识别的主料含另备 {{ bill.rules.raw_extra }}%</summary>
+{% for r in bill.raw %}<p>{{ r.code }} {{ r.label }} · {{ r.width|default:"待核带宽" }} · {{ r.color }}　{{ r.gross|floatformat:"-6" }} 米，约 {{ r.yards|floatformat:"-6" }} 码</p>{% endfor %}
+</details>
+{% for size, boxes in bill.cartons %}<p>外箱 · {% if size %}{{ size }} cm{% else %}未登记尺寸，需分款核对{% endif %} · {{ boxes }} 箱</p>{% endfor %}
+{% endif %}</details></section>

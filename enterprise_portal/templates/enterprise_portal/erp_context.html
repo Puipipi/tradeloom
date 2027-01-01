@@ -1,0 +1,8 @@
+<nav class="bar" aria-label="ERP 本单办理" id="erp-context">
+  {% if erp_queue %}<a href="{{ erp_queue }}">返回 ERP 工作台</a>{% endif %}
+  {% if erp_origin %}<a href="{{ erp_origin.url }}">返回{{ erp_origin.name }} #{{ erp_origin.pk }}</a>
+  {% if erp_origin.value %}<strong>办理对象 · {{ erp_origin.value }}</strong>{% endif %}
+  <a href="{{ erp_unlink }}">退出关联</a>{% endif %}
+  <a href="{{ erp_refresh }}">刷新本单</a><span>第 {{ order.revision }} 版</span>
+</nav>
+{% if trade_saved == "erp_recorded" %}<p class="ok" role="status">已保存本单协作记录，当前为第 {{ order.revision }} 版。</p>{% endif %}

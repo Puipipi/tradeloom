@@ -209,7 +209,7 @@
   };
   let sources = [];
   let selectedSourceId = "";
-  let pendingExternalSourceId = "";
+  let fromFilePreview = false;
   let previewId = "";
   let previewData = null;
   let currentMappingId = "";
@@ -249,7 +249,7 @@
     return globalThis.crypto?.randomUUID?.().replaceAll("-", "") || `${Date.now()}-${Math.random().toString(16).slice(2)}`;
   }
 
-  async function request(url, options = {}) {
+  async function request(url, { includeStatus = false, ...options } = {}) {
     const csrfToken = currentCsrfToken();
     const response = await fetch(businessUrl(url), {
       credentials: "same-origin",
@@ -264,7 +264,7 @@
       error.code = body?.error_code || "unavailable";
       throw error;
     }
-    return body;
+    return includeStatus ? { body, status: response.status } : body;
   }
 
   function setMessage(element, text, isError = false) {
@@ -310,11 +310,6 @@
       const body = await request(root.dataset.sourcesUrl);
       sources = body.sources || [];
       renderSources();
-      if (pendingExternalSourceId && sources.some(source => source.id === pendingExternalSourceId)) {
-        const sourceId = pendingExternalSourceId;
-        pendingExternalSourceId = "";
-        openSource(sourceId);
-      }
     } catch (error) {
       list.textContent = error.message;
     } finally {
@@ -560,8 +555,29 @@
     by("[data-intake-save-mapping]").disabled = !previewId || !hasSelectedCells();
   }
 
+  function previewIsCurrent(sourceId) {
+    const link = filePreviewPane?.querySelector("[data-file-download]");
+    return !window.closed && fileBrowser?.isConnected && !fileBrowser.hidden
+      && filePreviewPane?.isConnected && !filePreviewPane.hidden && link && !link.hidden
+      && link.getAttribute("href") === businessUrl(root.dataset.sourceDownloadUrl.replace("__SOURCE__", encodeURIComponent(sourceId)));
+  }
+
+  function sourceIsCurrent(generation, sourceId) {
+    return generation === sourceGeneration && selectedSourceId === sourceId
+      && (!fromFilePreview || previewIsCurrent(sourceId));
+  }
+
+  function leaveFilePreview() {
+    if (!fromFilePreview) return;
+    fromFilePreview = false;
+    sourceGeneration += 1;
+    by("[data-testid='intake-preview-grid']").removeAttribute("aria-busy");
+  }
+  window.addEventListener("pagehide", leaveFilePreview);
+  window.addEventListener("hashchange", leaveFilePreview);
+
   async function loadWindow() {
-    if (!previewId) return;
+    if (!previewId || (fromFilePreview && !previewIsCurrent(selectedSourceId))) return;
     const generation = sourceGeneration;
     const requestGeneration = ++windowGeneration;
     const requestedSourceId = selectedSourceId;
@@ -581,20 +597,23 @@
     status.textContent = "正在读取单元格…";
     try {
       const body = await request(`${previewUrl(requestedPreviewId)}?${params}`);
-      if (generation !== sourceGeneration || requestGeneration !== windowGeneration || requestedSourceId !== selectedSourceId || requestedPreviewId !== previewId) return;
+      if (!sourceIsCurrent(generation, requestedSourceId) || requestGeneration !== windowGeneration || requestedPreviewId !== previewId) return;
       previewData = body;
       renderGrid(body);
       host.removeAttribute("aria-busy");
       status.textContent = `${body.preview.status === "ready" ? "解析就绪" : "解析未完成"} · ${body.preview.cell_count} 个非空单元格`;
       by("[data-intake-save-mapping]").disabled = !selectedType;
+      return true;
     } catch (error) {
-      if (generation !== sourceGeneration || requestGeneration !== windowGeneration || requestedSourceId !== selectedSourceId || requestedPreviewId !== previewId) return;
+      if (!sourceIsCurrent(generation, requestedSourceId) || requestGeneration !== windowGeneration || requestedPreviewId !== previewId) return;
       host.removeAttribute("aria-busy");
       status.textContent = error.message;
+      return false;
     }
   }
 
-  async function openSource(sourceId) {
+  async function openSource(sourceId, filePreview = false) {
+    fromFilePreview = filePreview;
     const generation = ++sourceGeneration;
     windowGeneration += 1;
     selectedSourceId = sourceId;
@@ -611,19 +630,24 @@
       const body = await request(url, {
         method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": key() }, body: "{}",
       });
-      if (generation !== sourceGeneration || selectedSourceId !== sourceId) return;
+      if (!sourceIsCurrent(generation, sourceId)) return;
       previewId = body.preview.id;
       const detail = await request(previewUrl(previewId));
-      if (generation !== sourceGeneration || selectedSourceId !== sourceId || previewId !== body.preview.id) return;
+      if (!sourceIsCurrent(generation, sourceId) || previewId !== body.preview.id) return;
       previewData = detail;
       window.dispatchEvent(new CustomEvent("tradeloom:source-images", { detail: { sourceId, images: detail.images || [] } }));
       enablePreviewControls(detail.sheets || []);
-      if (detail.sheets?.length) await loadWindow();
-      else status.textContent = "此来源没有可预览的工作表。";
-      announceSourcePreview(sourceId, detail.sheets?.length ? "ready" : "empty", status.textContent);
+      let phase = "empty";
+      if (detail.sheets?.length) {
+        const loaded = await loadWindow();
+        if (loaded === undefined) return;
+        phase = loaded ? "ready" : "error";
+      } else status.textContent = "此来源没有可预览的工作表。";
+      if (!sourceIsCurrent(generation, sourceId)) return;
+      announceSourcePreview(sourceId, phase, status.textContent);
       if (generation === sourceGeneration && selectedSourceId === sourceId) populateTypeOptions();
     } catch (error) {
-      if (generation !== sourceGeneration || selectedSourceId !== sourceId) return;
+      if (!sourceIsCurrent(generation, sourceId)) return;
       status.textContent = error.message;
       by("[data-testid='intake-preview-grid']").textContent = "请先刷新来源列表；若解析失败，原件仍会保留。";
       announceSourcePreview(sourceId, "error", status.textContent);
@@ -633,8 +657,15 @@
   window.addEventListener("tradeloom:file-selection", event => {
     const detail = event.detail;
     if (!detail || detail.kind !== "source" || typeof detail.id !== "string" || !detail.id || detail.id.length > 128) return;
-    if (sources.some(source => source.id === detail.id)) openSource(detail.id);
-    else pendingExternalSourceId = detail.id;
+    // The browser resolves paginated sources and marks the row before dispatch.
+    // The separate intake list contains only its first page.
+    const row = fileBrowser?.querySelector('[data-file-kind="source"][aria-current="true"]');
+    if (!previewIsCurrent(detail.id)) return;
+    if (row?.dataset.fileId !== detail.id) {
+      announceSourcePreview(detail.id, "error", "请返回全部资料，重新选择此工作簿。");
+      return;
+    }
+    openSource(detail.id, true);
   });
 
   function populateTypeOptions() {
@@ -1683,6 +1714,7 @@
   by("[data-testid='intake-upload']").addEventListener("submit", async event => {
     event.preventDefault();
     const input = by("[data-intake-file]");
+    if (input.disabled) return;
     const status = by("[data-intake-upload-message]");
     if (input.files?.[0] && input.files[0] !== pendingUpload) {
       pendingUpload = input.files[0];
@@ -1694,19 +1726,45 @@
     }
     const form = new FormData();
     form.append("file", pendingUpload, pendingUpload.name);
+    const submit = event.currentTarget.querySelector("button[type='submit']");
+    input.disabled = submit.disabled = true;
     setMessage(status, "正在安全保存原件…");
     try {
-      const body = await request(root.dataset.sourcesUrl, {
-        method: "POST", headers: { "Idempotency-Key": pendingUploadKey }, body: form,
+      const { body, status: code } = await request(root.dataset.sourcesUrl, {
+        method: "POST", headers: { "Idempotency-Key": pendingUploadKey }, body: form, includeStatus: true,
       });
-      setMessage(status, `来源已保存：${body.source.display_name} · ${body.source.byte_size} bytes。`);
+      if (code === 202) return setMessage(status, "来源正在处理，请稍后再次提交以核对结果。");
+      const source = body?.source;
+      if (![200, 201].includes(code) || body?.ok !== true || body.status !== "succeeded"
+          || !source?.id || !source.display_name || !Number.isFinite(Date.parse(source.received_at))) {
+        throw new Error("无法确认导入结果。");
+      }
+      // A 200 may also replay a completed request. Always use its original source, even off page one.
+      const notice = code === 201 ? "已新增导入记录。" : "文件内容完全相同，已复用原导入记录。";
+      setMessage(status, notice);
+      const reopen = node("button", "button secondary small", "返回来源预览");
+      reopen.type = "button";
+      reopen.addEventListener("click", async () => {
+        const grid = by("[data-testid='intake-preview-grid']");
+        if (selectedSourceId !== source.id || fromFilePreview || !grid.querySelector("table")) {
+          await openSource(source.id);
+        }
+        if (selectedSourceId === source.id && !fromFilePreview) grid.focus();
+      });
+      const download = node("a", "", "下载原件");
+      download.href = businessUrl(root.dataset.sourceDownloadUrl.replace("__SOURCE__", encodeURIComponent(source.id)));
+      const received = new Date(source.received_at).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false });
+      status.append(" ", node("bdi", "", source.display_name), ` · ${source.byte_size} bytes · 首次接收时间 ${received} `,
+        reopen, " ", download);
       pendingUpload = null;
       pendingUploadKey = "";
       input.value = "";
       await refreshSources();
-      await openSource(body.source.id);
+      await openSource(source.id);
     } catch (error) {
       setMessage(status, `${error.message} 可再次提交以复用同一请求键。`, true);
+    } finally {
+      input.disabled = submit.disabled = false;
     }
   });
 

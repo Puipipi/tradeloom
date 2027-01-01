@@ -82,6 +82,45 @@
   gap:16px;
   align-items:end
 }
+.portal-home .record-switch {
+  display:flex;
+  flex-wrap:wrap;
+  gap:8px;
+  margin-block:0 12px;
+}
+.portal-home .record-switch a {
+  padding:6px 12px;
+  border-radius:6px;
+  border:1px solid var(--border);
+  color:inherit;
+  text-decoration:none;
+}
+.portal-home .record-switch a[aria-current=page] {
+  border-color:var(--accent);
+  background:color-mix(in srgb,var(--accent) 12%,transparent);
+}
+.portal-home :is(#record-new,#record-log)[hidden] { display:none }
+.portal.portal-home .entry-form fieldset.entry-factory-choice {
+  grid-column:1/-1;
+  width:auto;
+  margin:0;
+  gap:6px 18px;
+}
+.portal.portal-home .entry-form .entry-factory-choice label {
+  flex:0 1 auto;
+  flex-direction:row;
+  align-items:center;
+  gap:8px;
+  min-height:32px;
+  cursor:pointer;
+}
+.portal.portal-home .entry-form .entry-factory-choice input[type=radio] {
+  margin:0;
+  min-height:0;
+  width:16px;
+  height:16px;
+  padding:0;
+}
 .portal .entry-form label {
   display:flex;
   gap:7px;
@@ -286,6 +325,15 @@
 .delivery-version-actions { display: flex; flex-wrap: wrap; gap: 0.8rem; margin-bottom: 0; }
 .delivery-version-limit { color: var(--dim); font-size: 0.9rem; }
 
+/* Keep all 22 handoff characters visible on both devices. */
+.portal #handoff-code {
+  display: block;
+  width: 27ch;
+  max-width: 100%;
+  margin-top: 4px;
+  font: 16px/1.5 ui-monospace, Consolas, monospace;
+}
+
 .business-workflows-page .portal-content {
   overflow-wrap: anywhere;
 }
@@ -319,6 +367,9 @@
   min-height: 44px;
 }
 
+.workbook-page .intake-image-list { display: flex; flex-wrap: wrap; gap: 12px; }
+.workbook-page .intake-image-list figure { margin: 8px 0; width: min(180px, 100%); }
+.workbook-page .intake-image-list img { max-width: 100%; }
 .workbook-page .portal-content {
   overflow-wrap: anywhere;
 }
@@ -387,6 +438,21 @@
   min-height: 0;
 }
 
+.quote-page label:has(> input[type=checkbox]:is([name=manual_basis_confirmed],[name=mapping_confirmed])) {
+  display:inline-flex;flex-direction:row;align-items:center;gap:8px;min-height:36px;
+  vertical-align:middle;overflow-wrap:anywhere;cursor:pointer;
+}
+.quote-page label > input[type=checkbox]:is([name=manual_basis_confirmed],[name=mapping_confirmed]),
+.registrar-setup p > input[type=checkbox][name=is_active] {
+  flex:none;width:20px;height:20px;min-height:0;padding:0;margin:0;accent-color:var(--accent);cursor:pointer;
+}
+.registrar-setup p:has(> input[type=checkbox][name=is_active]) {
+  display:flex;align-items:center;gap:8px;
+}
+.registrar-setup p:has(> input[type=checkbox][name=is_active]) > label {
+  margin:0;min-height:36px;justify-content:center;cursor:pointer;
+}
+
 /* Shared quotation pages retain the desktop palette and fit docked panels. */
 .quote-page .portal-header {
   flex-wrap:wrap;justify-content:flex-start;gap:12px 20px;
@@ -426,9 +492,37 @@
 .quote-page .quote-note {margin:0 0 18px;color:var(--dim);max-width:none}
 .quote-page .new-request form {display:block;margin:0}
 .quote-fields,.quote-quantities {display:grid;gap:14px;grid-template-columns:repeat(2,minmax(0,1fr))}
-.quote-fields label:nth-child(3) {grid-column:1/-1}
+.quote-fields > label:nth-child(3) {grid-column:1/-1}
 .quote-page .new-request label {display:grid;gap:5px;margin:0;min-width:0}
 .quote-page .new-request :is(input,select) {width:100%}
+.quote-page .new-request .quote-unit {grid-column:1/-1;border:0;padding:0;margin:0}
+.quote-page .quote-unit legend {padding:0;margin:0 0 5px;font:inherit}
+.quote-unit > div {display:flex;flex-wrap:wrap;gap:4px}
+.quote-page .new-request .quote-unit label {
+  display:flex;flex-direction:row;align-items:center;justify-content:center;gap:5px;flex:1 0 auto;
+  padding:5px 4px;min-height:40px;color:var(--text);background:var(--bg);
+  border:1px solid var(--border);border-radius:6px;cursor:pointer;white-space:nowrap;
+}
+.quote-page .new-request .quote-unit input {width:1em;height:1em;min-height:0;margin:0;padding:0;accent-color:var(--accent)}
+.quote-page .quote-unit label:has(:checked) {border-color:var(--accent);background:var(--soft)}
+.quote-page .quote-unit label:has(:focus-visible) {outline:2px solid var(--accent);outline-offset:1px}
+.quote-page .new-request .quote-unit input:focus-visible {outline:none}
+.sourcing-page fieldset:has(input[name="applies_to"]) label {
+  display:inline-flex;flex-direction:row;align-items:center;gap:7px;min-height:36px;margin:2px 6px 2px 0;
+  padding:4px 10px;cursor:pointer;vertical-align:middle;
+  border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);
+}
+.sourcing-page fieldset label:has(input[name="applies_to"]:checked) {
+  border-color:var(--accent);background:var(--soft);
+}
+.sourcing-page fieldset label:has(input[name="applies_to"]:focus-visible) {
+  outline:2px solid var(--accent);outline-offset:1px;
+}
+.sourcing-page fieldset input[type="checkbox"][name="applies_to"] {
+  flex:none;width:1em;height:1em;min-height:0;min-width:0;padding:0;margin:0;
+  accent-color:var(--accent);cursor:pointer;
+}
+.quote-fields > label:last-child {grid-column:1/-1}
 .quote-page .quote-tiers {margin:22px 0 16px;background:var(--bg);padding:12px 16px 16px}
 .quote-page .quote-tiers p {margin:0 0 12px;color:var(--dim);max-width:none}
 .quote-page .quote-tiers input {background:var(--panel)}
@@ -436,8 +530,9 @@
 .quote-action {display:flex;justify-content:flex-end}
 .quote-page .table-wrap {overflow:auto}
 @media(min-width:940px){
-  .quote-fields {grid-template-columns:1.1fr 1.15fr 1.6fr .85fr 1fr}
-  .quote-fields label:nth-child(3) {grid-column:auto}
+  .quote-fields {grid-template-columns:1fr 1fr 1.4fr minmax(16em,1.2fr) 1fr}
+  .quote-page .new-request .quote-unit,.quote-fields > label:last-child {grid-column:auto}
+  .quote-fields > label:nth-child(3) {grid-column:auto}
 }
 @media(max-width:560px){
   .quote-page .portal-header,.quote-page .portal-content {padding:12px}

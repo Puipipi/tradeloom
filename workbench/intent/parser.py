@@ -9,6 +9,7 @@ from typing import Any
 from django.core import signing
 from jsonschema.exceptions import SchemaError, ValidationError
 from workbench.agents.schema_validation import validate_json_contract
+from workbench.commercial_scope import HUMAN_REVIEW, needs_human_decision
 from workbench.models import Task
 
 
@@ -116,6 +117,8 @@ def _any_matches(matches: dict[str, list[str]]) -> list[str]:
 
 def parse_goal(*, batch_id: str, user_goal: str, config: dict[str, Any] | None = None) -> dict[str, Any]:
     config = config or load_intent_config()
+    if needs_human_decision(user_goal):
+        return _non_ready("unsupported", HUMAN_REVIEW, [])
     rules = config["rules"]
     out_of_scope = _rule_matches(user_goal, rules["out_of_scope"])
     matched_out = _any_matches(out_of_scope)
@@ -186,6 +189,8 @@ def _non_ready(status: str, reason: str, evidence: list[str]) -> dict[str, Any]:
 def _structured_proposal(*, batch_id: str, user_goal: str, task_type: str) -> dict[str, Any]:
     if task_type not in AVAILABLE_TASK_TYPES:
         raise InvalidStructuredProposal("task_type 当前不受支持")
+    if needs_human_decision(user_goal):
+        return _non_ready("unsupported", HUMAN_REVIEW, [])
     action = {
         "operation": "create_workflow",
         "batch_id": batch_id,

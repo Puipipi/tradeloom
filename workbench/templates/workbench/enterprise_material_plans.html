@@ -52,7 +52,11 @@
         <tbody>
           {% for row in summary.lines %}
           <tr>
-            <td>{{ row.material }}</td><td>{{ row.quantity }}</td><td>{{ row.unit }}</td>
+            <td>{{ row.material }}{% if row.source.material.formula_status == "unsupported" %} <small>{{ formula_notice }}</small>{% endif %}</td>
+            <td>{{ row.quantity }}{% if row.source.quantity.formula_status == "unsupported" %} <small>{{ formula_notice }}</small>{% endif %}</td>
+            <td>{{ row.unit }}{% if row.source.unit.formula_status == "unsupported" %}
+              <small>{% if row.unit %}{{ formula_notice }}{% else %}公式未提供有效单位，请核对原表。{% endif %}</small>
+            {% endif %}</td>
             <td>{{ row.source.material.sheet_index }}:{{ row.source.material.coordinate }} · {{ row.source.quantity.sheet_index }}:{{ row.source.quantity.coordinate }}{% if row.source.unit %} · {{ row.source.unit.sheet_index }}:{{ row.source.unit.coordinate }}{% else %} · 单位未提供{% endif %}</td>
             <td>
               {% if row.variant_ref %}机型编码 {{ row.variant_ref.name }}{% elif row.item_ref %}物料编码 {{ row.item_ref.name }}{% endif %}

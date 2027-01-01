@@ -6,7 +6,13 @@ from workbench.agents.runtime import UnknownSubTaskError
 from workbench.agents.workflow_contracts import workflow_markers
 from workbench.models import SubTask, WorkflowStep, WorkflowTask
 
-from .orchestrator import NativeAssignmentRequired, WorkflowOrchestrator
+from .orchestrator import (
+    CancelledAttemptResult,
+    NativeAssignmentRequired,
+    RetryNotAllowed,
+    SubTaskNotDispatchable,
+    WorkflowOrchestrator,
+)
 
 
 class DispatchTargetNotFound(LookupError):
@@ -39,7 +45,10 @@ def dispatch_saved_subtask(
         raise NativeAssignmentRequired("原生工作流必须先创建Host绑定的native assignment")
 
     engine = orchestrator or WorkflowOrchestrator()
-    subtask = engine.dispatch_subtask(subtask.id, idempotency_key)
+    try:
+        subtask = engine.dispatch_subtask(subtask.id, idempotency_key)
+    except CancelledAttemptResult as exc:
+        raise SubTaskNotDispatchable(str(exc)) from exc
     step = WorkflowStep.objects.get(task_id=workflow.id, idempotency_key=idempotency_key)
     return _serialize_attempt(workflow, subtask, step)
 
@@ -57,9 +66,12 @@ def retry_saved_subtask(
     if workflow is None or subtask is None:
         raise DispatchTargetNotFound(subtask_id)
     engine = orchestrator or WorkflowOrchestrator()
-    subtask = engine.retry_subtask(
-        subtask.id, idempotency_key, expected_step_id=expected_step_id
-    )
+    try:
+        subtask = engine.retry_subtask(
+            subtask.id, idempotency_key, expected_step_id=expected_step_id
+        )
+    except CancelledAttemptResult as exc:
+        raise RetryNotAllowed(str(exc)) from exc
     step = WorkflowStep.objects.get(task_id=workflow_id, idempotency_key=idempotency_key)
     return _serialize_attempt(workflow, subtask, step)
 
@@ -112,6 +124,7 @@ def _serialize_attempt(
         result_ref = f"subtask:{subtask.id}:output_refs.result" if step.status == "completed" else None
     return {
         "workflow_id": workflow.id,
+        "decision_scope": "internal_only",
         "subtask_id": subtask.id,
         "workflow_status": workflow.status,
         "subtask_status": historical_status,

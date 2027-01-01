@@ -55,6 +55,37 @@ test('reports Cloudflare challenges only from the requested company identity URL
   await assert.rejects(checkCompany(async () => { throw new Error('certificate failure') }, origin), generic)
 })
 
+test('reports a direct identity 403 without treating it as a challenge or sending credentials', async () => {
+  const origin = 'https://company.invalid'
+  const endpoint = origin + '/api/connection-info/'
+  const message = '企业信息核对请求被拒绝（HTTP 403）。本次核对未发送账号或密码，请联系公司管理员确认访问权限。'
+  for (const url of [endpoint, '']) {
+    for (const type of ['application/json', 'text/html', 'text/plain']) {
+      let attempts = 0
+      let reads = 0
+      const read = () => { reads++ }
+      const response = { url, status: 403, ok: false, redirected: false,
+        headers: new Headers({ 'content-type': type }), json: read, text: read }
+      await assert.rejects(checkCompany(async (address, options) => {
+        attempts++
+        assert.equal(address, endpoint)
+        assert.equal(options.method, 'GET')
+        assert.equal(options.credentials, 'omit')
+        assert.equal(options.redirect, 'error')
+        assert.equal(options.cache, 'no-store')
+        assert.equal(options.headers, undefined)
+        assert.equal(options.body, undefined)
+        return response
+      }, origin), { message })
+      assert.equal(attempts, 1)
+      assert.equal(reads, 0)
+    }
+  }
+  for (const fields of [{ redirected: true }, { url: origin + '/other/' }, { url: 'https://other.invalid/' }]) {
+    await assert.rejects(checkCompany(async () => ({ status: 403, ok: false, ...fields }), origin), /无法确认织贸企业服务/)
+  }
+})
+
 test('reports a missing Enterprise route without reading a 404 HTML body', async () => {
   const origin = 'https://trade.example.com'
   const endpoint = origin + '/api/connection-info/'
@@ -72,7 +103,6 @@ test('reports a missing Enterprise route without reading a 404 HTML body', async
   for (const response of [
     { ...html404, url: origin + '/wrong/' },
     { ...html404, redirected: true },
-    { ...html404, status: 403 },
     { ...html404, status: 500 },
     { ...html404, headers: new Headers({ 'content-type': 'application/json' }) },
     { ...html404, status: 200, ok: true, json: () => assert.fail('HTML must not be parsed') },

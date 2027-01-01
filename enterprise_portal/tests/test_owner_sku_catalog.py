@@ -104,6 +104,35 @@ class OwnerSkuCatalogRouteTests(EmailVerifiedTestCase):
                                         "period_market": "US", "period_month": "2026-12"})
         self.assertIn("跨市场选品建议", suggestion.json()["html"])
 
+    def test_jpy_manual_quote_uses_tile_scale_without_changing_prices_or_legacy_inputs(self):
+        from workbench.models import OwnerSkuMarketRate
+
+        sku = OwnerSku.objects.create(owner=self.owner, sku="JP-1")
+        OwnerSkuCostEntry.objects.create(sku=sku, hs_code="580632", price=1000, price_currency="JPY",
+                                         cost_cny=20, freight_cny=1, units=2, commission=0,
+                                         request_key=uuid4().hex, payload_digest="e" * 64)
+        route = reverse("enterprise-workbench-products")
+        client, csrf = self.verified_client(self.owner)
+        rate = {"policy_revision": client.get(route).context["enterprise_policy_revision"],
+                "owner_sku_action":"ledger_rate", "period_month":"2026-12", "period_market":"JP",
+                "visible":sku.pk, "rate_revision":"new", "hs_code":"", "kind":"fx100", "rate":"4.1494"}
+        for change in ({"rate":"4.14945"}, {"period_market":"US"}, {"hs_code":"580632"}):
+            self.assertEqual(self.post_form(client, route, csrf, {**rate, **change}).status_code, 400)
+        info = self.post_form(client, route, csrf, rate).json()
+        self.assertIn('data-kind="fx100"', info["html"])
+        self.assertIn('100 JPY 兑人民币', info["html"])
+        self.assertIn('value="4.1494"', info["html"])
+        self.assertEqual(OwnerSkuMarketRate.objects.get(owner=self.owner).rate, Decimal("0.041494"))
+        duty = {**rate, "hs_code":"580632", "kind":"duty", "rate":"0"}
+        result = self.post_form(client, route, csrf, duty).json()
+        self.assertEqual(result["results"][sku.pk]["profit"], "20.49")
+        self.assertIn("40.99 元", result["html"])
+        self.assertEqual(self.post_form(client, route, csrf, rate).status_code, 400)
+        other, token = self.verified_client(self.other_owner)
+        old = {**rate, "kind":"fx", "rate":"0.041494", "visible":"",
+               "policy_revision":other.get(route).context["enterprise_policy_revision"]}
+        self.assertIn('value="4.1494"', self.post_form(other, route, token, old).json()["html"])
+
     def test_dashboard_explicit_tariffs_fx_recalculation_and_owner_scope(self):
         from unittest.mock import patch
         from workbench.models import OwnerSkuMarketRate
@@ -132,6 +161,15 @@ class OwnerSkuCatalogRouteTests(EmailVerifiedTestCase):
         response = self.post_form(client, route, csrf, duty)
         self.assertEqual(response.json()["results"][sku.pk]["profit"], "9.00")
         self.assertIn("27.00 元", response.json()["html"])
+        trial = {**common, "owner_sku_action": "ledger_market", "trial_hs": "580632", "trial_points": "25"}
+        result = self.post_form(client, route, csrf, trial).json()
+        self.assertIn("月毛利从 27.00 元变为 -6.75 元", result["html"])
+        self.assertIn("加税后亏损 1 款", result["html"])
+        self.assertEqual(result["results"], response.json()["results"])
+        self.assertEqual(OwnerSkuMarketRate.objects.get(owner=self.owner, hs_code="580632").rate, Decimal("0.20"))
+        for invalid in ({"trial_hs": "999999"}, {"trial_points": "-5"}, {"trial_points": "NaN"},
+                        {"period_market": "GB"}, {"trial_points": "1001"}):
+            self.assertEqual(self.post_form(client, route, csrf, {**trial, **invalid}).status_code, 400)
         self.assertEqual(self.post_form(client, route, csrf, duty).status_code, 400)
         self.assertEqual(self.post_form(client, route, csrf, {**duty, "rate": ""}).status_code, 400)
         japan = self.post_form(client, route, csrf, {**common, "period_market": "JP",
@@ -149,6 +187,9 @@ class OwnerSkuCatalogRouteTests(EmailVerifiedTestCase):
             refreshed = self.post_form(client, route, csrf, {**common, "owner_sku_action": "ledger_fx"})
         self.assertIn("4.1494", refreshed.json()["html"])
         self.assertIn("fixture", refreshed.json()["html"])
+        self.assertIn("保留手工汇率 USD", refreshed.json()["note"])
+        self.assertIn("EUR、GBP、AUD、HKD", refreshed.json()["note"])
+        self.assertNotIn("JPY", refreshed.json()["note"])
         self.assertEqual(OwnerSkuMarketRate.objects.filter(owner=self.owner).count(), 3)
         japan_rate = self.post_form(client, route, csrf, {**duty, "period_market": "JP", "rate": "0"})
         self.assertEqual(japan_rate.json()["results"], {})  # USD must not silently become JPY.
@@ -348,6 +389,28 @@ class OwnerSkuCatalogRouteTests(EmailVerifiedTestCase):
             "-created_at", "-id").first()
         self.assertEqual(blank_latest.price, Decimal("25"))
         self.assertEqual(blank_latest.price_currency, "EUR")
+
+    def test_new_variant_identity_normalizes_width_and_never_overwrites_the_base(self):
+        client, csrf = self.verified_client(self.owner)
+        route = reverse("enterprise-workbench-products")
+        self.assertContains(client.get(route), "按带宽和色号生成子码")
+        base = OwnerSku.objects.create(owner=self.owner, sku="RLX2610", name="原款")
+        def create(**changes):
+            data = dict(owner_sku_action="save", request_key=uuid4().hex, sku="rlx2610", active="yes",
+                        name="模拟", variant_mm="63", variant_color="r01", variant_process="")
+            return self.post_form(client, route, csrf, dict(data, **changes))
+        key = uuid4().hex
+        for _ in range(2):
+            self.assertContains(create(request_key=key), "本款编号为 RLX2610-W63-CR01")
+        self.assertContains(create(variant_mm="063.00", variant_color="Ｒ01"), "同编码", status_code=400)
+        self.assertContains(create(variant_mm="50"), "RLX2610-W50-CR01")
+        self.assertContains(create(variant_color="02", variant_process="植绒"), "RLX2610-W63-C02-P植绒")
+        self.assertContains(create(variant_color=""), "请填写色号", status_code=400)
+        self.assertContains(create(variant_mm="6.3cm"), "按毫米", status_code=400)
+        self.assertContains(create(owner_sku_id=base.pk), "只在登记新商品", status_code=400)
+        base.refresh_from_db()
+        self.assertEqual((base.name, base.sku), ("原款", "RLX2610"))
+        self.assertEqual(OwnerSku.objects.filter(owner=self.owner).count(), 4)
 
     def test_manual_edit_appends_cost_snapshot_and_blank_never_overwrites_zero_or_value(self):
         route = reverse("enterprise-workbench-products")

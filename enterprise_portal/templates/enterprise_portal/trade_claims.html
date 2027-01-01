@@ -1,0 +1,26 @@
+<section id="claim"><details {% if claim_warning or claims or claim_form.is_bound or request.GET.claim or request.GET.claim_saved %}open{% endif %}>
+<summary>供应商整改与追偿 · {{ claims|length }} 批</summary>
+{% if trade_saved == "claim_saved" %}<p role="status">已保存处理记录，库存和收付款未改动。</p>{% endif %}
+{% for ref,row in claims.items %}{% with d=row.details %}
+{% if ref in claim_conflicts %}<p role="alert">最新处理记录 #{{ row.pk }} 与收货信息不符，请核对收货记录 #{{ ref }} 和历次凭据。结果待核对。
+{% else %}<p><strong>{{ d.label }}</strong>　最新处理记录 #{{ row.pk }}{% if d.late_days %}　比约定到料日晚 {{ d.late_days }} 天{% endif %}　{{ d.issue }}<br>
+{{ d.remedy }} · {{ d.status }}　{{ d.contact }} 跟进至 {{ d.deadline }}　{{ d.result_note }}<br>
+{% include "enterprise_portal/trade_claim_amounts.html" with claim=d only %}　{{ d.change_note }}{% endif %}
+<a href="?order={{ order.pk }}&amp;tab=stock&amp;claim={{ ref }}#claim">更新处理</a></p>
+{% endwith %}{% endfor %}
+{% if groups.claim %}<details><summary>历次处理和凭据</summary>
+<p>按登记时间从新到旧排列。每条显示当时的累计数，同一收货记录的历次金额不相加。</p>
+{% for row in groups.claim reversed %}{% with d=row.details %}
+<p>处理记录 #{{ row.pk }} · {{ row.created|date:"Y-m-d H:i" }}　{{ d.label }}　{{ d.issue }} · {{ d.remedy }} · {{ d.status }}　{{ d.result_note }}　<br>
+{% include "enterprise_portal/trade_claim_amounts.html" with claim=d only %}　{{ d.payment_proof }}　{{ d.change_note }}</p>
+{% endwith %}{% endfor %}</details>{% endif %}
+{% if claim_warning %}<p role="alert">链接未能对应本单唯一的收货记录。请从上方重新选择处理记录，或<a href="?order={{ order.pk }}&amp;tab=stock#claim">返回收货处理</a>。</p>
+{% elif claim_form.fields.receipt.choices|length > 1 %}
+<p>每批只开一条记录。更新填累计数，返工或换货不涉及金额时填 0。另行核对财务与实物交接，记录不会自动扣供应商货款。</p>
+{% if claim_form.receipt.value in claim_conflicts %}<p role="alert">原处理记录与收货信息不符，以下为原填内容，请先核对。</p>{% endif %}
+<form method="post" action="?order={{ order.pk }}&amp;tab=stock#claim">
+{% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
+{% include "enterprise_portal/trade_fields.html" with form=claim_form %}
+<button name="action" value="claim">保存处理记录</button>
+{% if claim_form.prior.value %}<a href="?order={{ order.pk }}&amp;tab=stock#claim">改为新增</a>{% endif %}
+</form>{% else %}<p>先登记到货验收，再选收货记录跟进问题。</p>{% endif %}</details></section>

@@ -220,7 +220,14 @@ test('overview assistant defaults closed while saved trees and explicit reopen s
   assert.equal(defaultVisibleTree.first.first.id, 'overview')
   assert.equal(defaultVisibleTree.first.second.id, 'files')
   assert.equal(defaultVisibleTree.second.id, 'preview', 'closing the assistant expands preview across the lower row')
-  const workflow = project(personal.scenes.find(scene => scene.id === 'agent-center'))
+  const current = personal.scenes.find(scene => scene.id === 'agent-center')
+  // The native five-pane geometry below is the saved-layout path. The new
+  // tabbed workspace also includes Runs, taking one row from the plan.
+  assert.equal(current.panels.find(panel => panel.id === 'workflow-runs').row, 3)
+  assert.equal(current.panels.find(panel => panel.id === 'business-plan').h, 2)
+  const workflow = project({ ...current, panels: current.panels
+    .filter(panel => panel.id !== 'workflow-runs')
+    .map(panel => panel.id === 'business-plan' ? { ...panel, h: 3 } : panel) })
   const workflowInfo = {
     sceneId: 'agent-center',
     geometry: workflow.panels.map(({ id, col, row, w, h }) => ({ id, col, row, w, h })),

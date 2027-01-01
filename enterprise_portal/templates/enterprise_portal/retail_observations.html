@@ -1,0 +1,93 @@
+<section>
+  <div class="bar"><a href="?report=styles">← 返回同类款式与价格</a><a href="{{ request.path }}">返回全部单据</a></div>
+  <p>仅录入卖场零售价，进口批发价请分开核对。同市场、店铺、商品编号、规格、币种和单位下，仅连接相邻日期且包装数量相同的记录。包装数量变化时不比较。日期有间隔且包装数量相同时，只比较两次记录的单位价，不表示连续走势。未折算汇率、税费或运费。</p>
+  {% if saved_prices %}<p role="status">已保存 {{ saved_prices }} 条记录。</p>{% endif %}
+  <details id="retail-stores" {% if store_batch %}open{% endif %}>
+    <summary>跨店批量核价 · 同批最多 5 个公开商品网址</summary>
+    <p>从表格复制五列，以制表符分隔，不含表头。每行独立填写市场、店铺、单位、每包数量和公开 HTTPS 商品网址。请核对当地币种、规格及包装，不要填写私人链接、账号或参数。</p>
+    <div class="scroll"><table><thead><tr><th>市场</th><th>店铺</th><th>单位</th><th>每包数量</th><th>公开商品网址</th></tr></thead>
+    <tbody><tr><td>英国</td><td>示例店甲</td><td>卷</td><td>2</td><td>https://shop.example.org/item/A</td></tr>
+    <tr><td>美国</td><td>示例店乙</td><td>卷</td><td>4</td><td>https://store.example.org/item/B</td></tr></tbody></table></div>
+    <p>仅本次由企业服务端按域名分组读取，按当天记录。仅识别单一商品和单一报价，每页最多 1 MB。不执行脚本，不跟随跳转，遇访问限制停止本批。仅带入读取成功且无冲突的报价。</p>
+    <form method="post" action="?report=retail#retail-stores">{% csrf_token %}
+      <label>跨店商品清单<textarea name="web-stores" rows="5" maxlength="3500" autocomplete="off" required></textarea></label>
+      <label class="bar"><input type="checkbox" name="web-confirm" required>已逐行核对市场和店铺，确认有权自动读取每个公开商品页并同意本次访问</label>
+      <button name="action" value="read_stores">跨店读取并核对，不保存</button>
+    </form>
+    {% for note in store_notes %}<p role="status">{{ note }}</p>{% endfor %}
+    {% if store_batch and price_preview %}<p role="status">请在下方逐条核对店铺、来源、价格及包装。确认保存不会再次访问。不同店铺的历史分别绘图，零售价不作为批发成交价。</p>{% endif %}
+  </details>
+  <details {% if public_form.errors or public_notes %}open{% endif %}>
+    <summary>从公开商品网址读取价格 · 仅本次</summary>
+    <p>同一店铺、域名、单位和包装数量，每行一个 HTTPS 商品网址，最多 5 个。只读无参数的直接网址，请勿粘贴登录链接、密钥或私人页面。</p>
+    <p>由当前企业服务端访问，按读取当天记录。仅识别含单一商品和明确报价的 UTF-8 标准标记，每页最多 1 MB。不执行脚本、不跟随跳转。无法读取时可改用下方文件或表格。</p>
+    <form method="post" action="?report=retail">{% csrf_token %}
+      {% include "enterprise_portal/trade_fields.html" with form=public_form %}
+      <label>公开商品网址<textarea name="web-urls" rows="4" maxlength="2510" autocomplete="off" required></textarea></label>
+      <label class="bar"><input type="checkbox" name="web-allow" required>我已确认有权自动读取上述公开商品页，同意本次由服务端访问</label>
+      <button name="action" value="read_urls">读取并核对，不保存</button>
+    </form>
+    {% for note in public_notes %}<p role="status">{{ note }}</p>{% endfor %}
+  </details>
+  {% if public_form.is_bound and price_preview %}<p role="status">请核对下方商品、包装和报价适用条件。可返回修改，确认保存时不会再次访问网址。</p>{% endif %}
+  <details {% if page_form.errors or page_notes %}open{% endif %}><summary>从已保存的公开商品页提取报价</summary>
+    <p>只选有权使用的公开资料，文件会交给当前织贸服务端读取。请勿上传登录后的私人页面。不会执行网页脚本或访问外部链接。</p>
+    <p>同一批须为同店、同一天、相同包装数量和单位。支持含标准商品标记的 UTF-8 网页或 JSON 文件。仅提取有明确款号和单一报价的商品。标明缺货的报价会跳过，未标库存的请先核实。</p>
+    <form method="post" action="?report=retail" enctype="multipart/form-data">{% csrf_token %}
+      {% include "enterprise_portal/trade_fields.html" with form=page_form %}
+      <label>选择文件（最多 10 个，合计 5 MB）<input name="pages" type="file" accept=".html,.htm,.json,.jsonld" multiple required></label>
+      <button name="action" value="read">提取到下方，不保存</button>
+    </form>
+    {% for note in page_notes %}<p role="status">{{ note }}</p>{% endfor %}
+  </details>
+  {% if from_pages %}<p role="status">已填入下方，请逐条核对规格、包装、是否有货和价格是否含税，再预览保存。</p>{% endif %}
+  <details {% if retail_form.is_bound or not prices or from_pages %}open{% endif %}><summary>粘贴卖场报价</summary>
+    <p>从 Excel 复制 10 列，也可以粘贴逗号分隔的文本。最多 100 行。来源写公开商品页或凭据编号，不要粘贴登录链接。</p>
+    <p>{{ columns|join:"，" }}</p>
+    <p>模拟格式　2025-10-01,英国,样例店,R01,红色25mm,GBP,卷,4,12.50,样例价签01</p>
+    <p>可用币种　{{ currencies }}</p>
+    <form method="post" action="?report=retail">{% csrf_token %}
+      {% if price_preview %}
+        <textarea hidden name="rows">{{ retail_form.rows.value }}</textarea>
+        <h3>待保存 · {{ price_preview|length }} 条</h3>
+        {% include "enterprise_portal/retail_table.html" with records=price_preview %}
+        <label class="bar"><input type="checkbox" name="checked" required>已核对价格、数量、日期与来源</label>
+        <button name="action" value="commit">确认保存</button>
+        <button name="action" value="edit" formnovalidate>返回修改</button>
+      {% else %}
+        {% include "enterprise_portal/trade_fields.html" with form=retail_form %}
+        <button name="action" value="preview">先核对，不保存</button>
+      {% endif %}
+    </form>
+  </details>
+</section>
+<section>
+  <form method="get" class="bar"><input type="hidden" name="report" value="retail">
+    <label>店铺、市场、商品或规格<input name="q" maxlength="120" value="{{ price_term }}"></label>
+    <button>查找</button><a href="?report=retail">全部记录</a>
+  </form>
+  {% if series %}
+    <h3>{{ series.market }} · {{ series.store }} · {{ series.item }} · {{ series.spec }}</h3>
+    {% if trend %}
+    <figure class="retail-trend">
+      <figcaption>单位价走势 · {{ series.currency }} / {{ series.unit }} · 最近 {{ trend.samples|length }} 次
+        {% if trend.earlier %}（更早记录请翻页）{% endif %}</figcaption>
+      <div class="bar">图中最近一段自 {{ trend.current_start.day|date:"Y-m-d" }} 起 · 每包 {{ trend.last.amount|floatformat:"-6" }} {{ series.unit }}
+        <b>最新 {{ trend.last.display }}</b>最低 {{ trend.low.display }}　最高 {{ trend.peak.display }}</div>
+      <svg viewBox="0 0 720 176" width="100%" role="img" aria-label="卖场单位价，包装变化或日期有间隔时断开，数据见下表">
+        <path d="M8 8H712 M8 88H712 M8 168H712" fill="none" stroke="currentColor" opacity=".25"/>
+        {% for points in trend.segments %}<polyline points="{{ points }}" fill="none" stroke="currentColor" stroke-width="2"/>{% endfor %}
+        {% for point in trend.samples %}
+          <circle cx="{{ point.x }}" cy="{{ point.y }}" r="4" fill="currentColor"><title>{{ point.day|date:"Y-m-d" }} · 每包 {{ point.amount|floatformat:"-6" }} {{ point.unit }} · {{ point.currency }} {{ point.display }} / {{ point.unit }}{% if point.endpoint %} · {{ point.endpoint }}{% endif %}</title></circle>
+        {% endfor %}
+      </svg>
+      <div class="bar"><time>{{ trend.first.day|date:"Y-m-d" }}</time><time>{{ trend.last.day|date:"Y-m-d" }}</time></div>
+      {% if trend.last.endpoint %}<p>{{ trend.last.endpoint }}</p>{% endif %}
+      <small>横向按实际天数排列，纵向从零到图中最高价。圆点为实际记录。缺货日不补价，未观察不等于缺货。</small>
+    </figure>
+    {% else %}<p>目前只有一次记录。再记录一天同款价格，即可查看走势。</p>{% endif %}
+  {% endif %}
+  {% include "enterprise_portal/retail_table.html" with records=prices history=True %}
+  {% if prices.has_previous %}<a href="?report=retail&amp;q={{ price_term|urlencode }}{% if series %}&amp;series={{ series.pk }}{% endif %}&amp;page={{ prices.previous_page_number }}">上一页</a>{% endif %}
+  {% if prices.has_next %}<a href="?report=retail&amp;q={{ price_term|urlencode }}{% if series %}&amp;series={{ series.pk }}{% endif %}&amp;page={{ prices.next_page_number }}">下一页</a>{% endif %}
+</section>

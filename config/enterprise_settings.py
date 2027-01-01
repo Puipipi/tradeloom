@@ -14,6 +14,16 @@ if os.environ.get("TRADELOOM_DSH_EMBED", "0") == "1":
 SECRET_KEY = _secret
 DEBUG = False
 
+
+def receipt_worker_headers(headers, path, url):
+    if url == "/static/enterprise_portal/receipt-ocr/v1/worker.js":
+        headers["Content-Security-Policy"] = (
+            "default-src 'none'; connect-src 'none'; worker-src 'none'; script-src blob: 'wasm-unsafe-eval'"
+        )
+
+
+WHITENOISE_ADD_HEADERS_FUNCTION = receipt_worker_headers
+
 INSTALLED_APPS = [
     "django.contrib.admin",
     "django.contrib.auth",
@@ -36,6 +46,7 @@ MIDDLEWARE = [
     "enterprise_portal.email_login.EmailVerificationMiddleware",
     "enterprise_portal.middleware.EnterpriseRoleBoundaryMiddleware",
     "enterprise_portal.middleware.LivePolicySnapshotMiddleware",
+    "enterprise_portal.bridge_connection.ScopedClientMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]

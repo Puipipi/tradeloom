@@ -12,10 +12,12 @@
     <h1>交付版本</h1>
     <a href="{{ workflow_home }}">返回企业首页</a>
   </header>
-  <main class="portal-content">
-    <p>只显示当前企业数据库中已登记且位于私有存储根目录内的桌面交付版本；打开预览或下载时会重新校验文件 SHA。安全预览仅支持 HTML、Markdown 和 CSV，JSON 文件可下载。</p>
+  <main class="portal-content" data-delivery-pane>
+    <p>这里只列出本企业私有存储中已登记的桌面交付版本。预览和下载时会重新校验文件的 SHA-256。安全预览仅支持 HTML、Markdown 和 CSV，JSON 文件可下载。</p>
+    <p>“已批准”仅表示本版本通过内部审核。预览和下载不会登记对外交接、客户签收、收款、派单或放单。</p>
     <section aria-labelledby="delivery-version-list-title">
       <h2 id="delivery-version-list-title">已登记版本</h2>
+      {% include "enterprise_portal/_delivery_pages.html" %}
       {% if rows %}
         <ul class="delivery-version-list">
           {% for row in rows %}
@@ -23,23 +25,40 @@
               <h3>{{ row.artifact_type_label }} · v{{ row.version_number }}</h3>
               <dl>
                 <div><dt>业务批次</dt><dd>{{ row.batch_title }}</dd></div>
-                <div><dt>状态</dt><dd>{{ row.status_label }}</dd></div>
+                <div><dt>版本编号</dt><dd>{{ row.version_id }}</dd></div>
+                <div><dt>内部状态</dt><dd>{{ row.status_label }}</dd></div>
                 <div><dt>登记时间</dt><dd>{{ row.created_at|date:"Y-m-d H:i" }}</dd></div>
                 <div><dt>文件</dt><dd>{{ row.filename }} · {{ row.byte_size }} 字节</dd></div>
               </dl>
+              <details>
+                <summary>{% if row.batch_url %}来源与校验信息{% else %}校验信息{% endif %}</summary>
+                <dl>
+                  <div><dt>登记 SHA-256</dt><dd>{{ row.sha256 }}</dd></div>
+                  {% if row.batch_url %}
+                    <div><dt>工作流编号</dt><dd>{{ row.workflow_id }}</dd></div>
+                    <div><dt>来源版本</dt><dd>
+                      {% for source in row.source_product_versions %}
+                        {{ source.product_id }}/{{ source.revision_id }} v{{ source.version }}{% if not forloop.last %}<br>{% endif %}
+                      {% empty %}—{% endfor %}
+                    </dd></div>
+                  {% endif %}
+                </dl>
+              </details>
               <p class="delivery-version-actions">
-                {% if row.preview_url %}<a href="{{ row.preview_url }}" target="_blank" rel="noopener">安全预览</a>{% endif %}
-                <a href="{{ row.download_url }}">下载</a>
+                {% if row.preview_url %}<a href="{{ row.preview_url }}" target="_blank" rel="noopener">安全预览{% if row.approved %}已批准版本{% endif %}</a>{% endif %}
+                <a href="{{ row.download_url }}">下载{% if row.approved %}已批准版本{% endif %}</a>
+                {% if row.batch_url %}<a href="{{ row.batch_url }}">查看来源工作流</a>{% endif %}
               </p>
             </li>
           {% endfor %}
         </ul>
       {% else %}
-        <p>当前没有可读取的登记版本。</p>
+        <p>本页没有可读取的登记版本。</p>
       {% endif %}
-      <p class="delivery-version-limit">最多显示最近 {{ limit }} 个已登记版本。</p>
+      <p class="delivery-version-limit">每页最多 {{ limit }} 个已登记版本，按最新登记时间排列。</p>
     </section>
   </main>
+  <script src="{% static 'workbench/delivery-return.js' %}?v=1" defer></script>
   {% include "enterprise_portal/live_permissions.html" %}
 </body>
 </html>

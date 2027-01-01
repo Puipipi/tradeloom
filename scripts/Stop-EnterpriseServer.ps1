@@ -39,5 +39,7 @@ if (-not (Test-Path -LiteralPath $pgCtl)) { throw 'Enterprise PostgreSQL control
 if ($LASTEXITCODE -eq 0) {
   & $pgCtl -D ([string]$config.postgres_data) -m fast stop
   if ($LASTEXITCODE -ne 0) { throw 'Could not stop the enterprise PostgreSQL instance.' }
+} elseif ($LASTEXITCODE -ne 3) {
+  throw 'Could not verify the installed database is stopped.'
 }
 Write-Host 'Enterprise web and its own PostgreSQL instance are stopped.'

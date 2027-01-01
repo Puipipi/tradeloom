@@ -1,0 +1,6 @@
+{
+  "keystore": "<local-keystore-path>",
+  "passwordFile": "<local-password-file-path>",
+  "alias": "<local-key-alias>",
+  "certificateSha256": "<expected-certificate-sha256-64-hex>"
+}

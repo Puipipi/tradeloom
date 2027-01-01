@@ -3,11 +3,6 @@ from __future__ import annotations
 
 from .metrics import DEMAND_FLOOR_USD
 
-# A known market ranks above unknown, while unknown ranks above a queried zero.
-DEMAND_RANK = {"big": 3, "mid": 3, "small": 1, "none": 0}
-DEMAND_UNKNOWN = 2
-
-
 def build_advice(skus: list[dict], matrix_rows: list[dict]) -> list[dict]:
     by_hs6 = {row["hs6"]: row["markets"] for row in matrix_rows}
     results = []
@@ -29,33 +24,42 @@ def build_advice(skus: list[dict], matrix_rows: list[dict]) -> list[dict]:
                 "text": "所选市场尚无完整金额数据；未返回或金额缺失不等于没有需求。",
             })
             continue
-        complete = [cell for cell in known if cell.get("coverage_complete")]
+        complete = [cell for cell in known if cell.get("coverage_complete") and cell.get("import_value") is not None]
         partial = [cell for cell in known if cell.get("import_value") is not None and not cell.get("coverage_complete")]
-        ranked = sorted(
-            complete,
-            key=lambda cell: (DEMAND_RANK.get(cell["level"], DEMAND_UNKNOWN), cell.get("import_value") or 0),
-            reverse=True,
-        )
-        below_floor = [cell for cell in complete if cell.get("import_value") is not None
-                       and cell["import_value"] < DEMAND_FLOOR_USD]
-        if not ranked:
+        if not complete:
             results.append({
                 "sku_id": sku["id"], "sku": sku["sku"], "name": sku.get("name", ""),
                 "hs6": hs6, "kind": "partial_demand", "markets": partial,
                 "text": "目前只有部分报告国金额，不能把部分合计当成完整市场容量或据此排序。",
             })
             continue
+        year = max(cell["source_year"] for cell in complete)
+        ranked = sorted((cell for cell in complete if cell["source_year"] == year),
+                        key=lambda cell: -cell["import_value"])
+        older = [cell for cell in complete if cell["source_year"] != year]
+        first = ranked[0]
+        leaders = [cell for cell in ranked if cell["import_value"] == first["import_value"]]
+        if len(ranked) == 1:
+            text = f"{year} 年仅{first['market_name']}有完整进口额（{first['import_value_text']}），不能比较高低。"
+        elif first["import_value"] == 0:
+            text = f"{year} 年有完整记录的 {len(ranked)} 个市场进口额均为零，不做排名。"
+        else:
+            label = "、".join(cell["market_name"] for cell in leaders)
+            order = "并列最高" if len(leaders) > 1 else "最高"
+            text = f"{year} 年有完整记录的 {len(ranked)} 个市场中，{label}进口额{order}（{first['import_value_text']}）。"
+        if older:
+            text += "未比较其他年份的记录（" + "、".join(f"{c['market_name']} {c['source_year']} 年" for c in older) + "）。"
         if partial:
-            ranked.extend(sorted(partial, key=lambda cell: cell.get("market", "")))
-        results.append({
+            text += "报告不全，未参与比较的市场有" + "、".join(c["market_name"] for c in partial) + "。"
+        result = {
             "sku_id": sku["id"], "sku": sku["sku"], "name": sku.get("name", ""),
-            "hs6": hs6, "kind": "demand_fact", "markets": ranked,
-            "top_market": ranked[0]["market"],
-            "below_floor": [cell["market"] for cell in below_floor],
+            "hs6": hs6, "kind": "demand_fact", "markets": ranked + older + partial,
+            "comparison_year": year, "older_markets": [cell["market"] for cell in older],
+            "below_floor": [cell["market"] for cell in ranked if cell["import_value"] < DEMAND_FLOOR_USD],
             "partial_markets": [cell["market"] for cell in partial],
-            "text": (f"{ranked[0]['market_name']} 的完整报告国口径进口额最高："
-                     f"{ranked[0]['import_value_text']}（{ranked[0]['source_year']} 年）。"
-                     + (f"部分报告国数据另列：{', '.join(cell['market_name'] for cell in partial)}。" if partial else "")
-                     + "仅比较完整的需求侧事实，不含成本、税费、售价或渠道，不能单独作为进入市场的决定。"),
-        })
+            "text": text + "这是该类商品的进口额，不能推算客户订单或本款利润。",
+        }
+        if len(ranked) > 1 and len(leaders) == 1 and first["import_value"] > 0:
+            result["top_market"] = first["market"]
+        results.append(result)
     return results

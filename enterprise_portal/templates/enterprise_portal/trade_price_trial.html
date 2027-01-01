@@ -1,0 +1,41 @@
+<section><details {% if purchase_tax_form.is_bound %}open{% endif %}>
+<summary>同批采购 · 不含税报价与含税开票对比</summary>
+<p>按同批、同量、同运费的人民币货款比较。甲只作询价基准。乙仅供适用免退税办法的外贸企业直接购进出口货物试算，不含委托加工。请向财务核实。</p>
+<form method="post">{% csrf_token %}{% include "enterprise_portal/trade_fields.html" with form=purchase_tax_form %}
+<button type="submit" name="action" value="purchase_tax">比较整批成本</button></form>
+{% with t=purchase_tax %}{% if t %}
+<p>乙需先付 {{ t.cash|floatformat:"2" }} 元，其中税额 {{ t.tax|floatformat:"2" }} 元。付款额减甲报价为 {{ t.cash_gap|floatformat:"2" }} 元。</p>
+{% if t.refund == None %}<aside>未确认退税条件，填了税率也不抵减。暂按应付金额核算。</aside>
+{% else %}<p>乙预计可退 {{ t.refund|floatformat:"2" }} 元。按专票不含税金额乘核实的税率试算，未记为实际到账。</p>{% endif %}
+<strong>乙预计净成本 {{ t.net|floatformat:"2" }} 元，减甲报价后相差 {{ t.difference|floatformat:"2" }} 元（正数为乙更贵，负数为乙更低）。</strong>
+<p>本次试算不改采购单、报价或收付款记录。</p>
+{% endif %}{% endwith %}
+</details></section>
+<section><details {% if price_trial_form.is_bound %}open{% endif %}>
+<summary>整单试算 · 材料、运输或汇率变了，还能赚多少？（可跨单）</summary>
+<p>按每款最近一次供应商实报测算。涨 10% 填 10，跌 5% 填 -5。只调整材料单价、运输和报关费用、汇率，保留工时、补价和原目标毛利。不会改动报价或草稿。</p>
+<form method="post">{% csrf_token %}{% include "enterprise_portal/trade_fields.html" with form=price_trial_form %}
+<button type="submit" name="action" value="price_trial">试算所选订单（未勾选时仅算本单全部款式）</button>
+{% with pick=price_trial_form.picker search=price_trial_form.trial_search %}
+<details {% if price_trial_form.looking_up or pick.field.errors or search.errors %}open{% endif %}>
+<summary>跨订单试算{% if pick.field.value %}（上次提交 {{ pick.field.value|length }} 单，展开调整）{% else %}（可按单号查找）{% endif %}</summary>
+<p>不勾选时只算本单。跨单时如需包含本单，请一并勾选。多币种请留空汇率，按各款原汇率试算。</p>
+<label for="{{ search.id_for_label }}">{{ search.label }}</label> {{ search }} {{ search.errors }}
+<button type="submit" name="action" value="price_lookup" formnovalidate>查找订单</button>
+<p>清空单号再查找可返回本单和最近订单。已勾选的订单保留在前，取消勾选即可移除。</p>
+{% if pick.more %}<p role="status">只列出前 {{ pick.limit }} 条及已选订单。请输入完整单号定位更早的订单。</p>
+{% elif pick.empty %}<p role="status">未找到匹配订单。已勾选的订单仍保留。</p>{% endif %}
+<div class="fields"><fieldset class="wide multiple"><legend>{{ pick.field.label }}</legend>{{ pick.field.errors }}{{ pick.field }}</fieldset></div>
+</details>{% endwith %}</form>
+{% if order_trials and not price_trial %}<p>已选 {{ order_trials|length }} 单，按各单收款币种分别计算。整单差额按各款件数和未取整的单件成本计算，正值表示成本增加。</p>{% endif %}
+{% for result in order_trials %}
+<h3>{% if price_trial %}{{ order.currency }}{% else %}{{ result.number }} · {{ result.currency }}{% endif %} · 共 {{ result.lines|length }} 款，低于警戒线 {{ result.low }} 款，待补 {{ result.pending }} 款</h3>
+{% if not price_trial and result.lines %}{% if result.pending %}<p>有款式待补，暂不计算整单差额。</p>
+{% else %}<p>整单成本预计变化 {{ result.change|floatformat:"-6" }} {{ result.currency }}</p>{% endif %}{% endif %}
+<div class="scroll"><table><thead><tr><th>款号</th><th>固定售价</th><th>试算汇率</th><th>{% if not price_trial %}原成本 → {% endif %}新成本 / 件</th><th>新毛利率</th><th>警戒线</th><th>维持原目标的建议价</th></tr></thead>
+<tbody>{% for row in result.lines %}<tr><td>{{ row.item }} · {{ row.name }}{% if row.estimated %}<small>旧记录按原单件成本折回估算</small>{% endif %}</td>
+{% if row.issue %}<td colspan="6">{{ row.issue }}</td>
+{% else %}<td>{{ row.price }}</td><td>{{ row.rate }}</td><td>{% if not price_trial %}{{ row.before|floatformat:"-6" }} → {% endif %}{{ row.cost|floatformat:"-6" }}</td>
+<td>{{ row.margin|floatformat:"2" }}% {% if row.below %}<em>低于警戒线</em>{% endif %}</td><td>{{ row.threshold }}%</td><td>{{ row.suggested }}</td>{% endif %}
+</tr>{% empty %}<tr><td colspan="7">先在款式页登记本单商品。</td></tr>{% endfor %}</tbody></table></div>
+{% endfor %}</details></section>

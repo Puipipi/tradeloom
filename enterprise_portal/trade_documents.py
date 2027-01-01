@@ -1,4 +1,5 @@
 """Review incoming paperwork in its order. Confirmation never posts cash or inventory."""
+from collections import Counter
 from datetime import date
 from decimal import Decimal, InvalidOperation
 import re
@@ -7,10 +8,11 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.shortcuts import redirect, render
 
-from .models import TradeOrder, TradeStep
+from .models import OrderAttachment, TradeOrder, TradeStep
 from .policy import can_view_business_workflows
-from .trade_logic import state, require
+from .trade_logic import state, require, show
 from .trade_sheets import workbook_rows
+from .trade_payment_check import valid_payment
 
 KINDS = {"purchase": "采购计划", "receipt": "入库记录", "shipment": "出货单", "payment": "回款单"}
 STOCK = {"purchase", "receipt"}
@@ -25,7 +27,7 @@ COLUMNS = {
 }
 
 
-def read_rows(kind, upload, pasted):
+def read_rows(kind, upload, pasted, *, with_blanks=False):
     require(bool(upload) != bool(pasted.strip()), "请选择一张表，或者粘贴带列名的内容，二者选一。")
     if upload:
         rows = workbook_rows(upload, strict=True)
@@ -60,7 +62,7 @@ def read_rows(kind, upload, pasted):
         records.append(dict(values, line=line))
         require(len(records) <= 200, "一次最多核对 200 条明细，请拆成几张表。")
     require(records, "表里只有列名，请加上要核对的明细。")
-    return records
+    return (records, len(rows) - 1 - len(records)) if with_blanks else records
 
 
 def inspect_line(order, snapshot, kind, row):
@@ -102,6 +104,49 @@ def inspect_line(order, snapshot, kind, row):
     return result
 
 
+def reconcile_receipts(papers, payments):
+    """Overlay current ledger evidence without rewriting prior paper confirmations."""
+    by_ref = {}
+    for step in payments:
+        ref = step.details.get("ref") if isinstance(step.details, dict) else None
+        if isinstance(ref, str) and ref.strip():
+            by_ref.setdefault(ref.strip().casefold(), []).append(step)
+    checked = {p["ref"].casefold() for p in papers if p["status"] == "已核对"}
+    for paper in papers:
+        if not paper["ref"] or paper["status"] == "已跳过":
+            continue
+        # Confirmation snapshots are immutable. Refresh only the displayed match.
+        paper.pop("payment_id", None)
+        key = paper["ref"].strip().casefold()
+        if not paper["status"] and key in checked:
+            paper["issues"].append("同一单据号已核对，请勿重复确认")
+            continue
+        matches = by_ref.get(key)
+        if not matches:
+            paper["comparison"] = "尚未找到本单同号流水，仅核原件，不代表已到账"
+            continue
+        if len(matches) != 1 or not valid_payment(matches[0].details):
+            paper["issues"].append("本单有多条同号流水，请先核实编号" if len(matches) != 1
+                                   else "同号流水缺少有效的记账日、方向或金额")
+            paper["comparison"] = "无法核实到账，请复查"
+            continue
+        match = matches[0]
+        entry = match.details
+        differences = []
+        if entry["direction"] != "客户到账":
+            differences.append("同号流水为" + entry["direction"])
+        if not re.fullmatch(r"[0-9]{1,14}(?:\.[0-9]{1,6})?", paper["value"]) or Decimal(paper["value"]) != Decimal(str(entry["amount"])):
+            differences.append("同号流水金额为 " + str(entry["amount"]))
+        if paper["day"] and paper["day"] != entry["day"]:
+            differences.append("同号流水日期为 " + entry["day"])
+        if differences:
+            paper["issues"].extend(differences)
+            paper["comparison"] = "与已登记流水不符，请复查"
+        elif not paper["issues"]:
+            paper["comparison"] = "与已登记到账一致 · " + entry["day"]
+            paper["payment_id"] = match.pk
+
+
 def review_list(order, snapshot, kind):
     decisions = {row.details["source"]: row for row in snapshot["groups"]["paper_check"]}
     result = []
@@ -111,18 +156,177 @@ def review_list(order, snapshot, kind):
             continue
         check = decisions.get(draft.pk)
         info = check.details["snapshot"] if check else inspect_line(order, snapshot, kind, data["row"])
-        result.append(dict(info, pk=draft.pk, batch=data["batch"], line=data["row"]["line"],
+        result.append(dict(info, issues=list(info["issues"]), pk=draft.pk, batch=data["batch"], line=data["row"]["line"],
                            status=check.details["status"] if check else "", recorded=check.created if check else None))
+    if kind == "payment":
+        # Include incomplete movements here: they may share a reference with a valid one.
+        reconcile_receipts(result, (row for row in snapshot["rows"] if row.kind == "payment"))
     return result
 
 
-def apply(request, order, kind):
+def _sheets(papers):
+    batches = {}
+    for row in reversed(papers):
+        if row["status"] != "已跳过":
+            batches.setdefault(row["batch"], []).append(row)
+    return {str(rows[0]["pk"]): rows for rows in batches.values()}
+
+
+def _compare_lines(material, group):
+    plans, receipts = group["purchase"], group["receipt"]
+    rows = plans + receipts
+    if not material or any(row.get("matched") != material.pk for row in rows):
+        return "备料版本已变或物料未匹配，请逐行核实"
+    if len(plans) > 1 or len({r["batch"] for r in receipts}) != len(receipts):
+        return "同表物料重复，未合计，请逐行核实"
+    unit = material.details["unit"]
+    if not unit or any(row["unit"] != unit for row in rows):
+        return "单位缺失或不同，未比较数量"
+    if any(row["issues"] for row in rows):
+        return "原表有待更正项，未比较数量"
+    if not plans:
+        return "采购表未匹配"
+    if not receipts:
+        return "入库表未匹配"
+    received = sum(Decimal(row["value"]) for row in receipts)
+    if len(receipts) > 1:
+        group["total"] = f"{show(received)} {unit}"
+    delta = received - Decimal(plans[0]["value"])
+    if delta:
+        return f"入库表{'多' if delta > 0 else '少'} {show(abs(delta))} {unit}"
+    return ""
+
+
+def stock_comparison(snapshot, purchases, receipts, query):
+    """Compare selected source sheets without linking records or changing historical decisions."""
+    plans, deliveries = _sheets(purchases), _sheets(receipts)
+    if not plans or not deliveries:
+        return None
+    selected = query.getlist("plan_sheet")
+    incoming = query.getlist("receipt_sheet")
+    if "plan_sheet" not in query and "receipt_sheet" not in query:
+        selected = list(plans) if len(plans) == 1 else []
+        incoming = list(deliveries) if len(deliveries) == 1 else []
+    result = dict(plans=plans, deliveries=deliveries, selected=selected, incoming=incoming)
+    if (len(selected) != 1 or selected[0] not in plans or not incoming
+            or len(set(incoming)) != len(incoming) or not set(incoming).issubset(deliveries)):
+        return result
+    grouped = {}
+    for kind, rows in [("purchase", plans[selected[0]])] + [("receipt", deliveries[key]) for key in incoming]:
+        for row in rows:
+            # Keep unresolved references separate even if their raw names are identical.
+            key = row.get("code") or row["pk"]
+            group = grouped.setdefault(key, dict(code=row.get("code"), purchase=[], receipt=[]))
+            group[kind].append(row)
+    for group in grouped.values():
+        material = snapshot["materials"].get(group["code"])
+        group["warning"] = _compare_lines(material, group)
+    result["lines"] = list(grouped.values())
+    return result
+
+
+def _coverage(expected, actual, blank):
+    if expected is None:
+        note = "原表行数未知，无法判断是否漏行。"
+    elif expected > actual:
+        note = f"少读 {expected - actual} 行，请核对原表。"
+    elif expected < actual:
+        note = f"多读 {actual - expected} 行，请核对原表和重复行。"
+    else:
+        note = "行数相符，仍须逐行核对。"
+    description = f"原表预计 {expected} 行 · " if expected is not None else ""
+    description += f"实读 {actual} 行 · "
+    description += f"忽略空行 {blank} 行" if blank is not None else "空行数未记录"
+    return dict(expected=expected, actual=actual, blank=blank, description=description,
+                note=note, warn=expected != actual)
+
+
+def _receipt_history(order, papers, originals):
+    """Annotate the page only. A shared reference is a review cue, never a document identity."""
+    groups = {}
+    for row in papers:
+        if row["ref"]:
+            key = row["ref"].casefold()
+            group = groups.setdefault(key, {"ref": row["ref"], "rows": [], "files": [], "anchor": row["pk"]})
+            group["rows"].append(row)
+    for step in originals:
+        data = step.details
+        ref = data.get("reference")
+        if data.get("category") == "收付款" and isinstance(ref, str):
+            group = groups.get(ref.strip().casefold())
+            if group:
+                group["files"].append(step)
+
+    history = []
+    available = None
+    for group in groups.values():
+        rows, files = group["rows"], group["files"]
+        pending = [row for row in rows if not row["status"]]
+        if not pending or (len(rows) == 1 and not files):
+            continue
+        if files and available is None:
+            # Check the presence of an original without fetching file bytes.
+            available = set(OrderAttachment.objects.filter(step__order=order, step__kind="attachment",
+                            step__details__category="收付款").exclude(content=b"").values_list("step_id", flat=True))
+        for step in files:
+            step.missing_original = step.pk not in available
+        amounts = {Decimal(str(row["value"])) for row in rows if str(row.get("unit") or "").upper() == order.currency
+                   and re.fullmatch(r"[0-9]{1,14}(?:\.[0-9]{1,6})?", str(row.get("value")))}
+        group["different"] = len(amounts) > 1
+        overlap = sum(row["status"] != "已跳过" for row in rows) > 1
+        for row in pending:
+            row["history_anchor"] = group["anchor"]
+            if overlap and row.get("payment_id"):
+                row["source_overlap"] = True
+                row["comparison"] = "同号待核对，请逐行区分来源，勿重复计算。"
+        history.append(group)
+    return history
+
+
+def _source_batches(kind, snapshot, papers):
+    # Include skipped lines in the original read count, even when all rows were skipped.
+    metadata = {}
+    for step in snapshot["groups"]["paper"]:
+        data = step.details
+        if data["kind"] == kind and "source_counts" in data:
+            metadata[data["batch"]] = data["source_counts"]
+    batches = {}
+    for row in papers:
+        batches.setdefault(row["batch"], []).append(row)
+    result = []
+    for batch, rows in batches.items():
+        meta = metadata.get(batch, {})
+        counts = _coverage(meta.get("expected"), len(rows), meta.get("blank"))
+        active = [row for row in rows if row["status"] != "已跳过"]
+        checked = sum(row["status"] == "已核对" for row in active)
+        unmatched = None
+        if kind == "payment":
+            unmatched = sum(not row.get("payment_id") or bool(row["issues"]) or
+                            bool(row.get("source_overlap")) for row in active)
+        elif kind in STOCK:
+            materials = snapshot["materials"]
+            unmatched = sum(bool(row["issues"]) or not row.get("matched") or
+                            row["matched"] != getattr(materials.get(row.get("code")), "pk", None)
+                            for row in active)
+        result.append(dict(counts, batch=batch, pending=len(active) - checked, checked=checked,
+                           skipped=len(rows) - len(active), unmatched=unmatched))
+    return result
+
+
+def apply(request, order, kind, *, read_attempt=None):
     post = request.POST
     action = post.get("action")
     if action == "read":
         batch = post.get("batch", "").strip()
         require("\x00" not in batch and 0 < len(batch) <= 60, "请给这张来源表一个可区分的编号，例如采购单号。")
-        rows = read_rows(kind, request.FILES.get("sheet"), post.get("pasted", ""))
+        count = post.get("expected_rows", "").strip()
+        require(len(post.getlist("expected_rows")) <= 1 and (not count or re.fullmatch(r"[1-9][0-9]{0,8}", count)),
+                "原表明细行数请只填一个正整数（最多 9 位），不知道时留空。")
+        expected = int(count) if count else None
+        rows, blank = read_rows(kind, request.FILES.get("sheet"), post.get("pasted", ""), with_blanks=True)
+        if read_attempt is not None:
+            read_attempt.update(_coverage(expected, len(rows), blank))
+            read_attempt["rows"] = rows
     with transaction.atomic():
         current = TradeOrder.objects.select_for_update().get(pk=order.pk)
         if current.owner_id != request.user.pk or not can_view_business_workflows(request.user):
@@ -133,9 +337,12 @@ def apply(request, order, kind):
         if action == "read":
             require(not any(p["batch"].casefold() == batch.casefold() for p in papers),
                     "本单已读过该表号，请在下面查看。修订版请使用新的表号。")
-            for row in rows:
-                TradeStep.objects.create(order=current, actor=request.user, kind="paper",
-                    details={"kind": kind, "batch": batch, "row": row})
+            for index, row in enumerate(rows):
+                details = {"kind": kind, "batch": batch, "row": row}
+                if index == 0:
+                    # Batch metadata belongs to the source, never to a review decision.
+                    details["source_counts"] = {"expected": expected, "blank": blank}
+                TradeStep.objects.create(order=current, actor=request.user, kind="paper", details=details)
         else:
             require(action in ("confirm", "skip"), "请用行尾按钮核对。")
             paper = next((p for p in papers if str(p["pk"]) == post.get("source")), None)
@@ -152,20 +359,85 @@ def apply(request, order, kind):
         current.save(update_fields=["revision", "updated"])
 
 
+def _source_reread(snapshot, kind, batch, revision, attempted):
+    """Compare parsed input with its own immutable batch, never a neighbouring import."""
+    result = {"revision": revision if re.fullmatch(r"[0-9]{1,20}", revision) else None}
+    current = []
+    for step in snapshot["groups"]["paper"]:
+        data = step.details
+        if data["kind"] == kind and data["batch"].casefold() == batch.casefold():
+            result["batch"] = data["batch"]
+            current.append(data["row"])
+    if not current:
+        return result
+
+    columns = ("material", "quantity", "unit", "day") if kind in STOCK else ("reference", "amount", "currency", "day")
+
+    def key(row):
+        return tuple(row.get(field, "") for field in columns)
+
+    def only(left, right):
+        # A shifted row still matches. Each occurrence can consume just one counterpart.
+        remaining = Counter(key(row) for row in right)
+        for row in left:
+            values = key(row)
+            if remaining[values]:
+                remaining[values] -= 1
+            else:
+                yield {"line": row["line"], "fields": [value or "未填" for value in values]}
+
+    result.update(actual=len(current), input_only=list(only(attempted, current)),
+                  current_only=list(only(current, attempted)))
+    return result
+
+
 def documents(request, order):
     kind = request.GET.get("kind", "purchase")
     if kind not in KINDS:
         raise PermissionDenied
     context = dict(order=order, kind=kind, kinds=KINDS.items(), stock=kind in STOCK, label=KINDS[kind])
+    from .trade_evidence import FileForm, evidence_bundle, file_original, original_download
+    if request.method == "GET" and "original" in request.GET:
+        return original_download(request.user, order, request.GET["original"])
+    filing = request.POST.get("action") == "file_original"
+    form = context["file_form"] = FileForm(request.POST if filing else None, request.FILES if filing else None)
     if request.method == "POST":
+        attempt = {}
         try:
-            apply(request, order, kind)
-            return redirect(f"{request.path}?order={order.pk}&tab=documents&kind={kind}")
+            if request.POST.get("action") == "evidence":
+                return evidence_bundle(request.user, order.pk, request.POST.get("revision"),
+                                       originals=request.POST.get("originals") == "on",
+                                       copies=request.POST.get("copies") == "on")
+            base = f"{request.path}?order={order.pk}&tab=documents&kind={kind}"
+            if filing:
+                if form.is_valid():
+                    file_original(request.user, order.pk, request.POST.get("revision"), form.cleaned_data)
+                    return redirect(base+"&filed=1#originals")
+            else:
+                apply(request, order, kind, read_attempt=attempt)
+                return redirect(base)
         except ValidationError as exc:
             context["warning"] = " ".join(exc.messages)
             context["batch"] = request.POST.get("batch","")[:60]
             context["pasted"] = request.POST.get("pasted","")[:96000]
-    papers = review_list(order, state(order), kind)
+            if request.POST.get("action") == "read":
+                inputs = request.POST.getlist("expected_rows")
+                context["expected_rows"] = inputs[0][:32] if len(inputs) == 1 else ""
+                context["read_attempt"] = attempt
+    snapshot = state(order)
+    if context.get("read_attempt"):
+        rows = context["read_attempt"].pop("rows")
+        context["reread"] = _source_reread(
+            snapshot, kind, request.POST["batch"].strip(), request.POST.get("revision", ""), rows)
+    context["originals"] = list(reversed(snapshot["groups"]["attachment"]))
+    papers = review_list(order, snapshot, kind)
+    if kind == "payment":
+        context["receipt_history"] = _receipt_history(order, papers, context["originals"])
+    context["source_batches"] = _source_batches(kind, snapshot, papers)
+    if kind in STOCK:
+        purchases = papers if kind == "purchase" else review_list(order, snapshot, "purchase")
+        receipts = papers if kind == "receipt" else review_list(order, snapshot, "receipt")
+        context["comparison"] = stock_comparison(snapshot, purchases, receipts, request.GET)
     pending = [p for p in papers if not p["status"]]
     checked = [p for p in papers if p["status"]]
     context.update(pending=pending, checked=checked, count=sum(bool(p["issues"]) for p in pending))

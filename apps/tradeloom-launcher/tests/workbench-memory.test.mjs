@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createWorkbenchMemoryStore, sec0Bytes } from '../enterprise-dsh/workbench-memory.cjs';
+import { readAccountRules } from '../enterprise-dsh/account-memory-prompt/index.mjs';
 
 const scene = { title: '订单工作台', sessionId: 'synthetic-session' };
 const frozen = () => new Date('2026-11-28T04:20:00.000Z');
@@ -17,7 +18,9 @@ async function profiles(t) {
     path.join(base, 'first-root', 'company-b', 'account-a'),
     path.join(base, 'second-root', 'company-a', 'account-a'),
   ];
-  await Promise.all(roots.map((root) => fs.mkdir(root, { recursive: true })));
+  // These fixtures share intermediate directories on Windows. Only the
+  // updates themselves need to race, not creation of the test directories.
+  for (const root of roots) await fs.mkdir(root, { recursive: true });
   return roots;
 }
 
@@ -83,6 +86,38 @@ test('retains colliding-timestamp archives and finds current notes after reopeni
     assert.deepEqual(isolated.scene.projects, []);
     assert.deepEqual(isolated.shared, { notices: [], tasks: [], index: [] });
   }
+});
+
+test('unchanged handoffs and account rules neither consume revisions nor duplicate archives', async (t) => {
+  const [root] = await profiles(t);
+  const store = open(root);
+  const entry = { type: 'save-handoff', next: '看报价\n等确认' };
+  const first = await store.update('orders', 0, entry, scene);
+  assert.deepEqual(await store.update('orders', 1, { ...entry, next: '  看报价\r\n等确认 ' }, scene), first);
+  const rule = { type: 'set-rules', text: '先问交期' };
+  const second = await store.update('orders', 1, rule, scene);
+  assert.deepEqual(await store.update('orders', 2, rule, scene), second);
+  const changed = await store.update('orders', 2, { ...entry, next: '合同核对' }, scene);
+  assert.equal(changed.scene.archive.length, 1);
+  assert.equal(changed.scene.archive[0].handoff.next, entry.next);
+  assert.equal(await readAccountRules(root), rule.text);
+});
+
+test('a write beyond the prompt reader limit cannot silently disable existing account rules', async (t) => {
+  const [root] = await profiles(t);
+  const store = open(root);
+  await store.update('orders', 0, { type: 'set-rules', text: '使用中文' }, scene);
+  const filename = path.join(root, 'workbench-memory.json');
+  const saved = JSON.parse(await fs.readFile(filename, 'utf8'));
+  saved.shared.notices.push({ id: 'fixture', text: '' });
+  saved.shared.notices[0].text = 'X'.repeat(16 * 1024 * 1024 - Buffer.byteLength(JSON.stringify(saved)));
+  await fs.writeFile(filename, JSON.stringify(saved));
+  assert.equal(await readAccountRules(root), '使用中文');
+  await assert.rejects(store.update('orders', 1, { type: 'add-task', text: '新增' }, scene),
+    { code: 'MEMORY_STORAGE_LIMIT' });
+  assert.equal(await readAccountRules(root), '使用中文');
+  assert.equal((await open(root).snapshot('orders', scene)).revision, 1);
+  assert.deepEqual(await fs.readdir(root), ['workbench-memory.json']);
 });
 
 test('rejects bad sizes, malformed Unicode, paths and malformed stored UTF-8', async (t) => {

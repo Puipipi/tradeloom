@@ -7,7 +7,7 @@ const bundled = path.join(__dirname, 'local-directory.cjs')
 const { createWorkflowFiles } = require(existsSync(bundled) ? bundled : '../../../packages/tradeloom-shell/local-directory.cjs')
 const unavailable = () => new Error('素材目录不可用或已变更。')
 const systemOperations = new Set(['open', 'reveal', 'open-directory'])
-const entryOperations = new Set(['enter', 'preview', 'download', 'open', 'reveal'])
+const entryOperations = new Set(['enter', 'preview', 'download', 'open', 'reveal', 'return-list', 'resume'])
 const directoryOperations = new Set(['pick', 'current', 'refresh', 'revoke', 'up', 'open-directory'])
 
 function readProjectFolder(filename) {
@@ -31,11 +31,12 @@ function folderName(directory) {
 }
 
 function createLocalFiles({ platform, win, authorize, localSender, scenes }) {
-  const files = createWorkflowFiles()
-  const scopes = new Map(scenes.map(scene => [scene.id, { revision: 0 }]))
+  const files = createWorkflowFiles({ previewVersions: true })
+  const scopes = new Map(scenes.map(scene => [scene.id, { revision: 0, grantRevision: 0, lastDecision: 0 }]))
   let activeId
   let generation = 0
-  let picking = false
+  let picking
+  let decisionSequence = 0
 
   function activate(id) {
     if (id === activeId && scopes.has(id)) return
@@ -56,18 +57,27 @@ function createLocalFiles({ platform, win, authorize, localSender, scenes }) {
   async function access(id, input, current, owner, confirm, commitPick) {
     const operation = input.operation
     const sceneGeneration = generation
+    // A later close must still win if both initial confirmations are pending.
+    const changesGrant = operation === 'pick' || operation === 'revoke'
+    const decision = changesGrant || operation === 'open-root' ? ++decisionSequence : 0
     if (!scopes.has(id) || id !== activeId || !current() || !await confirm()
         || !current() || sceneGeneration !== generation) throw unavailable()
     if (operation === 'pick' && (picking || !owner.isFocused())) throw unavailable()
     const scope = scopes.get(id)
-    if (operation === 'pick' || operation === 'revoke') scope.revision++
+    if (decision && decision < scope.lastDecision) throw unavailable()
+    if (operation === 'resume' && picking === scope) throw unavailable()
+    if (changesGrant) {
+      scope.lastDecision = decision
+      scope.revision++
+    }
     const revision = scope.revision
     const assertActive = () => {
-      if (!current() || sceneGeneration !== generation || revision !== scope.revision) throw unavailable()
+      if (!current() || sceneGeneration !== generation || revision !== scope.revision
+          || (decision && decision < scope.lastDecision)) throw unavailable()
     }
     let chosen
     if (operation === 'pick') {
-      picking = true
+      picking = scope
       try {
         const result = await platform.dialog.showOpenDialog(owner, { properties: ['openDirectory'] })
         assertActive()
@@ -76,11 +86,16 @@ function createLocalFiles({ platform, win, authorize, localSender, scenes }) {
         assertActive()
         chosen = result.filePaths[0]
         if (process.platform === 'win32' && !/^[A-Za-z]:[\\/]/.test(chosen)) throw unavailable()
-      } finally { picking = false }
+      } finally { picking = undefined }
     }
 
-    const result = await files(scope, input, assertActive, chosen, commitPick)
+    // Opening the picker supersedes pending reads immediately. A cancelled
+    // choice must not expire the last completed preview of the same grant.
+    if (changesGrant) scope.grantRevision = revision
+    const result = await files(scope, input, assertActive, chosen, commitPick, scope.grantRevision)
     assertActive()
+    // Reopening the saved project replaces its listing without changing the grant.
+    if (operation === 'open-root') scope.lastDecision = decision
     if (!systemOperations.has(operation)) return result
 
     const canonical = await realpath(result.path)
@@ -110,7 +125,11 @@ function createLocalFiles({ platform, win, authorize, localSender, scenes }) {
     throw unavailable()
   }
 
-  return { activate, request, projectFolder, sceneIds: [...scopes.keys()] }
+  return {
+    activate, request, projectFolder, sceneIds: [...scopes.keys()],
+    // No directory could have been granted before the first pick in this scene.
+    get untouchedSceneIds() { return [...scopes.keys()].filter(id => scopes.get(id).revision === 0) },
+  }
 }
 
 module.exports = { createLocalFiles }

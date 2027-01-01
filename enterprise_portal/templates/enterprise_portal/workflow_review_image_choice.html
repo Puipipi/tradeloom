@@ -1,5 +1,6 @@
 {% if review.unavailable %}
-  <p>图片候选已失效，请返回工作流核对。</p>
+  <p>图片缺失、已变化或无法核实原内容。{% if review.review_batch_id %}请核对批次原图后
+    <a href="{% url 'enterprise-create-from-batch' review.review_batch_id %}">创建新工作流，重新选图审核</a>。{% endif %}</p>
 {% elif review.candidates %}
   {% if review.can_submit %}
     <form method="post" action="{% url 'enterprise-submit-english-review' workflow.id review.id %}">
@@ -10,7 +11,7 @@
           <label class="workflow-image-choice">
             <span><input type="radio" name="task_file_id" value="{{ candidate.id }}" required>
               候选 {{ candidate.number }} · {{ candidate.name }}</span>
-            <img src="{% url 'enterprise-review-image-preview' workflow.id review.id candidate.id %}"
+            <img src="{% url 'enterprise-review-image-preview' workflow.id review.id candidate.id %}?reviewed=1"
                  alt="候选 {{ candidate.number }}" width="112" height="112">
           </label>
         {% endfor %}
@@ -20,7 +21,7 @@
   {% else %}
     {% for candidate in review.candidates %}
       <p>所选图片 {{ candidate.number }} · {{ candidate.name }}</p>
-      <img class="workflow-image-thumbnail" src="{% url 'enterprise-review-image-preview' workflow.id review.id candidate.id %}"
+      <img class="workflow-image-thumbnail" src="{% url 'enterprise-review-image-preview' workflow.id review.id candidate.id %}?reviewed=1"
            alt="所选图片 {{ candidate.number }}" width="112" height="112">
     {% endfor %}
   {% endif %}

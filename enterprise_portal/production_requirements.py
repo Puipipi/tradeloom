@@ -21,7 +21,7 @@ from workbench.requirements.service import seed_revision_from_candidate
 
 from .models import WorkbookProductionCandidate, WorkbookRequirementDraft
 from .policy import capability_policy
-from .source_fields import FIELD_LABELS, VALUE_STATES, _mapping_url, _source_snapshot
+from .source_fields import CACHE_WARNINGS, FIELD_LABELS, VALUE_STATES, _mapping_url, _source_snapshot, formula_notice
 from .workbooks import UNAVAILABLE, own_imports
 
 KINDS = {"new_demand": "新需求", "historical_reference": "历史参考"}
@@ -40,6 +40,11 @@ ERRORS = {
     "requirement_exists": "该候选已经按另一用途建立要求，原用途保留。",
     "already_confirmed": "此版本已确认。",
     "requirement_lines_blocked": "物料明细仍有阻断问题，请核对后再确认。",
+    "stale_requirement_materials": "物料明细已更新，本次未确认。请打开物料明细核对最新内容，再确认生产要求。",
+    "requirement_variant_disabled": "物料明细中有机型已停用，请改用已启用的机型并重新保存物料明细。",
+    "requirement_variant_changed": "机型或组件清单已变化，请在物料明细中重新保存并核对组件和用量。",
+    "requirement_item_disabled": "明细中的物料已停用，请换用有效物料并重新保存物料明细。",
+    "requirement_item_changed": "物料匹配结果或单位已变化，请重新保存物料明细并核对编码、单位和提示。",
     "requirement_lines_need_confirmation": "物料明细含待确认提示，请逐项核对并明确确认后再继续。",
     "unresolved_requirement": "仍有待确认字段，请补齐可定位的依据后再确认。",
     "invalid_requirement_evidence": "修改依据或行范围无效，请核对后重试。",
@@ -47,7 +52,7 @@ ERRORS = {
     "invalid_requirement_fields": "字段格式无效。请核对日期、文字和非负十进制数值。",
 }
 REASONS = {
-    **VALUE_STATES, "missing": "尚未提供", "invalid": "来源格式无效",
+    **VALUE_STATES, **CACHE_WARNINGS, "missing": "尚未提供", "invalid": "来源格式无效",
     "missing_value": "未填写有效内容", "source_value_unresolved": "来源值暂不能用于此字段",
     "unverified_proposal": "修改依据待补充",
 }
@@ -172,14 +177,18 @@ def _revise(draft, previous, fields, selections, operation):
     ), "已保存为新版本。"
 
 
-def _confirm(draft, current, follow_pair, operation, confirm_line_prompts=False):
+def _confirm(draft, current, follow_pair, operation, confirm_line_prompts=False, *, material_version=None):
     if current.status == STATUS.CONFIRMED:
         raise MappingError("already_confirmed")
-    from .material_plans import current_materials, material_summary
+    from .material_plans import current_materials, material_summary, verify_material_catalog
     material_revision = current_materials(draft)
     summary = material_summary(material_revision)
+    if material_version is not None and material_version != summary["revision"]:
+        raise MappingError("stale_requirement_materials")
     if summary["blocked"]:
         raise MappingError("requirement_lines_blocked")
+    if summary["lines"]:
+        verify_material_catalog(summary["lines"], draft.candidate.mapping.workbook.owner_id)
     if summary["confirm_prompts"] and not confirm_line_prompts:
         raise MappingError("requirement_lines_need_confirmation")
     delegated_fields = {}
@@ -219,6 +228,8 @@ def _post(request, candidate, caps):
         raise PermissionDenied
     posted = set(data) - {"csrfmiddlewaretoken", "action"}
     expected = forms[action]
+    if action == "confirm" and "material_version" in posted:
+        expected.add("material_version")
     if action == "confirm" and "unit_pair" in posted:
         expected |= {"unit_pair"}
     if action == "confirm" and "confirm_line_prompts" in posted:
@@ -253,8 +264,15 @@ def _post(request, candidate, caps):
             raise ValueError
         follow_pair = data.get("unit_pair") == "1"
         confirm_line_prompts = data.get("confirm_line_prompts") == "1"
-        operation = fingerprint({"action": action, "version": revision, "unit_pair": follow_pair,
-                                 "confirm_line_prompts": confirm_line_prompts})
+        confirmation = {"action": action, "version": revision, "unit_pair": follow_pair,
+                        "confirm_line_prompts": confirm_line_prompts}
+        # Older clients post only the requirement version. Preserve their replay keys.
+        material_version = None
+        if "material_version" in data:
+            raw = data["material_version"]
+            material_version = 0 if raw == "0" else _number(raw)
+            confirmation["material_version"] = material_version
+        operation = fingerprint(confirmation)
     replay = draft.revisions.filter(revision=revision + 1, operation_hash=operation).first()
     if replay is not None:
         return replay.revision, "该操作已保存。"
@@ -263,7 +281,8 @@ def _post(request, candidate, caps):
     if action == "save":
         result, message = _revise(draft, previous, fields, selections, operation)
     else:
-        result, message = _confirm(draft, previous, follow_pair, operation, confirm_line_prompts)
+        result, message = _confirm(draft, previous, follow_pair, operation, confirm_line_prompts,
+                                   material_version=material_version)
     return result.revision, message
 
 
@@ -309,6 +328,7 @@ def _detail_context(record, candidate, view_version, note_id, line):
                 "name": name, "label": LABELS[name], "kind": REQUIREMENT_FIELDS[name],
                 "value": value.get("name") if isinstance(value, dict) else value,
                 "source": source, "source_url": href, "source_note": note_source,
+                "formula_notice": formula_notice(source),
                 "reasons": [REASONS.get(state, "待核对") for state in
                             revision.unresolved_fields.get(name, {}).get("states", [])],
                 "multiline": name in {"description", "specification", "packing", "barcode_requirement", "requirement_text"},
@@ -380,6 +400,8 @@ def requirements_page(request, import_id):
             status = 409 if exc.code in {
                 "stale_requirement", "requirement_exists", "already_confirmed", "unresolved_requirement",
                 "requirement_lines_blocked", "requirement_lines_need_confirmation",
+                "requirement_variant_disabled", "requirement_variant_changed", "stale_requirement_materials",
+                "requirement_item_disabled", "requirement_item_changed",
             } else 422
         except ValidationError as exc:
             error, status = exc.messages[0], 422

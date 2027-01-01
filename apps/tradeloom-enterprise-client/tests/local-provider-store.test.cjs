@@ -66,3 +66,56 @@ test('local provider ciphertext is persistent and isolated by origin, company an
   assert.throws(() => unavailable.set(origin, company, scope, replacement), /Provider encryption unavailable/)
   assert.deepEqual(readdirSync(dir), [])
 })
+
+for (const fault of ['short write', 'different bytes', 'read error', 'decrypt error', 'wrong scope', 'wrong value']) {
+  test('local provider rejects an unverified replacement: ' + fault, t => {
+    const fs = require('node:fs')
+    const files = new Map()
+    const encryption = fixtureEncryption()
+    let directory
+    let before
+    let fail = false
+    t.mock.method(fs, 'realpathSync', name => name)
+    t.mock.method(fs, 'mkdirSync', name => { directory = name })
+    t.mock.method(fs, 'lstatSync', name => {
+      if (name === directory) return { isDirectory: () => true }
+      if (!files.has(name)) throw Object.assign(new Error('missing'), { code: 'ENOENT' })
+      return { isFile: () => true, nlink: 1, size: files.get(name).length }
+    })
+    t.mock.method(fs, 'writeFileSync', (name, bytes) => {
+      if (fail && fault === 'short write') bytes = bytes.subarray(0, 1)
+      // A valid second encryption still differs from what the store submitted.
+      if (fail && fault === 'different bytes') bytes = encryption.encryptString(encryption.decryptString(bytes))
+      files.set(name, bytes)
+    })
+    t.mock.method(fs, 'readFileSync', name => {
+      if (fail && fault === 'read error' && !before.has(name)) throw new Error('unreadable pending file')
+      return files.get(name)
+    })
+    t.mock.method(fs, 'renameSync', (from, to) => {
+      files.set(to, files.get(from))
+      files.delete(from)
+    })
+    t.mock.method(fs, 'rmSync', name => files.delete(name))
+
+    const open = () => createLocalProviderStore('virtual-profile', encryption)
+    const store = open()
+    store.set(origin, company, scope, 'original')
+    before = new Map(files)
+    const decrypt = encryption.decryptString
+    encryption.decryptString = bytes => {
+      if (fail && fault === 'decrypt error') throw new Error('unreadable envelope')
+      const data = JSON.parse(decrypt(bytes))
+      if (fail && fault === 'wrong scope') data.scope = 'other.bin'
+      if (fail && fault === 'wrong value') data.value = 'other'
+      return JSON.stringify(data)
+    }
+    fail = true
+    assert.throws(() => store.set(origin, company, scope, 'replacement'))
+    fail = false
+    assert.deepEqual(files, before)
+    assert.equal(open().read(origin, company, scope), 'original')
+    store.set(origin, company, scope, 'retry')
+    assert.equal(open().read(origin, company, scope), 'retry')
+  })
+}

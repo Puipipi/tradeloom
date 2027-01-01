@@ -1,7 +1,7 @@
 const { appendFileSync, copyFileSync, cpSync, mkdirSync, readFileSync, writeFileSync } = require('node:fs')
 const path = require('node:path')
 const { paletteKeys } = require('./panel-theme.cjs')
-const { customerSceneTemplate } = require('./projection.cjs')
+const { customerSceneTemplate, sceneTitleOverrides } = require('./projection.cjs')
 
 const original = path.join(__dirname, '../stage5-source06/asar/renderer/source-shell')
 
@@ -25,9 +25,15 @@ function replaceBetween(source, start, end, replacement) {
   return source.slice(0, startAt) + replacement + source.slice(endAt)
 }
 
-function stageRenderer(destination) {
+function stageRenderer(destination, brand = 'workbench') {
+  if (brand !== 'workbench' && brand !== 'server') throw new Error('Invalid workbench brand')
   mkdirSync(destination, { recursive: true })
   cpSync(path.join(original, 'replica-ui'), path.join(destination, 'replica-ui'), { recursive: true })
+  // Both the temporary development workbench and release packages use this step.
+  const mark = path.join(__dirname, '../branding', brand + '.svg')
+  for (const asset of ['tradeloom-mark.svg', 'assets/tradeloom-mark.svg']) {
+    copyFileSync(mark, path.join(destination, 'replica-ui', asset))
+  }
   copyFileSync(path.join(__dirname, 'panel-renderers.js'), path.join(destination, 'replica-ui/panel-renderers.js'))
   copyFileSync(path.join(__dirname, 'assistant-tabs.js'), path.join(destination, 'replica-ui/assistant-tabs.js'))
   for (const asset of ['local-files-ui.js', 'local-files-ui.css']) {
@@ -40,6 +46,7 @@ function stageRenderer(destination) {
   <script src="replica-ui/local-files-ui.js"></script>
   <script src="replica-ui/renderer.js">`)
   entry = replace(entry, '<div class="titlebar-drag">', '<div class="titlebar-drag"><span id="enterprise-dsh-progress" role="status" aria-live="polite" hidden></span><button class="tb-btn" id="enterprise-return-workbench" type="button" hidden>返回工作台</button><button class="tb-btn" id="enterprise-publication-entry" type="button" hidden>公网发布</button>')
+  entry = replace(entry, '<span id="enterprise-dsh-progress"', '<span id="enterprise-workflow-leave" role="alert" hidden></span><span id="enterprise-dsh-progress"')
   // Keep the native buttons and IPC. The existing resize handler publishes data-maximized.
   const caption = (shape, name = '') =>
     `<svg class="${name}" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.1" aria-hidden="true" focusable="false">${shape}</svg>`
@@ -59,14 +66,44 @@ function stageRenderer(destination) {
   style = replaceBetween(style, '.panel.dragging{', '.drop-ghost{',
     readFileSync(path.join(__dirname, 'panel-motion.css'), 'utf8') + '\n')
   // Use the same in-app motion setting as vertical expansion and tab switching.
-  style = replace(style, '@media(prefers-reduced-motion:reduce){.panel-expand svg g{transition:none}}', '')
+  style = replaceBetween(style, '.panel-expand svg{', '@container (max-width:180px)', `
+.panel-expand svg{display:block;width:16px;height:16px;color:var(--text-dim);transition:transform .16s ease}
+.panel-expand:hover svg,.panel-expand:focus-visible svg,.panel-expand[aria-pressed="true"] svg{color:var(--text)}
+.panel-expand[aria-pressed="true"] svg{transform:rotate(180deg)}
+.panel-expand:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+html.reduce-motion .panel-expand svg{transition:none}
+@media(prefers-reduced-motion:reduce){.panel-expand svg{transition:none}}
+`)
   writeFileSync(styleFile, style)
   appendFileSync(styleFile, `
-#enterprise-dsh-progress:not([hidden]) { display:inline-flex; flex:none; align-items:center; gap:7px; color:var(--accent-ink); }
-#enterprise-dsh-progress:not([hidden])::before { content:''; width:12px; height:12px; border:2px solid var(--accent); border-right-color:transparent; border-radius:50%; }
+@media (prefers-reduced-motion: reduce) {
+  #scenario-tabs .tab:not(.tab-dragging), #scenario-tabs .tab-label, #scenario-tabs .tab-detach { transition:none!important; }
+}
+#modal-mask .modal[aria-modal="true"] :is(.settings-select,.settings-check input):focus { outline:2px solid var(--accent); outline-offset:2px; }
+#modal-mask .modal:has(> #modal-body > .enterprise-app-menus) { width:min(376px,92vw); }
+#modal-body:has(> .enterprise-app-menus) { min-height:0; }
+#modal-body > .enterprise-app-menus { display:flex; flex-wrap:wrap; gap:10px; }
+#modal-body > .enterprise-app-menus > button,
+#modal-body > .enterprise-app-menus + button {
+  min-width:0; min-height:36px; font-size:var(--ui-font-size,13px); overflow-wrap:anywhere;
+}
+#modal-body > .enterprise-app-menus > button { flex:1 1 10em; }
+#modal-body > .enterprise-app-menus:has(+ button) { padding-bottom:12px; margin-bottom:12px; border-bottom:1px solid var(--line); }
+#modal-body > .enterprise-app-menus + button { display:block; width:100%; }
+#modal-body > .enterprise-app-menus > button:focus-visible,
+#modal-body > .enterprise-app-menus + button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+/* Keep the buttons in place as the message changes. Use only the remaining drag area. */
+#enterprise-workflow-leave:not([hidden]) { order:1; flex:none; color:var(--text); }
+#enterprise-dsh-progress:not([hidden]) {
+  order:1; flex:1 1 0; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  color:var(--text);
+}
+#enterprise-dsh-progress:not([hidden]):not(.failed)::before {
+  content:''; display:inline-block; vertical-align:middle; margin-right:7px; width:12px; height:12px;
+  border:2px solid var(--accent); border-right-color:transparent; border-radius:50%;
+}
 html:not(.reduce-motion) #enterprise-dsh-progress:not([hidden])::before { animation:enterprise-dsh-spin .85s linear infinite; }
 @keyframes enterprise-dsh-spin { to { transform:rotate(1turn); } }
-#enterprise-dsh-progress:not([hidden]) ~ .brand { display:none; }
 #enterprise-return-workbench[hidden], #enterprise-publication-entry[hidden], body.enterprise-account-visible #ui-sidebar-toggle,
 body.enterprise-account-visible .titlebar-drag .brand, body.enterprise-account-visible .titlebar-ai,
 body.enterprise-account-visible #titlebar-action-controls > :not(#btn-theme),
@@ -90,17 +127,76 @@ body.enterprise-account-visible #btn-toolbar-overflow {
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true })
   else start()
 })()`)
+  // Same trigger, including its SVG. Do not dismiss on pointerdown and
+  // accidentally reopen on the click that follows.
+  interactions = replace(interactions, 'event.target !== menu.button', '!menu.button?.contains(event.target)')
+  interactions = replace(interactions, '    closeMenu(element)', `    closeMenu(element)
+    anchor?.setAttribute?.('aria-expanded', 'true')`)
+  interactions = replace(interactions, 'const ownerPanel = menu?.panel', 'const ownerPanel = menu?.panel, trigger = menu?.button')
+  interactions = replace(interactions, 'void openChooser(ownerPanel)', 'void openChooser(ownerPanel, trigger)')
+  const menuState = 'menu = { element, button: anchor, panel, anchor }'
+  if (interactions.split(menuState).length !== 3) throw new Error('Enterprise panel menu hooks changed')
+  interactions = interactions.replaceAll(menuState,
+    'menu = { element, button: anchor, panel, anchor, previous: document.activeElement }')
+  interactions = replaceBetween(interactions, '  function onMenuKey(event) {', '  function restoreEntries(', `  function onMenuKey(event) {
+    if (!menu) return
+    const { element, button, previous } = menu
+    if (event.key === 'Escape' || event.key === 'Tab') {
+      // Tab should continue from the trigger in normal document order.
+      if (event.key === 'Escape') event.preventDefault()
+      closeMenu()
+      const target = button?.tabIndex >= 0 ? button : previous
+      target?.focus?.({ preventScroll: true })
+      return
+    }
+    if (!element.contains(document.activeElement) || event.altKey || event.ctrlKey || event.metaKey) return
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+    const items = [...element.querySelectorAll('button:not(:disabled)')]
+    if (!items.length) return
+    event.preventDefault()
+    const index = items.indexOf(document.activeElement)
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
+      : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length
+    items[next].focus()
+  }
+
+`)
+  interactions = replace(interactions, "    element.querySelector('button')?.focus()", `    element.tabIndex = -1
+    const firstAction = element.querySelector('button:not(:disabled)') || element
+    firstAction.focus()`)
+  interactions = replace(interactions, `    if (panel?.querySelector('.tl-workflow-directory[data-directory-view="files"]')) {`,
+    `    const localDirectory = panel?.querySelector('.tl-workflow-directory[data-directory-view="files"] [data-list-view="files"]')
+    if (localDirectory && !localDirectory.closest('[hidden]')) {
+      const directoryToken = localDirectory.directoryToken`)
+  for (const label of ['重新读取目录', '关闭目录']) {
+    interactions = replace(interactions, "{ label: '" + label + "', explanation:",
+      "{ label: '" + label + "', directoryToken, disabled: localDirectory.directoryBusy, explanation:")
+  }
+  interactions = replace(interactions, "detail: { action: label === '重新读取目录'",
+    "detail: { directoryToken: entry.directoryToken, action: label === '重新读取目录'")
   const tabsFile = path.join(destination, 'replica-ui/panel-tabs.js')
   let tabs = readFileSync(tabsFile, 'utf8').replaceAll('\r\n', '\n')
-  tabs = replace(tabs, 'const saved = store()[info.sceneId]', `const saved = store()[info.sceneId]
-    if (saved === undefined) return initialTabs(info, ids)`)
+  tabs = replace(tabs, 'function groups(info) {', 'function storedGroups(info) {')
+  tabs = replace(tabs, "    window.dispatchEvent(new CustomEvent('scene-panel-tabs-changed'))",
+    "    clearTemporaryTabs(info)\n    window.dispatchEvent(new CustomEvent('scene-panel-tabs-changed'))")
+  // Recover damaged or wholly retired groups like a new scene. Keep valid
+  // explicit splits and let the reconciler handle partial permission changes.
+  tabs = replace(tabs, 'return normalize(saved, ids) ?? reconcile(saved, ids) ?? normalize(undefined, ids)', `if (Array.isArray(saved) && saved.some(group =>
+      Array.isArray(group?.tabs) && group.tabs.some(id => ids.includes(id)))) {
+      const restored = normalize(saved, ids) ?? reconcile(saved, ids)
+      if (restored) return restored
+    }
+    return initialTabs(info, ids)`)
   tabs = replace(tabs, 'if (!value || value.every(group => group.tabs.length === 1 && group.tabs[0] === group.slot))', 'if (!value)')
   tabs = replace(tabs, 'const layout = groups(info)\n    const active = visible(info, layout)', `const layout = groups(info)
-    if (layout.length < info.panels.length && store()[info.sceneId] === undefined) {
-      try { window.localStorage.setItem(storageKey, JSON.stringify(nextStore(info, layout))) } catch {}
+    const previous = store()[info.sceneId]
+    const wide = compactErpLayouts.get(layout) || layout
+    if (wide.length < info.panels.length && (previous === undefined ||
+        (wide.length === 4 && workflowDefaults(info, previous) !== previous))) {
+      try { window.localStorage.setItem(storageKey, JSON.stringify(nextStore(info, wide))) } catch {}
     }
     const active = visible(info, layout)`)
-  tabs = replace(tabs, "header.insertBefore(bar, header.querySelector('.workflow-header-actions')", "header.insertBefore(bar, header.querySelector('.pi-tab-add') || header.querySelector('.workflow-header-actions')")
+  tabs = replace(tabs, "header.insertBefore(bar, header.querySelector('.workflow-header-actions')", "header.insertBefore(bar, header.querySelector('.panel-identity') || header.querySelector('.pi-tab-add') || header.querySelector('.workflow-header-actions')")
   tabs = replace(tabs, "button.textContent = byId.get(tabId).querySelector('.panel-title')?.textContent || tabId", `button.textContent = labelOf(byId.get(tabId))
           button.tabIndex = tabId === selected ? 0 : -1
           button.title = button.textContent + ' · 拖到其他面板标题栏合并，左右拖动排序'`)
@@ -118,7 +214,9 @@ body.enterprise-account-visible #btn-toolbar-overflow {
       drag.moved = true
     }
     drag.feedback.move(event.clientX, event.clientY)`)
-  tabs = replace(tabs, 'if (drag?.moved) suppressClick', "drag?.feedback?.remove()\n    drag?.button.closest('.panel')?.classList.remove('pi-tab-dragging')\n    if (drag?.moved) suppressClick")
+  tabs = replace(tabs, 'drag = { info, layout, source, id, button,', 'drag = { info, layout, source, id, panel, component, button,')
+  tabs = replace(tabs, 'if (drag?.moved) suppressClick', "drag?.feedback?.remove()\n    drag?.panel.classList.remove('pi-tab-dragging')\n    if (drag?.moved) suppressClick")
+  tabs = replace(tabs, 'const target = state.moved && dropTarget(', 'const target = state.moved && dragStillCurrent(state) && dropTarget(')
   tabs = replaceBetween(tabs, "    if (!panel || button.getAttribute('aria-selected')", '  window.sourcePanelTabs =', `    if (panel && button.getAttribute('aria-selected') !== 'true') activate(panel, button.dataset.componentTab, true)
   })
 
@@ -130,9 +228,11 @@ body.enterprise-account-visible #btn-toolbar-overflow {
       drag.target?.panel?.classList.remove('snap-target')
       drag.edge?.removeAttribute('data-drop-edge')
       next?.panel?.classList.add('snap-target')
-      const buttons = next?.panel?.querySelectorAll('[data-component-tab]')
-      drag.edge = buttons?.[next.index] || buttons?.[buttons.length - 1]
-      if (drag.edge) drag.edge.dataset.dropEdge = buttons[next.index] ? 'before' : 'after'
+      // The saved order includes closed components, the tab strip does not.
+      const buttons = next?.panel ? [...next.panel.querySelectorAll('[data-component-tab]')] : []
+      const following = buttons.find(button => next.group.tabs.indexOf(button.dataset.componentTab) >= next.index)
+      drag.edge = following || buttons.at(-1)
+      if (drag.edge) drag.edge.dataset.dropEdge = following ? 'before' : 'after'
     }
     drag.target = next
 `)
@@ -149,13 +249,87 @@ body.enterprise-account-visible #btn-toolbar-overflow {
   tabs = replace(tabs, '    if (!drag.moved && Math.hypot', `    if ((event.pointerType === 'mouse' && !(event.buttons & 1)) || !drag.button.isConnected) return cancel()
     if (!drag.moved && Math.hypot`)
   tabs += '\n' + readFileSync(path.join(__dirname, 'panel-motion.js'), 'utf8')
-  writeFileSync(tabsFile, replace(tabs, 'window.sourcePanelTabs = { storageKey', 'window.sourcePanelTabs = { activate, entries, storageKey'))
+  writeFileSync(tabsFile, replace(tabs, 'window.sourcePanelTabs = { storageKey', 'window.sourcePanelTabs = { activate, entries, clearTemporaryTabs, ownerCenter, storageKey'))
 
   interactions = interactions.replaceAll('\r\n', '\n')
+  // Only ERP and an owner center with the fixed chat seat have a responsive split.
+  // Ordinary center tabs were already rendered by applyClosedPanels during mount.
+  const projectionHook = '  function updateClosedProjectionHandles(grid, info) {'
+  interactions = replace(interactions, projectionHook, projectionHook +
+    "\n    if ((info.sceneId === 'erpnext' && info.panels.length === 2) || window.sourcePanelTabs?.ownerCenter?.(info)) window.sourcePanelTabs?.render(info)")
+  // Use the existing projected tree, leaving the original four-panel grid available for ungrouping.
+  const centerGuard = "    if (info.sceneId === 'center' && defaultClosedPanelIds(info).includes('center-chat')"
+  interactions = replace(interactions, centerGuard, `    if (info.sceneId === 'center' && visible.size === 2 && visible.has('overview') && visible.has('center-chat')) {
+      const layout = window.sourcePanelTabs?.groups(info)
+      if (layout?.length === 2 && layout[0].slot === 'overview' && layout[1].slot === 'center-chat'
+          && layout[1].tabs.join(',') === 'center-chat') {
+        return split('x', 3, .75, leaf('overview'), leaf('center-chat'))
+      }
+    }
+` + centerGuard)
+  const workflowTreeGuard = "    if (info.sceneId !== 'agent-center' || !defaultClosedPanelIds(info).includes('workflow-plan')"
+  interactions = replace(interactions, workflowTreeGuard, `    if (info.sceneId === 'agent-center' && visible.size === 4) {
+      const layout = window.sourcePanelTabs?.groups(info)
+      const slots = ['workflow-main', 'files', 'preview', 'workflow-chat']
+      if (layout?.length === slots.length && slots.every((slot, i) => visible.has(slot) && layout[i].slot === slot &&
+          layout[i].tabs.join(',') === (i === 0 ? 'workflow-main,workflow-plan,workflow-runs' : slot))) {
+        return split('y', 3, .65,
+          split('x', 3, .75, leaf('workflow-main'), leaf('files')),
+          split('x', 2, .5, leaf('preview'), leaf('workflow-chat')))
+      }
+    }
+    if (info.sceneId === 'agent-center' && visible.size === 3 &&
+        visible.has('workflow-main') && visible.has('files') && visible.has('workflow-chat')) {
+      const layout = window.sourcePanelTabs?.groups(info)
+      if (layout?.length === 3 && layout[0].slot === 'workflow-main' && layout[1].slot === 'files'
+          && layout[2].slot === 'workflow-chat' && layout[0].tabs.join(',') === 'workflow-main,workflow-plan,workflow-runs'
+          && layout[1].tabs.join(',') === 'files,preview' && layout[2].tabs.join(',') === 'workflow-chat') {
+        return split('x', 3, .75, leaf('workflow-main'), split('y', 2, .5, leaf('files'), leaf('workflow-chat')))
+      }
+    }
+` + workflowTreeGuard)
+  interactions = replace(interactions, '    resizeTrees.delete(sceneId)\n    closedPanelProjection = undefined',
+    '    window.sourcePanelTabs?.clearTemporaryTabs(info)\n    resizeTrees.delete(sceneId)\n    closedPanelProjection = undefined')
   interactions = replace(interactions, '已关闭面板 ${panelId}；右键点击场景栏或面板标题即可恢复。',
     '已关闭「${panel.querySelector(".panel-title")?.textContent || panelId}」。点击面板上的 ＋ 可恢复。')
   interactions = replace(interactions, '已恢复面板 ${panelId}。', '已恢复「${target.querySelector(".panel-title")?.textContent || panelId}」。')
   interactions = replace(interactions, '    if (presetAction) {', '    if (entry.componentAction) { entry.componentAction(); return }\n    if (presetAction) {')
+  // A tab stack occupies a single slot. Keep the full tree intact for later
+  // ungrouping and persist the visible tree in the same format as preset Apply.
+  interactions = replace(interactions, '  function arrangeSceneGroup(sceneId, panelId, axis) {', `  function arrangeProjectedGroup(info, state, panelId, axis) {
+    const slots = activePanelSlots(info)
+    if (slots.size < 2) { announce('当前场景没有可调整的组件组。'); return false }
+    const anchor = panelId ? [...slots].find(([, active]) => active === panelId)?.[0] : undefined
+    if (panelId && !anchor) { announce('当前组件已不在场景中，请重试。'); return false }
+    const projection = window.sourcePanelLayoutEngine.orientGroup(state.tree, anchor, axis)
+    if (!validSplitTree(projection, [...slots.keys()])) { announce('当前组件组无法调整排列。'); return false }
+    const store = readSplitTrees()
+    const sceneId = info.sceneId
+    const live = resizeTrees.get(sceneId)
+    const tree = JSON.stringify(live?.geometry) === JSON.stringify(info.geometry)
+      && validSplitTree(live?.tree, info.geometry.map(item => item.id)) ? live.tree : savedTree(info)?.tree ?? null
+    store.scenes[sceneId] = { fromPreset: true, tree, topology: tree ? treeTopology(tree) : null,
+      geometry: info.geometry, projection, legacyWorkflowV1: store.scenes[sceneId]?.legacyWorkflowV1 }
+    try { localStorage.setItem(SPLIT_TREE_STORAGE_KEY, JSON.stringify(store)) }
+    catch { announce('布局保存失败，已保留当前排列。'); return false }
+    state.tree = projection
+    updateResizeHandles()
+    announce(axis === 'x' ? '已切换为左右排列。' : '已切换为上下排列。')
+    return true
+  }
+
+  function arrangeSceneGroup(sceneId, panelId, axis) {`)
+  interactions = replace(interactions, '    const state = treeFor(info)\n    if (!state?.tree || treeLeafIds(state.tree).length < 2)',
+    `    const projection = closedPanelProjectionFor(info)
+    if (projection) return arrangeProjectedGroup(info, projection, panelId, axis)
+    const state = treeFor(info)
+    if (!state?.tree || treeLeafIds(state.tree).length < 2)`)
+  interactions = replace(interactions, '      if (!panel) entries.push(...layoutPresetEntries(info).map(entry => ({ ...entry, sceneId: sceneKey })))',
+    `      if (!panel || (!options.tabsOnly && panel.closest?.('#grid') === panelGrid)) {
+        entries.push(...layoutPresetEntries(info).map(entry => ({
+          ...entry, sceneId: sceneKey, label: panel ? '场景布局 · ' + entry.label : entry.label,
+        })))
+      }`)
   interactions = replace(interactions, '    for (const entry of entries) {\n      const { label }', `    if (options.tabsOnly) {
       element.setAttribute('aria-label', '本场景面板')
       entries.splice(0, entries.length, { label: '本场景面板', disabled: true },
@@ -173,7 +347,7 @@ body.enterprise-account-visible #btn-toolbar-overflow {
       add.setAttribute('aria-label', add.title)
       add.setAttribute('aria-haspopup', 'menu')
       add.setAttribute('aria-expanded', 'false')
-      add.append(createReplicaIcon('M5 12h14M12 5v14'))
+      add.append(createReplicaIcon('M3 4h18v16H3zM14 4v16M14 12h7'))
       add.addEventListener('click', event => {
         event.preventDefault(); event.stopPropagation()
         if (menu?.button === add) closeMenu()
@@ -216,6 +390,26 @@ body.enterprise-account-visible #btn-toolbar-overflow {
 
   const file = path.join(destination, 'replica-ui/renderer.js')
   let source = readFileSync(file, 'utf8').replaceAll('\r\n', '\n')
+  // The chevron belongs beside the component title. Vertical expansion
+  // preserves the column, while the separate fullscreen action fills both axes.
+  source = replaceBetween(source, 'function createPanelExpandIcon()', 'function refreshPanel(', `function createPanelExpandIcon() {
+  return createReplicaIcon('M5 12.5 10 7.5 15 12.5', '0 0 20 20')
+}
+
+function setPanelExpandControl(button, expanded) {
+  if (!button) return
+  button.dataset.extended = expanded ? 'true' : 'false'
+  button.setAttribute('aria-pressed', String(Boolean(expanded)))
+  button.setAttribute('aria-label', '展开面板高度')
+  button.title = expanded ? '还原面板高度' : '展开面板高度'
+}
+
+`)
+  // Use the grid's inner edges for vertical extension only. Keep the original
+  // slot for restoration and avoid a layout read between the two positions.
+  source = replace(source, '  setExpansionRect(st.wrap, column, extent)', `  setExpansionRect(st.wrap, column, extent)
+  st.wrap.style.top = 'calc(' + extent.top + 'px + var(--ui-grid-padding,5px))'
+  st.wrap.style.height = 'calc(' + extent.height + 'px - 2 * var(--ui-grid-padding,5px))'`)
   source = replace(source, "  'user-profile': 'M13 6.5a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM3.5 17c.7-3.1 3.1-4.8 6.5-4.8s5.8 1.7 6.5 4.8',",
     "  'user-profile': 'M3 3h6l2 2h6v12H3zM6 11l2.5 2.5L14 8',")
   source = replace(source, "  products: 'm10 2.5 7 4v7l-7 4-7-4v-7l7-4ZM3 6.5l7 4 7-4M10 10.5v7',", `  products: 'm10 2.5 7 4v7l-7 4-7-4v-7l7-4ZM3 6.5l7 4 7-4M10 10.5v7',
@@ -232,6 +426,46 @@ body.enterprise-account-visible #btn-toolbar-overflow {
     "  } else if (meta.type === 'erpnext-status' && meta.enterpriseType !== 'enterprise-surface') {")
   // The listeners delegate from nav itself and survive a catalog refresh.
   source = replace(source, "  nav.removeAttribute('data-tabbar')", '')
+  // A captured pointer can still generate a click after Escape or window blur.
+  // Consume that release only. A fresh press or a keyboard click is independent.
+  source = replace(source, 'let drag = null, suppressClick = false, suppressTimer = null',
+    'let drag = null, draggedPointer = null, clickPoint = null')
+  source = replace(source, '  const onMove = e => {', `  const nearClick = e => clickPoint && e.pointerId === clickPoint.id
+    && Math.abs(e.clientX - clickPoint.x) < 5 && Math.abs(e.clientY - clickPoint.y) < 5
+  const onMove = e => {
+    if (!nearClick(e)) clickPoint = null`)
+  source = replace(source, '  const onDown = e => {', `  const onDown = e => {
+    if (e.button === 0) draggedPointer = null`)
+  source = replaceBetween(source, '    suppressClick = true', '    drag = null\n    t.style.transition',
+    '    draggedPointer = drag.id\n')
+  source = replace(source, '    if (!suppressClick) return', `    // An outgoing label can fold a different scene or detach control
+    // under the stationary pointer between clicks of one multi-click.
+    if (e.detail > 1 && nearClick(e)) { e.stopPropagation(); e.preventDefault(); return }
+    clickPoint = e.detail ? { id: e.pointerId, x: e.clientX, y: e.clientY } : null
+    if (draggedPointer == null || e.detail === 0
+        || (e.pointerId != null && e.pointerId !== draggedPointer)) return
+    draggedPointer = null`)
+  // Only pointerup commits a scene reorder. During drag just the placeholder moves.
+  source = replace(source, "  nav.addEventListener('pointercancel', onUp)", `  const cancelSceneDrag = event => {
+    if (!drag || (event.pointerId != null && event.pointerId !== drag.id)) return
+    const { tab, ph, id } = drag
+    drag = null
+    if (tab.hasPointerCapture?.(id)) tab.releasePointerCapture(id)
+    draggedPointer = id
+    if (!ph) return
+    ph.remove()
+    tab.classList.remove('tab-dragging')
+    for (const key of ['position', 'width', 'height', 'left', 'top']) tab.style.removeProperty(key)
+    nav.classList.remove('tabs-dragging')
+    measureTabWidths(nav)
+    applyTabCollapse(nav, nav.querySelector('.tab:hover'))
+  }
+  nav.addEventListener('pointercancel', cancelSceneDrag)
+  nav.addEventListener('lostpointercapture', cancelSceneDrag)
+  window.addEventListener('blur', cancelSceneDrag)
+  window.addEventListener('pagehide', cancelSceneDrag)
+  document.addEventListener('visibilitychange', e => { if (document.hidden) cancelSceneDrag(e) })
+  window.addEventListener('keydown', e => { if (e.key === 'Escape') cancelSceneDrag(e) })`)
   source = replace(source, "    window.addEventListener('blur', cancel)", `    window.addEventListener('blur', cancel)
     window.addEventListener('keydown', onEscape)`)
   source = replace(source, "    window.removeEventListener('blur', cancel)", `    window.removeEventListener('blur', cancel)
@@ -240,14 +474,20 @@ body.enterprise-account-visible #btn-toolbar-overflow {
   const onLostPointerCapture = e => {`)
   source = replace(source, "    if (!d || Math.abs(d) < 0.5) return",
     "    if (!d || Math.abs(d) < 0.5) { t.style.transition = ''; return }")
+  source = replace(source, 'const open = t === keepOpen ||', "const open = t === keepOpen || t.matches(':focus-visible') ||")
   source = replace(source, '  // 悬停丝滑展开', `  nav.addEventListener('focusin', event => {
     const tab = event.target.closest('.tab')
-    if (tab?.matches(':focus-visible')) applyTabCollapse(nav, tab)
+    if (tab?.matches(':focus-visible')) {
+      applyTabCollapse(nav, tab)
+      nav.revealSceneTab()
+    }
   })
   nav.addEventListener('focusout', event => {
     if (!nav.contains(event.relatedTarget)) applyTabCollapse(nav)
   })
   // 悬停丝滑展开`)
+  source = replace(source, '      measureTabWidths(nav); applyTabCollapse(nav)\n    }',
+    "      measureTabWidths(nav); applyTabCollapse(nav, nav.querySelector('.tab:hover'))\n    }")
   // Keep every authorized scene reachable, including when labels expand.
   source = replaceBetween(source, 'function measureTabWidths(nav) {', 'function initScenarioTabBar(opts)', `function measureTabWidths(nav) {
   if (!nav.clientWidth || nav.classList.contains('tabs-dragging')) return
@@ -269,17 +509,20 @@ body.enterprise-account-visible #btn-toolbar-overflow {
 
 `)
   source = replace(source, '  initScenarioTabBar({ nav, persist: saveOrder })', `  if (!nav.enterpriseSceneObserver) {
-    const reveal = tab => {
-      if (nav.scrollWidth > nav.clientWidth) tab?.scrollIntoView({ block:'nearest', inline:'nearest' })
+    // A pre-expanded label or reduced motion may have no width transition.
+    nav.revealSceneTab = () => {
+      if (nav.scrollWidth <= nav.clientWidth) return
+      const tab = nav.querySelector('.tab:focus-visible') || nav.querySelector('.tab.active')
+      tab?.scrollIntoView({ block:'nearest', inline:'nearest' })
     }
     nav.enterpriseSceneObserver = new ResizeObserver(() => {
       measureTabWidths(nav)
-      reveal(nav.querySelector('.tab.active'))
+      nav.revealSceneTab()
     })
     nav.enterpriseSceneObserver.observe(nav)
     document.fonts?.ready.then(() => measureTabWidths(nav))
     nav.addEventListener('transitionend', event => {
-      if (event.propertyName === 'width' && event.target.matches('.tab.active')) reveal(event.target)
+      if (event.propertyName === 'width' && event.target.matches('.tab.active, .tab:focus-visible')) nav.revealSceneTab()
     })
     // Use the same overflow behavior for scenes and component tabs.
     const scrollStrip = event => {
@@ -296,13 +539,88 @@ body.enterprise-account-visible #btn-toolbar-overflow {
   initScenarioTabBar({ nav, persist: saveOrder })`)
   source = replace(source, '    tab.append(detach)', "    if (scene.id !== 'erpnext') tab.append(detach)")
   source = replace(source, '  updateSidebarScene(scene)', `  updateSidebarScene(scene)
-  measureTabWidths(nav)`)
+  measureTabWidths(nav)
+  nav.revealSceneTab()`)
+  // Only an explicit, successfully committed tab choice changes the startup scene.
+  source = replace(source, 'let requestedSceneId = null', `let requestedSceneId = null
+let mountedSceneId = null
+let workflowLeaveVersion = 0
+let workflowLeaveNoticeTimer
+let tabChoiceVersion = 0`)
+  source = replace(source, 'function loadScenario(id) {', 'function loadScenario(id, fromTab = false) {')
+  source = replace(source, '  sceneRequestVersion++', `  sceneRequestVersion++
+  if (fromTab) tabChoiceVersion = sceneRequestVersion`)
+  source = replace(source, '      persistActiveScene(scene.id)\n      loadScenario(scene.id)', `      const pending = sceneHandledVersion < sceneRequestVersion
+      if ((pending ? requestedSceneId : mountedSceneId) === scene.id) return
+      loadScenario(scene.id, true)`)
+  // Keep the mounted scene intact until the current editor has allowed this departure.
+  source = replace(source, '      const commitVersion = sceneRequestVersion', `      if (mountedSceneId && requestedSceneId !== mountedSceneId && window.enterpriseWorkbench
+          && (enterpriseWorkbenchMemory || mountedSceneId === 'agent-center')) {
+        workflowLeaveVersion = sceneRequestVersion
+        const notice = $('#enterprise-workflow-leave')
+        if (notice) {
+          clearTimeout(workflowLeaveNoticeTimer)
+          notice.hidden = true
+          notice.textContent = ''
+        }
+        let memoryCheck = enterpriseWorkbenchMemory
+        let decision
+        try {
+          decision = memoryCheck ? await window.enterpriseWorkbench.prepareMemoryLeave(workflowLeaveVersion) : 'ok'
+          if (decision === 'ok' && workflowLeaveVersion === sceneRequestVersion && mountedSceneId === 'agent-center') {
+            memoryCheck = false
+            try {
+              decision = await window.enterpriseWorkbench.prepareWorkflowLeave()
+            } finally {
+              // Even Stay, a stale destination or a failed node dialog can outlive memory authority.
+              if (enterpriseWorkbenchMemory) {
+                const checked = await window.enterpriseWorkbench.prepareMemoryLeave(workflowLeaveVersion, true)
+                if (decision === 'ok') {
+                  memoryCheck = true
+                  decision = checked
+                }
+              }
+            }
+          }
+        } catch { decision = 'unavailable' }
+        if ((decision === 'ok' || decision === 'superseded') && workflowLeaveVersion !== sceneRequestVersion) {
+          sceneHandledVersion = workflowLeaveVersion
+          continue
+        }
+        if (decision !== 'ok') {
+          sceneHandledVersion = sceneRequestVersion
+          if (decision !== 'cancel') {
+            const message = memoryCheck
+              ? (decision === 'pending' ? '请等待工作台记忆读写完成后重试。' : '无法核对工作台记忆草稿，请重试。')
+              : (decision === 'pending' ? '请在节点保存后重试。' : '无法核对节点修改，请重试。')
+            if (notice?.isConnected) {
+              notice.textContent = message
+              notice.hidden = false
+              workflowLeaveNoticeTimer = setTimeout(() => {
+                notice.hidden = true
+                notice.textContent = ''
+              }, 3500)
+            } else setStatus(message, true)
+          }
+          break
+        }
+      }
+      const commitVersion = sceneRequestVersion`)
   // Mark a commit attempt as handled before creating the panels. A thrown
   // renderer must not cause the finally block to retry in a busy loop.
   source = replace(source, '      if (scene) commitScenario(scene)\n      sceneHandledVersion = commitVersion',
     `      sceneHandledVersion = commitVersion
       try {
-        if (scene) commitScenario(scene)
+        // Returning to the mounted tab during preparation needs no remount
+        // unless the native bridge already hid a surface.
+        const fromTab = commitVersion === tabChoiceVersion
+        if (scene && (!fromTab || scene.id !== mountedSceneId || bridge?.isDesktop?.())) {
+          mountedSceneId = null
+          if (commitScenario(scene)) {
+            mountedSceneId = scene.id
+            if (fromTab) persistActiveScene(scene.id)
+          }
+        }
       } catch {
         clearScene('discard')
         setStatus('场景打开失败，请重新点击场景名称。', true)
@@ -332,8 +650,19 @@ body.enterprise-account-visible #btn-toolbar-overflow {
   }`)
   source = source.replaceAll('rendererRegistry[meta.type]', '(window.enterprisePanelRenderers?.[meta.enterpriseType] || rendererRegistry[meta.type])')
   source = replace(source, 'function currentThemeMode() {', `let enterpriseAccountTheme, enterpriseAccountThemeManaged = false, enterpriseAccountThemeOwner = false
+function applyAccountTitleTheme(open, snapshot) {
+  const style = document.getElementById('titlebar')?.style
+  if (!style) return
+  for (const [key, token] of Object.entries({ titlebar: 'header', border: 'border', text: 'text', 'text-dim': 'muted' })) {
+    if (open && snapshot?.palette) style.setProperty('--' + key, snapshot.palette[token])
+    else style.removeProperty('--' + key)
+  }
+}
 function currentThemeMode() {
-  if (enterpriseAccountTheme) return enterpriseAccountTheme.preference`)
+  if (enterpriseAccountTheme) return enterpriseAccountTheme.preference
+  // Match Account's default before the first snapshot arrives. The old shell's
+  // local preference belongs only to windows without a managed Account.
+  if (enterpriseAccountThemeManaged) return 'system'`)
   source = replace(source, "  const onSys = () => { if (!native && currentThemeMode() === 'system') applyTheme('system') }", `
   const onSys = () => {
     if (!native && !enterpriseAccountTheme?.colorScheme && currentThemeMode() === 'system') applyTheme('system')
@@ -355,11 +684,7 @@ function currentThemeMode() {
       if (!snapshot) return
       received = true
       enterpriseAccountTheme = snapshot
-      const style = document.documentElement.style
-      for (const [key, token] of Object.entries({ titlebar: 'header', border: 'border', text: 'text', 'text-dim': 'muted' })) {
-        if (snapshot.palette) style.setProperty('--' + key, snapshot.palette[token])
-        else style.removeProperty('--' + key)
-      }
+      applyAccountTitleTheme(document.body.classList.contains('enterprise-account-visible'), snapshot)
       applyTheme(snapshot.preference, snapshot.colorScheme)
     }
     if (enterpriseAccountTheme) applyAccountTheme(enterpriseAccountTheme)
@@ -373,6 +698,11 @@ function currentThemeMode() {
 }`)
   source = replace(source, '  document.documentElement.dataset.theme = resolved', `  document.documentElement.dataset.theme = resolved
   publishEnterprisePaneTheme(resolved, readUiScale(), mode)`)
+  // Storage can be read-only. Reopening the dialog and changing theme must
+  // use the scale already applied to this window, not a stale saved value.
+  source = replace(source, 'function readUiScale() {', `let enterpriseAppliedScale
+function readUiScale() {
+  if (window.enterpriseWorkbench && enterpriseAppliedScale !== undefined) return enterpriseAppliedScale`)
   source = replace(source, 'function applyUiScale(value) {', `function publishEnterprisePaneTheme(colorScheme, scale, preference) {
   if (!window.enterpriseWorkbench || !['light', 'dark'].includes(colorScheme)) return
   const style = getComputedStyle(document.documentElement)
@@ -395,9 +725,32 @@ function currentThemeMode() {
 }
 
 function applyUiScale(value) {`)
-  source = replace(source, '  try { localStorage.setItem(UI_SCALE_KEY, String(scale)) }', `
-  publishEnterprisePaneTheme(document.documentElement.dataset.theme, scale, currentThemeMode())
-  try { localStorage.setItem(UI_SCALE_KEY, String(scale)) }`)
+  source = replace(source, '  try { localStorage.setItem(UI_SCALE_KEY, String(scale)) } catch { /* preview preference is optional */ }', `
+  if (window.enterpriseWorkbench) enterpriseAppliedScale = scale
+  if (!window.enterpriseWorkbench || !document.body.classList.contains('solo')) {
+    publishEnterprisePaneTheme(document.documentElement.dataset.theme, scale, currentThemeMode())
+    try { localStorage.setItem(UI_SCALE_KEY, String(scale)) } catch { /* preference is optional */ }
+  }`)
+  source = replace(source, "  try { localStorage.setItem(UI_MOTION_KEY,", `  if (window.enterpriseWorkbench) {
+    if (document.body.classList.contains('solo')) return
+    window.enterpriseWorkbench.setPanelMotion(enabled)
+  }
+  try { localStorage.setItem(UI_MOTION_KEY,`)
+  source = replace(source, `    let motionEnabled = true
+    try { motionEnabled = localStorage.getItem(UI_MOTION_KEY) !== 'off' } catch { /* default on */ }
+    motion.checked = motionEnabled`, `    if (window.enterpriseWorkbench) {
+      motion.checked = !document.documentElement.classList.contains('reduce-motion')
+    } else {
+      try { motion.checked = localStorage.getItem(UI_MOTION_KEY) !== 'off' } catch { motion.checked = true }
+    }`)
+  source = replace(source, '  applyUiMotion(motionEnabled)', `  applyUiMotion(motionEnabled)
+  if (window.enterpriseWorkbench && document.body.classList.contains('solo')) {
+    const off = window.enterpriseWorkbench.onPanelAppearance(({ scale, motion }) => {
+      if (scale !== undefined) applyUiScale(scale)
+      if (typeof motion === 'boolean') applyUiMotion(motion)
+    })
+    window.addEventListener('unload', off, { once: true })
+  }`)
   source = replace(source, '  currentTab = scene.id', `  currentTab = scene.id
   window.enterpriseWorkbench?.activateLocalScene(scene.id)`)
   source = replace(source, "    for (const item of [...overflowed()].reverse()) restoreAction(item)\n    for (const separator", `
@@ -411,6 +764,32 @@ function applyUiScale(value) {`)
   source = replace(source, "  window.addEventListener('resize', () => { if (opened) closeMenu(); syncOverflow() })", `
   window.addEventListener('enterprise-account-presentation', syncOverflow)
   window.addEventListener('resize', () => { if (opened) closeMenu(); syncOverflow() })`)
+  // loadFile can finish while the renderer is still awaiting the scene list.
+  // Only present readiness. Never defer or replay a click into a different account.
+  source = replace(source, 'async function boot() {', `let finishSidebarStartup
+async function boot() {`)
+  source = replace(source, '  await ensureBusinessBridge()', `  if (window.enterpriseWorkbench && !window.businessBridge?.isDesktop?.()
+      && new URLSearchParams(location.search).get('solo') !== '1') {
+    const toggle = document.getElementById('ui-sidebar-toggle')
+    const progress = document.getElementById('enterprise-dsh-progress')
+    toggle.disabled = true
+    toggle.setAttribute('aria-busy', 'true')
+    progress.textContent = '正在准备侧栏…'
+    progress.hidden = false
+    finishSidebarStartup = failed => {
+      finishSidebarStartup = undefined
+      toggle.disabled = failed
+      toggle.removeAttribute('aria-busy')
+      progress.hidden = !failed
+      progress.textContent = failed ? '工作台初始化失败，侧栏暂不可用。' : ''
+      if (failed) progress.classList.add('failed')
+    }
+  }
+  await ensureBusinessBridge()`)
+  source = replace(source, '  initSidebarOverlay()', `  initSidebarOverlay()
+  finishSidebarStartup?.(false)`)
+  source = replace(source, 'boot().catch(async error=>{', `boot().catch(async error=>{
+  finishSidebarStartup?.(true)`)
   source = replace(source, 'function initSidebarOverlay() {', `let enterpriseNativeAccount = false
 let enterprisePersonalConnection = false
 let enterpriseServerConnection = false
@@ -418,6 +797,7 @@ let enterpriseErpNextStatus = false
 let enterprisePluginNavigation = false
 let enterpriseWorkbenchMemory = false
 let enterpriseApplicationMenus = false
+let enterpriseOwnerQuit = false
 let enterpriseLocalOwnerEdition = false
 let enterpriseLocalOwnerServer = false
 let enterpriseSourceEditor
@@ -435,24 +815,47 @@ function initSidebarOverlay() {
     placeTitle()
     toggle.setAttribute('aria-label', label)
     toggle.title = label
+    const focusSidebar = () => {
+      if (toggle.disabled || document.hidden || document.hasFocus?.() === false) return
+      if (document.body && document.activeElement === document.body) toggle.focus()
+    }
     bridge.onAccountState(open => {
       document.body.classList.toggle('enterprise-account-visible', open)
+      applyAccountTitleTheme(open, enterpriseAccountTheme)
       window.dispatchEvent(new Event('enterprise-account-presentation'))
       toggle.setAttribute('aria-expanded', String(open))
       back.hidden = !open
-      if (!open) toggle.focus()
+      if (!open) focusSidebar()
     })
-    const switchAccount = async () => {
-      const message = back.hidden ? '正在打开 DSH 工作区…' : '正在返回工作台…'
+    const switchAccount = async event => {
+      cancelPrepare()
+      clearTimeout(idlePrepare)
+      const returning = !back.hidden
+      const message = returning ? '正在返回工作台…' : '正在打开 DSH 工作区…'
       const done = beginNativeWorkspace(message)
       if (!done) return
       setStatus(message, false)
-      try {
-        if (!await bridge.toggleAccount()) setStatus('原生工作区暂不可用。', true)
-        else setStatus('企业工作区', false)
-      } catch { setStatus('原生工作区暂不可用。', true) }
-      finally { done() }
+      let opened = false
+      try { opened = await bridge.toggleAccount() }
+      catch { /* Keep a visible retry message in the desktop title bar. */ }
+      finally { done(opened ? '' : 'DSH 工作区未打开，请重试。') }
+      // The account-state event can arrive while both controls are still disabled.
+      if (back.hidden && (returning || (!opened && event?.detail === 0))) focusSidebar()
+      setStatus(opened ? '企业工作区' : '原生工作区暂不可用。', !opened)
     }
+    // Only the local owner can prepare in idle time. The main process checks
+    // available memory, foreground work, edition and current authorization.
+    const idlePrepare = enterpriseLocalOwnerEdition && !enterpriseLocalOwnerServer
+      ? setTimeout(() => {
+          if (!document.hidden) bridge.prepareAccount?.(true)
+        }, 2200) : undefined
+    let prepareTimer
+    const cancelPrepare = () => clearTimeout(prepareTimer)
+    toggle.addEventListener('pointerenter', () => {
+      cancelPrepare()
+      prepareTimer = setTimeout(() => bridge.prepareAccount?.(), 280)
+    })
+    toggle.addEventListener('pointerleave', cancelPrepare)
     toggle.addEventListener('click', switchAccount)
     back.addEventListener('click', switchAccount)
     return
@@ -466,6 +869,55 @@ function initSidebarOverlay() {
   }`)
   source = replace(source, 'const native = () => window.businessBridge?.isDesktop?.() === true\n  const winAction = action => window.businessBridge?.windowAction?.(action)', `const native = () => Boolean(window.enterpriseWorkbench) || window.businessBridge?.isDesktop?.() === true
   const winAction = action => (window.enterpriseWorkbench || window.businessBridge)?.windowAction?.(action)`)
+  // The tools list is replaced when opening appearance. Keep keyboard focus
+  // on its controls and return it to the right launcher when the list is gone.
+  source = replace(source, 'function openModal(title, bodyBuilder) {', `let releaseAppearanceFocus
+function openModal(title, bodyBuilder) {
+  const opener = document.activeElement
+  const returning = Boolean(releaseAppearanceFocus)
+  releaseAppearanceFocus?.()`)
+  source = replace(source, "  $('#modal-mask').style.display = 'flex'\n}\nfunction closeModal() {", `  $('#modal-mask').style.display = 'flex'
+  if (returning && title === '工作台工具') {
+    body.querySelector('[aria-label="打开界面大小与动效"]')?.focus({ preventScroll: true })
+  }
+  const scale = body.querySelector('select[aria-label="界面大小"]')
+  if (!window.enterpriseWorkbench || !scale) return
+  const dialog = body.closest('.modal')
+  dialog.setAttribute('role', 'dialog')
+  dialog.setAttribute('aria-modal', 'true')
+  dialog.setAttribute('aria-labelledby', 'modal-title')
+  const onKey = event => {
+    if (event.defaultPrevented || event.isComposing) return
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      closeModal()
+    } else if (event.key === 'Tab') {
+      const controls = [...dialog.querySelectorAll('button,select,input')]
+        .filter(node => !node.disabled && node.tabIndex >= 0 && node.getClientRects().length)
+      const first = controls[0], last = controls.at(-1)
+      if (document.activeElement === (event.shiftKey ? first : last)) {
+        event.preventDefault()
+        const next = event.shiftKey ? last : first
+        next?.focus()
+      }
+    }
+  }
+  dialog.addEventListener('keydown', onKey)
+  releaseAppearanceFocus = (restore = false) => {
+    releaseAppearanceFocus = undefined
+    dialog.removeEventListener('keydown', onKey)
+    for (const attr of ['role', 'aria-modal', 'aria-labelledby']) dialog.removeAttribute(attr)
+    if (restore) {
+      const target = opener?.isConnected && opener !== document.body && !dialog.contains(opener)
+        ? opener : $('#btn-tools')
+      target?.focus({ preventScroll: true })
+    }
+  }
+  scale.focus({ preventScroll: true })
+}
+function closeModal() {
+  releaseAppearanceFocus?.(true)`)
   source = replace(source, 'function showAppearanceSettings() {', `function enterpriseConnectionLabel() {
   return enterpriseServerConnection ? '公网发布' : '服务器与账号'
 }
@@ -484,29 +936,38 @@ function openEnterpriseConnection() {
 
 function showLocalOwnerProvider() {
   openModal('DeepSeek API Key', body => {
-    const form = make('form')
+    const form = make('form', 'tl-owner-provider')
+    const label = make('label', '', 'API 密钥（选填）')
+    label.htmlFor = 'tl-owner-key'
     const key = make('input')
-    Object.assign(key, { type: 'password', autocomplete: 'off', spellcheck: false,
+    Object.assign(key, { type: 'password', autocomplete: 'off', spellcheck: false, id: label.htmlFor,
       required: true, maxLength: 1024, placeholder: '输入 DeepSeek API Key' })
-    key.setAttribute('aria-label', 'DeepSeek API Key')
-    const status = el('div', 'modal-note', '正在检查本机配置…')
+    const scope = make('p', '', '供本企业当前老板账号使用，密钥仅在当前 Windows 账号下加密保存。')
+    scope.id = 'tl-owner-scope'
+    const restart = make('p', '', enterpriseApplicationMenus && enterpriseOwnerQuit
+      ? '更改后先保存工作，再从「工作台工具」→「应用 / 编辑」选择「退出织贸…」。重新打开后生效。仅收至托盘不会生效。'
+      : '更改后请先保存工作，彻底退出织贸再打开，新设置才会生效。')
+    restart.id = 'tl-owner-restart'
+    key.setAttribute('aria-describedby', scope.id + ' ' + restart.id)
+    const status = make('span')
     status.setAttribute('role', 'status')
-    const save = make('button', 'preview-action-open', '保存')
+    const save = make('button', '', '保存密钥')
     save.type = 'submit'
-    const remove = make('button', 'preview-action-open', '移除')
+    const remove = make('button', '', '移除密钥')
     remove.type = 'button'
-    form.append(key, save, remove)
-    body.append(el('div', 'modal-note', '选填。密钥仅在当前 Windows 账号下加密保存。'), form, status)
+    form.append(scope, el('div', 'tl-key-heading', label, status), key, restart,
+      el('div', 'tl-key-actions', remove, save))
+    body.append(form)
     async function update(operation, value) {
       key.disabled = save.disabled = remove.disabled = true
+      status.textContent = operation === 'describe' ? '正在检查…' : operation === 'set' ? '正在保存…' : '正在移除…'
       const result = await window.enterpriseWorkbench.localOwnerProvider(operation, value).catch(() => null)
       if (!form.isConnected) return
       if (!result) { status.textContent = '本机密钥设置暂不可用，请重新打开设置。'; return }
       key.disabled = save.disabled = false
       remove.disabled = !result.configured
       key.placeholder = result.configured ? '输入新密钥可替换' : '输入 DeepSeek API Key'
-      status.textContent = operation === 'describe' ? (result.configured ? '已在本机保存。' : '本机尚未保存。')
-        : (result.configured ? '已保存。重开工作台后生效。' : '已移除。重开工作台后生效。')
+      status.textContent = result.configured ? '本机已保存' : operation === 'unset' ? '已移除' : '本机未保存'
     }
     form.addEventListener('submit', event => {
       event.preventDefault()
@@ -529,6 +990,10 @@ function switchLocalOwnerEdition() {
 }
 
 function showAppearanceSettings(includeConnection = false, notice = '') {`)
+  source = replace(source, `el('div', 'modal-note', native
+        ? '缩放由桌面宿主应用到窗口与原生面板；动效仅控制此界面。'
+        : '设置仅保存在本地 UI 预览中，不修改系统显示设置或业务偏好。')`,
+    "el('div', 'modal-note', '调整工作台的文字和组件大小，不会改变 Windows 的显示设置。')")
   source = replace(source, "  openModal('界面大小与动效', body => {", `  openModal(includeConnection ? '设置' : '界面大小与动效', body => {
     if (notice) body.append(el('div', 'modal-note', notice))
     if (includeConnection) {
@@ -562,6 +1027,8 @@ function showAppearanceSettings(includeConnection = false, notice = '') {`)
   source = replace(source, 'function showAppsEditor() {', `function showAppsEditor() {
   if (enterpriseApplicationMenus) {
     openModal('应用 / 编辑', body => {
+      const actions = make('div', 'enterprise-app-menus')
+      body.append(actions)
       for (const [label, name] of [['应用', 'application'], ['编辑', 'edit']]) {
         const button = make('button', 'preview-action-open', '打开' + label + '菜单')
         button.type = 'button'
@@ -576,27 +1043,58 @@ function showAppearanceSettings(includeConnection = false, notice = '') {`)
           } catch { /* Report unavailable. */ }
           setStatus(label + '菜单暂不可用。', true)
         })
-        body.append(button)
+        actions.append(button)
+      }
+      if (enterpriseLocalOwnerEdition && enterpriseOwnerQuit) {
+        const exit = make('button', 'preview-action-open', '退出织贸…')
+        exit.type = 'button'
+        exit.setAttribute('aria-haspopup', 'dialog')
+        exit.addEventListener('click', async () => {
+          if (exit.disabled || !exit.isConnected) return
+          const rect = exit.getBoundingClientRect()
+          exit.disabled = true
+          try {
+            if (await window.enterpriseWorkbench.openApplicationMenu('quit', rect.left, rect.top, false)) return
+          } catch { /* Report unavailable. */ }
+          finally {
+            exit.disabled = false
+            if (exit.isConnected && document.activeElement === document.body) exit.focus({ preventScroll: true })
+          }
+          if (exit.isConnected) setStatus('退出请求暂不可用，请稍后重试。', true)
+        })
+        body.append(exit)
       }
     })
     return
   }`)
   source = replace(source, 'function showERPNextService() {', `let nativeWorkspacePending = false
+let nativeNoticeTimer
 function beginNativeWorkspace(message) {
   if (nativeWorkspacePending) return null
   nativeWorkspacePending = true
   const progress = document.getElementById('enterprise-dsh-progress')
   const buttons = ['ui-sidebar-toggle', 'enterprise-return-workbench'].map(id => document.getElementById(id))
+  window.clearTimeout?.(nativeNoticeTimer)
+  progress.classList?.remove('failed')
   progress.textContent = message
   progress.hidden = false
+  const slow = window.setTimeout?.(() => { progress.textContent = '正在准备首次会话，其他业务面板仍可使用。' }, 2500)
   for (const button of buttons) {
     button.disabled = true
     button.setAttribute('aria-busy', 'true')
   }
-  return () => {
+  return (error = '') => {
+    window.clearTimeout?.(slow)
     nativeWorkspacePending = false
-    progress.hidden = true
-    progress.textContent = ''
+    progress.hidden = !error
+    progress.textContent = error
+    if (error) {
+      progress.classList?.add('failed')
+      nativeNoticeTimer = window.setTimeout?.(() => {
+        progress.hidden = true
+        progress.textContent = ''
+      }, 8500)
+    }
     for (const button of buttons) {
       button.disabled = false
       button.removeAttribute('aria-busy')
@@ -616,10 +1114,12 @@ async function openEnterprisePluginManager() {
   const done = beginNativeWorkspace('正在打开 DSH 插件管理…')
   if (!done) return
   closeModal()
+  let opened = false
   try {
-    if (await window.enterpriseWorkbench.openPluginManager()) return
+    opened = await window.enterpriseWorkbench.openPluginManager()
+    if (opened) return
   } catch { /* Show the same retry message without transport details. */ }
-  finally { done() }
+  finally { done(opened ? '' : 'DSH 插件管理未打开，请重试。') }
   setStatus('DSH 插件管理暂不可用。', true)
 }
 
@@ -850,6 +1350,7 @@ function showERPNextService() {`)
     enterprisePluginNavigation = config.pluginNavigation === true
     enterpriseWorkbenchMemory = config.workbenchMemory === true
     enterpriseApplicationMenus = config.applicationMenus === true
+    enterpriseOwnerQuit = config.ownerQuit === true
     enterpriseLocalOwnerEdition = config.localOwnerEdition === true
     enterpriseLocalOwnerServer = enterpriseLocalOwnerEdition && config.mode === 'server'
     if (enterpriseApplicationMenus) {
@@ -927,7 +1428,8 @@ function showERPNextService() {`)
           if (localFileScenes.has(scene.id) && ['files', 'preview'].includes(panel.hostPanelId)) {
             const enterpriseFileRoute = routes.has(surfaceId) && (panel.hostPanelId === 'preview' ? '交付预览'
               : config.businessFilePanels.includes(surfaceId) ? '业务资料' : '工作簿')
-            return { ...panel, surfaceId, enterpriseFileRoute, enterpriseType: 'enterprise-local-files' }
+            return { ...panel, surfaceId, enterpriseFileRoute, enterpriseType: 'enterprise-local-files',
+              localFilesUntouched: config.untouchedLocalFileScenes?.includes(scene.id) === true }
           }
           return { ...panel, surfaceId,
             workflowPopout: config.workflowPopout && surfaceId === 'agent-center/business-main',
@@ -946,8 +1448,7 @@ function showERPNextService() {`)
       'user-profile': '已上传原件与核对结果', products: config.owner ? '商品与选品' : '产品资料库', customers: config.owner ? '客户与跟进' : '客户名录',
       'order-production': '订单跟进', deliverables: '交付版本', runs: '任务运行记录',
     }
-    const names = { 'user-profile': '资料导入与核对', deliverables: '交付管理', 'agent-center': '工作流',
-      'order-production': '订单跟进', ...(config.registrar ? { center: '工厂登记' } : {}) }
+    const names = (${sceneTitleOverrides.toString()})(config.registrar)
     data.scenes = data.scenes.map(scene => {
       const kept = scene.panels.filter(panel => panel.enterpriseType !== 'enterprise-unavailable')
       const panels = kept.map((panel, i) => {
@@ -969,6 +1470,20 @@ function showERPNextService() {`)
         if (i === 0) return { ...panel, title, col: 1, row: 1, w: scene.cols - 1, h: scene.rows }
         return { ...panel, title, col: scene.cols, row: 1 + offset(i - 1), w: 1, h: offset(i) - offset(i - 1) }
       })
+      if (scene.id === 'erpnext' && config.mode === 'personal' && config.owner && config.erpnextStatus
+          && panels.length === 1 && panels[0].surfaceId === 'erpnext/business-main') {
+        const seat = config.erpnextCenter && config.assistantSeats?.find(item =>
+          item.id === 'center/native-chat' && item.fixed && item.roleId === 'center')
+        if (seat) {
+          // Only show the existing conversation. Do not add a role chooser or a mail view.
+          panels[0] = { ...panels[0], w: 3 }
+          panels.push({ id: 'erp-center', title: '共享中心助手', type: 'chat', roleId: seat.roleId,
+            surfaceId: seat.id, enterpriseType: 'enterprise-surface', assistantPopout: true,
+            col: 4, row: 1, w: 1, h: 4 })
+        } else {
+          panels[0] = { ...panels[0], title: panels[0].title + ' · 中心助手不可用' }
+        }
+      }
       return { ...scene, name: names[scene.id] || scene.name, panels }
     }).filter(scene => scene.panels.length)
     document.getElementById('brand-tip').textContent = '织贸工作台 · 企业工作区'
@@ -1013,4 +1528,4 @@ function showERPNextService() {`)
 }
 
 module.exports = { stageRenderer }
-if (require.main === module) stageRenderer(process.argv[2])
+if (require.main === module) stageRenderer(process.argv[2], process.argv[3])

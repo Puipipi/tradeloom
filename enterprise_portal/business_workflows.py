@@ -3,11 +3,13 @@ from urllib.parse import urlencode
 
 from django.core import signing
 from django.core.paginator import Paginator
-from django.db.models import Prefetch, Q
-from django.db.models.functions import Coalesce
+from django.db import transaction
+from django.db.models import Prefetch, Q, Window
+from django.db.models.functions import Coalesce, RowNumber
 from django.http import Http404, HttpResponse, HttpResponseBadRequest, HttpResponseForbidden
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
+from django.utils.html import format_html
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_protect
 from django.views.decorators.http import require_GET, require_POST
@@ -24,7 +26,9 @@ from workbench.delivery.service import (
     review_delivery_bundle,
 )
 from workbench.delivery.storage import DeliveryStorageError, read_task_image
-from workbench.models import EventLog, HumanReview, Product, SubTask, Task, TaskFile, WorkflowStep, WorkflowTask
+from workbench.models import (
+    EventLog, HumanReview, Product, SubTask, Task, TaskFile, WorkflowStep, WorkflowTask,
+)
 from workbench.views import AGENT_ROLE_LABELS, STATUS_LABELS, STEP_LABELS, TASK_TYPE_LABELS
 from workbench.workflows.dispatch_target import resolve_dispatch_target
 from workbench.workflows.execution import DispatchTargetNotFound, dispatch_saved_subtask
@@ -45,8 +49,9 @@ from workbench.workflows.orchestrator import (
 from workbench.workflows.review_images import (
     MAX_IMAGE_BYTES, ReviewImageConflict, upload_review_image, validate_upload_credential,
 )
-from workbench.workflows.validation import frozen_image_candidates_for_review
+from workbench.workflows.validation import ReviewImageChanged, frozen_image_candidates_for_review, matches_review_image
 
+from .delivery_receipts import workflow_receipts
 from .delivery_versions import workflow_delivery_review
 from .email_login import is_verified_enterprise_session
 from .policy import can_view_business_workflows
@@ -69,6 +74,35 @@ def workflow_access_denial(request):
     if not can_view_business_workflows(request.user):
         return HttpResponseForbidden("无权读取业务工作流。")
     return None
+
+
+def _workflow_html_navigation(request):
+    # The detail page defaults to HTML on a plain GET. An explicit API wildcard is ambiguous.
+    if request.method == "GET" and "Accept" not in request.headers and not request.content_type:
+        return True
+    if request.method == "POST" and request.content_type != "application/x-www-form-urlencoded":
+        return False
+    if not request.accepted_types:
+        return False
+    preferred = request.accepted_types[0]
+    return (preferred.main_type, preferred.sub_type) == ("text", "html")
+
+
+def _workflow_page_denial(request):
+    denied = workflow_access_denial(request)
+    if denied is not None and denied.status_code == 403 and _workflow_html_navigation(request):
+        return render(request, "enterprise_portal/portal_access_denied.html", {
+            "reason": "无权读取业务工作流。",
+        }, status=403)
+    return denied
+
+
+def _delivery_conflict(request, workflow_id, reason):
+    if not _workflow_html_navigation(request):
+        return HttpResponse(reason, status=409)
+    return render(request, "enterprise_portal/workflow_delivery_conflict.html", {
+        "workflow_id": workflow_id, "reason": reason,
+    }, status=409)
 
 
 def _workflows():
@@ -97,8 +131,25 @@ def workflow_list(request):
     page = Paginator(_workflows(), 25).get_page(request.GET.get("page"))
     return render(request, "enterprise_portal/business_workflows.html", {
         "page": page,
-        "rows": [_summary(row) for row in page],
+        "rows": [{**_summary(row), "receipt_note": row["receipt_note"]} for row in _list_rows(page)],
     })
+
+
+def _verified_delivery_ids(workflow_ids):
+    return {task for task, evidence in workflow_receipts(workflow_ids).items() if evidence["verified"]}
+
+
+def _list_rows(rows):
+    completed = {row["id"] for row in rows if row["status"] == "completed"}
+    verified = _verified_delivery_ids(completed)
+    for row in rows:
+        label = STEP_LABELS.get(row["current_step"], "其他业务步骤")
+        note = ""
+        if row["id"] in verified:
+            label, note = "工作流已完成", "本版内部交付完成回执已核实"
+        elif row["id"] in completed:
+            label = note = "内部交付完成回执待核实"
+        yield {**row, "current_step_label": label, "receipt_note": note}
 
 
 def _local_plan(workflow_id):
@@ -173,12 +224,13 @@ def _generation_form(user, workflow_id, status, current_step):
 @require_GET
 @never_cache
 def workflow_detail(request, workflow_id):
-    denied = workflow_access_denial(request)
+    denied = _workflow_page_denial(request)
     if denied is not None:
         return denied
 
     row = get_object_or_404(_workflows(), pk=workflow_id)
     workflow = _summary(row)
+    workflow["is_cancelled"] = row["status"] == "cancelled"
     task_nodes = SubTask.objects.filter(task_id=workflow_id).only(
         "id", "agent_role", "status",
     ).order_by("created_at", "id").prefetch_related(
@@ -199,23 +251,31 @@ def workflow_detail(request, workflow_id):
     steps = []
     saved_steps = WorkflowStep.objects.filter(task_id=workflow_id).order_by(
         "created_at", "id",
-    ).values_list("step_key", "status", "attempt")
-    for key, status, attempt in saved_steps:
+    ).values_list("id", "step_key", "status", "attempt", "started_at", "finished_at")
+    for step_id, key, status, attempt, started, finished in saved_steps:
         prefix, _, target = key.partition(":")
         number = numbers.get(target) if prefix == "subtask" else None
         label = STEP_LABELS.get(key, "其他步骤")
         if number is not None:
             label = f"任务 {number} · {nodes[number - 1]['label']}"
         steps.append({
+            "id": step_id if started or finished else None,
             "label": label,
             "status": STATUS_LABELS.get(status, "未知状态"),
             "attempt": attempt,
         })
-    delivery_review = workflow_delivery_review(workflow_id, row["status"], row["current_step"])
+    evidence = workflow_receipts([workflow_id])[workflow_id]
+    delivery_review = workflow_delivery_review(
+        workflow_id, row["status"], row["current_step"], review_ids=request.GET.getlist("review"),
+        evidence=evidence,
+    )
+    completed = row["status"] == "completed"
     return render(request, "enterprise_portal/business_workflows.html", {
         "workflow": workflow,
         "nodes": nodes,
         "steps": steps,
+        "history_route": ("enterprise-workbench-runs" if request.GET.getlist("history") == ["pane"]
+                          else "enterprise-workflow-runs"),
         "dispatch_confirmation": _dispatch_confirmation(request.user, workflow_id, row["status"]),
         "english_review": (
             review_panel(request.user, workflow_id, row["batch_id"], row["status"])
@@ -223,9 +283,14 @@ def workflow_detail(request, workflow_id):
         ),
         "generation_form": _generation_form(request.user, workflow_id, row["status"], row["current_step"]),
         "delivery_review": delivery_review,
-        "delivery_completed": row["status"] == "completed" and row["current_step"] == "completed",
+        "delivery_evidence": None if delivery_review and delivery_review.get("historical") else evidence,
+        "delivery_completed": completed,
+        "show_delivery_receipt": bool((completed or (delivery_review and delivery_review.get("approved")))
+                                      and (not delivery_review or not delivery_review.get("historical"))),
+        "delivery_receipt_matches": bool(completed and delivery_review and delivery_review.get("approved")
+                                         and evidence["verified"]),
         "can_complete_delivery": (
-            row["status"] == "running" and row["current_step"] == "complete_workflow"
+            row["status"] == "running" and row["current_step"] == "complete_workflow" and evidence["can_complete"]
             and bool(delivery_review and delivery_review.get("approved"))
         ),
     })
@@ -241,6 +306,36 @@ def _pane_status(status):
     }
 
 
+RUN_ORDER = (Coalesce("started_at", "finished_at").desc(), "id")
+
+
+def _recorded_steps():
+    return WorkflowStep.objects.filter(Q(started_at__isnull=False) | Q(finished_at__isnull=False))
+
+
+def _latest_subtask_attempts(rows):
+    # Match the history view even when a node's last attempt is on a later page.
+    if not rows:
+        return {}
+    scope = Q()
+    for row in rows:
+        scope |= Q(task_id=row["task_id"], step_key=f"subtask:{row['id']}")
+    steps = _recorded_steps().filter(scope).order_by().alias(
+        position=Window(RowNumber(), partition_by=["task_id", "step_key"], order_by=RUN_ORDER),
+    ).filter(position=1).values("id", "task_id", "step_key", "attempt", "status", "started_at", "finished_at")
+    return {
+        (step["task_id"], step["step_key"]): {
+            "latest_step_id": step["id"],
+            "latest_attempt": {
+                "attempt": step["attempt"],
+                "started_at": step["started_at"],
+                "finished_at": step["finished_at"],
+                **_pane_status(step["status"]),
+            },
+        } for step in steps
+    }
+
+
 @require_GET
 @never_cache
 def workbench_workflow_plan(request):
@@ -251,6 +346,14 @@ def workbench_workflow_plan(request):
     workflows = _workflows()
     visible_workflows = workflows.order_by().values("id")
     subtasks = SubTask.objects.filter(task_id__in=visible_workflows).order_by("-updated_at", "id")
+    # Number within the full workflow, as in its detail and history views. The
+    # recent-update order and page limit only select which numbers are visible.
+    visible_subtasks = list(subtasks.annotate(
+        task_number=Window(RowNumber(), partition_by=["task_id"], order_by=["created_at", "id"]),
+    ).values(
+        "id", "task_id", "task_number", "agent_role", "status", "retry_count", "task__batch__title",
+    )[:PANE_LIST_LIMIT])
+    attempts = _latest_subtask_attempts(visible_subtasks)
     reviews = HumanReview.objects.filter(
         task_id__in=visible_workflows, status__in=("pending", "submitted"),
     ).order_by("-updated_at", "id")
@@ -268,18 +371,19 @@ def workbench_workflow_plan(request):
             "detail_url": reverse("enterprise-workflow-detail", args=[row["id"]]),
             "batch": {"title": row["batch__title"]},
             "task_type_label": TASK_TYPE_LABELS.get(row["task_type"], "业务工作流"),
-            "current_step_label": STEP_LABELS.get(row["current_step"], "其他业务步骤"),
+            "current_step_label": row["current_step_label"],
             **_pane_status(row["status"]),
-        } for row in workflows[:PANE_LIST_LIMIT]],
+        } for row in _list_rows(workflows[:PANE_LIST_LIMIT])],
         "subtasks": [{
             "detail_url": reverse("enterprise-workflow-detail", args=[row["task_id"]]),
             "agent_role_label": AGENT_ROLE_LABELS.get(row["agent_role"], "其他任务"),
+            "task_number": row["task_number"],
             "retry_count": row["retry_count"],
             "batch_title": row["task__batch__title"],
+            "task_id": row["task_id"],
+            **attempts.get((row["task_id"], f"subtask:{row['id']}"), {"latest_attempt": None}),
             **_pane_status(row["status"]),
-        } for row in subtasks.values(
-            "task_id", "agent_role", "status", "retry_count", "task__batch__title",
-        )[:PANE_LIST_LIMIT]],
+        } for row in visible_subtasks],
         "workflow_reviews": [{
             "workflow_url": reverse("enterprise-workflow-detail", args=[row["task_id"]]),
             "batch_title": row["task__batch__title"],
@@ -290,13 +394,40 @@ def workbench_workflow_plan(request):
 
 def _run_page(request):
     # A batch-level AgentRun or a global EventLog does not establish workflow scope.
-    queryset = WorkflowStep.objects.filter(
-        Q(started_at__isnull=False) | Q(finished_at__isnull=False),
+    queryset = _recorded_steps().filter(
         task_id__in=_workflows().order_by().values("id"),
-    ).order_by(Coalesce("started_at", "finished_at").desc(), "id").values(
-        "task_id", "task__batch__title", "step_key", "status", "attempt", "started_at", "finished_at",
     )
-    return Paginator(queryset, PANE_LIST_LIMIT).get_page(request.GET.get("page"))
+    # Keep an invalid or stale selection empty. Never fall back to a sibling attempt.
+    focused = "task_id" in request.GET or "step_id" in request.GET
+    if focused:
+        task_ids = request.GET.getlist("task_id")
+        step_ids = request.GET.getlist("step_id")
+        if (
+            len(task_ids) == len(step_ids) == 1
+            and all(0 < len(v) <= 32 and "\x00" not in v for v in (task_ids[0], step_ids[0]))
+        ):
+            queryset = queryset.filter(task_id=task_ids[0], pk=step_ids[0])
+        else:
+            queryset = queryset.none()
+    queryset = queryset.order_by(*RUN_ORDER).values(
+        "id", "task_id", "task__batch__title", "step_key", "status", "attempt", "started_at", "finished_at",
+    )
+    page = Paginator(queryset, PANE_LIST_LIMIT).get_page(request.GET.get("page"))
+    # Match workflow_detail's task numbering, even when earlier tasks aren't on this page.
+    attempts = {}
+    for row in page:
+        row["label"] = STEP_LABELS.get(row["step_key"], "其他业务步骤")
+        if row["step_key"].startswith("subtask:"):
+            attempts.setdefault((row["task_id"], row["step_key"]), []).append(row)
+    numbers = {}
+    tasks = SubTask.objects.filter(task_id__in={task_id for task_id, _ in attempts}).order_by(
+        "task_id", "created_at", "id",
+    ).values_list("task_id", "id", "agent_role")
+    for task_id, node_id, role in tasks.iterator():
+        numbers[task_id] = numbers.get(task_id, 0) + 1
+        for row in attempts.get((task_id, f"subtask:{node_id}"), ()):
+            row["label"] = f"任务 {numbers[task_id]} · {AGENT_ROLE_LABELS.get(role, '其他任务')}"
+    return page, focused
 
 
 @require_GET
@@ -306,18 +437,20 @@ def run_list(request):
     if denied is not None:
         return denied
 
-    page = _run_page(request)
+    page, focused = _run_page(request)
     rows = [{
+        "id": row["id"],
         "task_id": row["task_id"],
         "title": row["task__batch__title"],
-        "label": STEP_LABELS.get(row["step_key"], "其他业务步骤"),
+        "label": row["label"],
         "status": STATUS_LABELS.get(row["status"], "未知状态"),
+        "is_running": row["status"] == "running",
         "attempt": row["attempt"],
         "started_at": row["started_at"],
         "finished_at": row["finished_at"],
     } for row in page]
     return render(request, "enterprise_portal/business_workflows.html", {
-        "page": page, "runs": rows, "runs_page": True,
+        "page": page, "runs": rows, "runs_page": True, "focused_run": focused,
     })
 
 
@@ -328,14 +461,17 @@ def workbench_runs(request):
     if denied is not None:
         return denied
 
-    page = _run_page(request)
+    page, focused = _run_page(request)
     return render(request, "workbench/runs.html", {
         **PANE_CONTEXT,
         "run_page": page,
+        "focused_run": focused,
         "run_count": page.paginator.count,
         "runs": [{
+            "id": row["id"],
+            "task_id": row["task_id"],
             "detail_url": reverse("enterprise-workflow-detail", args=[row["task_id"]]),
-            "capability_label": STEP_LABELS.get(row["step_key"], "其他业务步骤"),
+            "capability_label": row["label"],
             "attempt": row["attempt"],
             "task": {"title": row["task__batch__title"]},
             "started_at": row["started_at"],
@@ -349,10 +485,10 @@ def workbench_runs(request):
 @csrf_protect
 @never_cache
 def review_workflow_delivery(request, workflow_id, step_id):
-    denied = workflow_access_denial(request)
+    denied = _workflow_page_denial(request)
     if denied is not None:
         return denied
-    get_object_or_404(_workflows(), pk=workflow_id)
+    workflow = get_object_or_404(_workflows(), pk=workflow_id)
     get_object_or_404(WorkflowStep.objects.only("id"), pk=step_id, task_id=workflow_id, step_key="generate_deliverables")
     decision = request.POST.getlist("decision")
     if decision not in (["approve"], ["reject"]):
@@ -362,7 +498,7 @@ def review_workflow_delivery(request, workflow_id, step_id):
     except DeliveryNotFound as exc:
         raise Http404 from exc
     except DeliveryConflict:
-        return HttpResponse("交付包已变化或尚不可审核。请返回工作流重新查看。", status=409)
+        return _delivery_conflict(request, workflow["id"], "交付包已变化或尚不可审核。请返回工作流重新查看。")
     detail = reverse("enterprise-workflow-detail", args=[workflow_id])
     query = urlencode({"review": step_id})
     # A fragment-only destination can leave Android WebView on the pre-review document.
@@ -373,16 +509,24 @@ def review_workflow_delivery(request, workflow_id, step_id):
 @csrf_protect
 @never_cache
 def complete_workflow_delivery(request, workflow_id):
-    denied = workflow_access_denial(request)
+    denied = _workflow_page_denial(request)
     if denied is not None:
         return denied
-    get_object_or_404(_workflows(), pk=workflow_id)
+    workflow = get_object_or_404(_workflows(), pk=workflow_id)
     try:
-        complete_workflow_with_deliverables(workflow_id)
+        # Reject ambiguous approvals before starting. Re-read the committed evidence in
+        # the same transaction so partial or stale receipts cannot acknowledge success.
+        with transaction.atomic():
+            evidence = workflow_receipts([workflow_id])[workflow_id]
+            if not (evidence["can_complete"] or evidence["verified"]):
+                raise DeliveryConflict("请核对本版逐项批准及完成记录。")
+            complete_workflow_with_deliverables(workflow_id)
+            if not workflow_receipts([workflow_id])[workflow_id]["verified"]:
+                raise DeliveryConflict("本次内部交付完成回执不完整。")
     except DeliveryNotFound as exc:
         raise Http404 from exc
     except DeliveryConflict:
-        return HttpResponse("当前工作流尚不可完成。请返回工作流重新查看。", status=409)
+        return _delivery_conflict(request, workflow["id"], "当前工作流尚不可完成。请返回工作流重新查看。")
     detail = reverse("enterprise-workflow-detail", args=[workflow_id])
     return HttpResponse(status=303, headers={"Location": f"{detail}?delivery=completed#delivery-review"})
 
@@ -478,7 +622,12 @@ def _english_review_result(workflow_id, **result):
     return HttpResponse(status=303, headers={"Location": f"{detail}?{urlencode(result)}#english-review"})
 
 
-def _english_review_conflict():
+def _english_review_conflict(workflow_id=None, error=None):
+    if isinstance(getattr(error, "__cause__", None), ReviewImageChanged):
+        return HttpResponse(format_html(
+            '{} <a href="{}#english-review">返回工作流核对</a>', str(error),
+            reverse("enterprise-workflow-detail", args=[workflow_id]),
+        ), status=409)
     return HttpResponse("审核事项状态已变化。请返回工作流核对。", status=409)
 
 
@@ -526,8 +675,8 @@ def submit_workflow_english_review(request, workflow_id, review_id):
         )
     except ReviewNotFound as exc:
         raise Http404 from exc
-    except (ReviewSubmissionConflict, InvalidReviewSubmission):
-        return _english_review_conflict()
+    except (ReviewSubmissionConflict, InvalidReviewSubmission) as exc:
+        return _english_review_conflict(workflow_id, exc)
     return _english_review_result(workflow_id, answer=review.pk)
 
 
@@ -561,8 +710,8 @@ def apply_workflow_english_review(request, workflow_id):
         )
     except FactApplicationNotFound as exc:
         raise Http404 from exc
-    except (FactApplicationConflict, InvalidFactApplication):
-        return _english_review_conflict()
+    except (FactApplicationConflict, InvalidFactApplication) as exc:
+        return _english_review_conflict(workflow_id, exc)
     return _english_review_result(workflow_id, applied=receipt["center_plan_step_id"])
 
 
@@ -587,7 +736,11 @@ def preview_workflow_review_image(request, workflow_id, review_id, task_file_id)
     if candidate is None:
         raise Http404
     try:
-        content, mime_type, _ = read_task_image(candidate["stored_name"], candidate["original_name"])
+        content, mime_type, digest = read_task_image(candidate["stored_name"], candidate["original_name"])
+        if (review.status == "approved" or "reviewed" in request.GET) and not matches_review_image(
+            review, candidate, digest=digest,
+        ):
+            return _english_review_conflict()
     except (DeliveryStorageError, OSError) as exc:
         raise Http404("审核图片不可用。") from exc
     return _review_image_response(content, mime_type)

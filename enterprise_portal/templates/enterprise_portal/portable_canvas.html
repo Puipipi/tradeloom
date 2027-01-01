@@ -7,14 +7,14 @@
   <link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}">
   <link rel="stylesheet" href="{% static 'enterprise_portal/portal.css' %}">
   <link rel="stylesheet" href="{% static 'enterprise_portal/portable-canvas.css' %}">
-  <script defer src="{% static 'enterprise_portal/portable-canvas.js' %}"></script>
+  <script defer src="{% static 'enterprise_portal/portable-canvas.js' %}?v=leave1"></script>
 </head>
 <body class="portal portable-canvas-page">
   <header class="portal-header">
     <h1>便携工作流画布</h1>
     {% if canvas %}
-      <a href="{% url 'enterprise-portable-canvas' %}">返回便携画布</a>
-      <a href="{% url 'enterprise-workbench-workflow-canvas' %}?canvas={{ canvas.pk }}">在工作台查看</a>
+      <a data-portable-leave href="{% url 'enterprise-portable-canvas' %}">返回便携画布</a>
+      <a data-portable-leave href="{% url 'enterprise-workbench-workflow-canvas' %}?canvas={{ canvas.pk }}">在工作台查看</a>
     {% else %}
       <a href="{% url 'enterprise-workflows' %}">返回业务工作流</a>
       <a href="{% url 'enterprise-workbench-workflow-canvas' %}">在工作台查看</a>
@@ -23,6 +23,11 @@
   <main class="portal-content">
     {% if error %}<p role="alert">{{ error }}</p>{% endif %}
     {% if canvas %}
+      <div id="portable-question" role="group" aria-labelledby="portable-warning" hidden>
+        <p id="portable-warning">离开会丢失未保存的工作流修改。确定离开吗？</p>
+        <button type="button" id="portable-stay" aria-describedby="portable-warning">继续编辑</button>
+        <a class="button" id="portable-discard">放弃修改并离开</a>
+      </div>
       <section>
         <h2>{{ canvas.title }}</h2>
         <p>版本 {{ canvas.revision }} · {{ canvas.updated_at|date:"Y-m-d H:i" }}</p>
@@ -41,12 +46,33 @@
       </section>
       <section>
         <h2>编辑工作流</h2>
-        <form method="post" class="portable-workflow-form">
+        {% if previous %}
+          <h3>{% if previous.revision %}基于版本 {{ previous.revision }} 的未保存输入{% else %}未保存输入（版本未知）{% endif %}</h3>
+          <p>原表单提交了 {{ previous.rows|length }} 个节点。节点位置可能已改变，请逐项核对后在下方已保存版本上手动修改。</p>
+          <p>工作流标题：{{ previous.title }}</p>
+          <ol>
+            {% for row in previous.rows %}
+              <li>节点 {{ row.number }} · {{ row.title }} · 位置（{{ row.x }}，{{ row.y }}）</li>
+            {% endfor %}
+          </ol>
+          {% if previous.new_title %}<p>未添加的节点：{{ previous.new_kind }} · {{ previous.new_title }}</p>{% endif %}
+        {% endif %}
+        {% if error %}
+          <h3>已保存版本 {{ canvas.revision }} · {{ nodes|length }} 个节点</h3>
+          {% if not previous %}<p>上方画布仍是已保存版本。下方保留了未保存的输入，请修正后再提交。</p>{% endif %}
+          <p><a data-portable-leave href="{% url 'enterprise-portable-canvas-detail' canvas.pk %}">放弃本次输入，重新打开已保存版本</a></p>
+        {% endif %}
+        <form method="post" class="portable-workflow-form" id="portable-editor"{% if error %} data-pending{% endif %}>
+          <p id="portable-unsaved" role="status"{% if not error %} hidden{% endif %}>修改尚未保存。离开或刷新前请先保存。</p>
           {% csrf_token %}
           <input type="hidden" name="revision" value="{{ canvas.revision }}">
           <label for="canvas-title">工作流标题</label>
-          <input id="canvas-title" name="title" value="{{ canvas.title }}" maxlength="100" required>
+          <input id="canvas-title" name="title" value="{{ edit_title }}" maxlength="100" required>
           <button type="submit" name="operation" value="save">保存修改</button>
+          {% if canvas.deleted_parts %}
+            <button type="submit" name="operation" value="undo-delete">撤销删除</button>
+            <small>可恢复最近删除的节点和连线，下次保存后失效。</small>
+          {% endif %}
           <ol>
             {% for node in nodes %}
               <li id="canvas-node-{{ node.number }}">
@@ -68,10 +94,10 @@
               <legend>添加节点</legend>
               <label for="new-kind">节点类型</label>
               <select id="new-kind" name="new_kind">
-                {% for kind, label in draft_kinds.items %}<option value="{{ kind }}">{{ label }}</option>{% endfor %}
+                {% for kind, label in draft_kinds.items %}<option value="{{ kind }}"{% if kind == new_kind %} selected{% endif %}>{{ label }}</option>{% endfor %}
               </select>
               <label for="new-title">新节点名称</label>
-              <input id="new-title" name="new_title" maxlength="80">
+              <input id="new-title" name="new_title" value="{{ new_title }}" maxlength="80">
               <button type="submit" name="operation" value="add-node">添加并保存节点</button>
             </fieldset>
           {% endif %}
@@ -85,11 +111,11 @@
             {% if can_add_edge %}
               <label for="edge-from">起点</label>
               <select id="edge-from" name="edge_from">
-                {% for node in nodes %}<option value="{{ forloop.counter0 }}">{{ node.number }} · {{ node.title }}</option>{% endfor %}
+                {% for node in nodes %}<option value="{{ forloop.counter0 }}"{% if forloop.counter0|stringformat:"s" == edge_from %} selected{% endif %}>{{ node.number }} · {{ node.title }}</option>{% endfor %}
               </select>
               <label for="edge-to">终点</label>
               <select id="edge-to" name="edge_to">
-                {% for node in nodes %}<option value="{{ forloop.counter0 }}"{% if forloop.counter == 2 %} selected{% endif %}>{{ node.number }} · {{ node.title }}</option>{% endfor %}
+                {% for node in nodes %}<option value="{{ forloop.counter0 }}"{% if forloop.counter0|stringformat:"s" == edge_to %} selected{% endif %}>{{ node.number }} · {{ node.title }}</option>{% endfor %}
               </select>
               <button type="submit" name="operation" value="add-edge">添加并保存连线</button>
             {% endif %}
@@ -99,7 +125,7 @@
     {% else %}
       <section>
         <h2>从桌面导入</h2>
-        <p>上传桌面工作流的 JSON 定义文件。导入会创建仅自己可见的副本，并保留节点和连线。执行配置与运行记录不会保存到副本。</p>
+        <p>导入后会新建一份仅自己可见的草稿，不会更改原画布。<br>保留节点和连线，不导入执行配置或运行记录。</p>
         <form method="post" enctype="multipart/form-data" class="portable-workflow-form">
           {% csrf_token %}
           <label for="desktop-definition">桌面工作流 JSON 文件</label>

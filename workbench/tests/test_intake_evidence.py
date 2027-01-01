@@ -288,15 +288,24 @@ class IntakeEvidenceApiTests(TransactionTestCase):
         record = accepted.json()["evidence"]
         self.assertEqual(record["status"], "unverified")
         self.assertEqual(record["summary"], "summary_only")
+        self.assertEqual(record["candidate_id"], candidate["id"])
+        self.assertEqual(record["narrative_source_id"], narrative_id)
+        self.assertEqual((record["line_start"], record["line_end"]), (1, 2))
         self.assertNotIn(content.decode("utf-8"), json.dumps(accepted.json(), ensure_ascii=False))
         detail = self.client.get(f"/api/intake/candidates/{candidate['id']}")
         self.assertEqual(detail.status_code, 200)
-        self.assertEqual(set(detail.json()), {"ok", "candidate", "links", "links_next_offset"})
-        self.assertIsNone(detail.json()["links_next_offset"])
+        self.assertEqual(detail.json(), {
+            "ok": True, "candidate": candidate, "links": [], "links_next_offset": None,
+            "applications": [], "applications_next_offset": None,
+        })
         listing = self.client.get(f"/api/intake/candidates/{candidate['id']}/evidence")
         self.assertEqual(listing.status_code, 200, listing.content)
-        self.assertEqual([item["id"] for item in listing.json()["evidence"]], [record["id"]])
+        self.assertEqual(listing.json()["evidence"], [record])
         self.assertNotIn(content.decode("utf-8"), listing.content.decode("utf-8"))
+        for response in (accepted, detail, listing):
+            payload = json.dumps(response.json(), ensure_ascii=False)
+            for line in content.decode("utf-8").splitlines():
+                self.assertNotIn(line, payload)
 
     def test_narrative_same_key_with_different_bytes_conflicts(self):
         def upload(content):

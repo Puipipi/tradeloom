@@ -1,13 +1,96 @@
 <section class="panel" id="followups" data-testid="customer-followups">
-  <div class="panel-heading"><h2>跟进记录</h2>{% if communications.0.next_follow_up_on %}<span class="followup-next">下次跟进 {{ communications.0.next_follow_up_on|date:"Y-m-d" }}</span>{% endif %}</div>
+  <div class="panel-heading"><h2>跟进记录</h2>{% if followup_paused %}<span>已暂停主动联系</span>{% elif current_communication.next_follow_up_on %}<span data-current-due="{{ current_communication.next_follow_up_on|date:'Y-m-d' }}" class="followup-next">{% if contact_windows.closure.remaining == 0 %}原计划回访{% else %}下次跟进{% endif %} {{ current_communication.next_follow_up_on|date:"Y-m-d" }}</span>{% endif %}</div>
+  {% include "workbench/enterprise_customer_intake.html" %}
+  {% include "workbench/enterprise_customer_loyalty.html" %}
+  <div data-testid="reply-monitor">
+    <p><strong>{{ reply_monitor.status }}</strong></p>
+    <p>最近我方联系 · {% if reply_monitor.outbound %}{{ reply_monitor.outbound|date:"Y-m-d" }}（距今 {{ reply_monitor.elapsed }} 天）{% else %}未登记{% endif %}
+     　最近客户回应 · {{ reply_monitor.inbound|date:"Y-m-d"|default:"未登记" }}
+     {% if reply_monitor.unknown %}　最近方向未注明 · {{ reply_monitor.unknown|date:"Y-m-d" }}{% endif %}</p>
+    <p>按本人登记的实际沟通日期核对，含已合并档案。客户来信或来电不一定针对同一话题。没有记录不能认定客户未回复或已退订。此处不判断订单沉默，也不自动安排联系。</p>
+  </div>
   {% if not crm_profile.archived %}
+  {% if contact_windows %}
+  {% with leave=contact_windows.closure %}
+  {% if leave %}
+  <p role="status">{% if leave.remaining %}客户还有 {{ leave.remaining }} 天开始休假{% else %}客户正在休假{% endif %} · 当地 {{ leave.start }}{% if leave.start != leave.end %} 至 {{ leave.end }}{% endif %}。请核对在途订单和交期。</p>
+  {% endif %}
+  {% endwith %}
+  <details class="crm-details"><summary>什么时候联系合适{% if contact_windows.windows %} · 北京 {{ contact_windows.windows.0.cn }}{% endif %}</summary>
+    {% if contact_windows.note %}<p>{{ contact_windows.note }}</p>
+    {% else %}
+      <p>{{ contact_windows.zone }} · 客户当地 {{ contact_windows.at }}。按约定星期、联系间隔和下次跟进日期推荐。{% if contact_windows.has_breaks %}已避开档案内登记的休假日期。{% else %}尚未登记休假日期。{% endif %}未登记的假期不自动排除。</p>
+      <form method="post" action="{% url 'enterprise-workbench-customer-detail' customer.id %}">
+        {% csrf_token %}<input type="hidden" name="operation" value="calendar_followup">
+        <input type="hidden" name="revision" value="{{ crm_revision }}">
+        {% for window in contact_windows.windows %}
+          <p>客户当地 {{ window.local }}（周{{ window.day }}） → 北京 {{ window.cn }}
+            <button type="submit" name="slot" value="{{ window.utc }}" class="button secondary small">下载日历提醒</button></p>
+        {% empty %}<p>暂时没有合适的时段，请核对休假日期和联系偏好。</p>{% endfor %}
+      </form>
+      <small>日历代号 {{ contact_windows.code }}，不含客户姓名和联系方式。需手动导入日历。仅提醒复核，不发信。客户改期或退订后，请同步移除已导入的提醒。</small>
+    {% endif %}
+    <a href="{{ tab_urls.profile }}&amp;edit=1">修改时区、休假和联系偏好</a>
+  </details>
+  {% endif %}
+  {% if update_form and not followup_paused %}
+  <details class="crm-details" id="update-draft"{% if update_form.is_bound %} open{% endif %}>
+    <summary>准备新品或资料更新草稿</summary>
+    <p>先确认客户愿意接收，再核对品名和语言。仅预览，不发信、不记录为已联系。</p>
+    <form method="post" action="{% url 'enterprise-workbench-customer-detail' customer.id %}#update-draft">
+      {% csrf_token %}<input type="hidden" name="operation" value="preview_update">
+      <input type="hidden" name="revision" value="{{ crm_revision }}">
+      {% include "workbench/enterprise_customer_fields.html" with form=update_form %}
+      <button type="submit" class="button secondary small">生成草稿</button>
+      <small>默认在本地生成。选择 AI 辅助时，仅将所选语言、主题、提问方向、语气及固定选项发给 DeepSeek，可能产生费用。不传品名、编码、客户资料或沟通内容。服务不可用时回到本地模板。</small>
+      <button type="submit" name="assist" value="deepseek_once" class="button secondary small">同意本次请求 · AI 辅助选句</button>
+    </form>
+    {% if update_preview %}
+      <p role="status">{% if draft_assisted %}AI 已选择开场和提问方式，正文由本地模板组合。{% elif draft_fallback %}AI 未配置或未能提供有效选项，已改用本地模板。{% else %}本地模板草稿。{% endif %}请核对后再使用。</p>
+      <label>主题<input readonly value="{{ update_preview.subject }}"></label>
+      <label>正文<textarea rows="8" readonly>{{ update_preview.body }}</textarea></label>
+      <p>实际联系后再记录沟通。若客户要求退订，请在档案中选择停止联系。</p>
+    {% endif %}
+  </details>
+  {% load static %}
+  <details class="crm-details" data-outreach-review hidden>
+    <summary>英文邮件校对 · 仅本页</summary>
+    <p>可粘贴开发信或跟进邮件。{% if update_preview and update_form.locale.value == 'en' %}已带入上方英文正文的副本。{% endif %}只按本地规则提示，不改原稿、不保存、不发送或安排发信。离页前请自行复制。</p>
+    <div class="crm-fields"><div>
+      <label>待核对的英文正文（最多 4000 字符）
+        <textarea rows="6" data-review-text autocomplete="off" spellcheck="false" translate="no" lang="en">{% if update_preview and update_form.locale.value == 'en' %}{{ update_preview.body }}{% endif %}</textarea>
+      </label>
+    </div></div>
+    <button type="button" data-review-check class="button secondary small">检查术语和表达</button>
+    <p role="status" data-review-note></p>
+    <div class="crm-fields" data-review-results></div>
+    <small>术语参考美国商务部国际贸易署的 Incoterms 与形式发票指南。价格、交期和条款均须人工核对。</small>
+  </details>
+  <script src="{% static 'workbench/customer-outreach-review.js' %}" defer></script>
+  {% endif %}
   <details class="crm-details"{% if communication_form.is_bound %} open{% endif %}>
     <summary data-testid="followup-add-toggle">＋ 记录一次沟通</summary>
-    <form method="post" data-testid="followup-form">
-      {% csrf_token %}<input type="hidden" name="operation" value="log_communication"><input type="hidden" name="revision" value="{{ crm_revision }}">
+    <form method="post" data-testid="followup-form" data-followup-editor autocomplete="off"{% if communication_form.is_bound %} data-pending{% endif %}>
+      <p>此处不保存草稿。请在实际沟通后保存跟进。双方往来可分条登记，不确定方向时留为未注明。</p>
+      <p role="status" data-followup-unsaved{% if not communication_form.is_bound %} hidden{% endif %}>跟进内容尚未保存，离开或刷新页面可能丢失。</p>
+      {% csrf_token %}<input type="hidden" name="operation" value="log_communication">
       {% include "workbench/enterprise_customer_fields.html" with form=communication_form %}
-      <button class="button primary small" type="submit" data-testid="followup-save">保存跟进</button>
-      <a class="button secondary small" href="{{ tab_urls.overview }}#followups">取消</a>
+      <p id="followup-date-scope">
+        本档案各话题共用一个手工跟进日期。{% with day=current_communication.next_follow_up_on|date:"Y-m-d" %}{% if day %}<span data-current-due="{{ day }}">{% if followup_paused %}原计划（已暂停）{% else %}已记录{% endif %} {{ day }}</span>。{% endif %}{% endwith %}
+        以沟通日期最新的一条为准，同日以最后保存的为准。若本条成为最新记录，“下次跟进”留空会清除原日期，填写会替换原日期。个人询盘提醒需单独处理。
+      </p>
+      {% if communication_conflict %}
+        <label><input type="checkbox" name="revision" value="{{ crm_revision }}" required autocomplete="off"> 我已核对跟进记录，确认需要新增这一条</label>
+      {% else %}
+        <input type="hidden" name="revision" value="{{ crm_revision }}">
+      {% endif %}
+      <button class="button primary small" type="submit" data-testid="followup-save" aria-describedby="followup-date-scope">保存跟进</button>
+      <a class="button secondary small" href="{{ tab_urls.overview }}#followups" data-followup-cancel>取消</a>
+      <div data-followup-question hidden>
+        <p id="followup-discard-question">要放弃这次填写的跟进内容吗？</p>
+        <button class="button secondary small" type="button" data-followup-stay aria-describedby="followup-discard-question">继续填写</button>
+        <a class="button secondary small" data-followup-discard href="{{ tab_urls.overview }}">放弃填写</a>
+      </div>
     </form>
   </details>
   {% endif %}
@@ -15,9 +98,11 @@
     {% for entry in communications %}
     {% if forloop.counter == 6 %}</ol><details class="crm-details"><summary>更多跟进记录 · 共 {{ communication_count }} 条，最多显示最近 50 条</summary><ol class="followup-list">{% endif %}
     <li class="followup-item"><div class="followup-head">
-      <strong>{{ entry.happened_on|date:"Y-m-d" }}</strong> {{ entry.get_channel_display }}
+      <strong>{{ entry.happened_on|date:"Y-m-d" }}</strong> {{ entry.get_channel_display }} · {{ entry.direction_label }}
       {% if entry.resolves_id %} · 已完成关联建议{% endif %}
-      {% if entry.next_follow_up_on %} · 下次跟进 {{ entry.next_follow_up_on|date:"Y-m-d" }}{% endif %}
+      {% if entry.next_follow_up_on %} · {% with day=entry.next_follow_up_on|date:"Y-m-d" %}
+        {% if entry.pk != current_communication.pk %}当时计划 {{ day }}{% elif followup_paused %}原计划（已暂停） {{ day }}{% else %}<span data-current-due="{{ day }}">下次跟进 {{ day }}</span>{% endif %}
+      {% endwith %}{% endif %}
     </div><p>{{ entry.summary }}</p></li>
     {% empty %}<li>暂无沟通记录。</li>{% endfor %}
   </ol>{% if communication_count > 5 %}</details>{% endif %}

@@ -100,8 +100,11 @@ test('managed entry isolates environment, validates receipt, and imports main wi
   await mkdir(runtimeApp, { recursive: true })
   await mkdir(path.join(runtimeApp, 'lib'), { recursive: true })
   await writeFile(path.join(runtimeApp, 'lib', 'main.js'), fx.appMain)
-  const env = { LOCALAPPDATA: fx.paths.localAppData, DSH_HOME: fx.paths.home, DSH_AGENTS_HOME: fx.paths.agentsHome,
-    TRADELOOM_DSH_APP_HOME: fx.paths.home, DSH_API_KEY: 'sentinel', TRADELOOM_EXTERNAL_SUPERVISOR: '1' }
+  const nativeBridgeKey = coreApi.createNativeBridgeKey()
+  const env = coreApi.buildDesktopChildEnvironment({}, fx.paths, {
+    runtimePath: fx.runtime, host: fx.manifest.hostAddress, port: 3088, nativeBridgeKey,
+  })
+  env.DSH_API_KEY = 'sentinel'
   const processEnv = { ...env }
   const { deps, calls } = dependencies(fx, { importMain: async () => {
     calls.imports += 1
@@ -110,6 +113,7 @@ test('managed entry isolates environment, validates receipt, and imports main wi
     assert.equal(processEnv.DSH_WORKSPACE, fx.paths.workspace)
     assert.equal(processEnv.LOCALAPPDATA, fx.paths.localAppData)
     assert.equal(processEnv.DSH_API_KEY, undefined)
+    assert.equal(processEnv[coreApi.NATIVE_BRIDGE_ENV], nativeBridgeKey)
     assert.equal(calls.cwd, fx.workspace)
   } })
   const result = await bootstrapDesktop({ env, processEnv, appPath: runtimeApp, resourcesPath: path.dirname(fx.resourceRoot), platform: process.platform, deps })
@@ -118,6 +122,20 @@ test('managed entry isolates environment, validates receipt, and imports main wi
   assert.equal(calls.started, 0)
   assert.equal(calls.closed, 0)
   assert.equal(calls.imports, 1)
+})
+
+test('managed entry refuses a missing or malformed supervisor key before importing the desktop', async () => {
+  for (const nativeBridgeKey of [undefined, 'invalid']) {
+    const fx = await fixture()
+    const env = coreApi.buildDesktopChildEnvironment({}, fx.paths, {
+      runtimePath: fx.runtime, host: fx.manifest.hostAddress, port: 3088, nativeBridgeKey,
+    })
+    const { deps, calls } = dependencies(fx)
+    await assert.rejects(bootstrapDesktop({ env, processEnv: { ...env }, appPath: path.join(fx.runtime, 'apps', 'desktop'),
+      resourcesPath: path.dirname(fx.resourceRoot), deps }), /invalid key/)
+    assert.equal(calls.imports, 0)
+    assert.equal(calls.started, 0)
+  }
 })
 
 test('packaged first launch initializes the desktop profile through the supplied official initProfile adapter', async () => {

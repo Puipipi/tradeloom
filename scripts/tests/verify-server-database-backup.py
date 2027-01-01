@@ -43,6 +43,21 @@ def check(name, outcome):
     print(name, flush=True)
 
 
+def checked_trial_result(result):
+    # Both trial paths first prove the identity of the temporary cluster. Permit only
+    # the documented diagnostics, never a path, arbitrary exception message or extra key.
+    fields = dict(result)
+    decoder = fields.pop("data_directory_decoder", None)
+    relative = fields.pop("data_directory_relative", None)
+    utf8 = fields.pop("utf8_samefile", None)
+    acp = fields.pop("windows_acp_samefile", None)
+    expected = {"utf-8": (True, False), "windows-acp": (False, True),
+                "pid-and-control-identity": (False, False)}
+    check("restore used a recognized private cluster identity",
+          all(type(x) is bool for x in (relative, utf8, acp)) and expected.get(decoder) == (utf8, acp))
+    return fields
+
+
 def observe_trial(verify, directory):
     trial_port = None
     with ThreadPoolExecutor(max_workers=1) as executor:
@@ -264,15 +279,22 @@ print(json.dumps(dict(owner=session(owner), staff=session(staff), operator=sessi
             check("arbitrary archive refused", backup("verify", owner, archive=archive.name)
                   == {"ok": False, "code": "denied"})
             verified, trial_port = observe_trial(lambda: backup("verify", owner), directory)
+            local_at = verified.get("latest", {}).get("localAt")
+            check("local verification has its own time and keeps the creation job",
+                  type(local_at) is int and local_at > 0 and result["latest"]["localAt"] is None)
+            result = {**result, "latest": {**result["latest"], "localAt": local_at}}
             check(f"isolated empty database restored with matching company and readable critical tables ({verified.get('code', 'ok')})",
-                  verified == {**result, "verified": True})
+                  checked_trial_result(verified) == {**result, "verified": True, "checkedCopy": "local"})
             check_trial_cleanup(directory, trial_port, db_port)
             restore = pgbin / "pg_restore.exe"
             restore.rename(restore.with_suffix(".hidden"))
             try:
                 shutil.copy2(pgbin / "psql.exe", restore)
                 failed, trial_port = observe_trial(lambda: backup("verify", owner), directory)
-                check("restore tool failure exposes only safe error code", failed == {"ok": False, "code": "failed"})
+                check("restore tool failure exposes only a bounded code and stage",
+                      checked_trial_result(failed) == {"ok": False, "code": "failed",
+                                                       "trial_restore_stage": "restore-archive",
+                                                       "trial_restore_exception": "CalledProcessError"})
                 check_trial_cleanup(directory, trial_port, db_port)
             finally:
                 restore.unlink(missing_ok=True)

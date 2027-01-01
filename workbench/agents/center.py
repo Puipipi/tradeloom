@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from workbench.commercial_scope import HUMAN_REVIEW, needs_human_decision
+
 from .context import RoleToolbox, WorkflowContext
 from .workflow_contracts import (
     OUT_OF_SCOPE_TERMS,
@@ -89,6 +91,8 @@ class CenterAgent:
                 f"不支持的任务类型：{task_type}；请明确为资料准备或交付生成。",
                 task_type=task_type,
             )
+        if needs_human_decision(goal):
+            raise UnknownTaskIntent(HUMAN_REVIEW, task_type=task_type)
         matched_terms = [term for term in OUT_OF_SCOPE_TERMS if term in goal]
         if matched_terms:
             raise UnknownTaskIntent(

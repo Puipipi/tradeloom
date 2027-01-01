@@ -55,6 +55,23 @@ def valid_user(challenge, user):
     return user.is_active and user.has_usable_password() and challenge.email == user.email.strip().lower() and constant_time_compare(challenge.credential_version, fingerprint(user))
 
 
+def challenge_available(challenge, user, now):
+    return bool(challenge and challenge.expires_at > now and challenge.attempts_left > 0
+                and challenge.code_digest and valid_user(challenge, user))
+
+
+def clear_stale_step(request):
+    token = request.session.get(PENDING)
+    if not token:
+        return False
+    challenge = EmailLoginChallenge.objects.select_related("user").filter(token=token).first()
+    if challenge and challenge_available(challenge, challenge.user, timezone.now()):
+        return False
+    request.session.pop(PENDING, None)
+    request.session.pop("enterprise_email_next", None)
+    return True
+
+
 def start_challenge(user, previous_token=None, *, with_status=False):
     now = timezone.now()
     expected = fingerprint(user)
@@ -68,8 +85,7 @@ def start_challenge(user, previous_token=None, *, with_status=False):
         except ValidationError:
             raise ValueError("账号尚未绑定有效邮箱，请联系服务器管理员在“登录安全”中补绑。") from None
         old = EmailLoginChallenge.objects.filter(user=user).first()
-        old_is_valid = bool(old and valid_user(old, user) and old.expires_at > now
-            and old.attempts_left > 0 and old.code_digest)
+        old_is_valid = challenge_available(old, user, now)
         if previous_token is not None and (not old_is_valid or old.token != previous_token):
             raise ValueError("验证请求已失效，请重新输入账号密码。")
         # A fresh, correct password after reopening the login page resumes an
@@ -105,12 +121,13 @@ def consume(token, code):
     with transaction.atomic():
         user = get_user_model().objects.select_for_update().get(pk=row["user_id"])
         challenge = EmailLoginChallenge.objects.select_for_update().filter(user=user, token=token).first()
-        if not challenge or not valid_user(challenge, user) or challenge.expires_at <= timezone.now() or not challenge.code_digest or challenge.attempts_left == 0:
+        if not challenge_available(challenge, user, timezone.now()):
             error = "验证码已失效，请重新输入账号密码获取验证码。"
         elif not isinstance(code, str) or len(code) != 6 or not code.isascii() or not code.isdigit() or not constant_time_compare(challenge.code_digest, digest(token, code)):
             challenge.attempts_left -= 1
             challenge.save(update_fields=["attempts_left"])
-            error = "验证码不正确，请重试；连续错误 5 次后需要重新登录。"
+            error = ("验证码不正确，请重试；连续错误 5 次后需要重新登录。" if challenge.attempts_left
+                     else "验证码已失效，请重新输入账号密码获取验证码。")
         else:
             challenge.code_digest = ""
             challenge.attempts_left = 0
@@ -138,6 +155,8 @@ def sign_in(request):
     email_message = "输入此账号绑定邮箱收到的验证码；验证码 5 分钟内有效。未收到时可在发送间隔后重新发送。"
     challenge_sent = False
     next_url = target(request)
+    if request.method == "GET" and clear_stale_step(request):
+        error = "验证码已失效，请重新输入账号密码获取验证码。"
     if request.method == "POST":
         action = request.POST.get("action", "password")
         try:
@@ -164,6 +183,7 @@ def sign_in(request):
                 email_message = "已重新发送验证码至账号绑定邮箱，5 分钟内有效。"
             elif action == "restart":
                 request.session.pop(PENDING, None)
+                request.session.pop("enterprise_email_next", None)
             else:
                 user, verified_version = consume(request.session.get(PENDING, ""), request.POST.get("code", ""))
                 next_url = request.session.pop("enterprise_email_next", "/enterprise/")
@@ -173,14 +193,23 @@ def sign_in(request):
                 return HttpResponseRedirect(next_url)
         except ValueError as exc:
             error = str(exc)
+            if action in {"verify", "resend"}:
+                clear_stale_step(request)
         if request.headers.get("Accept") == "application/json":
             if error:
                 return JsonResponse({"error": error}, status=400)
             message = (email_message if action in {"password", "resend"} else "已返回账号密码登录。")
-            return JsonResponse({"step": "email_code" if request.session.get(PENDING) else "password", "message": message}, status=202)
+            result = {"step": "email_code" if request.session.get(PENDING) else "password", "message": message}
+            if action == "password" and not challenge_sent:
+                result["resumed"] = True
+            return JsonResponse(result, status=202)
     return render(request, "enterprise_portal/login.html", {"form": form, "login_error": error,
         "email_step": bool(request.session.get(PENDING)), "email_message": email_message,
-        "next": request.session.get("enterprise_email_next", next_url)})
+        "next": request.session.get("enterprise_email_next", next_url)},
+        # The HTML first-send form stays at 200. Resuming a pending code
+        # signals acceptance without implying another email was sent.
+        status=202 if request.method == "POST" and action == "password" and not error
+        and not challenge_sent and request.session.get(PENDING) else 200)
 
 
 class EmailVerificationMiddleware:

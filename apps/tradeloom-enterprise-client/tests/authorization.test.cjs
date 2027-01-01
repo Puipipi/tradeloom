@@ -5,9 +5,13 @@ const path = require('node:path')
 const vm = require('node:vm')
 const { EventEmitter } = require('node:events')
 const root = path.resolve(__dirname, '..')
+const desktopRoot = path.join(root, 'enterprise-dsh', 'original-runtime-desktop040')
+const stageRoot = path.join(root, 'enterprise-dsh', 'original-runtime-stage617')
+const legacyRoot = path.join(root, 'enterprise-dsh', 'original-runtime')
+const installed = (...dirs) => dirs.flatMap(dir => [dir, path.join(dir, 'release-manifest.json')])
 const flush = () => new Promise(resolve => setImmediate(resolve))
 const flushRecovery = async () => { for (let turn = 0; turn < 4; turn++) await flush() }
-async function harness(edition, argv = [], openEnterpriseWorkbench, savedConfig, { stage = false, legacy = true, companyGate: initialCompanyGate } = {}) {
+async function harness(edition, argv = [], openEnterpriseWorkbench, savedConfig, { runtimeFiles = installed(desktopRoot), companyGate: initialCompanyGate } = {}) {
   const externalUrls = []
   const paths = {}; const createdDirectories = []; const commandLineSwitches = []; let legacyWorkerArgs; let ready = false
   let companyId = '12345678-1234-4321-9876-123456789abc'; let product = 'tradeloom-enterprise'; let companyGate = initialCompanyGate; let companyOffline = false; let storageClears = 0; let cacheClears = 0
@@ -102,8 +106,10 @@ async function harness(edition, argv = [], openEnterpriseWorkbench, savedConfig,
   const readerFiles = new Set(readerLevelDb ? ['CURRENT', 'MANIFEST-000001'].map(name => path.resolve(readerLevelDb, name)) : [])
   const fakeFs = { existsSync: file => {
     if (readerRoot && path.resolve(file) === path.resolve(readerRoot, 'result.json')) return false
-    if (file.endsWith(path.join('original-runtime-stage617', 'release-manifest.json'))) return stage
-    if (file.endsWith(path.join('original-runtime', 'release-manifest.json'))) return legacy
+    // The account probes the Desktop040 directory. Assistants and settings probe manifests.
+    if (path.basename(file).startsWith('original-runtime') || path.basename(file) === 'release-manifest.json') {
+      return runtimeFiles.includes(file)
+    }
     return true
   }, lstatSync: file => {
     const target = path.resolve(file)
@@ -458,10 +464,16 @@ test('changing server commits only after OTP and logout targets the current conn
   assert.equal(invoke('get-config').connected, true)
 })
 
-test('OTP opens the packaged shared shell with the verified origin and Electron session', async () => {
+test('OTP opens the packaged shared shell with the verified origin and Electron session',
+  () => checkShell(legacyRoot, 'legacy', 'original-account-profiles'))
+test('Desktop040 OTP keeps the verified session and the separate native account profile',
+  () => checkShell(desktopRoot, 'desktop040', 'stage617-native-account'))
+
+async function checkShell(runtimeRoot, release, profile) {
   let shellOptions
   const shell = new EventEmitter()
-  const h = await harness('owner', [], async options => { shellOptions = options; return shell })
+  const h = await harness('owner', [], async options => { shellOptions = options; return shell },
+    undefined, { runtimeFiles: installed(runtimeRoot) })
   h.setPolicy({ role: 'owner', capabilities: { server_ops: true } })
   assert.equal(shellOptions, undefined)
   await h.connect()
@@ -480,8 +492,10 @@ test('OTP opens the packaged shared shell with the verified origin and Electron 
   assert.equal(account.session, shellOptions.session)
   assert.equal(account.ownsSession, h.providerOptions().ownsSession)
   assert.equal(account.scopeHeaders, h.providerOptions().scopeHeaders)
-  assert.match(account.runtime.root, /[\\/]original-runtime$/)
-  assert.match(account.profileBase, /[\\/]original-account-profiles$/)
+  assert.equal(account.runtime.release, release)
+  assert.equal(account.runtime.root, runtimeRoot)
+  assert.equal(account.profileBase, path.join(h.paths.userData, profile))
+  assert.equal(h.providerOptions().profileBase, path.join(h.paths.userData, 'original-assistant-profiles'))
   assert.notEqual(account.profileBase, h.providerOptions().profileBase)
   const url = 'https://example.invalid/enterprise/workbench/assistant-scope/'
   assert.equal((await h.filterHeaders({ url, method: 'GET', requestHeaders: {} })).cancel, true)
@@ -495,7 +509,7 @@ test('OTP opens the packaged shared shell with the verified origin and Electron 
   assert.equal(h.providerOptions().ownsSession(), false)
   assert.equal(account.ownsSession(), false)
   assert.equal(shellOptions.openPersonalConnection(), false)
-})
+}
 
 test('native Personal shell entry does not wait for the hidden overview navigation', async () => {
   let nativeEntryCount = 0
@@ -544,7 +558,7 @@ test('chooses the separate Stage 6.17 account profile and keeps the legacy assis
   for (const [edition, legacy] of [['owner', true], ['owner', false], ['factory', true]]) {
     let shellOptions
     const h = await harness(edition, [], async options => { shellOptions = options; return new EventEmitter() },
-      undefined, { stage: true, legacy })
+      undefined, { runtimeFiles: legacy ? installed(stageRoot, legacyRoot) : installed(stageRoot) })
     h.setPolicy({ role: edition === 'factory' ? 'registrar' : 'owner', capabilities: {} })
     await h.connect()
     if (edition === 'factory') {
@@ -553,12 +567,53 @@ test('chooses the separate Stage 6.17 account profile and keeps the legacy assis
       continue
     }
     assert.equal(h.accountOptions().runtime.release, 'stage6.17')
-    assert.match(h.accountOptions().runtime.root, /original-runtime-stage617$/)
-    assert.match(h.accountOptions().profileBase, /stage617-native-account$/)
+    assert.equal(h.accountOptions().runtime.root, stageRoot)
+    assert.equal(h.accountOptions().profileBase, path.join(h.paths.userData, 'stage617-native-account'))
     if (legacy) {
-      assert.match(h.providerOptions().profileBase, /original-assistant-profiles$/)
+      assert.equal(h.providerOptions().profileBase, path.join(h.paths.userData, 'original-assistant-profiles'))
     } else {
       assert.equal(shellOptions.nativeAssistant, undefined)
+    }
+  }
+})
+
+test('Desktop040 takes priority over both installed fallbacks and remains unavailable to factory', async () => {
+  for (const edition of ['owner', 'factory']) {
+    let shell
+    const h = await harness(edition, [], async options => { shell = options; return new EventEmitter() },
+      undefined, { runtimeFiles: installed(desktopRoot, stageRoot, legacyRoot) })
+    h.setPolicy({ role: edition === 'factory' ? 'registrar' : 'owner', capabilities: {} })
+    await h.connect()
+    if (edition === 'factory') {
+      assert.equal(shell.nativeAccount, undefined)
+      assert.equal(shell.nativeAssistant, undefined)
+      continue
+    }
+    assert.equal(h.accountOptions().runtime.release, 'desktop040')
+    assert.equal(h.accountOptions().runtime.root, desktopRoot)
+    assert.equal(h.accountOptions().profileBase, path.join(h.paths.userData, 'stage617-native-account'))
+    assert.equal(typeof shell.nativeAccount.open, 'function')
+    assert.equal(typeof shell.nativeAssistant.open, 'function')
+  }
+})
+
+test('a directory alone is not a manifest for the assistant, settings or older account runtimes', async () => {
+  for (const runtimeFiles of [[], [stageRoot, legacyRoot], [desktopRoot]]) {
+    let shell
+    const h = await harness('owner', [], async options => { shell = options; return new EventEmitter() },
+      undefined, { runtimeFiles })
+    const revision = 'a'.repeat(64)
+    h.setPolicy({ ui_revision: revision, role: 'owner', capabilities: { local_workbench: true, owner_tools: true } })
+    h.setOwnerScope({ revision, scope: 'b'.repeat(64) })
+    await h.connect()
+    assert.equal(shell.nativeAssistant, undefined)
+    assert.equal(await h.handlers['enterprise:describe-deepseek-key'](h.event), null)
+    if (runtimeFiles.includes(desktopRoot)) {
+      // Only the selector is exercised here. The stub does not verify packaged assets.
+      assert.equal(h.accountOptions().runtime.root, desktopRoot)
+      assert.equal(h.accountOptions().runtime.release, 'desktop040')
+    } else {
+      assert.equal(shell.nativeAccount, undefined)
     }
   }
 })
@@ -1046,8 +1101,13 @@ test('DeepSeek write rechecks that the settings frame is open when live policy r
 })
 
 
-test('Personal Stage6.17 native account shares local owner key through trusted scope only', async () => {
-  const h = await harness('owner', [], async () => new EventEmitter(), undefined, { stage: true, legacy: false })
+test('Personal Stage6.17 native account shares local owner key through trusted scope only',
+  () => checkNativeScope(stageRoot, 'stage6.17'))
+test('Personal Desktop040 native account shares local owner key through trusted scope only',
+  () => checkNativeScope(desktopRoot, 'desktop040'))
+
+async function checkNativeScope(runtimeRoot, release) {
+  const h = await harness('owner', [], async () => new EventEmitter(), undefined, { runtimeFiles: installed(runtimeRoot) })
   const revision = 'a'.repeat(64)
   const scope = 'b'.repeat(64)
   const value = require('node:crypto').randomUUID()
@@ -1059,10 +1119,13 @@ test('Personal Stage6.17 native account shares local owner key through trusted s
   assert.ok(shown)
   await h.handlers['enterprise:write-deepseek-key'](h.event, shown.token, 'set', value)
   const native = h.accountOptions()
-  assert.equal(native.runtime.release, 'stage6.17')
+  assert.equal(native.runtime.release, release)
+  assert.equal(native.runtime.root, runtimeRoot)
+  assert.equal(native.profileBase, path.join(h.paths.userData, 'stage617-native-account'))
   assert.equal(native.hasLocalDeepSeekKey(scope), true)
   assert.ok(await native.readLocalDeepSeekKey(scope, revision) === value)
+  assert.equal(await native.readLocalDeepSeekKey('c'.repeat(64), revision), undefined)
   assert.equal(await native.readLocalDeepSeekKey(scope, 'd'.repeat(64)), undefined)
   h.setPolicy({ ...policy, capabilities: { ...policy.capabilities, owner_tools: false } })
   assert.equal(await native.readLocalDeepSeekKey(scope, revision), undefined)
-})
+}

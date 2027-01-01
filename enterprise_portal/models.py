@@ -1,4 +1,5 @@
 import uuid
+from django.utils import timezone
 
 from django.conf import settings
 from django.contrib.auth.models import Group
@@ -9,6 +10,15 @@ from workbench.models import (
     AppendOnlyModel, IntakeCandidate, IntakeSourceVersion, ProductionRequirementDraft, ProductionRequirementRevision,
     Task, WorkbookSnapshot, WorkflowTask, hex_uuid,
 )
+
+
+class OwnerProspectBudget(models.Model):
+    """One private planning worksheet. Never constitutes consent for external calls."""
+    owner = models.OneToOneField(settings.AUTH_USER_MODEL, primary_key=True, on_delete=models.CASCADE)
+    mode = models.CharField(max_length=12)
+    estimates = models.JSONField(default=dict)
+    revision = models.PositiveIntegerField(default=1)
+    updated = models.DateTimeField(auto_now=True)
 
 
 class EmailSessionRevocation(models.Model):
@@ -74,6 +84,8 @@ class WebsiteNotice(models.Model):
     id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
     text = models.CharField(max_length=500, blank=True, default="")
     revision = models.PositiveIntegerField(default=0)
+    previous_text = models.CharField(max_length=500, blank=True, default="")
+    previous_revision = models.PositiveIntegerField(default=0)
     updated_at = models.DateTimeField(null=True, blank=True)
 
 
@@ -84,10 +96,15 @@ class EnterpriseEntry(models.Model):
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="enterprise_entries")
     factory_group = models.ForeignKey(Group, null=True, blank=True, on_delete=models.SET_NULL, related_name="enterprise_entries")
     body = models.CharField(max_length=500)
+    submission_id = models.UUIDField(null=True, editable=False)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         ordering = ["-created_at", "-id"]
+        constraints = [models.UniqueConstraint(
+            fields=["created_by", "submission_id"], condition=models.Q(submission_id__isnull=False),
+            name="entry_writer_submission_uniq",
+        )]
         permissions = [
             ("view_all_enterpriseentry", "Can view all enterprise entries"),
             ("view_business_data", "Can view shared business task and product data"),
@@ -110,11 +127,26 @@ class PortableCanvas(models.Model):
     owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
     title = models.CharField(max_length=100)
     graph = models.JSONField()
+    deleted_parts = models.JSONField(null=True, editable=False)
     revision = models.PositiveBigIntegerField(default=1)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         indexes = [models.Index(fields=["owner", "-updated_at", "id"], name="portable_canvas_owner_idx")]
+
+
+class WorkflowToolRun(models.Model):
+    """An owner's single-use execution receipt, without raw uploads or provider payloads."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    planner = models.CharField(max_length=12)
+    tools = models.JSONField()
+    results = models.JSONField(default=list)
+    status = models.CharField(max_length=12, default="running")
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["owner", "-created"], name="workflow_tools_recent")]
 
 
 class WorkflowHandoff(models.Model):
@@ -293,6 +325,21 @@ class BusinessQuoteDraft(models.Model):
         constraints = [models.UniqueConstraint(fields=["owner", "create_request_key"], name="biz_quote_owner_create_key_uniq")]
 
 
+class QuoteWorkingCopy(models.Model):
+    """Incomplete, owner-private form input. Never a quotation or a price basis."""
+
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    key = models.CharField(max_length=32)
+    draft = models.ForeignKey(BusinessQuoteDraft, null=True, on_delete=models.CASCADE)
+    base_revision = models.PositiveBigIntegerField(default=0)
+    version = models.PositiveBigIntegerField(default=1)
+    fields = models.JSONField()
+    touched = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["owner", "key"], name="quote_work_owner_key_uniq")]
+
+
 class BusinessQuoteRevision(AppendOnlyModel):
     """Full owner-private quote snapshot, including entered evidence and deterministic tier calculations."""
 
@@ -351,6 +398,20 @@ class OwnerSupplierReply(AppendOnlyModel):
                                                 name="owner_supplier_reply_request_uniq")]
         indexes = [models.Index(fields=["owner", "sourcing", "created_at"],
                                 name="owner_supplier_reply_recent")]
+
+
+class OwnerSupplierEstimate(AppendOnlyModel):
+    """Internal price hypothesis. Never eligible as a supplier reply."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    sourcing = models.ForeignKey(OwnerQuoteSourcing, on_delete=models.PROTECT, related_name="estimates")
+    request_key = models.CharField(max_length=32)
+    terms = models.JSONField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["created_at", "id"]
+        constraints = [models.UniqueConstraint(fields=["sourcing", "request_key"],
+                                                name="supplier_estimate_request_uniq")]
 
 
 class OwnerCustomerEvidenceReview(AppendOnlyModel):
@@ -844,6 +905,86 @@ class EnterpriseOwnerMailboxMonitor(models.Model):
         indexes = [models.Index(fields=["owner", "updated_at"], name="owner_mail_monitor_recent")]
 
 
+class WorkshopMachine(models.Model):
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    code = models.CharField(max_length=60)
+    name = models.CharField(max_length=100)
+    station = models.CharField(max_length=180)
+    keeper = models.CharField(max_length=100)
+    interval = models.PositiveIntegerField()
+    next_service = models.DateField()
+    supported_processes = models.TextField(blank=True, default="")
+    excluded_processes = models.TextField(blank=True, default="")
+    revision = models.PositiveIntegerField(default=1)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["owner", "code"], name="tl_machine_by_owner")]
+        indexes = [models.Index(fields=["owner", "next_service"], name="tl_service_due")]
+
+
+class MachineSpare(models.Model):
+    machine = models.ForeignKey(WorkshopMachine, on_delete=models.PROTECT, related_name="spares")
+    name = models.CharField(max_length=120)
+    unit = models.CharField(max_length=16)
+    count = models.PositiveIntegerField()
+    minimum = models.PositiveIntegerField()
+    location = models.CharField(max_length=160)
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["machine", "name"], name="tl_spare_per_machine")]
+
+    @property
+    def shortage(self):
+        return max(0, self.minimum - self.count)
+
+
+class MachineOutage(models.Model):
+    machine = models.ForeignKey(WorkshopMachine, on_delete=models.PROTECT, related_name="outages")
+    station = models.CharField(max_length=180)
+    code = models.CharField(max_length=60)
+    started = models.DateTimeField()
+    reason = models.CharField(max_length=500)
+    resumed = models.DateTimeField(null=True)
+    resolution = models.CharField(max_length=500, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["machine"], condition=models.Q(resumed=None), name="tl_single_open_outage"),
+            models.CheckConstraint(condition=models.Q(resumed=None) | models.Q(resumed__gt=models.F("started")),
+                                   name="tl_outage_time_order"),
+        ]
+
+    @property
+    def minutes(self):
+        if self.resumed:
+            return int((self.resumed - self.started).total_seconds() // 60)
+
+
+class MachineService(AppendOnlyModel):
+    machine = models.ForeignKey(WorkshopMachine, on_delete=models.PROTECT, related_name="services")
+    day = models.DateField()
+    operator = models.CharField(max_length=100)
+    note = models.CharField(max_length=1200)
+    planned = models.DateField()
+    next_service = models.DateField()
+    created = models.DateTimeField(auto_now_add=True)
+
+
+class TradeEnablement(models.Model):
+    """Absent for existing owners until they explicitly choose a phase."""
+    MODES = (("both", "销售与生产"), ("sales", "仅销售"), ("production", "仅生产"))
+    owner = models.OneToOneField(settings.AUTH_USER_MODEL, primary_key=True,
+                                 related_name="trade_phase", on_delete=models.CASCADE)
+    mode = models.CharField(max_length=10, choices=MODES, default="both")
+    revision = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        default_permissions = ()
+        constraints = [models.CheckConstraint(condition=models.Q(mode__in=("both", "sales", "production")),
+                                              name="trade_enabled_domain")]
+
+
 class TradeOrder(models.Model):
     """Internal order file. This is not a posted ERP document."""
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -853,6 +994,9 @@ class TradeOrder(models.Model):
     market = models.CharField(max_length=80, blank=True)
     due = models.DateField()
     currency = models.CharField(max_length=3)
+    carton_limit = models.DecimalField(max_digits=15, decimal_places=6, null=True, blank=True)
+    quote_revision = models.ForeignKey(BusinessQuoteRevision, on_delete=models.PROTECT, null=True, blank=True)
+    quote_tier = models.PositiveSmallIntegerField(null=True, blank=True)
     revision = models.PositiveIntegerField(default=0)
     updated = models.DateTimeField(auto_now=True)
 
@@ -870,6 +1014,39 @@ class TradeStep(AppendOnlyModel):
 
     class Meta:
         ordering = ["id"]
+
+
+from .bridge_models import ErpConnection, ErpOrder, ErpDocument, ErpAudit
+
+
+class TurnoverBookmark(models.Model):
+    """One private comparison per owner. Never cache a balance or a customer name."""
+    owner = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, primary_key=True)
+    currency = models.CharField(max_length=3)
+    through = models.DateField()
+    month = models.DateField()
+    compare = models.DateField()
+    version = models.UUIDField(default=uuid.uuid4, editable=False)
+
+
+class OrderAttachment(AppendOnlyModel):
+    """Kept separately so routine order queries never load original files."""
+    step = models.OneToOneField(TradeStep, on_delete=models.PROTECT, related_name="original")
+    content = models.BinaryField()
+
+
+class WorkshopSampleImage(models.Model):
+    """One revocable preview per order item. Never part of the step history or original archive."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    order = models.ForeignKey(TradeOrder, on_delete=models.CASCADE, related_name="+")
+    item = models.CharField(max_length=120)
+    seal = models.ForeignKey(TradeStep, on_delete=models.CASCADE, related_name="+")
+    review = models.ForeignKey(TradeStep, on_delete=models.CASCADE, related_name="+")
+    preview = models.BinaryField()
+
+    class Meta:
+        default_permissions = ()
+        constraints = [models.UniqueConstraint(fields=["order", "item"], name="tl_workshop_sample_item")]
 
 
 class TradeAssignment(models.Model):
@@ -899,6 +1076,68 @@ class TradeContact(models.Model):
         constraints = [models.UniqueConstraint(fields=["owner", "kind", "label"], name="trade_contact_per_owner")]
 
 
+class StaffPeriod(models.Model):
+    contact = models.OneToOneField(TradeContact, related_name="period", on_delete=models.CASCADE, primary_key=True)
+    employment = models.CharField(max_length=16, blank=True)
+    first_day = models.DateField(null=True, blank=True)
+    last_day = models.DateField(null=True, blank=True)
+
+
+class StaffReview(AppendOnlyModel):
+    """A human review or unverified status transition at one personnel card version."""
+    contact = models.ForeignKey(TradeContact, related_name="staff_reviews", on_delete=models.PROTECT)
+    revision = models.PositiveIntegerField()
+    snapshot = models.JSONField()
+    recorded_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-revision"]
+        constraints = [models.UniqueConstraint(fields=["contact", "revision"], name="staff_review_revision")]
+
+
+class SupplierDetails(models.Model):
+    channel = models.CharField(max_length=24, blank=True)
+    license_until = models.DateField(null=True, blank=True)
+    qualification = models.CharField(max_length=180, blank=True)
+    qualification_until = models.DateField(null=True, blank=True)
+    availability = models.CharField(max_length=240, blank=True)
+    contact = models.OneToOneField(TradeContact, related_name="supplier", on_delete=models.CASCADE, primary_key=True)
+    person = models.CharField(max_length=80, blank=True)
+    reach = models.CharField(max_length=160, blank=True)
+    address = models.CharField(max_length=250, blank=True)
+    registration = models.CharField(max_length=80, blank=True)
+    settlement = models.CharField(max_length=240, blank=True)
+
+
+class SupplyItem(models.Model):
+    contact = models.ForeignKey(TradeContact, related_name="supplies", on_delete=models.CASCADE)
+    material = models.CharField(max_length=96, db_index=True)
+    primary = models.BooleanField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["contact", "material"], name="trade_supply_per_contact")]
+
+
+class BuyerRoute(models.Model):
+    """A private purchasing relationship. Neither party is an alias of the other."""
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    purchaser = models.ForeignKey("workbench.Customer", on_delete=models.PROTECT, related_name="+")
+    buyer = models.ForeignKey("workbench.Customer", on_delete=models.PROTECT, related_name="+")
+    evidence = models.CharField(max_length=500)
+    mark = models.CharField(max_length=100, blank=True)
+    confirmed = models.BooleanField(default=False)
+    sample_history = models.JSONField(default=list)
+    active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("owner","purchaser","buyer"), condition=models.Q(active=True),
+                                    name="tl_active_buyer_route"),
+            models.CheckConstraint(condition=~models.Q(purchaser=models.F("buyer")), name="tl_route_distinct"),
+        ]
+
+
 class OwnerCustomerProfile(models.Model):
     """Editable owner-only CRM data kept separate from shared customer identity."""
 
@@ -922,6 +1161,26 @@ class OwnerCustomerProfile(models.Model):
         constraints = [models.UniqueConstraint(fields=("owner", "customer"), name="unique_owner_customer_profile")]
 
 
+class InquiryReply(models.Model):
+    """One private, editable reply per confirmed inquiry. Local submission freezes its contents."""
+
+    profile = models.ForeignKey(OwnerCustomerProfile, on_delete=models.PROTECT)
+    source_key = models.CharField(max_length=64)
+    revision = models.PositiveIntegerField(default=0)
+    body = models.TextField(blank=True)
+    filename = models.CharField(max_length=160, blank=True)
+    content = models.BinaryField(default=bytes, blank=True)
+    sha256 = models.CharField(max_length=64, blank=True)
+    size = models.PositiveIntegerField(default=0)
+    message_id = models.UUIDField(null=True, unique=True)
+    submitted_at = models.DateTimeField(null=True)
+    handoff_reference = models.CharField(max_length=180, blank=True)
+    handed_off_at = models.DateTimeField(null=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=("profile", "source_key"), name="unique_profile_inquiry_reply")]
+
+
 class OwnerCustomerCommunication(AppendOnlyModel):
     profile = models.ForeignKey(OwnerCustomerProfile, on_delete=models.PROTECT, related_name="communications")
     happened_on = models.DateField()
@@ -935,3 +1194,204 @@ class OwnerCustomerCommunication(AppendOnlyModel):
 
     class Meta:
         ordering = ["-happened_on", "-pk"]
+
+
+class DotRule(models.Model):
+    """A daily role prompt or an opt-in local mailbox header watch."""
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    kind = models.CharField(max_length=8)
+    role = models.CharField(max_length=32, default="center")
+    prompt = models.CharField(max_length=1000, blank=True)
+    clock = models.TimeField(null=True, blank=True)
+    sender = models.EmailField(blank=True)
+    binding_id = models.CharField(max_length=32, blank=True)
+    enabled = models.BooleanField(default=True)
+    activated = models.DateTimeField(default=timezone.now)
+    next_check = models.DateTimeField(null=True, blank=True)
+
+
+class DotRun(models.Model):
+    id = models.CharField(primary_key=True, max_length=32, default=hex_uuid, editable=False)
+    rule = models.ForeignKey(DotRule, related_name="runs", on_delete=models.CASCADE)
+    event = models.CharField(max_length=80)
+    summary = models.CharField(max_length=512)
+    status = models.CharField(max_length=20, default="pending")
+    created = models.DateTimeField(auto_now_add=True)
+    claimed = models.DateTimeField(null=True)
+    # First delivery uses the run id, including runs claimed before upgrade.
+    retry_receipt = models.CharField(max_length=32, unique=True, null=True, editable=False)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["rule", "event"], name="dot_once_per_event")]
+
+
+class RetailObservation(models.Model):
+    """One dated public price for the same market, shop, variant and selling basis."""
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    day = models.DateField()
+    market = models.CharField(max_length=60)
+    store = models.CharField(max_length=100)
+    item = models.CharField(max_length=120)
+    spec = models.CharField(max_length=160)
+    currency = models.CharField(max_length=3)
+    unit = models.CharField(max_length=16)
+    amount = models.DecimalField(max_digits=15,decimal_places=6)
+    price = models.DecimalField(max_digits=15,decimal_places=6)
+    source = models.CharField(max_length=500)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["owner","market","store","item","spec","currency","unit","day"],
+                                               name="tl_retail_daily_variant")]
+        indexes = [models.Index(fields=["owner","-day"],name="tl_retail_by_day")]
+
+
+class CompanyProfile(models.Model):
+    """Per-owner business identity. No bank credentials or full account numbers."""
+    owner = models.OneToOneField(settings.AUTH_USER_MODEL, primary_key=True, on_delete=models.PROTECT)
+    revision = models.PositiveIntegerField(default=1)
+    updated = models.DateTimeField(auto_now=True)
+    name_cn = models.CharField(max_length=160)
+    address_cn = models.CharField(max_length=240, blank=True)
+    name_en = models.CharField(max_length=160, blank=True)
+    address_en = models.CharField(max_length=240, blank=True)
+    registration = models.CharField(max_length=64, blank=True)
+    representative = models.CharField(max_length=80, blank=True)
+    contact = models.CharField(max_length=80, blank=True)
+    reach = models.CharField(max_length=160, blank=True)
+    customs = models.CharField(max_length=64, blank=True)
+    trade_ref = models.CharField(max_length=90, blank=True)
+    codes = models.TextField(max_length=600, blank=True)
+    capacity = models.TextField(max_length=1000, blank=True)
+    client_refs = models.TextField(max_length=800, blank=True)
+    cny_tail = models.CharField(max_length=4, blank=True)
+    usd_tail = models.CharField(max_length=4, blank=True)
+
+
+class CurrencyWatch(models.Model):
+    """Target in yuan per displayed market unit. Disabled rows retain revision history."""
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    market = models.CharField(max_length=2)
+    direction = models.CharField(max_length=5)
+    target = models.DecimalField(max_digits=18, decimal_places=6, null=True)
+    revision = models.PositiveIntegerField(default=1)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=("owner", "market"), name="tl_watch_owner_market")]
+
+
+class CompanyMilestone(models.Model):
+    """Owner's own dates. No legal deadline is inferred from a company type."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    category = models.CharField(max_length=16)
+    title = models.CharField(max_length=120)
+    contact = models.CharField(max_length=80)
+    due = models.DateField()
+    lead_days = models.PositiveSmallIntegerField(default=7)
+    remind_on = models.DateField()
+    details = models.TextField(blank=True, max_length=1000)
+    done_on = models.DateField(null=True, blank=True)
+    revision = models.PositiveIntegerField(default=1)
+
+    class Meta:
+        indexes = [models.Index(fields=["owner", "done_on", "remind_on"], name="tl_milestone_remind")]
+
+
+class ComplianceMilestoneEvent(AppendOnlyModel):
+    """One saved revision of a private registration or tax reminder."""
+    milestone = models.ForeignKey(CompanyMilestone, on_delete=models.PROTECT, related_name="compliance_events")
+    revision = models.PositiveIntegerField()
+    event = models.CharField(max_length=12)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True)
+    recorded_at = models.DateTimeField(auto_now_add=True)
+    snapshot = models.JSONField()
+    note = models.CharField(max_length=600, blank=True)
+
+    class Meta:
+        ordering = ["-revision"]
+        constraints = [models.UniqueConstraint(fields=["milestone", "revision"], name="tl_compliance_revision")]
+
+
+class PurchaseReturn(models.Model):
+    """One supplier and purchasing reference may be shared by several materials."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    order = models.ForeignKey(TradeOrder, on_delete=models.PROTECT)
+    vendor = models.CharField(max_length=180)
+    purchase = models.CharField(max_length=180)
+    contact = models.CharField(max_length=80)
+    sent = models.DateField()
+    start_basis = models.CharField(max_length=12, default="confirmed")
+    confidentiality_scope = models.CharField(max_length=16, blank=True)
+    confirmed = models.DateField(null=True, blank=True)
+    workdays = models.PositiveSmallIntegerField(default=1)
+    days_off = models.TextField(blank=True, max_length=2000)
+    days_on = models.TextField(blank=True, max_length=2000)
+    override = models.DateField(null=True, blank=True)
+    due = models.DateField(null=True, blank=True)
+    secret_from = models.DateField(null=True, blank=True)
+    terms = models.TextField(max_length=1000, blank=True)
+    revision = models.PositiveIntegerField(default=1)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(
+            fields=["order", "vendor", "purchase"], name="tl_return_per_purchase")]
+        indexes = [models.Index(fields=["due"], name="tl_return_due")]
+
+
+class PurchaseAgreementRecord(AppendOnlyModel):
+    """Private record of the schedule and disclosure restrictions at one revision."""
+    record = models.ForeignKey(PurchaseReturn, on_delete=models.PROTECT, related_name="agreements")
+    revision = models.PositiveIntegerField()
+    event = models.CharField(max_length=12)
+    snapshot = models.JSONField()
+    recorded_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-revision"]
+        constraints = [models.UniqueConstraint(fields=["record", "revision"], name="purchase_agreement_revision")]
+
+
+class PurchaseDraft(models.Model):
+    """Frozen copy requested by the owner, independent of later order edits."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    order = models.ForeignKey(TradeOrder, on_delete=models.PROTECT)
+    vendor = models.CharField(max_length=180)
+    purchase = models.CharField(max_length=180)
+    edition = models.CharField(max_length=48)
+    reason = models.CharField(max_length=240)
+    revision = models.PositiveIntegerField()
+    dated = models.DateField()
+    saved = models.DateTimeField(auto_now_add=True)
+    content = models.BinaryField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(
+            fields=["order","vendor","purchase","edition"],name="tl_purchase_draft_version")]
+
+
+class PurchaseReceipt(models.Model):
+    """Original bytes are read only by the scoped attachment endpoint."""
+    record = models.OneToOneField(PurchaseReturn, on_delete=models.PROTECT, related_name="receipt")
+    draft = models.ForeignKey(PurchaseDraft, on_delete=models.PROTECT, null=True, blank=True)
+    received = models.DateTimeField()
+    filed_at = models.DateTimeField(auto_now_add=True)
+    filename = models.CharField(max_length=150)
+    content = models.BinaryField()
+
+
+
+class OwnerPostPlan(models.Model):
+    """One editable internal posting plan per owner and catalog identity, never a publishing job."""
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    sku_id = models.CharField(max_length=32)
+    source_stamp = models.CharField(max_length=64)
+    inputs = models.JSONField()
+    plan = models.JSONField()
+    revision = models.PositiveIntegerField(default=1)
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("owner", "sku_id"), name="owner_post_plan_unique"),
+        ]

@@ -187,29 +187,39 @@ def agents(request):
 
 
 def overview_context(tasks, *, batch_count, product_count, workflow_count):
-    pending_batches = [
-        {
+    pending_batches, actionable_batches = [], []
+    pending_count = actionable_count = 0
+    for task in tasks:
+        if task["status"] != "awaiting_confirmation":
+            continue
+        pending_count += 1
+        can_confirm = task["product_count"] > 0 and task["missing_count"] == 0
+        if can_confirm:
+            actionable_count += 1
+        # A ready batch may be older than the eight pending rows on display.
+        show_pending = len(pending_batches) < 8
+        show_actionable = can_confirm and len(actionable_batches) < 5
+        if not (show_pending or show_actionable):
+            continue
+        row = {
             **task,
             "updated_at_display": _short_local_time(task["updated_at"]),
-            "can_confirm": task["product_count"] > 0
-            and task["missing_count"] == 0,
+            "can_confirm": can_confirm,
         }
-        for task in tasks
-        if task["status"] == "awaiting_confirmation"
-    ]
-    actionable_batches = [
-        task for task in pending_batches if task["can_confirm"]
-    ]
+        if show_pending:
+            pending_batches.append(row)
+        if show_actionable:
+            actionable_batches.append(row)
     return _page_context(
         "home",
         batch_count=batch_count,
         product_count=product_count,
-        pending_count=len(pending_batches),
+        pending_count=pending_count,
         workflow_count=workflow_count,
-        actionable_count=len(actionable_batches),
-        pending_batches=pending_batches[:8],
-        pending_more=max(0, len(pending_batches) - 8),
-        actionable_batches=actionable_batches[:5],
+        actionable_count=actionable_count,
+        pending_batches=pending_batches,
+        pending_more=pending_count - len(pending_batches),
+        actionable_batches=actionable_batches,
     )
 
 

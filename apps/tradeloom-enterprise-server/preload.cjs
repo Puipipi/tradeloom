@@ -6,7 +6,8 @@ contextBridge.exposeInMainWorld('tradeLoomServer', {
   invoke: (action, input) => ipcRenderer.invoke('tl-server:invoke', action, input),
   onStartupProgress: callback => {
     if (typeof callback !== 'function') return () => {}
-    const stages = new Set(['runtime-files', 'postgresql', 'application', 'web-service'])
+    const stages = new Set(['runtime-files', 'runtime-packages', 'runtime-database',
+      'postgresql', 'application', 'business-data', 'pages-access', 'web-service'])
     const listener = (_event, value) => {
       if (value && stages.has(value.stage)) callback(value.stage)
     }

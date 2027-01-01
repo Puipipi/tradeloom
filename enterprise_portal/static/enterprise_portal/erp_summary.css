@@ -1,0 +1,181 @@
+/* Measure the business pane, which may share a wide window with a conversation. */
+.erp-summary {
+  container: erp-pane / inline-size;
+  margin-block: 1em;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.erp-summary__layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 1em;
+}
+.erp-summary__rail {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .25em;
+  padding: .5em;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.erp-summary__rail a {
+  display: flex;
+  align-items: center;
+  gap: .45em;
+  min-block-size: 44px;
+  padding: .45em .6em;
+  color: var(--text);
+  line-height: 1.4;
+  font-weight: 500;
+}
+.erp-summary__rail svg {
+  flex: none;
+  inline-size: 1.2em;
+  block-size: 1.2em;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.erp-summary__rail .erp-summary__service {
+  color: var(--accent);
+  background: var(--soft);
+}
+.erp-summary__rail a:hover,
+.erp-summary__rail a:focus-visible {
+  background: var(--hover);
+  color: var(--accent);
+}
+
+/* Keep the queue in normal page flow and allow keyboard scrolling of long details. */
+.erp-summary__view {
+  container: erp-data / inline-size;
+  min-inline-size: 0;
+  max-block-size: min(68vh, 42rem);
+  overflow: auto;
+  scrollbar-gutter: stable;
+  padding: .5em;
+  scroll-padding: .5em;
+}
+.erp-summary__cards,
+.erp-summary__rows {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.erp-summary__cards {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .75em;
+}
+.erp-summary__card {
+  display: flex;
+  flex-direction: column;
+  gap: .4em;
+  background: var(--panel);
+  padding: 1em 1em .5em;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.erp-summary__heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .35em .65em;
+}
+.erp-summary__heading h3 {
+  margin: 0;
+  font-size: 1.05em;
+  line-height: 1.4;
+}
+.erp-summary__state,
+.erp-summary__meta {
+  color: var(--dim);
+  font-size: .93em;
+}
+.erp-summary__state::before {
+  content: "";
+  display: inline-block;
+  inline-size: .55em;
+  block-size: .55em;
+  margin-inline-end: .35em;
+  border-radius: 50%;
+  background: currentColor;
+  vertical-align: .08em;
+}
+.erp-summary [data-state="ready"] .erp-summary__state::before { background: var(--accent); }
+.erp-summary [data-state="incomplete"] .erp-summary__state::before { background: #db9428; }
+.erp-summary [data-state="unavailable"] .erp-summary__state::before { background: #db5a53; }
+.erp-summary__value {
+  font-size: 1.55em;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -.02em;
+  line-height: 1.35;
+  margin-block: .15em;
+}
+.erp-summary__link {
+  display: inline-flex;
+  align-items: center;
+  gap: .4em;
+  min-block-size: 40px;
+  font-weight: 600;
+}
+.erp-summary__card .erp-summary__link {
+  align-self: start;
+  margin-block-start: auto;
+}
+.erp-summary__view .erp-summary__link:hover { text-decoration: underline; }
+.erp-summary__view .erp-summary__sources {
+  margin-block-start: 1em;
+  padding-block: 0;
+}
+.erp-summary__sources summary {
+  min-block-size: 44px;
+  padding-block: .75em;
+  cursor: pointer;
+}
+.erp-summary__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .4em 1em;
+  padding-block: .75em;
+  border-block-start: 1px solid var(--border);
+}
+.erp-summary__row > div { flex: 1 1 22em; }
+.erp-summary__row .erp-summary__meta { display: block; margin-block: .2em; }
+
+@container erp-pane (max-width: 16em) {
+  .erp-summary__rail { grid-template-columns: minmax(0, 1fr); }
+}
+@container erp-pane (max-width: 21em) {
+  .erp-summary__rail svg { display: none; }
+}
+@container erp-pane (min-width: 40em) {
+  .erp-summary__layout { grid-template-columns: 10em minmax(0, 1fr); }
+  .erp-summary__rail {
+    grid-template-columns: minmax(0, 1fr);
+    position: sticky;
+    inset-block-start: .5em;
+    max-block-size: calc(100vh - 1em);
+    overflow: auto;
+    scroll-padding: .5em;
+  }
+}
+@container erp-data (min-width: 26em) {
+  .erp-summary__cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container erp-data (min-width: 56em) {
+  .erp-summary__cards { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@media print {
+  .erp-summary__rail, .erp-summary__view {
+    position: static;
+    max-block-size: none;
+    overflow: visible;
+  }
+}

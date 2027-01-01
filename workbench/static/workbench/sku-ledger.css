@@ -12,7 +12,7 @@
 }
 .pd-tab:hover, .sku-fxchip:hover, .sku-toggle:hover { color: var(--ink); background: var(--surface); }
 .pd-tab.is-on, .sku-fxchip[aria-pressed="true"] {
-  color: var(--accent-strong); background: var(--surface); border-color: var(--line);
+  color: color-mix(in srgb, var(--accent-strong) 70%, var(--ink)); background: var(--surface); border-color: var(--line);
   font-weight: 650; box-shadow: 0 1px 3px rgb(0 0 0 / .09);
 }
 .pd-view { min-width: 0; display: grid; gap: 1rem; grid-template-columns: minmax(0,1fr); }
@@ -53,8 +53,8 @@
 .sku-table input[data-f="price_currency"] { width: 3.8rem; text-transform: uppercase; }
 .sku-table input[data-dirty] { border-color: var(--warning); }
 .sku-table input:focus { outline: 2px solid var(--accent); }
-.sku-table a, .sku-badge { color: var(--accent-strong); }
-.sku-table [data-status="pend"] .sku-badge { color: var(--warning); }
+.sku-table a, .sku-badge { color: color-mix(in srgb, var(--accent-strong) 70%, var(--ink)); }
+.sku-table [data-status="pend"] .sku-badge { color: color-mix(in srgb, var(--warning) 70%, var(--ink)); }
 .sku-detail-list { gap: .35rem; margin-top: 1rem; }
 .sku-details { padding: .5rem .7rem; }
 .sku-details[open] > summary { padding-bottom: .65rem; font-weight: 600; }
@@ -90,7 +90,7 @@
 .sku-fxchip i { font-style: normal; color: var(--accent); }
 .sku-fxchip strong { font-size: .95rem; font-variant-numeric: tabular-nums; }
 .sku-fxchip small { color: var(--muted); font-weight: 400; white-space: nowrap; }
-.sku-fxchip small b { color: var(--warning); }
+.sku-fxchip small b { color: color-mix(in srgb, var(--warning) 70%, var(--ink)); }
 #sku-duty-missing {
   padding: .65rem .8rem; border-radius: .55rem; border: 1px solid var(--wb-theme-warningBorder);
   border-left: .18rem solid var(--warning); color: var(--warning);

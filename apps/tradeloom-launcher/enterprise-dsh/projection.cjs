@@ -93,6 +93,11 @@ const SERVER = {
 }
 
 
+function sceneTitleOverrides(registrar) {
+  return { 'user-profile': '资料导入与核对', deliverables: '交付管理', 'agent-center': '工作流',
+    'order-production': '订单跟进', ...(registrar ? { center: '工厂登记' } : {}) }
+}
+
 function projectWorkbench(policy, mode, localOwner = false, mainWindow = true) {
   const authenticated = localOwner
     ? policy?.role === 'owner' && policy.authentication?.windows_local_owner === true
@@ -161,7 +166,15 @@ function projectWorkbench(policy, mode, localOwner = false, mainWindow = true) {
       addScene('trade-operations', '生产与采购', [['business-main', '生产与采购', originalPaneRoutes.production]])
       addScene('trade-shipping', '出货与收款', [['business-main', '出货与收款', originalPaneRoutes.shipping]])
     }
-    if (erpnextStatus) addScene('erpnext', 'ERP 库存与采购', [['business-main', 'ERP 库存与采购', originalPaneRoutes.erpnext]])
+    if (erpnextStatus) {
+      // Keep the saved scene and its existing assistant seat. Only owners with
+      // the trade grant may start in the order queue. The independent service
+      // action still opens the exact ERPNext inventory and PO draft page.
+      const work = keys.includes('trade-operations')
+      const title = work ? 'ERP 工作台' : 'ERP 库存与采购'
+      addScene('erpnext', title, [['business-main', title, work ? originalPaneRoutes.production : originalPaneRoutes.erpnext]])
+      if (work) documents.unshift(documents.pop())
+    }
     const afterOrders = scenes.findIndex(scene => scene.id === 'order-production')
     scenes.splice(afterOrders < 0 ? scenes.length : afterOrders + 1, 0, ...documents)
     scenes = scenes.map(scene => scene.id !== 'agent-center' ? scene : { ...scene, panels: [
@@ -229,7 +242,15 @@ function projectWorkbench(policy, mode, localOwner = false, mainWindow = true) {
       }
     }
   }
-  return scenes.length ? { mode, revision: policy.ui_revision, scenes, routes, assistantSeats, owner, registrar, erpnextStatus } : null
+  if (mode === 'personal') {
+    const titles = sceneTitleOverrides(registrar)
+    scenes = scenes.map(scene => Object.hasOwn(titles, scene.id) ? { ...scene, name: titles[scene.id] } : scene)
+  }
+  // Reuse an authorized owner seat. ERP is not a new assistant identity.
+  const center = assistantSeats.get('center/native-chat')
+  const erpnextCenter = erpnextStatus && center?.fixed === true && center.roleId === 'center'
+    && ['owner_tools', 'local_workbench', 'business_data', 'order_followup'].every(key => policy.capabilities[key] === true)
+  return scenes.length ? { mode, revision: policy.ui_revision, scenes, routes, assistantSeats, owner, registrar, erpnextStatus, erpnextCenter } : null
 }
 
-module.exports = { projectWorkbench, originalPaneRoutes, customerSceneTemplate }
+module.exports = { projectWorkbench, originalPaneRoutes, customerSceneTemplate, sceneTitleOverrides }

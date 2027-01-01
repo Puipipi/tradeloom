@@ -1,5 +1,5 @@
 const { spawn } = require('node:child_process')
-const { randomUUID } = require('node:crypto')
+const { randomBytes, randomUUID } = require('node:crypto')
 const path = require('node:path')
 const { prepareNativeHost } = require('./native-host-runtime.cjs')
 const { createRoleGrantTransport, grantHeader, boundedBytes } = require('./native-host-origin-grant.cjs')
@@ -17,12 +17,15 @@ const accountRpcPaths = new Set([
   '/api/$events/result',
   '/api/agentPresets/list', '/api/commands/list', '/api/skills/list', '/api/permissionPresets/catalog',
   '/api/web/listProviders',
-  '/api/session/create', '/api/session/list', '/api/session/modelCatalog', '/api/session/initializeDefaultModel',
+  '/api/session/create', '/api/session/list',
   '/api/session/selectModel', '/api/session/prompt', '/api/session/cancel', '/api/session/rename',
   '/api/session/projections', '/api/session/page', '/api/session/state', '/api/session/search',
   '/api/workspace/initializeDefault', '/api/workspace/pinSession', '/api/workspace/unpinSession',
   '/api/workspace/archiveSession', '/api/workspace/unarchiveSession',
 ])
+// Only read the account's own scheduler. Role prompts are dispatched by the
+// owner-bound workbench, never by accepting arbitrary host scheduler writes.
+const scheduleReads = new Set(['/api/schedule/catalog', '/api/schedule/deliveryLimits'])
 const accountSocketPath = '/api/remote.mux'
 const settingsDescribePath = '/api/settings/describe'
 const themeMutationPath = '/api/settings/mutate'
@@ -59,12 +62,19 @@ function accountThemeView(value) {
   return { ns, autoGenerate, schema, value: current, applies, secrets: [], revision }
 }
 
-function accountRequest(source, request, accountSettings) {
+// Session selection stays on session. Catalog and login initialization changed
+// namespaces in the signed 0.4 profile. Admit one version at a time.
+const legacyModelPaths = new Set(['/api/session/modelCatalog', '/api/session/initializeDefaultModel'])
+const modelDefaultPath = '/api/models/initializeDefaultModel'
+const modelPaths = new Set(['/api/models/catalog', modelDefaultPath])
+
+function accountRequest(source, request, accountSettings, accountModels) {
   if (request.headers.has(grantHeader)) return false
   if (request.method === 'POST') {
     return !source.search && (accountRpcPaths.has(source.pathname)
+        || (accountModels ? modelPaths : legacyModelPaths).has(source.pathname)
         || source.pathname === settingsDescribePath || source.pathname === themeMutationPath
-        || (accountSettings && (accountSettingsReadPaths.has(source.pathname) || pluginPaths.has(source.pathname))))
+        || (accountSettings && (accountSettingsReadPaths.has(source.pathname) || scheduleReads.has(source.pathname) || pluginPaths.has(source.pathname))))
       && /^application\/json(?:;\s*charset=utf-8)?$/iu.test(request.headers.get('content-type') || '')
   }
   if (request.method !== 'GET' && request.method !== 'HEAD') return false
@@ -161,7 +171,10 @@ const hostStops = new Set()
 let draining = false
 async function stopNativeHosts() {
   draining = true
-  await Promise.all([...hostStops].map(stop => stop()))
+  // A host already stopping can time out before its peers finish draining.
+  const results = await Promise.allSettled([...hostStops].map(async stop => stop()))
+  const failure = results.find(result => result.status === 'rejected')
+  if (failure) throw failure.reason
 }
 function allowNativeHosts() { draining = false }
 
@@ -175,21 +188,48 @@ function allowNativeHosts() { draining = false }
  * bound to the same Enterprise workbench generation.
  */
 async function startNativeHost({ runtime, profileRoot, authorizeRequest, authorizeGuest, signal,
-  account = false, accountSettings = false, readDeepSeekKey, verifyAccountPluginAuthority, resolveRoleHandoff, readStock }) {
+  account = false, accountSettings = false, readAccountMemoryTag, readDeepSeekKey, verifyAccountPluginAuthority, resolveRoleHandoff, readStock, readRecords, enterpriseRole }) {
   if (typeof authorizeRequest !== 'function' || !(signal instanceof AbortSignal)
       || (authorizeGuest !== undefined && typeof authorizeGuest !== 'function')) {
     throw new TypeError('Native DSH requires an owned lifecycle and request authority')
   }
   if (draining) throw new Error('Application closing')
   const lifetime = new AbortController()
-  const startup = AbortSignal.any([signal, lifetime.signal, AbortSignal.timeout(30000)])
-  startup.throwIfAborted()
-  const prepared = await prepareNativeHost(runtime, profileRoot, startup, {
-    account, roleMemory: typeof resolveRoleHandoff === 'function', stockTools: typeof readStock === 'function',
+  const deadline = () => AbortSignal.any([signal, lifetime.signal, AbortSignal.timeout(30000)])
+  const preparation = deadline()
+  preparation.throwIfAborted()
+  const prepared = await prepareNativeHost(runtime, profileRoot, preparation, {
+    account, enterpriseTools: typeof readRecords === 'function' && Boolean(enterpriseRole), roleMemory: typeof resolveRoleHandoff === 'function', stockTools: typeof readStock === 'function',
   })
+  // A slow full runtime check must not consume the account process's readiness
+  // budget. Owner cancellation and shutdown still interrupt either phase.
+  const startup = account ? deadline() : preparation
+  // Only the verified runtime adapter selects authentication. Existing pins
+  // predate this field. Never negotiate a downgrade from a child message.
+  const protocol = prepared.authenticationProtocol
+  const desktopAuth = protocol === 'desktop-auth-v1'
+  // Only runtime preparation may declare the model service. Authentication
+  // alone does not imply a particular service version.
+  const accountModels = account && desktopAuth && prepared.modelApi === 'models-v1'
   let child
   try {
+    const legacy = protocol === undefined && [undefined, 'legacy', 'stage6.17'].includes(runtime.release)
+    if ((!desktopAuth && !legacy) || (desktopAuth && !account
+        && (prepared.roleOriginGrants !== true || typeof authorizeGuest !== 'function'))) {
+      throw new Error('Unsupported native DSH Host protocol')
+    }
+    preparation.throwIfAborted()
     const deepSeekKey = await readDeepSeekKey?.()
+    // Runtime preparation may outlive the account. A role never receives account rules.
+    let accountMemoryTag
+    if (account === true && prepared.accountMemory === true && !prepared.sceneMemory
+        && !prepared.sceneRecords && !prepared.roleOriginGrants && readAccountMemoryTag) {
+      startup.throwIfAborted()
+      accountMemoryTag = await readAccountMemoryTag()
+      if (typeof accountMemoryTag !== 'string' || !/^[a-f0-9]{64}$/u.test(accountMemoryTag)) {
+        throw new Error('Account memory scope changed')
+      }
+    }
     startup.throwIfAborted()
     if (draining) throw new Error('Application closing')
     child = spawn(prepared.carrier, prepared.argv, {
@@ -197,8 +237,9 @@ async function startNativeHost({ runtime, profileRoot, authorizeRequest, authori
         ...hostEnvironment(prepared),
         ...(deepSeekKey ? { DEEPSEEK_API_KEY: deepSeekKey } : {}),
         ...(account ? { DSH_TELEMETRY_DISABLED: '1', DSH_PRODUCT_ANALYTICS_OTLP_URL: 'http://127.0.0.1:1/' } : {}),
-        ...(prepared.accountMemory ? { TRADELOOM_ACCOUNT_MEMORY_PROMPT: '1' } : {}),
+        ...(accountMemoryTag ? { TRADELOOM_ACCOUNT_MEMORY_PROMPT: '1', TRADELOOM_ACCOUNT_MEMORY_TAG: accountMemoryTag } : {}),
         ...(prepared.sceneMemory ? { TRADELOOM_SCENE_HANDOFF_PROMPT: '1' } : {}),
+        ...(prepared.sceneRecords ? { TRADELOOM_ENTERPRISE_ROLE: enterpriseRole } : {}),
         ...(prepared.accountStock ? { TRADELOOM_ACCOUNT_STOCK_TOOLS: '1' } : {}),
       },
       windowsHide: true,
@@ -215,26 +256,35 @@ async function startNativeHost({ runtime, profileRoot, authorizeRequest, authori
   let hostOrigin
   let injections
   let cookie
+  let starting = false, delivered = false, desktopReady
   let shutdownAcknowledged = false
+  let escalated = false
   let stopped
   let ready = Promise.withResolvers()
   const exited = Promise.withResolvers()
-  const revoke = () => { void stop().catch(() => {}) }
+  const revoke = () => {
+    if (!lifetime.signal.aborted) void stop().catch(() => {})
+  }
   function stop() {
     if (stopped) return stopped
     stopped = Promise.resolve().then(async () => {
       send(child, { type: 'shutdown' })
-      const graceful = await within(exited.promise, 10000)
-      if (!graceful) {
+      if (!await within(exited.promise, 10000)) {
+        escalated = true
         child.kill('SIGTERM')
         if (!await within(exited.promise, 5000)) {
           child.kill('SIGKILL')
           if (!await within(exited.promise, 5000)) throw new Error('Native DSH Host did not exit')
         }
       }
-      return { graceful: graceful && shutdownAcknowledged && child.exitCode === 0 }
+      return { graceful: !escalated && shutdownAcknowledged && child.exitCode === 0 }
+    }).catch(error => {
+      // Keep the owned child registered until close, but let an explicit exit retry.
+      stopped = undefined
+      throw error
     })
     cookie = undefined
+    desktopReady = undefined
     injections = undefined
     hostOrigin = undefined
     signal.removeEventListener('abort', revoke)
@@ -242,11 +292,17 @@ async function startNativeHost({ runtime, profileRoot, authorizeRequest, authori
     return stopped
   }
 
+  // A plugin can initialize while the profile is starting. Return the existing
+  // empty result until startup has accepted both the IPC delivery and ready URL.
+  const awaitingDesktop = () => desktopAuth && !hostOrigin
   let handoffPending = false
   async function replyToHandoff(message) {
     if (handoffPending || !exactKeys(message, ['type', 'requestId', 'sessionId'])
         || typeof message.requestId !== 'string' || !/^[a-f0-9-]{36}$/u.test(message.requestId)
         || typeof message.sessionId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(message.sessionId)) return
+    if (awaitingDesktop()) return send(child, {
+      type: 'tradeloom-scene-handoff-result', requestId: message.requestId, text: null,
+    })
     handoffPending = true
     const requestSignal = AbortSignal.any([lifetime.signal, signal, AbortSignal.timeout(2800)])
     let text
@@ -259,18 +315,59 @@ async function startNativeHost({ runtime, profileRoot, authorizeRequest, authori
     })
   }
 
+  let recordReads = 0
+  async function replyToRecordRead(message) {
+    if (!exactKeys(message, ['type', 'requestId', 'sessionId', 'query'])
+        || typeof message.requestId !== 'string' || !/^[a-f0-9-]{36}$/u.test(message.requestId)
+        || typeof message.sessionId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(message.sessionId)) return
+    const reply = data => send(child, { type: 'tradeloom-enterprise-result', requestId: message.requestId, data })
+    if (awaitingDesktop() || recordReads >= 3) return reply(null)
+    recordReads++
+    const requestSignal = AbortSignal.any([lifetime.signal, signal, AbortSignal.timeout(15000)])
+    let data = null
+    try { data = await readRecords(message.sessionId, message.query, requestSignal) }
+    catch { /* Do not forward server or credential errors. */ }
+    finally { recordReads-- }
+    if (!lifetime.signal.aborted && !signal.aborted) reply(requestSignal.aborted ? null : data)
+  }
+
   let stockPending = false
   async function replyToStockRead(message) {
     if (!exactKeys(message, ['type', 'requestId', 'query'])
         || typeof message.requestId !== 'string' || !/^[a-f0-9-]{36}$/u.test(message.requestId)) return
     const reply = data => send(child, { type: 'tradeloom-stock-result', requestId: message.requestId, data })
-    if (stockPending) { reply(null); return }
+    if (awaitingDesktop() || stockPending) { reply(null); return }
     stockPending = true
     const requestSignal = AbortSignal.any([lifetime.signal, signal, AbortSignal.timeout(15000)])
     let data = null
     try { data = await readStock(message.query, requestSignal) } catch { /* Never forward upstream errors. */ }
     finally { stockPending = false }
     if (!lifetime.signal.aborted && !signal.aborted) reply(requestSignal.aborted ? null : data)
+  }
+
+  function desktopHandshake(message) {
+    if (message.type === 'starting') {
+      if (starting || !child.connected || !exactKeys(message, ['type', 'runId'])
+          || typeof message.runId !== 'string'
+          || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u.test(message.runId)) return revoke()
+      starting = true
+      try {
+        const secret = randomBytes(32).toString('base64url')
+        cookie = 'dsh-desktop-session=' + secret
+        child.send({ type: 'desktop-auth', secret }, error => {
+          if (error !== null) return revoke()
+          if (startup.aborted) return
+          delivered = true
+          if (desktopReady) ready?.resolve(desktopReady)
+        })
+      } catch { revoke() } // IPC errors can include the original message.
+      return
+    }
+    if (!starting || desktopReady || !ready || !exactKeys(message, ['type', 'url', 'injections'])
+        || typeof message.url !== 'string' || !/^http:\/\/127\.0\.0\.1:[1-9]\d{3,4}\/$/u.test(message.url)
+        || !Array.isArray(message.injections) || JSON.stringify(message.injections).includes(cookie.slice('dsh-desktop-session='.length))) return revoke()
+    desktopReady = message
+    if (delivered) ready.resolve(message)
   }
 
   child.on('message', message => {
@@ -280,10 +377,17 @@ async function startNativeHost({ runtime, profileRoot, authorizeRequest, authori
       return
     }
     if (lifetime.signal.aborted) return
+    if (desktopAuth && (message?.type === 'starting' || message?.type === 'ready')) {
+      if (!signal.aborted) {
+        try { desktopHandshake(message) } catch { revoke() }
+      }
+      return
+    }
     if (message?.type === 'ready') ready?.resolve({ url: message.url, injections: message.injections })
     if (message?.type === 'fatal') revoke()
     if (message?.type === 'scene-memory-origin-grant') grants.accept(message)
     if (prepared.sceneMemory && message?.type === 'tradeloom-scene-handoff') void replyToHandoff(message)
+    if (prepared.sceneRecords && message?.type === 'tradeloom-enterprise-read') void replyToRecordRead(message)
     if (prepared.accountStock && message?.type === 'tradeloom-stock-read') void replyToStockRead(message)
     if (message?.type === 'native-import-confirmation'
         && Number.isSafeInteger(message.requestId) && message.requestId > 0) {
@@ -306,9 +410,10 @@ async function startNativeHost({ runtime, profileRoot, authorizeRequest, authori
   try {
     startup.throwIfAborted()
     const result = await ready.promise
-    const handoff = readyUrl(result.url)
+    const handoff = desktopAuth ? new URL(result.url) : readyUrl(result.url)
+    if (desktopAuth && Number(handoff.port) < 1024) throw new Error('Invalid native DSH Host port')
     if (!Array.isArray(result.injections)) throw new Error('Native DSH Host boot injections unavailable')
-    cookie = await authenticate(handoff, startup)
+    if (!desktopAuth) cookie = await authenticate(handoff, startup)
     startup.throwIfAborted()
     hostOrigin = handoff.origin
     injections = result.injections
@@ -317,6 +422,7 @@ async function startNativeHost({ runtime, profileRoot, authorizeRequest, authori
     throw new Error('Native DSH Host startup failed')
   } finally {
     startup.removeEventListener('abort', cancelStartup)
+    desktopReady = undefined
     ready = undefined
   }
 
@@ -331,9 +437,17 @@ async function startNativeHost({ runtime, profileRoot, authorizeRequest, authori
         || !methods.has(request.method) || !appRoute(source) || rolePaths.has(decodedPath)
         || (pluginPaths.has(decodedPath) && !pluginManager)) return new Response(null, { status: 403 })
     const authorized = () => authorizeRequest(request)
+    const schedule = scheduleReads.has(source.pathname)
+    const modelRequest = accountModels && modelPaths.has(source.pathname)
+    // The provider supplies this live scope check only for personal or local
+    // owner settings. A catalog reader cannot initialize an account default.
+    const needsOwner = schedule || (modelRequest && source.pathname === modelDefaultPath)
+    const settingsOwnerAuthorized = async () => account && accountSettings && typeof verifyAccountPluginAuthority === 'function'
+      && !signal.aborted && authorized() === true && await Promise.resolve().then(verifyAccountPluginAuthority).catch(() => false) === true
+      && !signal.aborted && authorized() === true
     let proof, accountBytes, settingsRpcId
     if (account) {
-      if (!accountRequest(source, request, accountSettings) || authorized() !== true) return new Response(null, { status: 403 })
+      if (!accountRequest(source, request, accountSettings, accountModels) || authorized() !== true) return new Response(null, { status: 403 })
       if (request.method === 'POST') {
         accountBytes = await boundedBytes(request).catch(() => null)
         let envelope
@@ -349,11 +463,13 @@ async function startNativeHost({ runtime, profileRoot, authorizeRequest, authori
           if (!accountThemeMutation(envelope)) return new Response(null, { status: 403 })
           accountBytes = Buffer.from(JSON.stringify(envelope))
           settingsRpcId = envelope.rpcId
-        } else if (accountSettingsReadPaths.has(source.pathname)) {
+        } else if (accountSettingsReadPaths.has(source.pathname) || schedule || modelRequest) {
           const { payload } = envelope
           if (Object.keys(envelope).length !== 4 || !payload || Object.keys(payload).length !== 1
               || !payload.args || Array.isArray(payload.args) || typeof payload.args !== 'object'
               || Object.keys(payload.args).length !== 0) return new Response(null, { status: 403 })
+          if (needsOwner && !await settingsOwnerAuthorized()) return new Response(null, { status: 403 })
+          if (modelRequest) accountBytes = Buffer.from(JSON.stringify(envelope))
           if (source.pathname === settingsDescribePath) settingsRpcId = envelope.rpcId
         }
         if (authorized() !== true) return new Response(null, { status: 403 })
@@ -393,7 +509,7 @@ async function startNativeHost({ runtime, profileRoot, authorizeRequest, authori
       return new Response(null, { status: 503 })
     }
 
-    if (!(proof ? proof.isCurrent() : authorized() === true)) {
+    if ((needsOwner && !await settingsOwnerAuthorized()) || !(proof ? proof.isCurrent() : authorized() === true)) {
       await response.body?.cancel().catch(() => {})
       return new Response(null, { status: 403 })
     }
@@ -403,7 +519,7 @@ async function startNativeHost({ runtime, profileRoot, authorizeRequest, authori
     if (location !== null) {
       let redirect
       try { redirect = new URL(location, target) } catch { /* Malformed redirect. */ }
-      if (redirect?.origin !== target.origin || redirect.username || redirect.password
+      if (schedule || modelRequest || redirect?.origin !== target.origin || redirect.username || redirect.password
           || !appRoute(redirect) || (account && (!accountRequest(redirect, request, accountSettings)
             || source.pathname === themeMutationPath || redirect.pathname === themeMutationPath
             || pluginPaths.has(redirect.pathname) || redirect.pathname === registryPath))) {

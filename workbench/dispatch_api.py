@@ -10,7 +10,9 @@ from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
-from .api import _native_bridge_authorized, _parse_standard_json
+from .api import _native_bridge_authorized
+from .handoff_payload import decode_handoff
+from .commercial_scope import HUMAN_REVIEW, needs_human_decision
 from .models import BusinessDispatch
 
 
@@ -50,6 +52,7 @@ def _fingerprint(value: dict) -> str:
 def _project(dispatch: BusinessDispatch) -> dict:
     return {
         "id": dispatch.id,
+        "decision_scope": "internal_only",
         "kind": dispatch.kind,
         "status": dispatch.status,
         "sender": {
@@ -76,8 +79,13 @@ def _project(dispatch: BusinessDispatch) -> dict:
 def _parse(request: HttpRequest):
     if not _native_bridge_authorized(request):
         return None, _error("native_bridge_forbidden", 403)
-    body, invalid = _parse_standard_json(request)
-    return (None, invalid) if invalid else (body, None)
+    try:
+        body = decode_handoff(request.body)
+    except ValueError:
+        return None, JsonResponse({"code": "invalid_request", "detail": "交接请求必须是字段唯一的标准 JSON"}, status=422)
+    if not isinstance(body, dict):
+        return None, JsonResponse({"code": "invalid_request", "detail": "请求体必须是 JSON 对象"}, status=422)
+    return body, None
 
 
 def _existing_or_conflict(actor: dict, key: str, fingerprint: str):
@@ -126,6 +134,8 @@ def create_dispatch(request: HttpRequest) -> JsonResponse:
     existing, response = _existing_or_conflict(actor, key, fingerprint)
     if existing is not None:
         return response
+    if kind == BusinessDispatch.Kind.ACTION and needs_human_decision(requirement):
+        return JsonResponse({"code": "human_decision_required", "message": HUMAN_REVIEW}, status=422)
 
     try:
         with transaction.atomic():
@@ -222,6 +232,8 @@ def claim_dispatch(request: HttpRequest, dispatch_id: str) -> JsonResponse:
                 return JsonResponse({"result": "acknowledged", "dispatch": _project(dispatch), "replayed": False})
             if dispatch.kind != BusinessDispatch.Kind.ACTION:
                 return _error("dispatch_invalid_kind", 409)
+            if dispatch.status == BusinessDispatch.Status.QUEUED and needs_human_decision(dispatch.requirement):
+                return JsonResponse({"code": "human_decision_required", "message": HUMAN_REVIEW}, status=409)
             if dispatch.status == BusinessDispatch.Status.CLAIMED:
                 return JsonResponse({"result": "already_claimed", "dispatch": _project(dispatch), "replayed": True})
             if dispatch.status != BusinessDispatch.Status.QUEUED:

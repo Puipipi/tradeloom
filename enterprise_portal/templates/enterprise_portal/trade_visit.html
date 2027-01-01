@@ -1,0 +1,22 @@
+<section id="visit-followup">
+<h2>展会或拜访后安排回访</h2>
+{% if visit_notice %}
+  <p role="status">{{ visit_notice }}</p>
+  {% if visit_customer %}<a href="{% url 'enterprise-workbench-customer-detail' visit_customer %}?tab=overview#followups">查看客户跟进 →</a>
+  {% else %}<a href="{% url 'enterprise-workbench-customers' %}">核对客户档案 →</a>{% endif %}
+{% else %}
+  <p>{{ visit_source }}</p>
+  {% if visit_available %}
+  <details {% if visit_form.is_bound %}open{% endif %}><summary>选择意向款，记录会面和回访日期</summary>
+    <p>请对照单据客户「{{ order.customer }}」核实档案。样品按款号列出，需另核版次。只记录已发生的会面，不发消息，不修改本单或寄样状态。客户后续要求停联时，请同步在客户档案中设置停止联系。</p>
+    <form id="visit-form" method="post" action="{% url 'enterprise-trade-operations' %}?order={{ order.pk }}&amp;tab=lead#visit-followup">
+      {% csrf_token %}<input type="hidden" name="visit" value="save">
+      <input type="hidden" name="revision" value="{{ order.revision }}">
+      {% include "enterprise_portal/trade_fields.html" with form=visit_form %}
+      <button type="submit">确认会面并保存到客户档案</button>
+    </form>
+  </details>
+  {% else %}<p>暂无可用于回访的个人档案。获客统计关联不会自动建立个人档案。请核对本单所选客户、档案归档状态和联系限制。尚未建档时，先到客户页补全档案。</p>{% endif %}
+  <a href="{% url 'enterprise-workbench-customers' %}">核对客户档案 →</a>
+{% endif %}
+</section>

@@ -1,0 +1,13 @@
+<div class="scroll"><table><thead><tr>
+  <th>日期</th><th>市场与店铺</th><th>款号与规格</th><th>包装与整包售价</th><th>单位价</th>
+  {% if history %}<th>较上次</th>{% endif %}<th>来源</th>
+</tr></thead><tbody>
+  {% for row in records %}
+    <tr><td>{{ row.day|date:"Y-m-d" }}</td><td>{{ row.market }} · {{ row.store }}</td>
+      <td>{{ row.item }} · {{ row.spec }}{% if history and not row.missing_basis %}<br><a href="?report=retail&amp;series={{ row.pk }}">看同款历史</a>{% endif %}</td>
+      <td>{{ row.amount|floatformat:"-6" }} {{ row.unit }} · {{ row.currency }} {{ row.price|floatformat:"-6" }}</td>
+      <td>{% if row.missing_basis %}{{ row.display }}{% else %}{{ row.currency }} {{ row.display }} / {{ row.unit }}{% endif %}</td>
+      {% if history %}<td>{% if row.missing_basis %}暂不比较{% elif row.endpoint %}日期有间隔，暂不比较连续走势。<br>{{ row.endpoint }}{% elif row.series_break %}{{ row.series_break }}，暂不比较{% elif row.previous %}{{ row.previous|date:"Y-m-d" }}<br>{% if row.small_change %}{{ row.small_change }}{% else %}{{ row.percent|floatformat:2 }}%{% endif %}{% else %}首次记录{% endif %}</td>{% endif %}
+      <td>{{ row.source }}</td></tr>
+  {% empty %}<tr><td colspan="7">尚无对应的观察记录。</td></tr>{% endfor %}
+</tbody></table></div>

@@ -1,0 +1,31 @@
+{% load static %}<!doctype html><html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>现场巡检 · 织贸工作台</title>
+<link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}">
+<link rel="stylesheet" href="{% static 'enterprise_portal/trade.css' %}">
+{% include "enterprise_portal/live_permissions.html" %}</head><body><main class="trade">
+<header><div><small>订单 {{ order.number }}</small><h1>现场巡检 · {{ count }} 项待处理</h1></div>
+<a href="?order={{ order.pk }}&amp;tab=report">← 返回生产日报</a>
+<a class="tl-home" href="{% url 'enterprise-workbench-overview' %}">返回工作总览</a></header>
+<p>老板和本单报工人员共享记录。请按现场制度检查和处理，遇到紧急情况请立即按现场预案处置。这里仅留存记录，不能替代现场检查、处置或报告。</p>
+{% if saved and not check.is_bound and not review.is_bound %}<p role="status">巡检记录已更新。</p>{% endif %}
+{% for code,limit in joint_limits.items %}<p>{{ code }} · 标准抽检每件接头上限 {{ limit }} 个</p>{% endfor %}
+<section><details {% if check.is_bound or not count %}open{% endif %}><summary>登记现场情况</summary>
+<form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
+{% include "enterprise_portal/trade_fields.html" with form=check %}<button name="action" value="floor_check">保存巡检记录</button></form></details></section>
+{% if review.fields.issue.choices|length > 1 or review.is_bound %}<section><h2>登记整改或复查</h2>
+<p>先登记整改经过，再由老板账号记录复查结论。复查未通过的事项将继续提醒。</p>
+<form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
+{% include "enterprise_portal/trade_fields.html" with form=review %}<button name="action" value="floor_review">确认本次进展</button></form></section>{% endif %}
+<section><h2>巡检记录</h2>{% for key,r in entries %}{% with d=r.original %}
+<div class="order"><strong>#{{ key }} · {{ d.zone }} · {{ d.place }} · {{ r.status }}</strong>
+{% if d.due %}<span>{{ d.responsible }} · 整改期限 {{ d.due }}</span>{% endif %}</div>
+<p>{{ d.day }} · {{ d.inspector }} · {{ d.rule }} · {{ d.findings }}</p>
+{% if d.process_plan %}
+<p>过程抽检 · {{ d.item }} · {{ d.process }} · {{ d.station }} · 工序 #{{ d.process_plan }}　抽查 {{ d.checked }} 件，不合格 {{ d.defects }} 件。每件接头上限 {{ d.joint_limit }}，实查最多 {{ d.joint_max }}。</p>
+<ul>{% for label,value in d.checklist %}<li>{{ label }} · {{ value }}</li>{% endfor %}
+{% for point,ok in d.proof_results %}<li>{{ point }} · {{ ok|yesno:"通过,未通过" }}</li>{% endfor %}</ul>
+{% endif %}
+{% for v in r.history %}<p>{{ v.day }} · {{ v.person }} · {{ v.decision }} · {{ v.basis }}</p>{% endfor %}
+{% endwith %}{% empty %}<p>暂无记录。</p>{% endfor %}</section>
+</main></body></html>

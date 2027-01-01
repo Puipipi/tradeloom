@@ -1,0 +1,84 @@
+{% load static %}
+<!doctype html>
+<html lang="zh-CN"><head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% if stage %}第 {{ position }} / {{ length }} 步 · {{ title }} · {% endif %}模拟订单练习 · 织贸工作台</title>
+  <link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}">
+  <link rel="stylesheet" href="{% static 'enterprise_portal/trade.css' %}">
+</head>
+<body><main class="trade">
+  <header><div><small>模拟资料 · 仅本页</small><h1>礼品带从询价到放单</h1></div>
+    <a href="?report=practice">恢复初始样例</a></header>
+  <p class="ok">仅用虚构样例，不读取真实订单，不建单、发货或发信。练习条件和进度不存入账户。其他窗口仍可能显示真实资料。</p>
+  <details><summary>退出模拟练习</summary>
+    <p>返回后会显示真实客户与订单。请先停止对外展示。</p>
+    <p>回到「生产与采购」后，选「采购询价」或「＋ 新建询盘或订单」。两处都不带入样例。</p>
+    <a data-tl-panel-home="1" href="{% url 'enterprise-trade-operations' %}">结束演示，回到单据列表</a>
+  </details>
+  {% if stage %}
+  <section>
+    <small>模拟订单 · 第 {{ position }} / {{ length }} 步</small>
+    <h2>{{ title }}</h2>
+    <p>礼品带 {{ qty }} 件 · {{ vendor }}每米 {{ price }} 元 · 目标毛利率 {{ margin }}%</p>
+    <p>重新打开这一步，会按链接中的条件重算。</p>
+    {% if stage == "quote" %}
+      <p>每件用带 2 米，每箱 30 件，尾箱也要计一个纸箱。打卷{{ labor }}。</p>
+      <p>每件成本 {{ cost }} 元，建议单价 {{ unit }} 元。按建议价成交，预计合计 {{ amount }} 元。</p>
+    {% elif stage == "deposit" %}
+      <p>模拟合同总额 {{ amount }} 元，已收三成定金 {{ paid }} 元，尾款 {{ balance }} 元。</p>
+    {% elif stage == "stock" %}
+      <p>已核对生产指令，供应商另送 3% 备品。{{ material }}。</p>
+      <p>模拟全数验收入库，生产领料 {{ issued }} 米，库内余料 {{ free }} 米。</p>
+    {% elif stage == "inspect" %}
+      <p>打卷工序报工合格 {{ done }} 件。出货抽检另行核对，{{ inspection }}。</p>
+      {% if not ready %}<aside>暂不能出运。先返工并复检，复检合格再装箱。</aside>{% endif %}
+    {% elif stage == "pack" %}
+      <p>{{ inspection }}。{{ packing }}。</p>
+      {% for box in boxes %}<p>第 {{ box.first }}{% if box.first != box.last %} 至 {{ box.last }}{% endif %} 箱 · 每箱 {{ box.each }} 件{% if box.tail %}（尾箱）{% endif %}</p>{% endfor %}
+      {% if ready %}<p class="ok">模拟出运条件已齐。</p>{% endif %}
+    {% else %}
+      <p>模拟合同 {{ amount }} 元，累计到账 {{ paid }} 元，待收 {{ balance }} 元。</p>
+      <p>模拟进度 · {{ shipment }}{% if copy %}（{{ copy.ref }}）{% endif %}</p>
+      {% if released %}<p class="ok">模拟放单完成。样例到此结束，没有生成真实单据或通知。</p>
+      {% elif eligible %}<p class="ok">模拟条件已齐，可以交给负责人复核放单。</p>
+      {% else %}<aside>暂不能放单。{% if not copy %}请先交提单副本。{% endif %}{% if balance %}还要收齐 {{ balance }} 元。{% endif %}</aside>{% endif %}
+    {% endif %}
+    <nav class="tabs" aria-label="模拟步骤">
+      {% if previous %}<a rel="prev" href="{{ previous.1 }}">上一步 · {{ previous.0 }}</a>{% endif %}
+      {% if following %}<a rel="next" href="{{ following.1 }}">下一步 · {{ following.0 }}</a>{% endif %}
+      <a href="{{ calculator }}">返回试算，调整条件</a>
+    </nav>
+  </section>
+  {% else %}
+  <section><form method="get">
+    <input type="hidden" name="report" value="practice">
+    <div class="fields">{% for key,label,pairs,selected in options %}
+      <label>{{ label }}<select name="{{ key }}">{% for value,name in pairs %}
+        <option value="{{ value }}"{% if selected == value %} selected{% endif %}>{{ name }}</option>
+      {% endfor %}</select></label>
+    {% endfor %}</div>
+    <button type="submit" class="primary">按所选条件重新试算</button>
+  </form>
+  <p><a rel="start" href="{{ start }}">逐步练习 · 从询价到放单</a>（{{ qty }} 件 · {{ vendor }} · 毛利率 {{ margin }}%）</p>
+  <p>修改条件后请先重新试算。逐步练习从未收款、未出运开始。</p>
+  </section>
+  <div class="metrics">
+    <div>每件成本<b>{{ cost }} 元</b></div><div>建议单价<b>{{ unit }} 元</b></div>
+    <div>合同总额<b>{{ amount }} 元</b></div><div>待收货款<b>{{ balance }} 元</b></div>
+  </div>
+  <section><h2>1. 询价和报价</h2>
+    <p>模拟买家订 {{ qty }} 件，每件用带 2 米。供应商要求至少买 100 米，含运费每米 {{ price }} 元。打卷按每小时 20 元、每件 36 秒试算。</p>
+    <p>{{ labor }}。包装每件 0.30 元，纸箱每个 3 元，尾箱也计一个纸箱。按 {{ margin }}% 毛利率算建议价，假设客户照此成交，合同总额取到分。</p>
+  </section>
+  <section><h2>2. 备料和计划装箱</h2>
+    <p>供应商另送 3% 备品。{{ material }}。</p>
+    {% for box in boxes %}<p>第 {{ box.first }}{% if box.first != box.last %} 至 {{ box.last }}{% endif %} 箱 · 每箱 {{ box.each }} 件{% if box.tail %}（尾箱）{% endif %}</p>{% endfor %}
+  </section>
+  <section><h2>3. 收款和放单</h2>
+    <p>假设其余单据和生产环节齐全，已收 {{ paid }} 元。实际交单前仍需负责人核对。</p>
+    {% if eligible %}<p class="ok">模拟条件已齐，可以交给负责人复核放单。</p>{% else %}
+    <aside>暂不能放单。{% if cargo == "pending" %}先完成质检复核、出运并交提单副本。{% elif cargo == "shipped" %}请先交提单副本。{% endif %}{% if balance %}还要收齐 {{ balance }} 元。{% endif %}</aside>
+    {% endif %}
+  </section>
+  {% endif %}
+</main></body></html>

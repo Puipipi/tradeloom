@@ -18,6 +18,185 @@ if ($management) { $operation = $operation.Substring(7) }
 $ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
 [Console]::InputEncoding = New-Object Text.UTF8Encoding($false)
+function Test-TradeLoomAppAssets {
+  param([string]$PackageRoot, [string]$InstalledRoot, [string]$AssetMarker)
+  # Only the shipped manifest supplies names. Never follow paths specified by an installed copy.
+  try {
+    $marker = [IO.FileInfo]::new([IO.Path]::Combine($PackageRoot, $AssetMarker))
+    if (-not $marker.Exists -or $marker.Length -lt 1 -or $marker.Length -gt 16384) { return $false }
+    $manifest = [IO.File]::ReadAllText($marker.FullName) | ConvertFrom-Json -ErrorAction Stop
+    $paths = $manifest.required
+    if ($manifest -isnot [PSCustomObject] -or $manifest.desktop -isnot [string] -or
+        $manifest.desktop -cne '6.18.0-rc.61' -or $paths -isnot [array] -or $paths.Count -gt 192) { return $false }
+    foreach ($key in @('enterprise_portal/templates/enterprise_portal/service_home.html',
+                       'enterprise_portal/portable_canvas.py',
+                       'enterprise_portal/templates/enterprise_portal/workbench_workflow_canvas.html',
+                       'enterprise_portal/static/enterprise_portal/workbench-workflow-canvas.css',
+                       'enterprise_portal/static/enterprise_portal/dsh-workflow.css',
+                       'enterprise_portal/static/enterprise_portal/workbench-workflow-canvas.js',
+                       'enterprise_portal/static/enterprise_portal/workbench-workflow-node-editor.js',
+                       'enterprise_portal/static/enterprise_portal/dsh-workflow-geometry.js',
+                       'enterprise_portal/management/commands/prepare_enterprise_startup.py',
+                       'enterprise_portal/workbooks.py',
+                       'workbench/intake/api.py',
+                       'workbench/intake/parser.py',
+                       'enterprise_portal/policy.py',
+                       'enterprise_portal/middleware.py',
+                       'enterprise_portal/customer_breaks.py',
+                       'enterprise_portal/templates/enterprise_portal/overview_display.html',
+                       'enterprise_portal/templates/enterprise_portal/trade_recall.html',
+                       'enterprise_portal/templates/enterprise_portal/trade.html',
+                       'enterprise_portal/templates/enterprise_portal/portal_access_denied.html',
+                       'enterprise_portal/static/enterprise_portal/overview_display.css',
+                       'workbench/templates/workbench/customer_snapshot.html',
+                       'enterprise_portal/migrations/0065_entry_submission.py',
+                       'enterprise_portal/models.py',
+                       'enterprise_portal/static/enterprise_portal/reply-duration.js',
+                       'enterprise_portal/static/enterprise_portal/registration-tabs.js',
+                       'enterprise_portal/static/enterprise_portal/trade-section-links.js',
+                       'enterprise_portal/static/enterprise_portal/catalog-images.js',
+                       'workbench/static/workbench/products-tabs.js',
+                       'enterprise_portal/templates/enterprise_portal/catalog_images.html',
+                       'workbench/templates/workbench/products.html',
+                       'workbench/templates/workbench/home.html',
+                       'enterprise_portal/trade_cash.py',
+                       'workbench/static/workbench/styles.css',
+                       'workbench/templates/workbench/intake_sources.html',
+                       'workbench/templates/workbench/enterprise_source_field_preview.html',
+                       'workbench/intake/mapping.py',
+                       'workbench/static/workbench/enterprise-source-fields.js',
+                       'enterprise_portal/trade_attributes.py',
+                       'enterprise_portal/trade_units.py',
+                       'enterprise_portal/trade_scorecard.py',
+                       'workbench/static/workbench/sku-ledger.js',
+                       'enterprise_portal/templates/enterprise_portal/directory.html',
+                       'enterprise_portal/market_trials.py',
+                       'workbench/templates/workbench/owner_market_trials.html',
+                       'enterprise_portal/delivery_versions.py',
+                       'workbench/templates/workbench/deliverable_versions.html',
+                       'enterprise_portal/business_workflows.py',
+                       'enterprise_portal/retail_pages.py',
+                       'enterprise_portal/trade_logic.py',
+                       'enterprise_portal/assistant_records.py',
+                       'enterprise_portal/templates/enterprise_portal/trade_parcel_report.html',
+                       'enterprise_portal/trade_buyer.py',
+                       'enterprise_portal/trade_visit.py',
+                       'enterprise_portal/trade_samples.py',
+                       'enterprise_portal/static/enterprise_portal/trade-row.js',
+                       'enterprise_portal/trade_style_report.py',
+                       'enterprise_portal/workbook_review.py',
+                       'enterprise_portal/trade_payment_check.py',
+                       'enterprise_portal/owner_sku_catalog.py',
+                       'enterprise_portal/owner_sku_transfer.py',
+                       'enterprise_portal/workbook_pictures.py',
+                       'enterprise_portal/templates/enterprise_portal/workbook_print.html',
+                       'enterprise_portal/trade_artwork.py',
+                       'enterprise_portal/trade_payables.py',
+                       'enterprise_portal/trade_recall.py',
+                       'enterprise_portal/trade_evidence.py',
+                       'enterprise_portal/trade_price_trial.py',
+                       'enterprise_portal/trade_wages.py',
+                       'enterprise_portal/trade_forms.py',
+                       'enterprise_portal/trade_bom.py',
+                       'enterprise_portal/company_profile.py',
+                       'enterprise_portal/purchase_draft.py',
+                       'enterprise_portal/trade_market_sample.py',
+                       'workbench/prospecting/routes.py',
+                       'enterprise_portal/static/enterprise_portal/console.js',
+                       'enterprise_portal/trade_contacts.py',
+                       'enterprise_portal/save_confirmation.py',
+                       'workbench/static/workbench/inquiry-transcript.js')) {
+      if ($paths -cnotcontains $key) { return $false }
+    }
+    # Match packagedServiceState. Both groups come from the package, never from the installed copy.
+    $updates = $manifest.updateFiles
+    if ($updates -isnot [array] -or $updates.Count -ne 84 -or
+        $updates -cnotcontains 'enterprise_portal/static/enterprise_portal/stock-entry-readonly.js') { return $false }
+    $paths = $paths + $updates
+    $seen = [Collections.Generic.HashSet[string]]::new()
+    $extraAssets = @(
+      'enterprise_portal/static/enterprise_portal/deadlines.js',
+      'enterprise_portal/static/enterprise_portal/journey-return.js',
+      'enterprise_portal/static/enterprise_portal/material-preview.js',
+      'enterprise_portal/static/enterprise_portal/material-surface.js',
+      'enterprise_portal/static/enterprise_portal/panel-snapshot.js',
+      'enterprise_portal/static/enterprise_portal/stock-entry-readonly.js',
+      'enterprise_portal/static/enterprise_portal/swatch-search.js',
+      'enterprise_portal/static/enterprise_portal/trade-demand.js',
+      'enterprise_portal/static/enterprise_portal/workflow-record-target.js',
+      'workbench/static/workbench/artifact-browser.js',
+      'workbench/static/workbench/delivery-return.js',
+      'workbench/static/workbench/enterprise-customer.js',
+      'workbench/static/workbench/intake.js',
+      'workbench/static/workbench/owner-customer-followup.js',
+      'workbench/static/workbench/inquiry-transcript.js',
+      'enterprise_portal/static/enterprise_portal/workbench-workflow-canvas.js',
+      'enterprise_portal/static/enterprise_portal/workbench-workflow-node-editor.js',
+      'enterprise_portal/static/enterprise_portal/dsh-workflow-geometry.js',
+      'workbench/static/workbench/sku-ledger.js',
+      'workbench/static/workbench/enterprise-source-fields.js',
+      'enterprise_portal/static/enterprise_portal/console.js',
+      'enterprise_portal/static/enterprise_portal/reply-duration.js',
+      'enterprise_portal/static/enterprise_portal/registration-tabs.js',
+      'enterprise_portal/static/enterprise_portal/live-permissions.js',
+      'enterprise_portal/static/enterprise_portal/trade-section-links.js',
+      'enterprise_portal/static/enterprise_portal/catalog-images.js',
+      'workbench/static/workbench/products-tabs.js',
+      'enterprise_portal/static/enterprise_portal/trade-row.js',
+      'config/enterprise_settings.py',
+      'enterprise_portal/static/enterprise_portal/receipt-ocr/v1/tesseract-core-lstm.wasm.js',
+      'enterprise_portal/static/enterprise_portal/receipt-ocr/v1/chi_sim.traineddata',
+      'enterprise_portal/static/enterprise_portal/receipt-ocr/v1/LICENSE-core.txt',
+      'enterprise_portal/static/enterprise_portal/receipt-ocr/v1/LICENSE-data.txt',
+      'enterprise_portal/static/enterprise_portal/receipt-ocr/v1/reader.js',
+      'enterprise_portal/static/enterprise_portal/receipt-ocr/v1/worker.js',
+      'enterprise_portal/static/enterprise_portal/receipt-ocr/v1/NOTICE.txt'
+    )
+    foreach ($relative in $paths) {
+      if ($relative -isnot [string] -or
+          ($extraAssets -cnotcontains $relative -and
+           $relative -cnotmatch '^(?:enterprise_portal|workbench)/(?:[a-z0-9_-]+/)*[a-z0-9_-]+\.(?:html|css|py)\z') -or
+          -not $seen.Add($relative)) { return $false }
+    }
+    # Read only the package's fixed inventory. Keep the historical groups and
+    # their limits independent. Preserve empty supplemental Python initializers.
+    $inventory = 'enterprise_portal/desktop-business-v1.txt'
+    $index = [IO.FileInfo]::new([IO.Path]::Combine($PackageRoot, $inventory))
+    if (-not $index.Exists -or $index.Length -lt 1 -or $index.Length -gt 65536) { return $false }
+    $body = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($index.FullName)).Replace("`r`n", "`n")
+    if (-not $body.EndsWith("`n")) { return $false }
+    $names = $body.Substring(0, $body.Length - 1).Split([char]10)
+    if ($names.Count -gt 1024) { return $false }
+    $allowed = '^(?:manage\.py|config/(?:[a-z0-9_-]+/)*[a-z0-9_-]+\.py|(?:enterprise_portal|workbench)/(?:[a-z0-9_-]+/)*[a-z0-9_-]+\.(?:html|css|py)|(?:enterprise_portal|workbench)/static/(?:[a-z0-9_-]+/)*[a-z0-9_-]+\.(?:js|svg)|workbench/(?:native_artifact_validator\.mjs|workflow_definition_validator\.mjs|intent/(?:prompt\.md|rules\.json)))\z'
+    $previous = ''
+    $emptyAllowed = [Collections.Generic.HashSet[string]]::new()
+    foreach ($name in $names) {
+      if ($name.Length -gt 240 -or $name -cnotmatch $allowed -or
+          [string]::CompareOrdinal($previous, $name) -ge 0 -or -not $seen.Add($name)) { return $false }
+      if ($name.EndsWith('/__init__.py')) { $null = $emptyAllowed.Add($name) }
+      $previous = $name
+    }
+    $payload = ($manifest.required -join "`n") + "`n`n" + ($updates -join "`n") + "`n`n" + $body
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+      $digest = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($payload))).Replace('-', '').ToLowerInvariant()
+    } finally { $sha.Dispose() }
+    if ($manifest.businessIndex -isnot [string] -or $manifest.businessIndex -cne $digest) { return $false }
+    foreach ($relative in (@($AssetMarker, $inventory) + $paths + $names)) {
+      $source = [IO.FileInfo]::new([IO.Path]::Combine($PackageRoot, $relative))
+      if (-not $source.Exists -or ($source.Length -lt 1 -and -not $emptyAllowed.Contains($relative)) -or
+          $source.Length -gt 4MB) { return $false }
+      if ($InstalledRoot) {
+        $installed = [IO.FileInfo]::new([IO.Path]::Combine($InstalledRoot, $relative))
+        if (-not $installed.Exists -or $installed.Length -ne $source.Length -or
+            -not [Linq.Enumerable]::SequenceEqual([IO.File]::ReadAllBytes($source.FullName),
+                                                  [IO.File]::ReadAllBytes($installed.FullName))) { return $false }
+      }
+    }
+    return $true
+  } catch { return $false }
+}
+
 function Write-ServerStartupStage([string]$Stage) {
   if ($EmitStartupStages -and $Stage -ceq 'runtime-files') { [Console]::Out.WriteLine("TL_SERVER_STAGE:$Stage") }
 }
@@ -28,6 +207,7 @@ if ($backup -and $root.Length -gt 3) { $root = $root.TrimEnd('\') }
 $configFile = Join-Path $root 'server-config.json'
 $startupMutex = $null
 $startupLock = $false
+$ownerStartFailure = 'local-owner-start-failed'
 $freshInstallCompleted = $false
 
 function Assert-ProcessOwner($Process) {
@@ -61,7 +241,7 @@ function Assert-DatabaseOwner($Config, [object[]]$PgListeners = $null, [switch]$
   if ($pgListeners.Count -gt 0) { throw '数据库端口由其他进程占用；未操作该进程。' }
   return $false
 }
-function Assert-PrivateBackupPath([switch]$RootOnly) {
+function Assert-PrivateBackupPath([switch]$RootOnly, [switch]$Offline) {
   $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
   $allowed = @($sid, 'S-1-5-18', 'S-1-5-32-544', 'S-1-3-4')
   $inherit = [Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [Security.AccessControl.InheritanceFlags]::ObjectInherit
@@ -73,6 +253,7 @@ function Assert-PrivateBackupPath([switch]$RootOnly) {
     $current = $current.Parent
   }
   $directories = if ($RootOnly) { @($root, (Join-Path $root 'secrets')) } else { @($root, (Join-Path $root 'backups'), (Join-Path $root 'backups\database')) }
+  if ($Offline) { $directories += (Join-Path $root 'backups\database\offline') }
   foreach ($directory in $directories) {
     if (-not (Test-Path -LiteralPath $directory)) { continue }
     $item = Get-Item -LiteralPath $directory -Force
@@ -106,7 +287,7 @@ function Read-OwnedConfiguration {
   }
   return $config
 }
-function Get-OwnedState([switch]$AllowUnhealthy, [switch]$AllowStaleWebPid, [switch]$AllowStoppedDatabase, [switch]$BatchListeners, [switch]$IncludeConsoleTarget) {
+function Get-OwnedState([switch]$AllowUnhealthy, [switch]$AllowStaleWebPid, [switch]$AllowStoppedDatabase, [switch]$BatchListeners, [switch]$IncludeConsoleTarget, [switch]$BeforeConfirmedStop) {
   $config = Read-OwnedConfiguration
   $consoleTarget = if ($IncludeConsoleTarget) { Get-EnterpriseConsoleTarget -Configuration $config } else { $null }
   $localConsoleTarget = if ($IncludeConsoleTarget -and -not (Get-EnterpriseHttpsEnabled -Configuration $config)) {
@@ -114,7 +295,11 @@ function Get-OwnedState([switch]$AllowUnhealthy, [switch]$AllowStaleWebPid, [swi
   } else { $null }
   if ($BatchListeners) {
     $ports = @([int]$config.postgres_port, [int]$config.http_port) | Select-Object -Unique
-    $listenerSnapshot = @(Get-NetTCPConnection -State Listen -LocalPort $ports -ErrorAction SilentlyContinue)
+    $startup = if ($Action -ceq 'start' -and -not ($UpgradeLocalOwner -or $UpgradeServer)) {
+      Get-EnterpriseStartupSnapshot $ports
+    }
+    if ($startup) { $listenerSnapshot = $startup.Rows }
+    else { $listenerSnapshot = @(Get-NetTCPConnection -State Listen -LocalPort $ports -ErrorAction SilentlyContinue) }
     $pgListeners = @($listenerSnapshot | Where-Object {
       $_.LocalAddress -eq '127.0.0.1' -and [int]$_.LocalPort -eq [int]$config.postgres_port
     })
@@ -161,7 +346,11 @@ function Get-OwnedState([switch]$AllowUnhealthy, [switch]$AllowStaleWebPid, [swi
   $httpsEnabled = Get-EnterpriseHttpsEnabled -Configuration $config
   $authority = ''
   if ($httpsEnabled) { $authority = (Get-EnterpriseHttpsConfiguration -ExternalHttpsUrl ([string]$config.external_https_url)).Authority }
-  $healthy = Test-EnterpriseServerHealthMode -Port ([int]$config.http_port) -HttpsEnabled $httpsEnabled -PublicAuthority $authority
+  # Only the confirmed stop discards this initial snapshot. Always probe a surviving web process on readback.
+  $healthy = $false
+  if (-not ($BeforeConfirmedStop -and $AllowUnhealthy -and $Action -ceq 'manage-stop')) {
+    $healthy = Test-EnterpriseServerHealthMode -Port ([int]$config.http_port) -HttpsEnabled $httpsEnabled -PublicAuthority $authority
+  }
   $databaseOnly = $AllowStoppedDatabase -and $owned -eq 'waitress' -and -not $databaseRunning
   if (-not $healthy -and -not $AllowUnhealthy -and -not $databaseOnly) { throw '本安装的服务进程存在，但健康检查失败；未停止或重启服务。' }
   if (-not $databaseRunning -and -not $AllowUnhealthy -and -not $databaseOnly) { throw '本安装数据库未运行；未执行管理员操作。' }
@@ -266,7 +455,7 @@ function Invoke-StandardServerStart($Config, [string]$DataRoot, [switch]$Recover
         if ($lineTask.Wait([Math]::Min(100, $remaining))) {
           $line = $lineTask.GetAwaiter().GetResult()
           if ($null -eq $line) { break }
-          if ($line -match '^TL_SERVER_STAGE:(runtime-files|postgresql|application|web-service)$') {
+          if ($line -match '^TL_SERVER_STAGE:(runtime-files|postgresql|application|business-data|pages-access|web-service)$') {
             [Console]::Out.WriteLine($line)
           }
           $lineTask = $process.StandardOutput.ReadLineAsync()
@@ -308,7 +497,9 @@ function Test-WarmLocalHttpReuse($State, [string]$DataRoot) {
       (Get-EnterpriseHttpsEnabled -Configuration $State.config)) { return $false }
   try {
     $httpPort = [int]$State.config.http_port
-    $webListeners = @(Get-NetTCPConnection -LocalPort $httpPort -State Listen -ErrorAction Stop)
+    $startup = if (-not ($UpgradeLocalOwner -or $UpgradeServer)) { Get-EnterpriseStartupSnapshot $httpPort }
+    if ($startup) { $webListeners = $startup.Rows }
+    else { $webListeners = @(Get-NetTCPConnection -LocalPort $httpPort -State Listen -ErrorAction Stop) }
     if ($webListeners.Count -ne 1 -or $webListeners[0].LocalAddress -ne '127.0.0.1' -or
         $webListeners[0].OwningProcess -ne [int]$State.server_process.ProcessId) { return $false }
     $secretsFile = Join-Path $DataRoot 'secrets\service-secrets.json'
@@ -412,10 +603,14 @@ try {
     try { $mutexKey = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes(([Security.Principal.WindowsIdentity]::GetCurrent().User.Value + $root.ToLowerInvariant())))).Replace('-','') } finally { $sha.Dispose() }
     $startupMutex = New-Object Threading.Mutex($false, ('Global\TradeLoomServerStartup-' + $mutexKey))
     try { $startupLock = $startupMutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $startupLock = $true }
-    if (-not $startupLock) { throw '此数据目录正在由另一个启动器准备服务，请稍后刷新状态。' }
+    if (-not $startupLock) {
+      $ownerStartFailure = 'local-owner-start-busy'
+      throw '此数据目录正在由另一个启动器准备服务，请稍后刷新状态。'
+    }
   }
-  # RC.42 already has the console but needs the updated workflow assets.
-  $assetMarker = 'enterprise_portal\desktop-assets-v11.json'
+  # RC.60 and earlier RC.61 candidates can carry an older private app.
+  $assetMarker = 'enterprise_portal\desktop-assets-v14.json'
+  $assetPackage = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
   if ($UpgradeServer) {
     if ($Action -cne 'start' -or $LocalOwnerSession -or $UpgradeLocalOwner -or $EmitStartupStages -or
         -not [Console]::IsOutputRedirected -or -not [Console]::IsInputRedirected -or
@@ -428,9 +623,8 @@ try {
     if ($root.TrimEnd('\') -ieq (Join-Path $env:LOCALAPPDATA 'TradeLoomLocalOwner\Data') -or
         (Test-Path -LiteralPath (Join-Path $root 'secrets\local-owner.dpapi')) -or
         (Test-Path -LiteralPath (Join-Path $package 'local-owner-edition.json')) -or
-        ((Test-Path -LiteralPath (Join-Path $existing.app_root $module)) -and
-          (Test-Path -LiteralPath (Join-Path $existing.app_root $assetMarker))) -or
-        -not (Test-Path -LiteralPath (Join-Path $package $assetMarker) -PathType Leaf) -or
+        (Test-TradeLoomAppAssets -PackageRoot $package -InstalledRoot $existing.app_root -AssetMarker $assetMarker) -or
+        -not (Test-TradeLoomAppAssets -PackageRoot $package -AssetMarker $assetMarker) -or
         -not (Test-Path -LiteralPath (Join-Path $existing.app_root 'enterprise_portal\console_views.py') -PathType Leaf) -or
         -not (Test-Path -LiteralPath (Join-Path $package $module) -PathType Leaf) -or
         -not (Test-Path -LiteralPath $updater -PathType Leaf)) { throw 'Not an eligible Server installation.' }
@@ -445,7 +639,7 @@ try {
     & $updater -DataRoot $root *> $null
     $updated = Get-OwnedState -BatchListeners
     if (-not $updated.healthy -or
-        -not (Test-Path -LiteralPath (Join-Path $existing.app_root $assetMarker) -PathType Leaf) -or
+        -not (Test-TradeLoomAppAssets -PackageRoot $package -InstalledRoot $existing.app_root -AssetMarker $assetMarker) -or
         -not (Test-Path -LiteralPath (Join-Path $existing.app_root $module) -PathType Leaf)) {
       throw 'Server update could not be verified.'
     }
@@ -473,14 +667,13 @@ try {
       $installedOwner = Join-Path $existing.app_root 'enterprise_portal\local_owner.py'
       $installedHome = Join-Path $existing.app_root 'enterprise_portal\templates\enterprise_portal\service_home.html'
       $hasOwnerApp = Test-Path -LiteralPath $installedOwner -PathType Leaf
-      $installedAssets = Join-Path $existing.app_root $assetMarker
       if (-not $hasOwnerApp -or -not (Test-Path -LiteralPath $installedHome -PathType Leaf) -or
-          -not (Test-Path -LiteralPath $installedAssets -PathType Leaf)) {
+          -not (Test-TradeLoomAppAssets -PackageRoot $assetPackage -InstalledRoot $existing.app_root -AssetMarker $assetMarker)) {
         # The previous edition's installed Django code lives separately in Data\app.
         # Do not start that backend or stop a live service before consent.
         $package = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
         if ($existing.https_enabled -isnot [bool] -or $existing.https_enabled -or
-            -not (Test-Path -LiteralPath (Join-Path $package $assetMarker) -PathType Leaf) -or
+            -not (Test-TradeLoomAppAssets -PackageRoot $package -AssetMarker $assetMarker) -or
             (Test-Path -LiteralPath (Join-Path $root 'cloudflare-private')) -or
             (-not $hasOwnerApp -and (Test-Path -LiteralPath (Join-Path $root 'secrets\local-owner.dpapi'))) -or
             -not (Test-Path -LiteralPath (Join-Path $package 'enterprise_portal\templates\enterprise_portal\service_home.html') -PathType Leaf) -or
@@ -507,18 +700,32 @@ try {
         }
         & (Join-Path $package 'Update-LocalOwnerServer.ps1') *> $null
         if (-not (Test-Path -LiteralPath $installedOwner -PathType Leaf) -or
-            -not (Test-Path -LiteralPath $installedAssets -PathType Leaf) -or
+            -not (Test-TradeLoomAppAssets -PackageRoot $package -InstalledRoot $existing.app_root -AssetMarker $assetMarker) -or
             -not (Test-Path -LiteralPath $installedHome -PathType Leaf)) { throw 'Local Owner upgrade did not finish.' }
       } elseif ($UpgradeLocalOwner) { throw 'Local Owner installation has changed since confirmation.' }
     } elseif ($UpgradeLocalOwner) { throw 'No Local Owner installation to upgrade.' }
+  } elseif ($Action -in @('status','status-console-target','start','open','manage-start','manage-restart','manage-activate-https') -and
+            (Test-Path -LiteralPath $configFile -PathType Leaf)) {
+    # A recovery window cannot consent to a backend upgrade. Keep stop and backup available.
+    $installedApp = Join-Path $root 'app'
+    if (-not (Test-TradeLoomAppAssets -PackageRoot $assetPackage -InstalledRoot $installedApp -AssetMarker $assetMarker) -or
+        -not (Test-Path -LiteralPath (Join-Path $installedApp 'enterprise_portal\templates\enterprise_portal\service_home.html') -PathType Leaf)) {
+      throw '本机服务需要升级。请先从开始菜单打开新版织贸服务端，确认保留数据并升级，再重试。'
+    }
   }
   if ($backup) { Assert-PrivateBackupPath }
   if (-not (Test-Path -LiteralPath $configFile -PathType Leaf)) {
     if ($backup) { throw 'Missing installation configuration.' }
     if (Test-Path -LiteralPath $root) {
-      if (@(Get-ChildItem -LiteralPath $root -Force).Count -gt 0) { throw '数据目录非空但缺少安装配置，可能是未完成安装。已保留全部文件；请另选空目录，或由管理员核查并备份后处理。' }
+      if (@(Get-ChildItem -LiteralPath $root -Force).Count -gt 0) {
+        if ($LocalOwnerSession) { $ownerStartFailure = 'local-owner-incomplete-data' }
+        throw '数据目录非空但缺少安装配置，可能是未完成安装。已保留全部文件；请另选空目录，或由管理员核查并备份后处理。'
+      }
     }
     if ($operation -ne 'start') { @{ ok=$true; installed=$false; running=$false; message='尚未安装。点击“启动服务”准备本机服务，再自行创建首个管理员。' } | ConvertTo-Json -Compress; exit 0 }
+    if (-not (Test-TradeLoomAppAssets -PackageRoot $assetPackage -AssetMarker $assetMarker)) {
+      throw '安装文件不完整，请使用同一版本的完整安装包。'
+    }
     if (-not $RuntimeSource) { $RuntimeSource = Join-Path $PSScriptRoot '..\enterprise-runtime-bundle' }
     if (-not (Test-Path -LiteralPath $RuntimeSource -PathType Container)) { throw '缺少服务运行库。请使用完整服务器包，或通过 -RuntimeSource 指定受信运行库目录。' }
     if ($EmitStartupStages) { Write-ServerStartupStage 'runtime-files' }
@@ -539,13 +746,16 @@ try {
     $scope | ConvertTo-Json -Compress
     exit 0
   }
-  $state = Get-OwnedState -AllowUnhealthy:$management -AllowStaleWebPid:($operation -in @('status','status-console-target','start')) -AllowStoppedDatabase:($operation -eq 'start') -BatchListeners:($operation -in @('status','status-console-target','company-read','stop') -or $Action -eq 'start') -IncludeConsoleTarget:($Action -in @('status-console-target','manage-status','company-read'))
+  $state = Get-OwnedState -BeforeConfirmedStop:($Action -ceq 'manage-stop') -AllowUnhealthy:$management -AllowStaleWebPid:($operation -in @('status','status-console-target','start')) -AllowStoppedDatabase:($operation -eq 'start') -BatchListeners:($operation -in @('status','status-console-target','company-read','stop') -or $Action -eq 'start') -IncludeConsoleTarget:($Action -in @('status-console-target','manage-status','company-read'))
   if ($backup) {
     if (-not ($state.running -and $state.healthy)) { throw 'The owned server is not healthy.' }
     $payload = [Console]::ReadLine()
     if (-not $payload -or $payload.Length -gt 1024) {
       @{ ok=$false; code='denied' } | ConvertTo-Json -Compress
       exit 1
+    }
+    if ($operation -eq 'backup-verify' -and ($payload | ConvertFrom-Json).copy -ceq 'offline') {
+      Assert-PrivateBackupPath -Offline
     }
     Invoke-AdminHelper $state $operation $payload | ConvertTo-Json -Compress
     exit 0
@@ -720,6 +930,9 @@ try {
 } catch {
   if ($operation -eq 'native-account-scope') { '{}' }
   elseif ($backup) { @{ ok=$false; code='failed' } | ConvertTo-Json -Compress }
+  elseif ($LocalOwnerSession -and $Action -ceq 'start' -and -not $UpgradeLocalOwner -and -not $UpgradeServer) {
+    @{ ok=$false; reason=$ownerStartFailure } | ConvertTo-Json -Compress
+  }
   else { @{ ok=$false; message=$_.Exception.Message } | ConvertTo-Json -Compress }
   exit 1
 }

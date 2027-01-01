@@ -1,0 +1,29 @@
+<section id="proof"><details open><summary>产前样确认与整改 · {{ proofs|length }} 款</summary>
+<p>需要客户看样的款式在这里登记。退回后请换复样编号，记录复验结果。核对点会写入生产指令和采购草稿。改款或重做样品后须重新核对指令。这里只登记实际寄样与客户回复，不寄送、不记费用。</p>
+{% if proof_pending %}<aside>尚未确认当前版本　{{ proof_pending|join:"、" }}</aside>{% endif %}
+{% if trade_saved == "proof_saved" %}<p role="status">产前样记录已保存。</p>{% endif %}
+{% for item,row in proofs.items %}<p><strong>{{ item }} · {{ row.details.version }}</strong>　{{ row.details.decision }}　{{ row.details.location }}</p>{% endfor %}
+{% if groups.proof %}<details><summary>历次送样与客户意见</summary>
+{% for row in groups.proof reversed %}{% with d=row.details %}
+<p>{{ row.created|date:"Y-m-d H:i" }}　{{ d.item }} · {{ d.version }} · 款式记录 #{{ d.design_id }} · 产前样记录 #{{ row.pk }}　{{ d.decision }}　{{ d.evidence }}
+{% if d.proof_sent %}　寄样 {{ d.proof_sent }}{% endif %}{% if d.proof_reply %}　回复 {{ d.proof_reply }}{% endif %}
+{% if d.proof_supplier_id %}<p>供样厂 · {{ d.proof_supplier_label }}（名录第 {{ d.proof_supplier_version }} 版） · {{ d.proof_supplier_basis }}</p>{% endif %}
+{% if d.defect_labels %}<p>内部缺陷 · {{ d.defect_labels|join:"、" }}</p>{% endif %}
+{% if d.proof_feedback %}　内部反馈　{{ d.proof_feedback|linebreaksbr }}{% endif %}
+{% if d.defect %}　问题　{{ d.defect }}{% endif %}{% if d.correction %}　复验　{{ d.correction }}{% endif %}　{{ d.checkpoint }}{% for check in d.extra_checkpoints %}　{{ check }}{% endfor %}　{{ d.location }}</p>
+{% if d.proof_photo_sha256 %}<details><summary>{{ d.item }} · {{ d.version }} · #{{ row.pk }} 留存封样图（仅内部）</summary>
+<img loading="lazy" style="max-width:100%;max-height:24rem" alt="{{ d.item }} · {{ d.version }} 封样图"
+ src="?order={{ order.pk }}&amp;tab=sample&amp;seal_photo={{ row.pk }}"></details>{% endif %}
+{% endwith %}{% endfor %}</details>{% endif %}
+{% if groups.stock or groups.plan or released %}<p>已收料或排产，产前样已锁定，变更请另开修订单。</p>{% else %}
+<p>手填核对点只写核准给采购方、供应商和车间看的文字。也可勾选常见整改项并确认。供样厂、内部缺陷分类、客户反馈、问题和复验原文不会自动带入。每次送样或复验单独核对供样凭据，不沿用上一次的厂家。退回或封样时至少提供一项核对点。</p>
+<form method="post" enctype="multipart/form-data" action="?order={{ order.pk }}&amp;tab=sample#proof">
+{% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
+{% include "enterprise_portal/trade_fields.html" with form=proof_form %}
+<details><summary>留存本版确认样图（选填）</summary>
+<p>仅限确认封样。保留本版不可覆盖的内部缩略图，不代替原件，不自动共享。车间用图需在排产后另行核对、授权。</p>
+<label>静态 JPG 或 PNG，最多 2 MB，400 万像素，长边 4096 以内<input type="file" name="proof_photo" accept="image/jpeg,image/png"></label>
+<label><input type="checkbox" name="proof_keep">我已核对款号、版次和图样，确认随本次封样留存</label>
+</details>
+<button name="action" value="proof">保存本次确认</button>
+</form>{% endif %}</details></section>

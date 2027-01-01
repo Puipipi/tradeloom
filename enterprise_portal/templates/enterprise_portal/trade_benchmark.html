@@ -1,0 +1,28 @@
+<section id="benchmark">
+<h2>个人产量对标</h2>
+<p>仅看本单同一工序、同一核算人的最新版有效工价日报。日期留空时不限起止日。未核算的日报不计入，请先核对人员和工时。</p>
+<p>例如 8 人时完成 2480 件，人工标杆填 310。也可留空人工标杆，改选工时测算中的最新同款同名工序和本次折损档位。请先核对工位、计量单位和实测条件是否可比。</p>
+<form method="post" action="#benchmark">{% csrf_token %}
+<input type="hidden" name="revision" value="{{ order.revision }}">
+{% include "enterprise_portal/trade_fields.html" with form=benchmark_form %}
+<button name="action" value="wage_benchmark">按所选日报试算</button>
+<small>奖励、扣分均可留空，按所选期间合计一次。只作对比，不保存规则、不改工钱、不扣款或付款。</small>
+</form>
+{% if comparison %}{% with b=comparison %}
+<h3>{{ b.label }}</h3>
+<p>生产记录 {{ b.first|date:"Y-m-d" }} 至 {{ b.last|date:"Y-m-d" }} · {{ b.rows|length }} 条</p>
+{% if b.standard %}<p>实测 {{ b.standard.label }}，每件 {{ b.standard.unit_seconds|floatformat:"-6" }} 秒。按 {{ b.standard.factor }}% 有效作业时间，参考时薪 {{ b.standard.wage }} 元，标准工价约 {{ b.standard.unit_cost|floatformat:"-6" }} 元／件。仅本次采用此档，不改测算记录。</p>{% endif %}
+<p>平均效率：{{ b.good }} 合格件 ÷ {{ b.hours }} 人时 = <strong>{{ b.speed|floatformat:"-6" }} 件／人时</strong></p>
+<p>达标件数：{{ b.target|floatformat:"-6" }} 件／人时 × {{ b.hours }} 人时，按未舍入值向上取整为 {{ b.threshold }} 件。{% if b.good >= b.threshold %}已达标，超出 {{ b.extra }} 件。{% else %}未达标，不扣款。{% endif %}</p>
+<p>达成率 {{ b.attainment|floatformat:2 }}% · 已核工钱 {{ b.amount|floatformat:2 }} 元，折合 {{ b.hourly_pay|floatformat:"-6" }} 元／人时{% if b.piece_cost != None %}，{{ b.piece_cost|floatformat:"-6" }} 元／合格件{% else %}，无合格件，不能折算件价{% endif %}。{% if b.gap %}离标杆差 {{ b.gap }} 件，请核对待料、停机、返工与实际分工，产量不足不能判断个人原因。{% endif %}</p>
+{% if b.penalty_points != None %}<p role="status">扣分试算：差 {{ b.gap }} 件 × {{ b.gap_points }} 分／件 = <strong>{{ b.penalty_points }} 分</strong>（不抵扣工资，不自动执行）</p>{% endif %}
+{% if b.reward != None %}<p role="status">奖励试算：{{ b.extra }} 整件 × {{ b.bonus }} 元／件 = <strong>{{ b.reward|floatformat:2 }} 元</strong>（未入账，按分四舍五入）</p>{% endif %}
+<details open><summary>个人日、周产出与工钱（周一起，限所选日期）</summary>
+<div class="scroll"><table><thead><tr><th>期间起点</th><th>合格件</th><th>人时</th><th>件／人时</th><th>达成率</th><th>工钱（元）</th></tr></thead><tbody>
+{% for r in b.periods %}<tr><td>{{ r.period }} {{ r.first|date:"Y-m-d" }}</td><td>{{ r.good }}</td><td>{{ r.hours }}</td><td>{{ r.speed|floatformat:"-6" }}</td><td>{{ r.attainment|floatformat:2 }}%</td><td>{{ r.amount|floatformat:2 }}</td></tr>{% endfor %}
+</tbody></table></div></details>
+<details><summary>核对纳入的日报与原工价</summary>
+{% for row in b.rows %}<p>{{ row.label }} · {{ row.report.good }} 合格件 · {{ row.report.hours }} 人时 · {{ row.current.method }} {{ row.current.quantity }} × {{ row.current.wage_rate }} = {{ row.current.amount }} 元</p>{% endfor %}
+</details>
+{% endwith %}{% endif %}
+</section>
