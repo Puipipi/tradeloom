@@ -1,10 +1,12 @@
 <p align="center"><img src="docs/assets/readme/hero-banner.png" alt="织贸工作台 · TradeLoom" width="100%"></p>
 
-<p align="center"><strong>v1.0.0</strong> &nbsp; · &nbsp; <a href="https://github.com/Puipipi">Puipipi</a> &nbsp; · &nbsp; <a href="README.md">简体中文</a> &nbsp; · &nbsp; <a href="README.en.md">English</a></p>
+<p align="center"><a href="https://github.com/Puipipi/tradeloom/releases/tag/v1.0.0"><strong>v1.0.0</strong></a> &nbsp; · &nbsp; <a href="LICENSE">GPL-3.0-only</a> &nbsp; · &nbsp; <a href="https://github.com/Puipipi">Puipipi</a> &nbsp; · &nbsp; <a href="README.md">简体中文</a> &nbsp; · &nbsp; <a href="README.en.md">English</a></p>
 
-# 织贸工作台
+# 织贸工作台 · TradeLoom
 
-从询价、核价和报价，到采购、生产报工、出货和收款，围绕同一笔订单协作。可以在一台 Windows 电脑上独立使用，也可以由企业自己部署服务，让同事从电脑或安卓手机接入。
+织贸是一款面向工厂和外贸团队的本地优先订单工作台。业务员整理询价和报价，采购跟进到货，车间用安卓手机报工，负责人在同一笔订单上核对出货与收款。可以在一台电脑上独立运行，也可以让团队连接自建的 Windows 服务器。
+
+[安装指南](docs/quickstart-v1.md) · [业务流程](docs/business-workflows.md) · [源码目录](docs/README.md) · [参与开发](CONTRIBUTING.md)
 
 ## 下载安装
 
@@ -61,8 +63,17 @@ Windows 安装程序适用于 64 位 Windows 10（1803 及以上）或 Windows 1
 
 </details>
 
-## 源码与文档
+## 源码与开发
 
-[开发入口和目录导航](docs/README.md) · [Windows 打包](packaging/windows/README.md) · [Android 构建](apps/tradeloom-android/README.md) · [业务场景示例](docs/business-workflows.md) · [第三方许可说明](docs/third-party.md)
+| 任务 | 从这里开始 |
+| --- | --- |
+| 修改 Windows 客户端、企业服务器或安卓端 | [应用入口](apps/README.md) |
+| 查看订单、报价和报工的页面及服务 | [企业门户](enterprise_portal/) · [业务测试](enterprise_portal/tests/) |
+| 调整工作流、记忆或 ERPNext 连接 | [工作台](workbench/) · [ERPNext 适配器](workbench/erpnext/) · [业务插件](packages/tradeloom-shell/) |
+| 构建、验证或查询历史源码 | [Windows 打包](packaging/windows/README.md) · [Android 构建](apps/tradeloom-android/README.md) · [检查命令](docs/README.md) · [历史索引](docs/archive/README.md) |
 
-仓库包含织贸业务代码与构建脚本。完整运行环境通过发行附件提供。除已有第三方许可声明外，目前尚未为本仓库统一授予开源许可。反馈问题时请用示例数据，并移除客户信息、账号和连接凭据。
+`main` 用于维护当前源码。复核已发布安装包时，请使用对应的 [v1.0.0 源码快照](https://github.com/Puipipi/tradeloom/tree/v1.0.0)和发行页的校验文件。Windows 安装程序使用已核验的便携包作为输入，运行环境随发行包提供。
+
+## 许可证
+
+织贸自有代码采用 [GNU GPL 第 3 版](LICENSE)（`GPL-3.0-only`）。允许商用和收费服务。分发受许可覆盖的修改版时须遵守 GPLv3，包括按要求向接收者提供对应源码。[第三方组件和授权范围](docs/third-party.md)

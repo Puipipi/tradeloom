@@ -10,7 +10,7 @@ import zipfile
 REPO = pathlib.Path(__file__).resolve().parents[3]
 BASE_ZIP = pathlib.Path(r"D:\Codex-ICT-builds\ui18-final-20261105-01a16e3f\portable-release-r76\TradeLoom-r76.zip")
 ENTRY_MANIFEST = pathlib.Path(r"D:\Codex-ICT-builds\ui18-final-20261105-01a16e3f\portable-release-r76\program-entry-manifest.json")
-SOURCE_MANIFEST = REPO / "candidate-source-manifest-o08.json"
+SOURCE_MANIFEST = REPO / "apps/tradeloom-launcher/manifests/candidate-source-manifest-o08.json"
 INSTALLED_BOOTSTRAP = pathlib.Path(__file__).resolve().parents[1] / "installed-bootstrap.mjs"
 BASE_PIN = (797266789, "868815b145f5447c284bf75b6d48eaa483a832389795019bd1429de6df2bc341")
 ENTRY_PIN = (8491236, "8b87366fdd62c178e3cdadb3fd23954ffaf2aa2736b73b61ac9f8c6ec438a12b")

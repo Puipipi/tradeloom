@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const repo = path.resolve(here, '../../..')
-const manifestPath = path.join(repo, 'candidate-source-manifest-o08.json')
+const manifestPath = path.join(repo, 'apps/tradeloom-launcher/manifests/candidate-source-manifest-o08.json')
 const BASE_ZIP = 'D:/Codex-ICT-builds/ui18-final-20261105-01a16e3f/portable-release-r76/TradeLoom-r76.zip'
 const ENTRY_MANIFEST = 'D:/Codex-ICT-builds/ui18-final-20261105-01a16e3f/portable-release-r76/program-entry-manifest.json'
 const BASE_PIN = { bytes: 797266789, sha256: '868815b145f5447c284bf75b6d48eaa483a832389795019bd1429de6df2bc341' }

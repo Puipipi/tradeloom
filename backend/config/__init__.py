@@ -1,1 +1,0 @@
-"""TradeLoom Django project."""

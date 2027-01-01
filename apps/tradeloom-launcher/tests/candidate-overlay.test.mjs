@@ -9,19 +9,20 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
-const manifest = JSON.parse(await readFile(path.join(repo, 'candidate-source-manifest-o08.json'), 'utf8'))
+const manifestPath = 'apps/tradeloom-launcher/manifests/candidate-source-manifest-o08.json'
+const manifest = JSON.parse(await readFile(path.join(repo, manifestPath), 'utf8'))
 const sha = bytes => createHash('sha256').update(bytes).digest('hex')
 
 test('固定manifest工作树字节等于Git canonical LF blob且builder使用同一pin', async () => {
-  const canonical = spawnSync('git', ['show', 'HEAD:candidate-source-manifest-o08.json'], { cwd: repo, encoding: 'buffer' })
+  const canonical = spawnSync('git', ['show', 'HEAD:' + manifestPath], { cwd: repo, encoding: 'buffer' })
   assert.equal(canonical.status, 0, canonical.stderr?.toString())
-  const raw = await readFile(path.join(repo, 'candidate-source-manifest-o08.json'))
+  const raw = await readFile(path.join(repo, manifestPath))
   assert.deepEqual(raw, canonical.stdout)
   assert.equal(raw.length, 67608)
   assert.equal(sha(raw), '567d725766cb2d264b88edda25a2355f6a421ccb9f189349c0b2bb1c8890b0ee')
   assert.equal(raw.includes(Buffer.from([0x0d])), false)
   const attrs = await readFile(path.join(repo, '.gitattributes'), 'utf8')
-  assert.equal(attrs.split(/\r?\n/).filter(line => line === 'candidate-source-manifest-o08.json text eol=lf').length, 1)
+  assert.equal(attrs.split(/\r?\n/).filter(line => line === manifestPath + ' text eol=lf').length, 1)
   const overlay = await readFile(path.join(repo, 'apps/tradeloom-launcher/scripts/build-candidate-overlay.mjs'), 'utf8')
   const writer = await readFile(path.join(repo, 'apps/tradeloom-launcher/scripts/write-candidate-program-zip.py'), 'utf8')
   assert.match(overlay, /SOURCE_MANIFEST_PIN = \{ bytes: 67608, sha256: '567d725766cb2d264b88edda25a2355f6a421ccb9f189349c0b2bb1c8890b0ee' \}/)
@@ -39,7 +40,36 @@ test('固定manifest只描述4999候选、冻结R76基包和真实继承SDK', ()
   assert.equal(manifest.provenance, 'candidate source overlay with immutable inherited R76 SDK; not an official source-build receipt')
 })
 
-test('backend和package.files源文件逐项匹配固定hash和目标根，无路径逃逸或碰撞', async () => {
+// The original overlay included then-uncommitted workflow files. This is the
+// commit where that overlay and the LF-pinned inventory were both checked in.
+function historicalSources(rows) {
+  const revision = 'b6122f28565f84a959876a4e902262f624f2cb6e'
+  const objects = spawnSync('git', ['cat-file', '--batch'], {
+    cwd: repo, input: rows.map(row => revision + ':' + row.source + '\n').join(''),
+    maxBuffer: 32 * 1024 * 1024, windowsHide: true
+  })
+  assert.equal(objects.status, 0, objects.stderr?.toString())
+  const sources = new Map()
+  let offset = 0
+  for (const row of rows) {
+    const end = objects.stdout.indexOf(10, offset)
+    const header = objects.stdout.toString('ascii', offset, end)
+    assert.match(header, /^[a-f0-9]+ blob [0-9]+$/, 'Missing O08 source ' + row.source + '. Fetch the full Git history.')
+    const size = Number(header.split(' ')[2])
+    offset = end + 1 + size
+    assert.equal(objects.stdout[offset++], 10)
+    let bytes = objects.stdout.subarray(end + 1, end + 1 + size)
+    // Some files were inventoried after a Windows CRLF checkout. Require the
+    // exact archived length and SHA-256 after restoring those line endings.
+    if (bytes.length < row.bytes) bytes = Buffer.from(bytes.toString('latin1').replace(/\r?\n/g, '\r\n'), 'latin1')
+    sources.set(row.source, bytes)
+  }
+  assert.equal(offset, objects.stdout.length)
+  return sources
+}
+
+test('O08 历史源码逐项匹配固定摘要和目标目录，无路径逃逸或碰撞', () => {
+  const sources = historicalSources([...manifest.backend.files, ...manifest.businessShell.files])
   const roots = [['backend', 'resources/tradeloom/backend/'], ['businessShell', 'resources/tradeloom/business-shell/']]
   for (const [key, expectedPrefix] of roots) {
     const rows = manifest[key].files
@@ -52,7 +82,7 @@ test('backend和package.files源文件逐项匹配固定hash和目标根，无�
       assert.ok(!path.posix.isAbsolute(row.target) && !row.target.split('/').includes('..'))
       assert.ok(!targets.has(row.target.toLowerCase()), `case collision: ${row.target}`)
       targets.add(row.target.toLowerCase())
-      const bytes = await readFile(path.join(repo, ...row.source.split('/')))
+      const bytes = sources.get(row.source)
       assert.equal(bytes.length, row.bytes, row.source)
       assert.equal(sha(bytes), row.sha256, row.source)
     }
@@ -60,7 +90,7 @@ test('backend和package.files源文件逐项匹配固定hash和目标根，无�
     assert.deepEqual(manifest[key].tree, { files: inventory.length, bytes: inventory.reduce((n,x)=>n+x.bytes,0), sha256: digestInventory(inventory) })
   }
   for (const name of manifest.canonicalBackendModules) {
-    const source = await readFile(path.join(repo, 'packages/tradeloom-shell', name))
+    const source = sources.get('packages/tradeloom-shell/' + name)
     const row = manifest.backend.files.find(x => x.source === `packages/tradeloom-shell/${name}`)
     assert.ok(row)
     assert.equal(sha(source), row.sha256)
@@ -109,7 +139,8 @@ async function writerFixture(t) {
     return { files: relative.length, bytes: relative.reduce((n,x)=>n+x.bytes,0), sha256: digestInventory(relative) }
   }
   const sourceManifest = { sourceRepository: { head: '4999f9e8bb079c7b69fb21982b89234963f7aa8e', tree: '85803f3774a51a6096b06a1d8f2f304d4d0dc38e', selectedWorktreePins: [] }, backend: { files: backend, fileCount: backend.length, tree: treePin(backend) }, businessShell: { files: businessShell, fileCount: businessShell.length, tree: treePin(businessShell) } }
-  const sourcePath = path.join(repoFixture, 'candidate-source-manifest-o08.json')
+  const sourcePath = path.join(repoFixture, manifestPath)
+  await mkdir(path.dirname(sourcePath), { recursive: true })
   const writeManifest = async () => writeFile(sourcePath, JSON.stringify(sourceManifest))
   const deployment = { resources: { business: { root:'resources/tradeloom/backend', files:[], fileCount:0,bytes:0,sha256:'' }, businessShell:{root:'resources/tradeloom/business-shell',name:'shell',version:'1',fileCount:0,bytes:0,sha256:''} }, runtime:{node:'node'}, sourceBuild:{lock:'fixed'} }
   const zipEntries = { 'app/resources/app.asar':'asar', 'app/resources/runtime/primary-runtime/dependencies/node/bin/node.exe':'node', 'app/resources/tradeloom/deployment.json':JSON.stringify(deployment), 'app/other.txt':'same' }

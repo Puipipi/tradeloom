@@ -300,7 +300,8 @@
 /workbench/workflows/validation.py -text
 
 apps/tradeloom-launcher/accepted-build-inputs/r75/client.replica-palette.js -text
-candidate-source-manifest-o08.json text eol=lf
+apps/tradeloom-launcher/manifests/candidate-source-manifest-o08.json text eol=lf
+apps/tradeloom-launcher/manifests/release-source-manifest-r7[56].json -text
 workbench/canvas_workflow_definition_api.py text eol=lf
 workbench/migrations/0015_canvas_workflow_definition.py text eol=lf
 workbench/migrations/0016_merge_canvas_workflow_definition.py text eol=lf

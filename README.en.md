@@ -1,10 +1,12 @@
 <p align="center"><img src="docs/assets/readme/hero-banner.png" alt="织贸工作台 · TradeLoom" width="100%"></p>
 
-<p align="center"><strong>v1.0.0</strong> &nbsp; · &nbsp; <a href="https://github.com/Puipipi">Puipipi</a> &nbsp; · &nbsp; <a href="README.md">简体中文</a> &nbsp; · &nbsp; <a href="README.en.md">English</a></p>
+<p align="center"><a href="https://github.com/Puipipi/tradeloom/releases/tag/v1.0.0"><strong>v1.0.0</strong></a> &nbsp; · &nbsp; <a href="LICENSE">GPL-3.0-only</a> &nbsp; · &nbsp; <a href="https://github.com/Puipipi">Puipipi</a> &nbsp; · &nbsp; <a href="README.md">简体中文</a> &nbsp; · &nbsp; <a href="README.en.md">English</a></p>
 
 # TradeLoom
 
-Track a customer order from supplier quotes and pricing through purchasing, production, shipping and payment. Run the workbench on one PC or host it on your own Windows server for a team.
+TradeLoom is a local-first order workspace for manufacturers and export teams. Sales staff prepare quotes, buyers track deliveries, factory staff report work on Android, and managers review shipments and payments against the same order. Run it on one PC or connect a team to a self-hosted Windows server.
+
+[Downloads](#download-v100) · [Source map](#source-map) · [Contributing](CONTRIBUTING.md) · [License](LICENSE)
 
 ## Download v1.0.0
 
@@ -45,8 +47,17 @@ Use 64-bit Windows 10 (1803+) or 11. The all-in-one and server editions require 
 
 </details>
 
-## Development
+## Source map
 
-[Repository map](docs/README.md) · [Windows packaging](packaging/windows/README.md) · [Android project](apps/tradeloom-android/README.md) · [Third-party notices](docs/third-party.md)
+| Task | Start here |
+| --- | --- |
+| Windows and Android applications | [Employee client](apps/tradeloom-enterprise-client/) · [Server and all-in-one](apps/tradeloom-enterprise-server/) · [Android](apps/tradeloom-android/) |
+| Orders, quotes and production | [Enterprise portal](enterprise_portal/) · [Business tests](enterprise_portal/tests/) |
+| Workflows, memory and ERP | [Workbench](workbench/) · [ERPNext adapter](workbench/erpnext/) · [Business plugin](packages/tradeloom-shell/) |
+| Build and verify | [Windows packaging](packaging/windows/README.md) · [Android build](apps/tradeloom-android/README.md) · [Development checks](CONTRIBUTING.md) · [Historical sources](docs/archive/README.md) |
 
-The repository contains application code and packaging scripts. The release includes the runtime. There is currently no repository-wide open-source license. Keep private company records and credentials out of issues and patches.
+For a published build, use its tagged source and checksums. The [v1.0.0 snapshot](https://github.com/Puipipi/tradeloom/tree/v1.0.0) preserves the release layout. Windows installers are built from verified portable packages that include the runtime.
+
+## License
+
+Original TradeLoom code is licensed under [GNU GPL version 3 only](LICENSE) (`GPL-3.0-only`). Commercial use and paid services are permitted. Distribution of covered modified versions must comply with GPLv3, including its corresponding source requirements. See [third-party notices and scope](docs/third-party.md).

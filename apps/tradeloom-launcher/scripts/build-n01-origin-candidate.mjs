@@ -43,6 +43,7 @@ export async function createSourceManifest(root = repoRoot) {
   if (branch !== 'integration/n01-production-origin-on-f0033-20261108' || remote !== 'https://github.com/Puipipi/tradeloom') throw new Error('N01 branch or origin identity mismatch')
   const index = spawnSync('git', ['-C', root, 'diff', '--cached', '--quiet'], { windowsHide: true })
   if (index.status !== 0) throw new Error('N01 candidate source index must remain empty')
+  // BASE.head pins a pre-migration checkout. Read its own root map, never a newer checkout’s copy.
   const sourceTemplate = JSON.parse(await fs.readFile(path.join(root, 'release-source-manifest-r76.json'), 'utf8'))
   const counts = new Map()
   for (const row of sourceTemplate.adoptions) counts.set(row.sourceRoot, (counts.get(row.sourceRoot) ?? 0) + 1)

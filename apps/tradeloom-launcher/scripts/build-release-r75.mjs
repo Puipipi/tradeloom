@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url))
 const repoRoot = path.resolve(scriptDir, '../../..')
-const manifestPath = path.resolve(repoRoot, 'release-source-manifest-r75.json')
+const manifestPath = path.resolve(repoRoot, 'apps/tradeloom-launcher/manifests/release-source-manifest-r75.json')
 const args = Object.fromEntries(process.argv.slice(2).map((arg, i, all) => arg.startsWith('--') ? [arg.slice(2), all[i + 1]] : null).filter(Boolean))
 for (const name of ['base-resources', 'plugin-seed', 'output-root', 'asar-tools']) if (!args[name]) throw new Error(`missing --${name}`)
 const baseResources = path.resolve(args['base-resources'])

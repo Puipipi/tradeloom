@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url))
 const repoRoot = path.resolve(scriptDir, '../../..')
-const manifest = JSON.parse(await fs.readFile(path.join(repoRoot, 'release-source-manifest-r76.json'), 'utf8'))
+const manifest = JSON.parse(await fs.readFile(path.join(repoRoot, 'apps/tradeloom-launcher/manifests/release-source-manifest-r76.json'), 'utf8'))
 const args = Object.fromEntries(process.argv.slice(2).map((arg, i, all) => arg.startsWith('--') ? [arg.slice(2), all[i + 1]] : null).filter(Boolean))
 for (const key of ['r74-resources', 'r75-resources', 'plugin-seed', 'output-root']) if (!args[key]) throw new Error(`missing --${key}`)
 const r74 = path.resolve(args['r74-resources'])
@@ -97,6 +97,6 @@ if(depBytes.length!==75753||sha(depBytes)!=='82c06b270620a22d31682c92da65fd776c7
 await fs.writeFile(path.join(resources,'tradeloom','deployment.json'),depBytes,{flag:'wx'})
 const asarPin = await pin(path.join(resources,'app.asar'))
 if(asarPin.bytes!==r75Asar.bytes||asarPin.sha256!==r75Asar.sha256) throw new Error('reused ASAR changed during copy')
-const receipt={schemaVersion:1,status:'r76-source-overlay-built-asar-reused',manifestSha256:sha(await fs.readFile(path.join(repoRoot,'release-source-manifest-r76.json')),),sourceTargets:{files:checkedTargets,changedFromR75:1},r74Base:{asar:r74Asar,deployment:r74Deployment},r75ValidatedReuse:{asar:asarPin,derivedDeployment:derivedR75Deployment,seedManifest},outputs:{appAsar:asarPin,deployment:{bytes:depBytes.length,sha256:sha(depBytes)},businessShell:{files:shellActual.rows.length,bytes:shellActual.bytes,sha256:shellActual.sha256}},changedDeploymentLeaves:changes,sidecar:'Preserved from pristine p2 R74 program base; verified by full package-base tree in ZIP stage.'}
+const receipt={schemaVersion:1,status:'r76-source-overlay-built-asar-reused',manifestSha256:sha(await fs.readFile(path.join(repoRoot,'apps/tradeloom-launcher/manifests/release-source-manifest-r76.json')),),sourceTargets:{files:checkedTargets,changedFromR75:1},r74Base:{asar:r74Asar,deployment:r74Deployment},r75ValidatedReuse:{asar:asarPin,derivedDeployment:derivedR75Deployment,seedManifest},outputs:{appAsar:asarPin,deployment:{bytes:depBytes.length,sha256:sha(depBytes)},businessShell:{files:shellActual.rows.length,bytes:shellActual.bytes,sha256:shellActual.sha256}},changedDeploymentLeaves:changes,sidecar:'Preserved from pristine p2 R74 program base; verified by full package-base tree in ZIP stage.'}
 await fs.writeFile(path.join(output,'build-receipt.json'),JSON.stringify(receipt,null,2)+'\n',{flag:'wx'})
 process.stdout.write(JSON.stringify({output,receipt:'build-receipt.json',asar:asarPin,deployment:{bytes:depBytes.length,sha256:sha(depBytes)},shell:{files:shellActual.rows.length,bytes:shellActual.bytes,sha256:shellActual.sha256},sourceTargets:checkedTargets,changedTargets:1})+'\n')

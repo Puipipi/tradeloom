@@ -1,12 +1,25 @@
-# 权利与第三方组件
+# 许可证与第三方组件
 
-织贸工作台由 [Puipipi](https://github.com/Puipipi) 维护。历史提交保留原作者信息。项目当前尚未为自有代码统一选定开源许可证。公开仓库可供查看，使用或再分发前请确认相应授权范围。
+织贸工作台由 [Puipipi](https://github.com/Puipipi) 维护。项目有权授权的自有代码采用 [GNU 通用公共许可证第 3 版](../LICENSE)（`GPL-3.0-only`）。各贡献者保留其版权。已有独立授权的文件、上游项目、第三方素材及依赖遵循各自的条款。
 
-| 组件 | 与织贸的关系 | 上游许可 |
+Original TradeLoom code that the project is entitled to license is available under [GNU GPL version 3 only](../LICENSE). Contributors retain their copyright. Separate notices and upstream terms continue to apply to third-party code, assets and dependencies.
+
+## 分发与源码
+
+允许商业使用、修改和收费分发。分发受 GPLv3 约束的程序时，请保留许可与版权说明，按要求标识修改，并根据第 4 至 6 条向接收方提供相应版本的源码和所需构建、安装脚本。完整条款以 [LICENSE](../LICENSE) 为准。
+
+[发行页](https://github.com/Puipipi/tradeloom/releases)提供各版本安装包和校验文件。[v1.0.0 源码快照](https://github.com/Puipipi/tradeloom/tree/v1.0.0)保留了当时的目录结构。该版本先于本次许可声明发布。[Windows 构建说明](../packaging/windows/README.md)列出了打包所需的便携包和外部输入。重新分发前请按实际版本核对源码、外部输入及授权范围。
+
+## 主要组件
+
+| 组件 | 在织贸中的用途 | 许可与出处 |
 | --- | --- | --- |
-| [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | 桌面运行时和集成接口 | 上游仓库标注 MIT。实际分发还涉及安装包中其他组件的独立许可 |
-| [ERPNext](https://github.com/frappe/erpnext) | 工作台通过适配器对接独立服务。客户需自行准备站点和授权 | GPL-3.0 |
-| [Electron](https://github.com/electron/electron/blob/main/LICENSE) | Windows 应用宿主 | MIT，另见程序目录中的 Chromium 声明 |
-| [Django](https://github.com/django/django/blob/main/LICENSE) 与 [PostgreSQL](https://www.postgresql.org/about/licence/) | 企业服务与数据库 | 各自的上游许可 |
+| DeepSeek Harness | 桌面运行时和集成接口 | [上游 MIT](https://github.com/deepseek-ai/deepseek-harness/blob/1f81c047fc48fa190a683e469daa699857e9afe8/LICENSE) · [基座清单](../dsh-base.manifest.json) |
+| ERPNext | 通过[适配器](../workbench/erpnext/)连接独立部署的站点 | [上游 GPLv3](https://github.com/frappe/erpnext/blob/develop/license.txt) |
+| Electron 与 Chromium | 桌面宿主 | [Electron MIT](https://github.com/electron/electron/blob/main/LICENSE)，另见运行环境内的 Chromium 许可 |
+| Django 与 PostgreSQL | 业务服务与数据库 | [Django](https://github.com/django/django/blob/main/LICENSE) · [PostgreSQL](https://www.postgresql.org/about/licence/) |
+| Dockview React 与 QR Code Generator | 面板布局和二维码 | [Dockview MIT](../packages/tradeloom-shell/vendor/LICENSE.dockview-react) · [二维码 MIT](../packages/tradeloom-shell/vendor/LICENSE.qrcode-generator) |
+| 工作流文件界面与 PDF.js | 历史桌面集成中的文件预览 | [界面 MIT 声明](../apps/tradeloom-launcher/stage5-source06/asar/renderer/source-shell/replica-ui/WORKFLOW_FILES_UI_LICENSE.txt) · [PDF.js 及附属许可](../apps/tradeloom-launcher/stage5-source06/asar/renderer/source-shell/replica-ui/vendor/pdfjs-dist/) |
+| Tesseract 与中文识别数据 | 可选的本地票据文字识别 | [版本、来源及许可](../enterprise_portal/static/enterprise_portal/receipt-ocr/v1/NOTICE.txt) |
 
-完整组件信息还包括源文件旁的版权声明、发行包中的 LICENSE 文件和各依赖自带的许可文本。此页说明主要依赖的归属，无法替代各项许可或授予第三方商标权。
+完整信息还包括各文件附带的版权声明和实际运行环境内的许可文件。外部服务的使用须遵守相应服务条款。

@@ -18,6 +18,10 @@
 | 工作台、记忆与 ERPNext | [工作台](../workbench/) · [ERPNext 适配器](../workbench/erpnext/) · [业务外壳](../packages/tradeloom-shell/) |
 | 桌面集成 | [启动器](../apps/tradeloom-launcher/) · [DSH 组件边界](DSH-基座边界.md) |
 | 打包与校验 | [Windows 发行说明](../packaging/windows/README.md) · [工具脚本](../scripts/) · [第三方许可](third-party.md) |
+| 数据格式与示例 | [接口约定](../contracts/) · [样例数据](../data/samples/) · [端到端检查](../e2e/) |
+| 维护规则 | [参与开发](../CONTRIBUTING.md) · [GPLv3](../LICENSE) · [第三方说明](third-party.md) |
+
+根目录的 PowerShell 和 VBS 文件供 Windows 安装、启停和升级脚本调用。请从[发行页](https://github.com/Puipipi/tradeloom/releases/latest)下载安装包。开发时从 [apps](../apps/README.md) 定位窗口和客户端，从 [config](../config/) 定位服务配置。
 
 ## 本地核对
 
@@ -30,4 +34,8 @@ node --test apps/tradeloom-enterprise-server/tests/upgrade-marker.test.cjs
 python -IB apps/tradeloom-android/tests/test_build.py
 ```
 
-[历史文档](archive/) 和早期版本的调研、验收记录用于追溯设计决策。涉及安装、版本和可用角色时，以本页顶部的 v1.0.0 发布说明为准。根目录保留运行入口和旧构建流程仍依赖的清单。请勿把生产配置、数据库、私有签名材料或客户文件提交到仓库。
+## 查找旧版本
+
+[历史索引](archive/README.md)列出旧桌面版源码、打包工具和各阶段验收记录的固定快照。维护旧启动器时，请查阅[构建清单](../apps/tradeloom-launcher/manifests/README.md)。用户安装请使用本页顶部的正式发行版。
+
+请勿把生产配置、数据库、私有签名材料或客户文件提交到仓库。

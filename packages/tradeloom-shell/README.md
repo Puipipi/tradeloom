@@ -1,4 +1,8 @@
-# 织贸助手业务工作台
+# 织贸工作台业务外壳
+
+这里维护 DSH 的业务插件，包含场景、会话、工作流和记忆面板。插件的版本号独立于织贸安装包。修改桌面员工端或服务器窗口时，请从[源码导航](../../docs/README.md)进入对应应用。早期独立桌面版的插件快照可在[历史索引](../../docs/archive/README.md)查阅。
+
+## 插件接口
 
 此组合插件为 DSH 提供六个通用 Agent、五个业务页面入口，以及两个产品场景入口：“工作总览”绑定 `center`，“资料整理”绑定 `user-profile`。场景由 `scenes.json` 描述面板和受限面板类型；Host 通过受保护的 `GET /tradeloom/scenes` 提供该配置。`client.scenes.js` 作为 DSH 包内 `client.*.js` 动态 chunk，经 `client.js` 的 `require.async()` 加载。stage 会依据 `package.json` 的 `files` 白名单一并复制场景 JSON 和 chunk。
 
