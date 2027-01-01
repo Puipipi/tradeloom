@@ -32,6 +32,9 @@ async function endpointJson(url, fetch) {
     throw new PublicEndpointUnavailable(`${step}遇到 Cloudflare 网页验证。请在公网请求可通过后重试。${correlation}`)
   }
   if (response.headers.has('cf-mitigated')) return null
+  if (response.status === 403) {
+    throw new PublicEndpointUnavailable(`${step}收到 HTTP 403，请求被拒绝。请核对企业地址，并联系管理员检查访问策略。`)
+  }
   if (response.status === 530) {
     throw new PublicEndpointUnavailable(`${step}收到 HTTP 530，公网连接暂不可用。请在公网访问恢复后重试。`)
   }

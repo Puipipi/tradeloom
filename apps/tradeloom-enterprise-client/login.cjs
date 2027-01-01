@@ -1,6 +1,7 @@
 const { normalizeServerOrigin, enterpriseUrl } = require('./security.cjs')
 const loginPath = '/accounts/login/?next=/enterprise/'
 const cloudflareChallengeMessage = '登录入口被 Cloudflare 网页验证拦截。请通过“在浏览器登录”完成网页验证。'
+const formRefusalMessage = '登录表单提交被拒绝（HTTP 403）。请联系企业管理员核对访问权限和登录安全设置。'
 
 function browserLoginUrl(rawOrigin) {
   const origin = normalizeServerOrigin(rawOrigin)
@@ -72,6 +73,9 @@ async function submitLogin(ses, rawOrigin, fields, post = postForm) {
     const signal = AbortSignal.timeout(20000)
     const page = await ses.fetch(loginUrl, { redirect: 'error', cache: 'no-store', credentials: 'include', signal })
     requireUnchallengedLogin(page)
+    if (page.status === 403 && !page.redirected && (!page.url || page.url === loginUrl)) {
+      throw new Error('登录入口访问被拒绝（HTTP 403）。本次未提交表单，请联系企业管理员核对访问权限。')
+    }
     if (!page.ok || page.redirected || (page.url && page.url !== loginUrl)) throw new Error('登录入口不可用。')
     const html = await page.text()
     if (!html.includes('<title>织贸企业服务登录</title>') || !/class=["'][^"']*\bportal-login\b/.test(html)) throw new Error('服务器未提供织贸企业服务登录入口。')
@@ -89,7 +93,7 @@ async function submitLogin(ses, rawOrigin, fields, post = postForm) {
       try { data = JSON.parse(await response.text()) } catch {}
       throw new Error(isKnownServerMessage(data?.error) ? data.error : '登录未完成，请检查账号、绑定邮箱、验证码或发送频率。')
     }
-    if (response.status === 403) throw new Error('登录安全校验失败，请重试。')
+    if (response.status === 403) throw new Error(formRefusalMessage)
     if (fields.action !== 'verify') {
       if (response.status !== 202) throw new Error('服务器返回了非预期登录结果，请使用支持邮箱验证的服务器。')
       const result = JSON.parse(await response.text())
@@ -103,7 +107,7 @@ async function submitLogin(ses, rawOrigin, fields, post = postForm) {
     return origin
   } catch (error) {
     // Never forward transport diagnostics that might contain submitted data.
-    if (isKnownServerMessage(error.message) || /^(登录未完成|登录安全校验|服务器返回|登录会话|登录入口|服务器未提供)/.test(error.message)) throw error
+    if (error.message === formRefusalMessage || isKnownServerMessage(error.message) || /^(登录未完成|登录安全校验|服务器返回|登录会话|登录入口|服务器未提供)/.test(error.message)) throw error
     throw new Error('无法安全连接服务器，请检查地址、网络和 HTTPS 证书。')
   }
 }

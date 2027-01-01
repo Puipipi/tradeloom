@@ -456,6 +456,10 @@ test('completed Cloudflare reuse verifies the existing company and leaves publis
   let invoke
   let publicCompany = company
   let unavailableUrl
+  let deniedUrl
+  let rejectedReads = 0
+  let attemptedActivation = 0
+  const denials = []
   const copies = []
   class TestWindow extends EventEmitter {
     constructor() {
@@ -483,12 +487,20 @@ test('completed Cloudflare reuse verifies the existing company and leaves publis
     return status
   }
   backend.consoleTarget = () => assert.fail('redundant installation read')
-  const unexpected = () => assert.fail('completed reuse must not prepare, lock, or activate publishing')
+  const unexpected = () => {
+    attemptedActivation++
+    assert.fail('completed reuse must not prepare, lock, or activate publishing')
+  }
   const open = createClientEndpoint({
     BrowserWindow: TestWindow, clipboard: { writeText: link => copies.push(link) },
     dialog: { showMessageBox: unexpected }, backend, dataRoot, configuredConsoleOrigin,
     preparePublish: unexpected, connector: unexpected, acquirePublishLock: unexpected,
     session: { fromPartition: () => ({ fetch: async url => {
+      if (deniedUrl) denials.push(url)
+      if (url === deniedUrl) return {
+        url, status: 403, headers: new Headers({ 'content-type': 'application/json' }),
+        get body() { rejectedReads++; throw new Error('rejected body') },
+      }
       if (url === unavailableUrl) return {
         url, status: 530, headers: new Headers(),
         get body() { assert.fail('an HTTP 530 body must never be read') },
@@ -540,12 +552,58 @@ test('completed Cloudflare reuse verifies the existing company and leaves publis
   assert.equal(copies.length, 2)
   assert.deepEqual(await fs.readFile(journalPath), savedJournal)
   unavailableUrl = undefined
+  const readOffset = reads.length
+  deniedUrl = origin + '/api/health'
+  const probeDenied = await invoke(event, 'probe', origin)
+  const healthDenied = await invoke(event, 'copy')
+  deniedUrl = origin + '/api/connection-info/'
+  const refused = await invoke(event, 'copy')
+  assert.deepEqual([probeDenied.ok, healthDenied.ok, refused.ok], [false, false, false])
+  assert.deepEqual(denials, [...Array(3).fill(origin + '/api/health'), deniedUrl])
+  assert.deepEqual(reads.slice(readOffset), ['manage-status', 'company-read', 'company-read'])
+  assert.equal(rejectedReads, 0)
+  assert.equal(attemptedActivation, 0)
+  assert.equal(copies.length, 2)
+  assert.deepEqual(await fs.readFile(journalPath), savedJournal)
+  const healthMessage = '公网健康检查收到 HTTP 403，请求被拒绝。请核对企业地址，并联系管理员检查访问策略。'
+  assert.deepEqual([probeDenied.message, healthDenied.message, refused.message],
+    [healthMessage, healthMessage, '公网公司身份检查收到 HTTP 403，请求被拒绝。请核对企业地址，并联系管理员检查访问策略。'])
+  deniedUrl = undefined
   publicCompany = { ...company, companyName: '其他公司' }
   assert.equal((await invoke(event, 'copy')).ok, false)
   publicCompany = company
   await fs.unlink(journalPath)
   assert.equal((await invoke(event, 'copy')).ok, false)
   assert.equal(copies.length, 2)
+})
+
+test('Server reports a plain 403 without consuming its body or changing challenge and redirect handling', async () => {
+  const origin = 'https://workbench.fixture.test'
+  const url = origin + '/api/health'
+  let reads = 0
+  const response = {
+    status: 403, url, headers: new Headers(),
+    get body() { reads++; throw new Error('rejected body') },
+  }
+  const result = await checkEndpoint(origin, async (target, options) => {
+    assert.equal(target, url)
+    assert.equal(options.redirect, 'error')
+    assert.equal(options.credentials, 'omit')
+    assert.equal(options.cache, 'no-store')
+    return response
+  })
+  assert.deepEqual(result, { ok: false, message: '公网健康检查收到 HTTP 403，请求被拒绝。请核对企业地址，并联系管理员检查访问策略。' })
+  for (const change of [
+    { redirected: true }, { url: 'https://other.fixture.test/api/health' },
+    { headers: new Headers({ 'cf-mitigated': 'unknown' }) },
+    { headers: new Headers({ 'cf-mitigated': 'challenge' }) },
+  ]) {
+    const answer = await checkEndpoint(origin, async () => Object.assign(Object.create(response), change))
+    assert.equal(answer.ok, false)
+    assert.doesNotMatch(answer.message, /HTTP 403/)
+    assert.equal(answer.message.includes('Cloudflare 网页验证'), change.headers?.get('cf-mitigated') === 'challenge')
+  }
+  assert.equal(reads, 0)
 })
 
 test('Server endpoint checks do not classify redirected or challenged HTTP 530 as a direct outage', async () => {

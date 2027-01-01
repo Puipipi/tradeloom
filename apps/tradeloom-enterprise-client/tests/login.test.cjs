@@ -67,7 +67,7 @@ test('explicit Cloudflare challenge on login GET gives safe guidance and never p
 
   const ordinary403 = { async fetch() { return { ok: false, status: 403, headers: new Headers() } } }
   await assert.rejects(signIn(ordinary403, origin, 'synthetic', 'secret', async () => { posts++; throw new Error('unexpected POST') }), {
-    message: '登录入口不可用。',
+    message: '登录入口访问被拒绝（HTTP 403）。本次未提交表单，请联系企业管理员核对访问权限。',
   })
   assert.equal(posts, 0)
 })
@@ -97,7 +97,7 @@ test('the default Electron login POST distinguishes a Cloudflare challenge from 
 
   headers = {}
   const forbidden = fixture()
-  await assert.rejects(module.exports.verifyCode(forbidden, origin, '123456'), /登录安全校验失败/)
+  await assert.rejects(module.exports.verifyCode(forbidden, origin, '123456'), { message: '登录表单提交被拒绝（HTTP 403）。请联系企业管理员核对访问权限和登录安全设置。' })
   assert.equal(forbidden.requests.length, 1)
 })
 
@@ -151,4 +151,45 @@ test('logout uses the current origin and home form CSRF and requires the logout 
   await assert.rejects(signOut(ses, origin, redirect('https://other.invalid/accounts/login/')), /无法确认/)
   await assert.rejects(signOut({ fetch: async () => ({ ok: true, text: async () => '<form method="post" action="/accounts/logout/"></form>' }) }, origin, redirect('/accounts/login/')), /无法确认/)
   assert.equal(posts, 3)
+})
+
+test('login form refusal reports the correct stage and never reads denial text or retries', async () => {
+  const entry = '登录入口访问被拒绝（HTTP 403）。本次未提交表单，请联系企业管理员核对访问权限。'
+  const submit = '登录表单提交被拒绝（HTTP 403）。请联系企业管理员核对访问权限和登录安全设置。'
+  const password = require('node:crypto').randomUUID()
+  for (const phase of ['get', 'post']) {
+    let gets = 0, posts = 0, reads = 0
+    const refused = { status: 403, ok: false, headers: new Headers(), text: async () => { reads++; return password } }
+    const page = fixture()
+    const session = { fetch: async (url, options) => {
+      gets++
+      assert.equal(url, origin + '/accounts/login/?next=/enterprise/')
+      assert.equal(options.redirect, 'error')
+      return phase === 'get' ? refused : page.fetch(url, options)
+    } }
+    const post = async (ses, url, options) => {
+      posts++
+      assert.equal(options.redirect, 'manual')
+      assert.equal(url, origin + '/accounts/login/?next=/enterprise/')
+      assert.equal(ses, session)
+      return refused
+    }
+    await assert.rejects(signIn(session, origin, 'synthetic', password, post), {
+      message: phase === 'get' ? entry : submit,
+    })
+    assert.equal(reads, 0)
+    assert.equal(gets, 1)
+    assert.equal(posts, phase === 'get' ? 0 : 1)
+  }
+})
+
+test('only direct 403 responses get the login entry refusal', async () => {
+  for (const page of [{ status: 403, redirected: true }, { status: 403, url: origin + '/elsewhere/' }, { status: 503 }]) {
+    let calls = 0
+    const session = { fetch: async () => { calls++; return { ...page, ok: false, headers: new Headers() } } }
+    await assert.rejects(signIn(session, origin, 'synthetic', require('node:crypto').randomUUID()), {
+      message: '登录入口不可用。',
+    })
+    assert.equal(calls, 1)
+  }
 })
