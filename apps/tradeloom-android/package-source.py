@@ -10,7 +10,7 @@ FILES = (
     "signing.example.json", "README.md", "SOURCES.md", "DEVICE-CHECKS.md",
     "res/drawable/loom.xml", "res/mipmap-anydpi-v26/ic_launcher.xml",
     "res/raw/guard.js", "res/values/styles.xml",
-    "tests/PolicyTest.java", "tests/guard.test.js", "tests/test_build.py",
+    "tests/PolicyTest.java", "tests/guard.test.js", "tests/test_build.py", "tests/test_leave.py",
 ) + tuple("src/com/tradeloom/enterprise/"+name+".java" for name in
           ("Identity", "EnterpriseView", "LoomUI", "MainActivity", "Portal"))
 EXAMPLE = {
@@ -34,7 +34,7 @@ def main():
     out.mkdir(exist_ok=True)
     if out.resolve() != out:
         raise SystemExit("Unexpected output location")
-    dest = out/"TradeLoom-enterprise-source-124005.zip"
+    dest = out/"TradeLoom-enterprise-source-124006.zip"
     sums = out/(dest.name+".sha256")
     if any(p.is_symlink() for p in (dest, sums)):
         raise SystemExit("Unexpected output file")

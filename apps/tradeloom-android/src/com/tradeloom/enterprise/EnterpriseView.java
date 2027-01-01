@@ -19,13 +19,16 @@ final class EnterpriseView extends WebView {
         void warn(EnterpriseView v, String message);
         void error(EnterpriseView v, String title, String message);
         void gone(EnterpriseView v);
-        void confirm(Runnable accept);
+        void confirm(boolean formSignal,Runnable accept);
     }
     private final Portal portal;
     private final Events events;
     private final String guard;
     private boolean busy, dead, failed, guarding, tlsFailed;
-    private int generation;
+    private int generation, leaveRequest;
+    private boolean guardReady, installFailed, possibleEarlyEdit, enterpriseLoading;
+    private long firstEarlyTap=-1;
+    private static final int CHECK_MS=1200;
     private String recovery;
     private String title = "企业工作区";
     String title() { return title; }
@@ -85,28 +88,77 @@ final class EnterpriseView extends WebView {
     }
     private void getPage(String url) {
         if(dead || !portal.allows(url)) return;
+        beginDocument(url);
         recovery=url;
         failed=tlsFailed=false;
         busy=true;
         events.progress(this,2);
         loadUrl(url);
     }
-    void guardLeave(Runnable next) {
-        if(dead || failed || !portal.isEnterprise(getUrl())) { next.run(); return; }
-        if (guarding) return;
-        guarding=true;
+    private void beginDocument(String url) {
+        generation++;
+        leaveRequest++;
+        guarding=guardReady=installFailed=possibleEarlyEdit=false;
+        enterpriseLoading=portal.isEnterprise(url);
+        firstEarlyTap=-1;
+    }
+    private void installGuard(String url) {
         int g=generation;
-        Runnable fallback=() -> {
-            if (dead || !guarding || g!=generation) return;
-            guarding=false;
-            events.confirm(next);
+        evaluateJavascript(guard+"\n;typeof window.__tlGuard==='function' && "+
+                "!(document.activeElement && document.activeElement.matches('input,textarea,select,[contenteditable=true]'))",result->{
+            if(dead || failed || generation!=g || !url.equals(getUrl()))return;
+            guardReady="true".equals(result);
+            installFailed=!guardReady;
+            enterpriseLoading=false;
+            // Readiness never triggers a deferred navigation.
+        });
+    }
+    private void noteInteraction() {
+        // The JS listener cannot reconstruct edits made before its installation.
+        if(!guardReady)possibleEarlyEdit=true;
+        // Invalidate a clean response if input arrived while the check was running.
+        if(guarding) { guarding=false; leaveRequest++; }
+    }
+    @Override public boolean dispatchTouchEvent(android.view.MotionEvent event) {
+        if(event.getActionMasked()==android.view.MotionEvent.ACTION_DOWN)noteInteraction();
+        return super.dispatchTouchEvent(event);
+    }
+    @Override public boolean dispatchKeyEvent(android.view.KeyEvent event) {
+        if(event.getAction()==android.view.KeyEvent.ACTION_DOWN)noteInteraction();
+        return super.dispatchKeyEvent(event);
+    }
+    void guardLeave(Runnable next) {
+        if(dead || guarding)return;
+        String url=getUrl();
+        if(failed || (!enterpriseLoading && !portal.isEnterprise(url))) { next.run(); return; }
+        if(!guardReady && !installFailed) {
+            long now=android.os.SystemClock.elapsedRealtime();
+            if(firstEarlyTap<0)firstEarlyTap=now;
+            if(now-firstEarlyTap<CHECK_MS) {
+                events.warn(this,"正在检查页面，请稍后再点一次。");
+                return;
+            }
+        }
+        int request=++leaveRequest;
+        Runnable proceed=()->{
+            if(dead || failed || request!=leaveRequest || url==null || !url.equals(getUrl()))return;
+            leaveRequest++;
+            next.run();
         };
-        postDelayed(fallback,1200);
-        evaluateJavascript("try{window.__tlGuard && window.__tlGuard()===true}catch(e){false}",clean->{
-            if (dead || !guarding || g!=generation) return;
+        if(!guardReady) { events.confirm(false,proceed); return; }
+        guarding=true;
+        Runnable fallback=()->{
+            if(dead || failed || !guarding || request!=leaveRequest)return;
+            guarding=false;
+            events.confirm(false,proceed);
+        };
+        postDelayed(fallback,CHECK_MS);
+        evaluateJavascript("try{typeof window.__tlGuard==='function'?window.__tlGuard():null}catch(e){null}",clean->{
+            if(dead || failed || !guarding || request!=leaveRequest)return;
             removeCallbacks(fallback);
             guarding=false;
-            if ("true".equals(clean)) next.run(); else events.confirm(next);
+            if("true".equals(clean) && !possibleEarlyEdit)proceed.run();
+            else events.confirm("false".equals(clean),proceed);
         });
     }
     void dispose(boolean forget) {
@@ -120,6 +172,7 @@ final class EnterpriseView extends WebView {
     }
     private void fail(String a,String b) {
         if(dead)return;
+        guarding=false; leaveRequest++;
         busy=false; failed=true;
         events.error(this,a,b);
     }
@@ -144,7 +197,7 @@ final class EnterpriseView extends WebView {
                 fail("已停止跳转","目标不属于当前企业地址。请返回业务首页。");
                 return;
             }
-            generation++; guarding=false;
+            beginDocument(url);
             busy=true; failed=tlsFailed=false;
             if(url.startsWith(portal.origin+"/accounts/login/")) title="企业登录";
             else if(url.startsWith(portal.entry(Portal.MEMBERS))) title="工厂填报";
@@ -157,7 +210,7 @@ final class EnterpriseView extends WebView {
             if(dead || failed || !portal.allows(url) || !url.equals(getUrl())) return;
             busy=false;
             recovery=url;
-            evaluateJavascript(guard,null);
+            installGuard(url);
             events.progress(EnterpriseView.this,100);
         }
         @Override public void onReceivedSslError(WebView v,SslErrorHandler h,SslError error) {

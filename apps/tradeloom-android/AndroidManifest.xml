@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.tradeloom.enterprise" android:versionCode="124005" android:versionName="1.0.0-test.5">
+    package="com.tradeloom.enterprise" android:versionCode="124006" android:versionName="1.0.0-test.6">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.INTERNET" />
     <queries>

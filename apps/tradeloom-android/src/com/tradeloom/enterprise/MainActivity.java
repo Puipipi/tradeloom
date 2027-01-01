@@ -90,8 +90,11 @@ public final class MainActivity extends Activity implements EnterpriseView.Event
             .setPositiveButton(positive,(d,w)->action.run()).create();
         dialog.show();
     }
-    @Override public void confirm(Runnable accept) {
-        ask("离开当前页面？","本页可能有尚未保存的填写内容。离开后需要重新填写。","仍要离开",accept);
+    @Override public void confirm(boolean formSignal,Runnable accept) {
+        String message=formSignal
+                ? "页面有填写或待核对的表单。离开后可能需要重新填写。"
+                : "暂时无法确认本页是否有未保存的内容。请先核对，离开后可能需要重新填写。";
+        ask("离开当前页面？",message,"仍要离开",accept);
     }
     private void guarded(Runnable run){
         EnterpriseView target=page;

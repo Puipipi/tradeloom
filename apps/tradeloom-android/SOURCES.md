@@ -1,6 +1,6 @@
 # Android 企业入口的实现与接口
 
-本目录是 124005 普通版的 Java 源码，包名为 `com.tradeloom.enterprise`。清单、应用 Java 文件、资源、表单提醒脚本和原业务测试均沿用普通版。构建、源码导出和本地签名配置已独立整理。所有服务器路径相对于仓库根目录。仅取出本目录也可以独立构建。
+本目录是 124006 普通版的 Java 源码，包名为 `com.tradeloom.enterprise`。124006 更新了版本标识和原生离页检查，沿用 124005 的资源、表单提醒脚本、网络限制和业务测试。构建、源码导出和本地签名配置已独立整理。所有服务器路径相对于仓库根目录。仅取出本目录也可以独立构建。
 
 ## 连接与身份
 
@@ -13,6 +13,8 @@
 - 员工进入 `/enterprise/workbench/panes/trade-tasks/`，负责人进入 `/enterprise/workbench/panes/trade-operations/?workspace=erp`。订单范围和生产日报链接由服务器提供。参见 `enterprise_portal/trade_views.py`、`enterprise_portal/erp_workspace.py`、`enterprise_portal/trade_forms.py` 及 `enterprise_portal/templates/enterprise_portal/trade.html`。
 - [EnterpriseView.java](src/com/tradeloom/enterprise/EnterpriseView.java) 使用系统 WebView，限制来源、明文及混合内容，关闭文件和内容访问，取消证书错误。[guard.js](res/raw/guard.js) 在网页加载后观察编辑状态，提醒可能丢失的草稿。页面重载、进程退出或脚本未运行时无法保证保留输入。WebView 回调不能覆盖所有跳转和提交，服务器仍需管理可信内容、权限与重定向。
 - [PolicyTest.java](tests/PolicyTest.java) 和 [guard.test.js](tests/guard.test.js) 使用合成地址与表单，测试过程不连接企业。
+
+[离页回归](tests/test_leave.py)在本机模拟脚本安装和回调顺序。每次加载会清除上一页检查状态。安装确认前的点按不会排队，超时、异常、检查前的疑似输入均需要本人确认。只有当前页面明确返回干净状态才会直接跳转。检查时不读取表单值。设备事件和公网可用性仍须另行验证。
 
 ## 外部应用
 
