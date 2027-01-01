@@ -74,3 +74,21 @@ signing.json
 *.key
 *.Setup.exe
 *-Setup.exe
+
+# Local databases, runtime state and installer output
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm
+*.sqlite3-journal
+/TradeLoom-*.zip
+*.deb
+*.AppImage
+**/operations-vault/
+**/cloudflare-private/
+**/postgres-data/
+**/server-config.json
+**/connector.token
+**/local.settings.json
