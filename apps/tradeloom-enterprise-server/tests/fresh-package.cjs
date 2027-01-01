@@ -9,7 +9,12 @@ module.exports = function freshPackage(existsSync = () => false) {
   const name = 'enterprise_portal/desktop-assets-v14.json'
   const marker = fs.readFileSync(path.join(root, name))
   const files = new Map([[name, marker]])
-  for (const file of JSON.parse(marker).required) {
+  const { required, updateFiles } = JSON.parse(marker)
+  const inventory = 'enterprise_portal/desktop-business-v1.txt'
+  const index = fs.readFileSync(path.join(root, inventory))
+  files.set(inventory, index)
+  const extra = index.toString('utf8').trimEnd().split(/\r?\n/)
+  for (const file of [...required, ...updateFiles, ...extra]) {
     files.set(file, fs.readFileSync(path.join(root, file)))
   }
   function find(file) {
