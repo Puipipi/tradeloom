@@ -5,6 +5,7 @@ const reload = document.querySelector('#reload')
 const tabs = document.querySelector('#tabs')
 let snapshot
 let selectedTab = 'overview'
+let reviewedProject
 let boundSceneId
 let retired = false
 let busy = false
@@ -92,6 +93,10 @@ let feedbackVersion = 0
 let copying = false
 function message(text) {
   feedbackVersion++
+  if (stale === 'unreadable') {
+    status.textContent = text + '读取失败，仍显示上次内容。请复制草稿后重新读取。'
+    return
+  }
   const warning = stale ? '记忆已在别处更新。请先保留草稿，再点重新读取。' : ''
   status.textContent = stale && text === '草稿已复制，未保存。'
     ? text + '记忆已在别处更新。请保留副本，再点重新读取。'
@@ -111,6 +116,7 @@ function clearView() {
   snapshot = undefined
   drafts.clear()
   selectedTab = 'overview'
+  reviewedProject = undefined
   document.querySelector('#scene').textContent = ''
   tabs.replaceChildren()
   content.replaceChildren()
@@ -125,6 +131,7 @@ window.addEventListener('pagehide', () => {
 async function request(send, success, onSuccess, operation, priorEntry) {
   if (busy || retired) return
   const tab = selectedTab
+  const recovery = !operation && snapshot && drafts.size ? { snapshot, drafts: new Map(drafts) } : null
   setBusy(true)
   if (operation && copying) message('正在保存…')
   if (!operation) {
@@ -141,11 +148,25 @@ async function request(send, success, onSuccess, operation, priorEntry) {
     }
     if (result.ok !== true || !result.snapshot) {
       if (!operation) {
+        // The host rechecks the same owner and scene before returning this specific error.
+        if (recovery && result.code === 'MEMORY_UNREADABLE') {
+          snapshot = recovery.snapshot
+          for (const [key, values] of recovery.drafts) drafts.set(key, values)
+          selectedTab = tab
+          stale = 'unreadable'
+          render()
+          message('')
+          return
+        }
         message('暂时无法读取记忆，请重新读取。')
         return
       }
       const code = result?.code
-      if (code === 'MEMORY_LIMIT' && operation === 'save-project') {
+      if (code === 'MEMORY_INVALID' && operation === 'propose-project') {
+        message('请填写项目名称和依据，修改内容后再提交。相同的待审建议无需重复提交。')
+        return
+      }
+      if (code === 'MEMORY_LIMIT' && ['save-project', 'propose-project'].includes(operation)) {
         message('项目记忆未保存。请检查项目名称是否超过 256 字节，或缩短正文。生成的 Markdown 含分节标题和引用标记，总计最多 8 KB。')
         return
       }
@@ -187,8 +208,18 @@ async function request(send, success, onSuccess, operation, priorEntry) {
 }
 
 function save(command) {
+  if (stale === 'unreadable') return message('')
   const priorEntry = command.type === 'save-index' && command.id
     ? snapshot.shared.index.find(entry => entry.id === command.id) : undefined
+  if (command.type === 'propose-project' || command.type === 'review-project') {
+    const propose = command.type === 'propose-project'
+    const success = propose ? '建议已提交，当前项目内容未变。'
+      : command.decision === 'approve' ? '已采纳建议并更新项目，原版本可回查。' : '已驳回建议，项目内容未变。'
+    return request(() => bridge.update(snapshot.revision, command), success, () => {
+      if (propose) drafts.delete(draftKey({ type: 'save-project', id: command.id }))
+      reviewedProject = command.id
+    }, command.type)
+  }
   const success = command.type === 'save-handoff' && snapshot?.scene.id === 'customers'
     ? '客户交接已保存到当前账号。这里无法查看助手是否已读。' : '已保存。'
   return request(() => bridge.update(snapshot.revision, command), success,
@@ -267,7 +298,23 @@ function editor(type, fields, current = {}, limit, extras = {}) {
     for (const input of Object.values(inputs)) input.addEventListener('input', refreshCount)
     refreshCount()
   }
-  form.append(actions(submit, copyDraft))
+  const review = type === 'save-project' ? current.review : undefined
+  const row = actions(submit, copyDraft)
+  if (review) {
+    const source = snapshot
+    form.append(node('small', '保存会直接更新本项目。若要先审核，请填写证据后点“提交待审建议”。'))
+    row.append(button('提交待审建议', () => {
+      if (retired || busy || source !== snapshot) return
+      if (stale) return message('')
+      const values = valuesNow()
+      if (!values.title.trim() || !values.evidence.trim() || !drafts.has(key)) {
+        message('请修改项目内容，并填写项目名称和证据。')
+        return
+      }
+      void save({ type: 'propose-project', id: current.id, baseVersion: review.version, ...values })
+    }))
+  }
+  form.append(row)
   form.addEventListener('submit', event => {
     event.preventDefault()
     const values = valuesNow()
@@ -282,6 +329,8 @@ function editor(type, fields, current = {}, limit, extras = {}) {
       message('文本超过 ' + limit / 1024 + ' KB，请缩短后保存。')
       return
     }
+    if (review?.proposals.some(item => item.status === 'pending') &&
+        !window.confirm('直接保存会使本项目的待审建议过期，确定保存？')) return
     void save({ type, ...extras, ...values })
   })
   function load(values) {
@@ -458,7 +507,7 @@ function renderHandoff() {
 
 // Keep the summary available, but defer the form and listeners until first use.
 // Reopen drafts immediately so switching tabs cannot hide an unsaved edit.
-function editableDetail(title, command, build) {
+function editableDetail(title, command, build, reopen = false) {
   const container = detail(title)
   let mounted = false
   const mount = () => {
@@ -468,21 +517,76 @@ function editableDetail(title, command, build) {
     container.removeEventListener('toggle', mount)
   }
   container.addEventListener('toggle', mount)
-  if (drafts.has(draftKey(command))) {
+  if (reopen || drafts.has(draftKey(command))) {
     container.open = true
     mount()
   }
   return container
 }
 
+function reviewProject(project) {
+  const review = project.review
+  if (!review) return [node('small', '旧记录未标明归属。用当前账号直接保存新版后可提交建议，旧记录会保留。')]
+  const source = snapshot
+  const lines = values => projectFields.map(([key, name]) => name + '：' + (values[key] || '（空）')).join('\n')
+  const notes = [node('p', (stale ? '上次读取版本 ' : '当前版本 ') + review.version + ' · 本项目归属账号标记 ' + review.account),
+    node('small', '仅当前账号可提交和审核。采纳才会更新项目，交接内容不会自动更改。')]
+  const decide = (item, decision) => {
+    if (retired || busy || source !== snapshot) return
+    if (stale) return message('')
+    const approve = decision === 'approve'
+    if (approve && drafts.has(draftKey({ type: 'save-project', id: project.id }))) {
+      message('本项目仍有未提交的修改。请先保留草稿并核对当前版本。')
+      return
+    }
+    if (!window.confirm((approve ? '采纳建议并更新项目？其他待审建议将过期。' : '驳回建议并保留原文？')
+        + '\n' + project.title + ' · ' + project.id.slice(0, 8) + ' · 版本 ' + item.baseVersion)) return
+    void save({ type: 'review-project', id: project.id, proposalId: item.id, decision })
+  }
+  const states = { pending: '待审核', approved: '已采纳', rejected: '已驳回', outdated: '已过期' }
+  const past = []
+  for (const item of [...review.proposals].reverse()) {
+    const entry = detail(states[item.status] + ' · 基于版本 ' + item.baseVersion + ' · ' + item.submittedAt,
+      node('p', '建议 ' + item.id.slice(0, 8) + ' · 提交账号 ' + item.submittedBy))
+    if (item.status === 'pending') {
+      const changed = projectFields.filter(([key]) => item.values[key] !== project[key])
+      for (const [key, label] of changed) {
+        entry.append(node('h3', label), node('pre', '原文：' + (project[key] || '（空）') +
+          '\n建议：' + (item.values[key] || '（空）')))
+      }
+      if (item.values.evidence === project.evidence) entry.append(node('p', '依据：' + item.values.evidence))
+      entry.append(actions(button('采纳并更新项目', () => decide(item, 'approve')),
+        button('驳回建议', () => decide(item, 'reject'))))
+      notes.push(entry)
+    } else {
+      entry.append(node('pre', lines(item.values)))
+      entry.append(node('p', item.status === 'outdated' ? '依据版本已变更 · ' + item.outdatedAt
+        : '审核账号 ' + item.decidedBy + ' · ' + item.decidedAt +
+          (item.publishedVersion ? ' · 生效版本 ' + item.publishedVersion : ' · 未改动项目')))
+      past.push(entry)
+    }
+  }
+  for (const item of [...review.history].reverse()) {
+    past.push(detail((item.version ? '原版本 ' + item.version + ' · 账号 ' + item.account : '旧记录 · 归属未知') +
+      ' · ' + (item.updatedAt || '时间未知'), node('pre', lines(item))))
+  }
+  if (past.length) notes.push(detail('审核记录和旧版本', ...past))
+  return notes
+}
+
 function renderProjects() {
   content.append(panel('新建项目记忆', editor('save-project', projectFields, undefined, 8192).form))
-  const projects = snapshot.scene.projects.map(project =>
-    editableDetail([project.title, project.status, project.updatedAt].filter(Boolean).join(' · '),
-      { type: 'save-project', id: project.id }, () => [
-        editor('save-project', projectFields, project, 8192, { id: project.id }).form,
-        actions(copy('复制上次读取的项目 Markdown', project.markdown, '已复制上次读取的项目，不含草稿。')), node('pre', project.markdown),
-      ]))
+  const projects = snapshot.scene.projects.map(project => {
+    const pending = project.review?.proposals.filter(item => item.status === 'pending').length
+    const caption = [project.title, snapshot.scene.projectReviewEnabled && project.id.slice(0, 8),
+      project.status, pending && pending + ' 条待审', project.updatedAt].filter(Boolean).join(' · ')
+    return editableDetail(caption, { type: 'save-project', id: project.id }, () => [
+      ...(snapshot.scene.projectReviewEnabled ? reviewProject(project) : []),
+      editor('save-project', projectFields, project, 8192, { id: project.id }).form,
+      actions(copy('复制上次读取的项目 Markdown', project.markdown, '已复制上次读取的项目，不含草稿。')), node('pre', project.markdown),
+    ], reviewedProject === project.id)
+  })
+  reviewedProject = undefined
   content.append(panel('项目记忆', ...(projects.length ? projects : [node('p', '暂无项目记忆。')])))
 }
 

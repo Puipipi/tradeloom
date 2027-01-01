@@ -202,6 +202,8 @@ function createMemoryWindow({ BrowserWindow, parent, currentScene, resolveScope,
       binding.verify = verify
       const identity = Object.freeze({ owner: scope.identity, title: scene.name ?? scene.label ?? scene.id })
       const store = createStore(scope.profileRoot, {
+        // Only the verified owner window holds this exact object. Assistant reads never opt in.
+        projectOwner: identity,
         authorize: request => request.sceneId === scene.id
           && request.identity === identity
           && ['read', 'write'].includes(request.operation)
@@ -235,6 +237,8 @@ function createMemoryWindow({ BrowserWindow, parent, currentScene, resolveScope,
           const snapshot = await read()
           return allowedSender(event) ? { ok: true, snapshot, colorScheme: colorScheme() } : null
         } catch (error) {
+          // A failed disk read may retain drafts only while the same owner still holds this window.
+          if (error?.code === 'MEMORY_UNREADABLE' && !await verify()) return null
           return allowedSender(event) ? { ok: false, code: error?.code } : null
         }
       }

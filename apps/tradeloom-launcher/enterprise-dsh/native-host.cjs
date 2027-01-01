@@ -188,7 +188,7 @@ function allowNativeHosts() { draining = false }
  * bound to the same Enterprise workbench generation.
  */
 async function startNativeHost({ runtime, profileRoot, authorizeRequest, authorizeGuest, signal,
-  account = false, accountSettings = false, readDeepSeekKey, verifyAccountPluginAuthority, resolveRoleHandoff, readStock, readRecords, enterpriseRole }) {
+  account = false, accountSettings = false, readAccountMemoryTag, readDeepSeekKey, verifyAccountPluginAuthority, resolveRoleHandoff, readStock, readRecords, enterpriseRole }) {
   if (typeof authorizeRequest !== 'function' || !(signal instanceof AbortSignal)
       || (authorizeGuest !== undefined && typeof authorizeGuest !== 'function')) {
     throw new TypeError('Native DSH requires an owned lifecycle and request authority')
@@ -220,6 +220,16 @@ async function startNativeHost({ runtime, profileRoot, authorizeRequest, authori
     }
     preparation.throwIfAborted()
     const deepSeekKey = await readDeepSeekKey?.()
+    // Runtime preparation may outlive the account. A role never receives account rules.
+    let accountMemoryTag
+    if (account === true && prepared.accountMemory === true && !prepared.sceneMemory
+        && !prepared.sceneRecords && !prepared.roleOriginGrants && readAccountMemoryTag) {
+      startup.throwIfAborted()
+      accountMemoryTag = await readAccountMemoryTag()
+      if (typeof accountMemoryTag !== 'string' || !/^[a-f0-9]{64}$/u.test(accountMemoryTag)) {
+        throw new Error('Account memory scope changed')
+      }
+    }
     startup.throwIfAborted()
     if (draining) throw new Error('Application closing')
     child = spawn(prepared.carrier, prepared.argv, {
@@ -227,7 +237,7 @@ async function startNativeHost({ runtime, profileRoot, authorizeRequest, authori
         ...hostEnvironment(prepared),
         ...(deepSeekKey ? { DEEPSEEK_API_KEY: deepSeekKey } : {}),
         ...(account ? { DSH_TELEMETRY_DISABLED: '1', DSH_PRODUCT_ANALYTICS_OTLP_URL: 'http://127.0.0.1:1/' } : {}),
-        ...(prepared.accountMemory ? { TRADELOOM_ACCOUNT_MEMORY_PROMPT: '1' } : {}),
+        ...(accountMemoryTag ? { TRADELOOM_ACCOUNT_MEMORY_PROMPT: '1', TRADELOOM_ACCOUNT_MEMORY_TAG: accountMemoryTag } : {}),
         ...(prepared.sceneMemory ? { TRADELOOM_SCENE_HANDOFF_PROMPT: '1' } : {}),
         ...(prepared.sceneRecords ? { TRADELOOM_ENTERPRISE_ROLE: enterpriseRole } : {}),
         ...(prepared.accountStock ? { TRADELOOM_ACCOUNT_STOCK_TOOLS: '1' } : {}),

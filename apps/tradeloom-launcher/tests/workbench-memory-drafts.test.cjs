@@ -13,6 +13,9 @@ class Element {
     this.events = {}
   }
   append(...items) { this.children.push(...items) }
+  prepend(...items) { this.children.unshift(...items) }
+  get childElementCount() { return this.children.length }
+  querySelector(tag) { return this.tag === tag ? this : this.children.map(c => c.querySelector(tag)).find(Boolean) }
   replaceChildren() { this.children = [] }
   setAttribute() {}
   scrollIntoView() {}
@@ -29,11 +32,11 @@ test('memory drafts survive changing tabs, other saves, failed reloads and cance
   const nodes = Object.fromEntries(['#tabs', '#status', '#content', '#scene', '#reload'].map(k => [k, new Element(k)]))
   const content = nodes['#content'], tabs = nodes['#tabs']
   const snapshot = { revision: 1, rules: '',
-    scene: { title: '资料', handoff: {}, archive: [{ handoff: { next: '归档' } }], projects: [] },
+    scene: { id: 'orders', title: '资料', handoff: {}, archive: [{ handoff: { next: '归档' } }], projects: [] },
     shared: { notices: [], tasks: [], index: [] } }
   let agreed = false, available = true
   const saved = []
-  const read = async () => available ? { ok: true, snapshot } : { ok: false }
+  const read = async () => available ? { ok: true, snapshot } : { ok: false, code: 'MEMORY_UNREADABLE' }
   const update = async (revision, command) => {
     assert.equal(revision, snapshot.revision)
     saved.push(command)
@@ -42,7 +45,7 @@ test('memory drafts survive changing tabs, other saves, failed reloads and cance
   }
   const ui = path.join(__dirname, '../enterprise-dsh/workbench-memory-ui.js')
   vm.runInNewContext(readFileSync(ui, 'utf8'), {
-    window: { workbenchMemory: { read, update }, confirm: () => agreed },
+    window: { workbenchMemory: { read, update }, confirm: () => agreed, addEventListener() {} },
     document: { documentElement: new Element('html'), createElement: t => new Element(t), querySelector: s => nodes[s] },
     TextEncoder,
   })
@@ -52,6 +55,7 @@ test('memory drafts survive changing tabs, other saves, failed reloads and cance
     input.value = text
     input.fire('input')
   }
+  tabs.press('场景交接')
   type(0, '交接草稿')
   tabs.press('共享公告与任务')
   type(0, '公告草稿')
@@ -76,7 +80,7 @@ test('memory drafts survive changing tabs, other saves, failed reloads and cance
   await settle()
   assert.match(nodes['#scene'].textContent, /2 份草稿/)
   content.press('载入上方交接草稿')
-  assert.match(content.all('small')[0].textContent, /^6 \/ 2048/)
+  assert.match(content.all('small').find(el => el.textContent.includes('2048')).textContent, /^6 \/ 2048/)
   tabs.press('项目记忆')
   tabs.press('场景交接')
   assert.equal(content.all('textarea')[3].value, '归档')
@@ -93,13 +97,13 @@ test('collapsed project and index mount once on open and restore only their own 
   const content = nodes['#content'], tabs = nodes['#tabs']
   const records = [{ id: 'a', title: 'One' }, { id: 'b', title: 'Two' }]
   const snapshot = { revision: 1, rules: '',
-    scene: { title: '资料', handoff: {}, archive: [], projects: records },
+    scene: { id: 'orders', title: '资料', handoff: {}, archive: [], projects: records },
     shared: { notices: [], tasks: [], index: records } }
   const read = async () => ({ ok: true, snapshot })
   const update = async () => ({ ok: false, code: 'MEMORY_LIMIT' })
   const ui = path.join(__dirname, '../enterprise-dsh/workbench-memory-ui.js')
   vm.runInNewContext(readFileSync(ui, 'utf8'), {
-    window: { workbenchMemory: { read, update } },
+    window: { workbenchMemory: { read, update }, addEventListener() {} },
     document: { documentElement: new Element('html'), createElement: t => new Element(t), querySelector: s => nodes[s] },
     TextEncoder,
   })

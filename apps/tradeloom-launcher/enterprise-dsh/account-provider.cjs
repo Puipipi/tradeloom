@@ -52,10 +52,17 @@ function createAccountProvider({ origin, session, profileBase, ownsSession, scop
     if (!current()) return null
     const first = await getScope()
     if (!current() || first?.revision !== policyRevision) return null
-    const profileRoot = scopeProfileRoot(first.scope)
+    const identity = first.scope
+    const profileRoot = scopeProfileRoot(identity)
     await provisionProfile(profileBase, profileRoot)
-    const sameScope = value => current() && value?.scope === first.scope && value.revision === policyRevision
+    const sameScope = value => current() && value?.scope === identity && value.revision === policyRevision
     if (!sameScope(await getScope())) return null
+    async function readAccountMemoryTag() {
+      // A personal profile path includes the origin. Only the verified account identifies its owner.
+      if (typeof identity !== 'string' || !/^[a-f0-9]{64}$/u.test(identity)
+          || !sameScope(await getScope())) return undefined
+      return createHash('sha256').update('workbench-memory-v1:' + identity).digest('hex')
+    }
     async function resolveLocalDeepSeekKey() {
       if (!hasLocalDeepSeekKey?.(first.scope)) return undefined
       try {
@@ -95,7 +102,7 @@ function createAccountProvider({ origin, session, profileBase, ownsSession, scop
       return await verify() ? JSON.stringify(data) : null
     }
     const transport = await launchHost({
-      runtime, profileRoot, signal, account: true, accountSettings: personalSettings,
+      runtime, profileRoot, signal, account: true, accountSettings: personalSettings, readAccountMemoryTag,
       verifyAccountPluginAuthority: personalSettings ? async () => sameScope(await getScope()) : undefined,
       readStock: stockTools && session?.fetch ? readStock : undefined,
       readDeepSeekKey: personalSettings && readLocalDeepSeekKey ? resolveLocalDeepSeekKey : undefined,

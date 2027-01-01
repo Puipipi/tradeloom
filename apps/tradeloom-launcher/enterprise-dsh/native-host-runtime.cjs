@@ -214,7 +214,10 @@ async function installProfileBundle(project, signal, bundleDirectory) {
         && digest === 'c9693be5ae45163ab7a20ab3612f9544a56adf97290da639777ecf5232f0c73d'
       const priorEnterpriseReader = bundleDirectory === 'enterprise-tools' && file === 'index.mjs'
         && digest === '51c530d3eac44d210f548afe8ea6b1010795d38d4e9afc7894b68ff3d667b250'
-      if (!upgrade || (digest !== previousBundles[bundleDirectory]?.[file] && !priorStockReader && !priorEnterpriseReader)) {
+      const priorAccountReader = bundleDirectory === 'account-memory-prompt' && file === 'index.mjs'
+        && digest === '75af5fb36a53cb57dfc83b2740b80b16a80a71de58dd70e71288f658355605c5'
+      if (!upgrade || (digest !== previousBundles[bundleDirectory]?.[file]
+          && !priorStockReader && !priorEnterpriseReader && !priorAccountReader)) {
         throw new Error('Unexpected native DSH profile bundle contents')
       }
       updates.push({ filename, previous, content: contents[index] })
