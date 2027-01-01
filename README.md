@@ -4,10 +4,11 @@
 <p align="center">
   <a href="README.md">English</a> &nbsp;·&nbsp; <a href="README_cn.md">简体中文</a> &nbsp;·&nbsp;
   <a href="docs/rc61-desktop.md">Business guide</a> &nbsp;·&nbsp;
-  <a href="https://github.com/Puipipi/tradeloom/releases/download/v6.18.0-rc.60/Windows-Quickstart-zh-CN.md">Windows quick start (中文)</a>
+  <a href="apps/tradeloom-android/README.md">Build for Android</a> &nbsp;·&nbsp;
+  <a href="Windows-Quickstart-zh-CN.md">RC60 Windows guide (中文)</a>
 </p>
 <p align="center">
-  <a href="https://github.com/Puipipi/tradeloom/archive/refs/heads/progress/rc61-desktop-x1235-20261231.zip"><img alt="RC61 Business Source ZIP" src="https://img.shields.io/badge/RC61-Business_Source_ZIP-116B65?style=flat-square"></a>
+  <a href="https://github.com/Puipipi/tradeloom/archive/refs/heads/progress/rc61-desktop-x1245-preui.zip"><img alt="RC61 source ZIP" src="https://img.shields.io/badge/RC61-Source_ZIP-116B65?style=flat-square"></a>
   <a href="https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.60"><img alt="Windows x64 RC60 Download" src="https://img.shields.io/badge/Windows_x64-RC60_Download-194C82?style=flat-square"></a>
 </p>
 
@@ -15,9 +16,12 @@
 
 TradeLoom is a local-first Windows workbench for manufacturers and export teams. Follow a product from a supplier’s spreadsheet through a customer quote, purchase order, factory handoff and shipment. Keep the source, calculations and decisions together so the next person can see what changed.
 
-> **Versions and scope**  
-> This branch updates **167 business files** under `enterprise_portal/` and `workbench/` relative to the public progress baseline. It includes RC61 business logic, pages and tests. The launcher, runtime and packaging files are unchanged.  
-> The Windows download and [installation guide](Windows-Quickstart-zh-CN.md) (Chinese) cover **v6.18.0-rc.60**. The examples below use the branch source.
+> [!NOTE]
+> **RC61 source preview** · This branch covers quoting, purchasing, production, shipping and payment reconciliation. It also updates selected Windows startup and sign-in checks, the business file inventory and Android client source. Protected desktop runtimes remain separate.
+>
+> **Windows downloads still contain RC60.** Use the [RC60 installation guide](Windows-Quickstart-zh-CN.md) with that earlier release. The source ZIP contains no new installer or signed APK.
+
+For enterprise use, configure verification email and grant the required roles. To use ERPNext, bind the intended company and review the document mappings. External providers need their own configuration. The [business guide](docs/rc61-desktop.md) separates local checks from deployment and device checks.
 
 ## Start with the question on your desk
 
@@ -63,6 +67,8 @@ These earlier screenshots illustrate the workflows. RC61 layouts and available a
 </table>
 
 ## Explore the source
+
+[Build the Android client from project source](apps/tradeloom-android/README.md) · [Source notes](apps/tradeloom-android/SOURCES.md) · [Device checklist](apps/tradeloom-android/DEVICE-CHECKS.md)
 
 [Follow a synthetic order](docs/rc61-desktop.md) through a quote, capacity planning and a staffing trial. The guide includes six Node.js and jsdom checks for stale responses, access changes and draft preservation. They run without a database.
 

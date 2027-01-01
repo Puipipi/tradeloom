@@ -4,10 +4,11 @@
 <p align="center">
   <a href="README.md">English</a> &nbsp;·&nbsp; <a href="README_cn.md">简体中文</a> &nbsp;·&nbsp;
   <a href="docs/rc61-desktop.md">RC61 业务指南</a> &nbsp;·&nbsp;
-  <a href="https://github.com/Puipipi/tradeloom/releases/download/v6.18.0-rc.60/Windows-Quickstart-zh-CN.md">RC60 快速上手</a>
+  <a href="apps/tradeloom-android/README.md">Android 构建指南</a> &nbsp;·&nbsp;
+  <a href="Windows-Quickstart-zh-CN.md">RC60 快速上手</a>
 </p>
 <p align="center">
-  <a href="https://github.com/Puipipi/tradeloom/archive/refs/heads/progress/rc61-desktop-x1235-20261231.zip"><img alt="RC61 Business Source ZIP" src="https://img.shields.io/badge/RC61-Business_Source_ZIP-116B65?style=flat-square"></a>
+  <a href="https://github.com/Puipipi/tradeloom/archive/refs/heads/progress/rc61-desktop-x1245-preui.zip"><img alt="RC61 source ZIP" src="https://img.shields.io/badge/RC61-Source_ZIP-116B65?style=flat-square"></a>
   <a href="https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.60"><img alt="Windows x64 RC60 Download" src="https://img.shields.io/badge/Windows_x64-RC60_Download-194C82?style=flat-square"></a>
 </p>
 
@@ -15,9 +16,12 @@
 
 织贸工作台面向工贸一体企业和外贸团队，支持在本机或企业自管服务器上处理业务。从供应商报价表到客户报价、采购合同、车间交接和出货，同一笔订单的原始资料、计算依据和确认记录都能回查。接手的人可以看清改了什么、为什么改。
 
-> **版本与范围**  
-> 本分支的 **RC61 业务源码** 相对公开进度基线仅更新 `enterprise_portal/` 和 `workbench/` 下的 167 个文件，涵盖业务逻辑、页面与测试。启动器、运行时和打包文件均未改动。  
-> Windows 下载仍为 **v6.18.0-rc.60**。[安装与首次使用](Windows-Quickstart-zh-CN.md)适用于该版本。下文示例以本分支源码为准。
+> [!NOTE]
+> **RC61 源码预览** · 本分支涵盖报价、采购、生产、出货与收付款核对，也更新了部分 Windows 启动与登录检查、业务文件清单和 Android 客户端源码。受保护的桌面运行时仍单独提供。
+>
+> **Windows 下载仍是 RC60。** 请配合[旧版安装指南](Windows-Quickstart-zh-CN.md)使用。源码压缩包不含新版安装程序或已签名的 APK。
+
+企业登录前请配置验证邮件并分配角色。接入 ERPNext 时，先绑定目标公司，再核对单据映射。外部服务需分别配置。[业务指南](docs/rc61-desktop.md)列出了本地检查、部署验证与设备验收各自的范围。
 
 ## 从手头的问题开始
 
@@ -63,6 +67,8 @@
 </table>
 
 ## 从源码开始
+
+[Android 项目源码与构建步骤](apps/tradeloom-android/README.md) · [源码说明](apps/tradeloom-android/SOURCES.md) · [设备检查清单](apps/tradeloom-android/DEVICE-CHECKS.md)
 
 在 [业务指南](docs/rc61-desktop.md) 中跟一笔模拟订单，查看报价、排产和调人试算。只想验证页面刷新逻辑时，可以用 Node.js 和 jsdom 跑六项检查，观察旧响应、权限变化和草稿保留，无需启动数据库。
 
