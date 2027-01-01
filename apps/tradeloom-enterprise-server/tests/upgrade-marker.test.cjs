@@ -14,7 +14,7 @@ const v11 = 'enterprise_portal/desktop-assets-v11.json'
 const v12 = 'enterprise_portal/desktop-assets-v12.json'
 const v13 = 'enterprise_portal/desktop-assets-v13.json'
 const marker = 'enterprise_portal/desktop-assets-v14.json'
-const desktop = '6.18.0-rc.61'
+const desktop = '1.0.0'
 const { updateFiles } = JSON.parse(read(marker))
 const inventory = 'enterprise_portal/desktop-business-v1.txt'
 const supplemental = read(inventory).trimEnd().split(/\r?\n/)
@@ -118,7 +118,7 @@ test('Server and LocalOwner retain v11 through v13 and agree on the v14 private 
   assert.ok(current)
   assert.equal(/\$assetMarker = 'enterprise_portal\\([^']+)'/.exec(backend)?.[1], current)
   assert.equal(JSON.parse(read(v11)).desktop, '6.18.0-rc.60')
-  assert.equal(JSON.parse(read(v12)).desktop, desktop)
+  assert.equal(JSON.parse(read(v12)).desktop, '6.18.0-rc.61')
   assert.equal('enterprise_portal/' + current, marker)
   const assets = JSON.parse(read(marker))
   assert.equal(assets.desktop, desktop)

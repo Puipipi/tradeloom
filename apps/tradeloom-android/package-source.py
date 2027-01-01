@@ -34,7 +34,7 @@ def main():
     out.mkdir(exist_ok=True)
     if out.resolve() != out:
         raise SystemExit("Unexpected output location")
-    dest = out/"TradeLoom-enterprise-source-124006.zip"
+    dest = out/"TradeLoom-enterprise-source-124007.zip"
     sums = out/(dest.name+".sha256")
     if any(p.is_symlink() for p in (dest, sums)):
         raise SystemExit("Unexpected output file")

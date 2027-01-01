@@ -1,6 +1,7 @@
 {
   "name": "tradeloom-enterprise-server",
-  "version": "6.18.0-rc.61",
+  "version": "1.0.0",
+  "author": "Puipipi",
   "private": true,
   "main": "entry.cjs",
   "tradeloomCuaSecondaryInactive": 1,

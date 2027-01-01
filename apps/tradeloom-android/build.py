@@ -13,7 +13,7 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parent
 PACKAGE = "com.tradeloom.enterprise"
-VERSION = "124006"
+VERSION = "124007"
 TOOLS_VERSION = "35.0.0"
 EXE = ".exe" if os.name == "nt" else ""
 ANDROID = "{http://schemas.android.com/apk/res/android}"
@@ -160,7 +160,7 @@ def main():
     badging = run(aapt, "dump", "badging", relative)
     perm = run(aapt, "dump", "permissions", relative)
     tree = run(aapt, "dump", "xmltree", relative, "AndroidManifest.xml")
-    for token in ("versionCode='"+VERSION+"'", "versionName='1.0.0-test.6'", "name='"+PACKAGE+"'",
+    for token in ("versionCode='"+VERSION+"'", "versionName='1.0.0'", "name='"+PACKAGE+"'",
                   "sdkVersion:'26'", "targetSdkVersion:'35'", "launchable-activity: name='"+PACKAGE+".MainActivity'"):
         check(token in badging, "Missing metadata "+token)
     check(re.findall("uses-permission: name='([^']+)'", perm) == ["android.permission.INTERNET"], "Packaged permissions")
@@ -178,7 +178,7 @@ def main():
     for cls in ("EnterpriseView","MainActivity","Identity","Portal","LoomUI"):
         check("Lcom/tradeloom/enterprise/"+cls+";" in desc, "Missing "+cls)
     result = {"apk":name, "apkSHA256":digest(dest), "applicationId":PACKAGE, "versionCode":int(VERSION),
-              "versionName":"1.0.0-test.6", "minSdk":26, "targetSdk":35, "compileSdk":35,
+              "versionName":"1.0.0", "minSdk":26, "targetSdk":35, "compileSdk":35,
               "signing":"local v2/v3 verified" if signing else "unsigned", "permissions":["android.permission.INTERNET"],
               "payloadSHA256":payload, "tests":[policy,guard], "deviceLaunched":False, "productionContact":False,
               "buildTools":run(aapt2,"version"), "jdk":run(javac,*jargs,"-version"),

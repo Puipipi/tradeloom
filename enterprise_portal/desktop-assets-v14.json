@@ -1,6 +1,6 @@
 {
   "trade": "order-pricing-and-operations",
-  "desktop": "6.18.0-rc.61",
+  "desktop": "1.0.0",
   "required": [
     "enterprise_portal/templates/enterprise_portal/service_home.html",
     "enterprise_portal/customer_breaks.py",

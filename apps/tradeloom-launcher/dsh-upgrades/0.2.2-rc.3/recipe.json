@@ -359,8 +359,8 @@
         "sha256": "e279172f4e053cb0247a446e8209ce6fe22c76f40d17b7f903cc76416fbb7d4d"
       },
       "client.workflow.js": {
-        "bytes": 133014,
-        "sha256": "95186e088ac74a261f6ce3e1c427c0436e7f0caff79e624e4aa29bee3a0a7618"
+        "bytes": 136219,
+        "sha256": "7cfb8fd3d6f8d1cd0c75ffdd7af68a46a09aadfb7e8a65591ae2a3044f7967af"
       },
       "skills/wf-planner/SKILL.md": {
         "bytes": 4983,
@@ -403,8 +403,8 @@
         "sha256": "fa6e088736dc3ac47dc0114675b1fa2e192264717714c9b08de273fb93309b51"
       },
       "local-directory.cjs": {
-        "bytes": 11100,
-        "sha256": "ab1c632093dbe2b0a14f229906941adc50be4adba76ec58e8609eee1a8f33461"
+        "bytes": 13032,
+        "sha256": "90e5581e85526d1a1115985a09ccff32460ffc23463eef9e6e50f7a697c5b14a"
       },
       "workflow-native-executor.js": {
         "bytes": 25627,
@@ -681,8 +681,8 @@
         "sha256": "e279172f4e053cb0247a446e8209ce6fe22c76f40d17b7f903cc76416fbb7d4d"
       },
       "client.workflow.js": {
-        "bytes": 133014,
-        "sha256": "95186e088ac74a261f6ce3e1c427c0436e7f0caff79e624e4aa29bee3a0a7618"
+        "bytes": 136219,
+        "sha256": "7cfb8fd3d6f8d1cd0c75ffdd7af68a46a09aadfb7e8a65591ae2a3044f7967af"
       },
       "skills/wf-planner/SKILL.md": {
         "bytes": 4983,
@@ -725,8 +725,8 @@
         "sha256": "fa6e088736dc3ac47dc0114675b1fa2e192264717714c9b08de273fb93309b51"
       },
       "local-directory.cjs": {
-        "bytes": 11100,
-        "sha256": "ab1c632093dbe2b0a14f229906941adc50be4adba76ec58e8609eee1a8f33461"
+        "bytes": 13032,
+        "sha256": "90e5581e85526d1a1115985a09ccff32460ffc23463eef9e6e50f7a697c5b14a"
       },
       "workflow-native-executor.js": {
         "bytes": 25627,
@@ -823,8 +823,8 @@
     },
     "inventory": {
       "fileCount": 80,
-      "bytes": 3120559,
-      "sha256": "b628dffd0ab8cfd18117e0e868b1046eb023344051801cbb14466e8dc029d5e8"
+      "bytes": 3125696,
+      "sha256": "bbbe3a903aeaf1149200cf2547bee8a9ae37e61e179e5a0116d582af88e79ed8"
     },
     "validatorInput": {
       "source": "apps/tradeloom-launcher/installed-bootstrap.mjs",

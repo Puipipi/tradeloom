@@ -50,7 +50,7 @@ def inventory(root, *, write=False, package=None):
         require(p.resolve() == p, f"Linked manifest: {p.name}")
     manifest = json.loads(marker.read_text("utf-8"))
     required, updates = manifest["required"], manifest["updateFiles"]
-    require(manifest["desktop"] == "6.18.0-rc.61" and isinstance(required, list) and len(required) <= 192
+    require(manifest["desktop"] == "1.0.0" and isinstance(required, list) and len(required) <= 192
             and isinstance(updates, list) and len(updates) == 84, "Unexpected desktop marker")
     original = required + updates
     require(len(set(original)) == len(original), "Duplicate legacy path")

@@ -1,6 +1,8 @@
+> 历史资料。当前用户请参阅[安装与操作指南](../quickstart-v1.md)。
+
 # 织贸工作台 RC.60 · Windows 64 位安装与使用
 
-从 [RC.60 预发行页](https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.60) 下载需要的 Setup.exe。三个版本按用途选，不必全部安装。
+本文记录 RC.60 时期使用的 Setup.exe，当前下载入口见页首。三个版本按用途选，不必全部安装。
 
 | 文件名中的标记 | 适用情况 | 桌面入口 |
 | --- | --- | --- |

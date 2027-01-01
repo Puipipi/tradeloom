@@ -1,6 +1,6 @@
-# 织贸企业 · Android 124006 普通测试版
+# 织贸企业 · Android v1.0.0（构建号 124007）
 
-本包提供织贸企业网页的手机入口，适用于 Android 8.0 及以上，包括 arm64 手机。使用系统 WebView，需联网访问公司提供的 HTTPS 企业服务器。测试包名为 `com.tradeloom.enterprise`，版本 `1.0.0-test.6`。只申请网络权限，无需先安装其他助手。
+本包提供织贸企业网页的手机入口，适用于 Android 8.0 及以上，包括 arm64 手机。使用系统 WebView，需联网访问公司提供的 HTTPS 企业服务器。应用包名为 `com.tradeloom.enterprise`，版本 `1.0.0`。只申请网络权限，无需先安装其他助手。
 
 ## 第一次登录
 
@@ -35,17 +35,17 @@ python -I -B build.py --unsigned
 
 脚本先读取 `ANDROID_HOME`，其次读取 `ANDROID_SDK_ROOT`。JDK 按 `JAVA_HOME` 或 PATH 中的 `javac` 定位。也可以传入 `--sdk "<SDK根目录>" --jdk "<JDK根目录>"`。目录结构不同的 SDK 可分别传入 `--android-jar "<android.jar路径>" --tools "<Build Tools目录>"`。请先替换尖括号中的内容。
 
-`--unsigned` 运行 Java 策略测试和模拟表单测试，编译资源和 DEX，检查清单、网络权限、包名、版本、入口与文件对齐。输出为 `out/TradeLoom-enterprise-unsigned-124006.apk`、对应的 `.sha256` 及 `evidence/unsigned.json`。未签名文件只用于比较构建内容，无法直接安装。比较时优先检查回执中的工具与 APK 内各文件的 SHA-256。
+`--unsigned` 运行 Java 策略测试和模拟表单测试，编译资源和 DEX，检查清单、网络权限、包名、版本、入口与文件对齐。输出为 `out/TradeLoom-enterprise-unsigned-124007.apk`、对应的 `.sha256` 及 `evidence/unsigned.json`。未签名文件只用于比较构建内容，无法直接安装。比较时优先检查回执中的工具与 APK 内各文件的 SHA-256。
 
 ### 使用自己的本地签名
 
 1. 在仓库外新建受保护的本机目录，将 [signing.example.json](signing.example.json) **复制**为 `signing.local.json`。保留仓库中的示例原样。
 2. 在副本中填写已有密钥库路径、独立口令文件路径、密钥别名及预期证书的 64 位十六进制 SHA-256 摘要。相对路径从配置文件所在目录解析。Windows 路径可使用正斜杠。使用密钥口令与库口令一致的本地配置。不要在 JSON、命令行或仓库中填写口令。
 3. 执行 `python -I -B build.py --signing-config "<本机配置文件路径>"`。缺少配置、仍含占位符、文件不存在或签名验证失败时停止。脚本不创建密钥，不会退回无签名模式。以当前命令退出状态为准，避免把之前的输出当作本轮产物。
-4. 验证 v2、v3 和本机预期证书后，输出 `out/TradeLoom-enterprise-local-124006.apk` 及 `evidence/local.json`。此仓库不分发项目签名材料。自行签名的 APK 通常无法覆盖安装其他签名的同名应用，测试时使用独立设备环境。
+4. 验证 v2、v3 和本机预期证书后，输出 `out/TradeLoom-enterprise-local-124007.apk` 及 `evidence/local.json`。此仓库不分发项目签名材料。自行签名的 APK 通常无法覆盖安装其他签名的同名应用，测试时使用独立设备环境。
 
 ### 导出源码
 
-`python -I -B package-source.py` 只导出清单内的 22 个源码、模板、测试和文档文件到 `out/TradeLoom-enterprise-source-124006.zip`。导出前核验签名模板，导出后重新读取每个条目。该源码包包含便携构建脚本，摘要与早期内部 18 文件压缩包不同。不要提交本地签名配置、编译目录、构建回执或二进制文件。
+`python -I -B package-source.py` 只导出清单内的 22 个源码、模板、测试和文档文件到 `out/TradeLoom-enterprise-source-124007.zip`。导出前核验签名模板，导出后重新读取每个条目。该源码包包含便携构建脚本，摘要与早期内部 18 文件压缩包不同。不要提交本地签名配置、编译目录、构建回执或二进制文件。
 
 [实现与接口](SOURCES.md)列出服务器依赖和适用边界。[设备核验清单](DEVICE-CHECKS.md)用于单独安排已授权的安装、登录及提交测试。本地编译通过无法证明线上连通、服务端授权或报工成功。

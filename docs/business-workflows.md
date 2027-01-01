@@ -1,10 +1,6 @@
-# TradeLoom RC61 business workflows · 织贸工作台 RC61 业务指南
+# 织贸工作台业务指南 · TradeLoom workflows
 
-[English README](../README.md) · [简体中文首页](../README_cn.md) · [RC61 source ZIP / 源码下载](https://github.com/Puipipi/tradeloom/archive/refs/heads/progress/rc61-desktop-x1245-preui.zip) · [Earlier Windows release / 旧版 Windows RC60](https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.60)
-
-The **RC61 source preview** includes the [business application](../enterprise_portal/), [workbench](../workbench/), selected Windows startup and sign-in changes, the business inventory and Android source. Protected desktop runtimes remain separate. The linked Windows binaries and [installation guide](../Windows-Quickstart-zh-CN.md) are for **RC60**.
-
-**RC61 源码预览**包含业务应用、工作台、部分 Windows 启动与登录改动、业务文件清单及 Android 源码。受保护的桌面运行时仍单独提供。上方 Windows 下载和安装指南均对应 **RC60**。
+[中文主页](../README.md) · [English](../README.en.md) · [安装与操作](quickstart-v1.md)
 
 ## Follow an order · 跟一笔模拟订单
 

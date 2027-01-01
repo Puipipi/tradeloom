@@ -1,87 +1,68 @@
-<p align="center">
-  <img src="docs/assets/readme/hero-banner.png" alt="TradeLoom · 织贸工作台" width="100%">
-</p>
-<p align="center">
-  <a href="README.md">English</a> &nbsp;·&nbsp; <a href="README_cn.md">简体中文</a> &nbsp;·&nbsp;
-  <a href="docs/rc61-desktop.md">Business guide</a> &nbsp;·&nbsp;
-  <a href="apps/tradeloom-android/README.md">Build for Android</a> &nbsp;·&nbsp;
-  <a href="Windows-Quickstart-zh-CN.md">RC60 Windows guide (中文)</a>
-</p>
-<p align="center">
-  <a href="https://github.com/Puipipi/tradeloom/archive/refs/heads/progress/rc61-desktop-x1245-preui.zip"><img alt="RC61 source ZIP" src="https://img.shields.io/badge/RC61-Source_ZIP-116B65?style=flat-square"></a>
-  <a href="https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.60"><img alt="Windows x64 RC60 Download" src="https://img.shields.io/badge/Windows_x64-RC60_Download-194C82?style=flat-square"></a>
-</p>
+<p align="center"><img src="docs/assets/readme/hero-banner.png" alt="织贸工作台 · TradeLoom" width="100%"></p>
 
-# TradeLoom
+<p align="center"><strong>v1.0.0</strong> &nbsp; · &nbsp; <a href="https://github.com/Puipipi">Puipipi</a> &nbsp; · &nbsp; <a href="README.md">简体中文</a> &nbsp; · &nbsp; <a href="README.en.md">English</a></p>
 
-TradeLoom is a local-first Windows workbench for manufacturers and export teams. Follow a product from a supplier’s spreadsheet through a customer quote, purchase order, factory handoff and shipment. Keep the source, calculations and decisions together so the next person can see what changed.
+# 织贸工作台
 
-> [!NOTE]
-> **RC61 source preview** · This branch covers quoting, purchasing, production, shipping and payment reconciliation. It also updates selected Windows startup and sign-in checks, the business file inventory and Android client source. Protected desktop runtimes remain separate.
->
-> **Windows downloads still contain RC60.** Use the [RC60 installation guide](Windows-Quickstart-zh-CN.md) with that earlier release. The source ZIP contains no new installer or signed APK.
+从询价、核价和报价，到采购、生产报工、出货和收款，围绕同一笔订单协作。可以在一台 Windows 电脑上独立使用，也可以由企业自己部署服务，让同事从电脑或安卓手机接入。
 
-For enterprise use, configure verification email and grant the required roles. To use ERPNext, bind the intended company and review the document mappings. External providers need their own configuration. The [business guide](docs/rc61-desktop.md) separates local checks from deployment and device checks.
+## 下载安装
 
-## Start with the question on your desk
+**一台电脑直接用，选[单机合并版](https://github.com/Puipipi/tradeloom/releases/download/v1.0.0/TradeLoom-LocalOwner-Windows-x64-v1.0.0-Setup.exe)。** 已有企业服务器的员工，按设备选下面的员工端。
 
-| Question | Where to look |
+| 我想做什么 | 下载 v1.0.0 | 安装后第一步 |
+| --- | --- | --- |
+| 一个人在本机管理业务 | [Windows 单机合并版](https://github.com/Puipipi/tradeloom/releases/download/v1.0.0/TradeLoom-LocalOwner-Windows-x64-v1.0.0-Setup.exe) | 打开「织贸工作台 · 单机合并版」，等待初始化完成 |
+| 为团队部署服务 | [Windows 企业服务器](https://github.com/Puipipi/tradeloom/releases/download/v1.0.0/TradeLoom-Server-Windows-x64-v1.0.0-Setup.exe) | 在服务电脑配置企业、发信邮箱和访问入口 |
+| 从另一台电脑加入团队 | [Windows 员工端](https://github.com/Puipipi/tradeloom/releases/download/v1.0.0/TradeLoom-Personal-Windows-x64-v1.0.0-Setup.exe) | 粘贴管理员提供的完整公司连接 |
+| 在手机上查看订单和报工 | [Android 员工端 APK](https://github.com/Puipipi/tradeloom/releases/download/v1.0.0/TradeLoom-Android-v1.0.0.apk) | 输入企业 HTTPS 地址，核对企业名称后登录 |
+
+[安装与操作说明](docs/quickstart-v1.md) · [便携 ZIP、校验清单与发行说明](https://github.com/Puipipi/tradeloom/releases/tag/v1.0.0) · [反馈问题](https://github.com/Puipipi/tradeloom/issues)
+
+Windows 安装程序适用于 64 位 Windows 10（1803 及以上）或 Windows 11。运行安装程序后从开始菜单打开对应版本。合并版和服务器需要系统自带的 Windows PowerShell 和 VBScript。安卓端需要 Android 8.0 或更高版本、系统 WebView 和企业服务。
+
+> 升级前请备份。Windows 安装程序暂未使用受信任的代码签名证书，请核对来源和 SHA-256。早期安卓测试包与正式版签名不同，请先保存工作、确认提交成功并核实能重新登录，再更换应用。
+
+## 一张订单如何往下走
+
+| 环节 | 在工作台中核对 |
 | --- | --- |
-| What sold in this market? | Compare annual sales samples by category, colour, material and price band. Keep asking prices separate from sales. |
-| Did this buyer reply? | Check company identity, channel, contact direction and opt-out history. Review a draft before using it. |
-| Can we meet a target price? | Check unit conversions, waste, packing, labour and freight. Test the maximum purchase price against the forward quote. |
-| Which version did the factory approve? | Review the production sheet, bill of materials, sample corrections, supplier evidence and signed returns. |
-| What could delay a shipment? | Check accepted stock by style, downtime, daily capacity and the next operation’s backlog before moving staff. |
+| 询价和报价 | 对照供应商、规格和单位换算，重查每次报价依据 |
+| 采购和生产 | 查看缺料、到货和排产，把日报填到分配的订单 |
+| 出货和收款 | 按款核对装箱、收款和放单条件，再查看交付记录 |
 
-### One order, two checks
+<details>
+<summary>界面示例</summary>
 
-**Quote by length.** A synthetic supplier quotes by kilogram. At a measured 29.5 yards/kg, a 38 mm ribbon yields 295 yards from 10 kg. At 14.75 yards/kg, the same weight of 76 mm ribbon yields 147.5 yards. The width, dated measurement and confirmation belong with the quote. [See the conversion tests](enterprise_portal/tests/test_supplier_conversion.py).
-
-**Ship together.** Four styles are ready. The fifth has only 75 accepted units against a requirement of 100. The owner sees the 25-unit gap even if the other styles are ready to start. A held lot counts only after it passes inspection. [See the readiness tests](enterprise_portal/tests/test_ready_alert.py).
-
-## Product gallery
-
-These earlier screenshots illustrate the workflows. RC61 layouts and available actions can vary by edition and role.
+以下为历史界面示例，实际入口会随部署方式与权限而变。
 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <a href="docs/assets/readme/showcase-overview.png"><img src="docs/assets/readme/showcase-overview.png" alt="Overview · Review tasks and follow-ups" width="100%"></a><br>
-      <sub><strong>Overview · Review tasks and follow-ups</strong></sub>
+      <a href="docs/assets/readme/showcase-overview.png"><img src="docs/assets/readme/showcase-overview.png" alt="工作总览 · 查看待办与跟进" width="100%"></a><br>
+      <sub><strong>工作总览 · 查看待办与跟进</strong></sub>
     </td>
     <td width="50%" valign="top">
-      <a href="docs/assets/readme/showcase-cost-quote.png"><img src="docs/assets/readme/showcase-cost-quote.png" alt="Costing · Compare suppliers and quantities" width="100%"></a><br>
-      <sub><strong>Costing · Compare suppliers and quantities</strong></sub>
+      <a href="docs/assets/readme/showcase-cost-quote.png"><img src="docs/assets/readme/showcase-cost-quote.png" alt="成本与报价 · 核对供应商和用量" width="100%"></a><br>
+      <sub><strong>成本与报价 · 核对供应商和用量</strong></sub>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <a href="docs/assets/readme/showcase-shipping-release.png"><img src="docs/assets/readme/showcase-shipping-release.png" alt="Shipping · Check packing and payments" width="100%"></a><br>
-      <sub><strong>Shipping · Check packing and payments</strong></sub>
+      <a href="docs/assets/readme/showcase-shipping-release.png"><img src="docs/assets/readme/showcase-shipping-release.png" alt="出货与放单 · 核对装箱与收款" width="100%"></a><br>
+      <sub><strong>出货与放单 · 核对装箱与收款</strong></sub>
     </td>
     <td width="50%" valign="top">
-      <a href="docs/assets/readme/showcase-permissions.png"><img src="docs/assets/readme/showcase-permissions.png" alt="Permissions · Review role access" width="100%"></a><br>
-      <sub><strong>Permissions · Review role access</strong></sub>
+      <a href="docs/assets/readme/showcase-permissions.png"><img src="docs/assets/readme/showcase-permissions.png" alt="账号与权限 · 按岗位分配范围" width="100%"></a><br>
+      <sub><strong>账号与权限 · 按岗位分配范围</strong></sub>
     </td>
   </tr>
 </table>
 
-## Explore the source
-
-[Build the Android client from project source](apps/tradeloom-android/README.md) · [Source notes](apps/tradeloom-android/SOURCES.md) · [Device checklist](apps/tradeloom-android/DEVICE-CHECKS.md)
-
-[Follow a synthetic order](docs/rc61-desktop.md) through a quote, capacity planning and a staffing trial. The guide includes six Node.js and jsdom checks for stale responses, access changes and draft preservation. They run without a database.
-
-<details>
-<summary><strong>Developer and operations references</strong></summary>
-
-[Architecture](docs/architecture.md) · [Business application](enterprise_portal/) · [Workbench](workbench/) · [Regression tests](enterprise_portal/tests/)
-
-- [Source quick start](docs/quick-start.md)
-- [Enterprise service](docs/enterprise-service.md)
-
 </details>
 
-## Reporting an issue
+## 源码与文档
 
-Include the edition, version, role and smallest reproducible example. Replace customer details, private files and credentials with synthetic values. This snapshot has no repository-level license file. Check third-party terms separately.
+[开发入口和目录导航](docs/README.md) · [Windows 打包](packaging/windows/README.md) · [Android 构建](apps/tradeloom-android/README.md) · [业务场景示例](docs/business-workflows.md) · [第三方许可说明](docs/third-party.md)
+
+仓库包含织贸业务代码与构建脚本。完整运行环境通过发行附件提供。除已有第三方许可声明外，目前尚未为本仓库统一授予开源许可。反馈问题时请用示例数据，并移除客户信息、账号和连接凭据。

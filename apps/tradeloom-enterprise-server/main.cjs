@@ -916,7 +916,7 @@ function packagedServiceState(packageRoot, dataRoot) {
       'enterprise_portal/static/enterprise_portal/receipt-ocr/v1/worker.js',
       'enterprise_portal/static/enterprise_portal/receipt-ocr/v1/NOTICE.txt',
     ]
-    if (desktop !== '6.18.0-rc.61' || !Array.isArray(required) || required.length > 192 ||
+    if (desktop !== '1.0.0' || !Array.isArray(required) || required.length > 192 ||
         !minimum.every(file => required.includes(file)) ||
         !Array.isArray(updateFiles) || updateFiles.length !== 84 ||
         !updateFiles.includes('enterprise_portal/static/enterprise_portal/stock-entry-readonly.js')) return 'incomplete'

@@ -27,7 +27,7 @@ function Test-TradeLoomAppAssets {
     $manifest = [IO.File]::ReadAllText($marker.FullName) | ConvertFrom-Json -ErrorAction Stop
     $paths = $manifest.required
     if ($manifest -isnot [PSCustomObject] -or $manifest.desktop -isnot [string] -or
-        $manifest.desktop -cne '6.18.0-rc.61' -or $paths -isnot [array] -or $paths.Count -gt 192) { return $false }
+        $manifest.desktop -cne '1.0.0' -or $paths -isnot [array] -or $paths.Count -gt 192) { return $false }
     foreach ($key in @('enterprise_portal/templates/enterprise_portal/service_home.html',
                        'enterprise_portal/portable_canvas.py',
                        'enterprise_portal/templates/enterprise_portal/workbench_workflow_canvas.html',

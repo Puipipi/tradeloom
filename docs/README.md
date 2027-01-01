@@ -1,0 +1,33 @@
+# 织贸工作台文档
+
+[返回主页](../README.md) · [下载 v1.0.0](https://github.com/Puipipi/tradeloom/releases/tag/v1.0.0) · [English](../README.en.md)
+
+## 使用与维护
+
+- 从 [安装与首次使用](quickstart-v1.md) 确定部署方式。单机合并版自带服务，分离部署的员工端需要管理员提供企业连接。
+- 跟着 [一笔订单](business-workflows.md) 查看采购、到货、排产和出货之间的数据关系。
+- 管理员可查 [服务端入口](enterprise-server-gui.md)、[日常维护](enterprise-server-operations.md) 与 [更新及恢复](enterprise-server-update.md)。已有数据请先独立备份，并核实可恢复性。
+
+## 源码导航
+
+| 要了解的内容 | 位置 |
+| --- | --- |
+| Windows 员工端和服务器外壳 | [员工端](../apps/tradeloom-enterprise-client/) · [服务器和单机版](../apps/tradeloom-enterprise-server/) |
+| Android 客户端 | [构建与测试](../apps/tradeloom-android/README.md) · [接口约定](../apps/tradeloom-android/SOURCES.md) |
+| 企业业务页面和服务 | [企业门户](../enterprise_portal/) · [业务测试](../enterprise_portal/tests/) · [Django 设置](../config/) |
+| 工作台、记忆与 ERPNext | [工作台](../workbench/) · [ERPNext 适配器](../workbench/erpnext/) · [业务外壳](../packages/tradeloom-shell/) |
+| 桌面集成 | [启动器](../apps/tradeloom-launcher/) · [DSH 组件边界](DSH-基座边界.md) |
+| 打包与校验 | [Windows 发行说明](../packaging/windows/README.md) · [工具脚本](../scripts/) · [第三方许可](third-party.md) |
+
+## 本地核对
+
+在仓库根目录使用 Python 3.11 以上和 Node.js 24 执行以下检查。Windows 桌面服务测试依赖 Windows PowerShell。测试请使用隔离的临时目录和模拟数据。
+
+```powershell
+node scripts/check-dsh-base-boundary.mjs
+python -IBS scripts/desktop_business_assets.py
+node --test apps/tradeloom-enterprise-server/tests/upgrade-marker.test.cjs
+python -IB apps/tradeloom-android/tests/test_build.py
+```
+
+[历史文档](archive/) 和早期版本的调研、验收记录用于追溯设计决策。涉及安装、版本和可用角色时，以本页顶部的 v1.0.0 发布说明为准。根目录保留运行入口和旧构建流程仍依赖的清单。请勿把生产配置、数据库、私有签名材料或客户文件提交到仓库。

@@ -1,6 +1,6 @@
 # Windows 安装与使用快速入门
 
-本指南介绍两种 Windows 部署选择：一台电脑可单独运行 Local Owner；多台电脑分工可运行 Server + Personal。仅在已获得相应程序包后按包内说明操作；文件名、启动入口和升级条件以包内 README 为准。历史双端预发布包见 [`v6.18.0-rc.1` 发布页](https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.1)。原稳定版完整工作台见 [Stage 6.17 发布页](https://github.com/Puipipi/tradeloom/releases/tag/stage6.17-windows-x64)及[原桌面部署说明](windows-desktop-deployment.md)。
+[v1.0.0 下载与操作指南](quickstart-v1.md) · [当前发行附件](https://github.com/Puipipi/tradeloom/releases/tag/v1.0.0)。下文供部署维护时参考，早期版本的启动入口和界面可能与现版不同。
 
 | 方案 | 安装位置与用途 |
 |---|---|

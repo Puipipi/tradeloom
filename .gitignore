@@ -59,3 +59,18 @@ desktop.ini
 /testing/
 /0
 /1
+
+# Local signing materials and generated packages
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.pass
+*.apk
+*.aab
+signing.local.json
+signing.json
+*.pem
+*.key
+*.Setup.exe
+*-Setup.exe

@@ -191,6 +191,7 @@ public final class MainActivity extends Activity implements EnterpriseView.Event
         ui.action(content,"登","企业登录","在企业页面完成账号和邮箱验证",()->enter(Portal.LOGIN));
         ui.action(content,"设","服务器设置","核对地址、切换企业或移除本机连接",this::showConfig);
         ui.add(content,ui.text("业务范围由企业账号和订单分工决定。请在企业页面内退出登录。",13,MUTE,false),14);
+        ui.add(content,ui.text("织贸工作台 v1.0.0  ·  开发者 Puipipi",13,MUTE,false),10);
     }
 
     private void companions(LinearLayout content) {

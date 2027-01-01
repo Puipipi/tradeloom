@@ -1,6 +1,6 @@
 # Windows Electron 桌面版部署
 
-适用于团队日常使用的 Windows x64 Electron 全量包。下载入口是 [Stage 6.17 发布页](https://github.com/Puipipi/tradeloom/releases/tag/stage6.17-windows-x64)，文件为 `TradeLoom-stage6.17-Windows-x64-full.zip` 和 `SHA256SUMS.txt`。不要用源码仓库、Django 网页或旧 R76 页面替代。
+[v1.0.0 下载与操作指南](quickstart-v1.md) · [当前发行附件](https://github.com/Puipipi/tradeloom/releases/tag/v1.0.0)。下文供部署维护时参考，早期版本的启动入口和界面可能与现版不同。
 
 ## 下载、校验、启动
 

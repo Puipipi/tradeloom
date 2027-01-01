@@ -1,16 +1,18 @@
+> 历史资料。当前用户请参阅[安装与操作指南](../quickstart-v1.md)。
+
 # 织贸助手
 
 华为 ICT 大赛 · 第十一届 · 创新赛 · 赛题 2 参赛项目
 
-**新克隆前请先看：** 仓库包含 TradeLoom 产品源码，但不包含 pinned DSH runtime、PostgreSQL 实例、Python 运行环境、provider API 配置或既有演示数据。源码开发需先按[运行时准备说明](docs/upgrade-harness.md)取得受支持的外部 runtime，并准备 Python 与 PostgreSQL；安装依赖或初始化服务不是 clone 的自动步骤。
+**新克隆前请先看：** 仓库包含 TradeLoom 产品源码，但不包含 pinned DSH runtime、PostgreSQL 实例、Python 运行环境、provider API 配置或既有演示数据。源码开发需先按[运行时准备说明](../../docs/upgrade-harness.md)取得受支持的外部 runtime，并准备 Python 与 PostgreSQL；安装依赖或初始化服务不是 clone 的自动步骤。
 
 当前开发优先级是本地 source-mode。较早记录中的本机桌面快捷方式“织贸助手（本地开发）”依赖该机器仓库外的 candidate7、独立数据根和用户自己的 provider 设置；这不表示该快捷方式已更新为本轮 candidate8 bundle。本轮 candidate8 的本地激活与有限服务验收见下方验证记录。source-mode 已验证真实 DeepSeek Flash 的有限提案与只读工具调用；工作流执行仍使用 `local_mock`/`simulated_rules`，不是完整真实模型业务执行。实体手机尚未验收；p8 安装版不含最近 source 更新且其历史首启问题仍待单独处理。
 
-快速入口：[快速开始](docs/quick-start.md) · [Agent 开发与接入](docs/agent-development.md) · [验收矩阵](docs/acceptance-matrix.md) · [工作报告](docs/work-report.md) · [2026-10-23 本地工作台验收](docs/verification/2026-10-23-workbench-local-activation.md)
+快速入口：[快速开始](../../docs/quick-start.md) · [Agent 开发与接入](../../docs/agent-development.md) · [验收矩阵](../../docs/acceptance-matrix.md) · [工作报告](../../docs/work-report.md) · [2026-10-23 本地工作台验收](../../docs/verification/2026-10-23-workbench-local-activation.md)
 
 ## 通用源码开发
 
-启动前置条件：Windows、Node.js、专用 Python 环境（依赖见 `requirements-workbench.txt`）、PostgreSQL 17，以及按当前 patch lock/receipt 准备的 pinned DSH runtime。DSH 要求 Node `^22.19.0 || >=24.0.0` 和 pnpm `11.28.5`；本机隔离 Django 全量回归使用 Python 3.14.5，但 source launcher 不强制具体 Python 版本。runtime 位于仓库外；普通 PowerShell 包装脚本默认寻找 sibling `workspace/runtime/tradeloom-harness/releases/0.2.1-rc.2-tradeloom-desktop-2`。本机已验证的 candidate7 快捷方式不随仓库提供，也不能据此改写该默认候选。首次克隆、固定 runtime 准备和启动细节见[快速开始](docs/quick-start.md)及[运行时升级说明](docs/upgrade-harness.md)。
+启动前置条件：Windows、Node.js、专用 Python 环境（依赖见 `requirements-workbench.txt`）、PostgreSQL 17，以及按当前 patch lock/receipt 准备的 pinned DSH runtime。DSH 要求 Node `^22.19.0 || >=24.0.0` 和 pnpm `11.28.5`；本机隔离 Django 全量回归使用 Python 3.14.5，但 source launcher 不强制具体 Python 版本。runtime 位于仓库外；普通 PowerShell 包装脚本默认寻找 sibling `workspace/runtime/tradeloom-harness/releases/0.2.1-rc.2-tradeloom-desktop-2`。本机已验证的 candidate7 快捷方式不随仓库提供，也不能据此改写该默认候选。首次克隆、固定 runtime 准备和启动细节见[快速开始](../../docs/quick-start.md)及[运行时升级说明](../../docs/upgrade-harness.md)。
 
 准备好默认 runtime、专用 Python 与 PostgreSQL 后，在仓库根目录运行：
 
@@ -33,9 +35,9 @@ ERPNext 当前默认未配置。后端状态接口与只读查询在管理员显
 
 ### 历史技术资料与验收记录
 
-下方技术资料保留各批次当时的状态与验收结论；遇到旧的“尚未完成”记录时，以本文顶部当前入口说明及[验收矩阵](docs/acceptance-matrix.md)的最新状态为准。
+下方技术资料保留各批次当时的状态与验收结论；遇到旧的“尚未完成”记录时，以本文顶部当前入口说明及[验收矩阵](../../docs/acceptance-matrix.md)的最新状态为准。
 
-当前业务层使用 Django/PostgreSQL；下方保留历史接口与各批验收说明。主要文档：[原始总目标验收矩阵](docs/acceptance-matrix.md) · [工作报告](docs/work-report.md) · [快速开始](docs/quick-start.md) · [Agent 开发与接入](docs/agent-development.md) · [运行时准备与升级](docs/upgrade-harness.md) · [桌面启动契约](docs/desktop-bootstrap.md) · [Phase 7 工作流验收](docs/research/2026-10-19-phase7-workflow-http-e2e.md) · [业务规格](docs/specs/2026-10-18-multi-agent-workbench-spec.md) · [AgentArts 核查清单](docs/agentarts-integration-checklist.md) · [平台能力研究](docs/research/2026-10-18-platform-capabilities.md)。忽略的 `.superpowers` 执行账本不作为仓库文档链接；历史详细证据以有链接的工作报告和验收记录为准。
+当前业务层使用 Django/PostgreSQL；下方保留历史接口与各批验收说明。主要文档：[原始总目标验收矩阵](../../docs/acceptance-matrix.md) · [工作报告](../../docs/work-report.md) · [快速开始](../../docs/quick-start.md) · [Agent 开发与接入](../../docs/agent-development.md) · [运行时准备与升级](../../docs/upgrade-harness.md) · [桌面启动契约](../../docs/desktop-bootstrap.md) · [Phase 7 工作流验收](../../docs/research/2026-10-19-phase7-workflow-http-e2e.md) · [业务规格](../../docs/specs/2026-10-18-multi-agent-workbench-spec.md) · [AgentArts 核查清单](../../docs/agentarts-integration-checklist.md) · [平台能力研究](../../docs/research/2026-10-18-platform-capabilities.md)。忽略的 `.superpowers` 执行账本不作为仓库文档链接；历史详细证据以有链接的工作报告和验收记录为准。
 
 ---
 
@@ -57,7 +59,7 @@ Django 模板、JSON API 与 PostgreSQL 仍是当前业务层；以下页面、�
 
 Agent Center 为提交生成稳定 key，并在同标签页 `sessionStorage` 保存未确认的请求。响应未知或失败可用原 payload/key 重试；刷新同一标签页可恢复草稿。用户编辑后提交不同 payload 时才使用新 key；编辑后还原原文仍复用未确认请求的 key。收到有效 `workflow.id` 才清除草稿并跳转。存储不可用时页面保留本页重试，并提示刷新后先检查任务列表；浏览器存储被禁用时不承诺 reload 恢复。`sessionStorage` 按标签页隔离，关闭标签页后不承诺保留。
 
-当前代码包含该接口和 additive migration `0003_workflow_create_idempotency`。历史本机数据库迁移、页面响应与数据前后核对记录见[本地实例更新报告](docs/phase7-local-rollout.md)；原始日志保留在项目外，不随 clone 提供。跨机器环境仍须显式设置数据库变量、验证 Django settings 身份、备份已有数据并核对 migration plan 后再迁移；不要直接复用本机数据库配置。
+当前代码包含该接口和 additive migration `0003_workflow_create_idempotency`。历史本机数据库迁移、页面响应与数据前后核对记录见[本地实例更新报告](../../docs/phase7-local-rollout.md)；原始日志保留在项目外，不随 clone 提供。跨机器环境仍须显式设置数据库变量、验证 Django settings 身份、备份已有数据并核对 migration plan 后再迁移；不要直接复用本机数据库配置。
 
 ### Phase 1 页面与产品库入口
 
@@ -89,7 +91,7 @@ Agent 中心提供“创建业务计划”入口；成功后跳转 `/workflow-ta
 
 ### Windows PowerShell 启动
 
-本节命令启动仓库中的 Django 工作台网页服务，不会打开 DSH 原生桌面窗口。DSH 桌面端与本仓库 CLI 的运行时选择、数据目录要求及当前本地入口状态见[本地启动与协作说明](docs/verification/2026-10-23-local-start-entry.md)。
+本节命令启动仓库中的 Django 工作台网页服务，不会打开 DSH 原生桌面窗口。DSH 桌面端与本仓库 CLI 的运行时选择、数据目录要求及当前本地入口状态见[本地启动与协作说明](../../docs/verification/2026-10-23-local-start-entry.md)。
 
 运行要求：
 
@@ -278,7 +280,7 @@ tradeloom/
 
 生产要求候选可生成草稿。草稿补齐必需信息、处理待确认项并由人确认后，才能建立执行计划草稿。执行计划仍为草稿，实际到料和产量尚未记录。ERP 报价草稿是独立适配，尚未验证自动贯通的生产链路。
 
-后续顺序为：验收桌面/手机与布局交互；用有来源的资料验证生产要求草稿、人工确认和执行计划，报工口径仍待确认；各 Agent 配置 API/UI 已实现，仍需桌面交互验收，并核验 ERP 查询与草稿边界。不预设完成日期、样本数量或效果指标。近期本地来源闭环与验证范围见[验证记录](docs/verification/2026-10-23-narrative-native-source-closure.md)。
+后续顺序为：验收桌面/手机与布局交互；用有来源的资料验证生产要求草稿、人工确认和执行计划，报工口径仍待确认；各 Agent 配置 API/UI 已实现，仍需桌面交互验收，并核验 ERP 查询与草稿边界。不预设完成日期、样本数量或效果指标。近期本地来源闭环与验证范围见[验证记录](../../docs/verification/2026-10-23-narrative-native-source-closure.md)。
 
 ## 六、为什么叫 TradeLoom
 
@@ -302,7 +304,7 @@ $env:PYTHONIOENCODING='utf-8'
 
 `check_env.py` 不是摆设：它注册中文字体 → 画 RGB 色块 → 调 Ghostscript 转 CMYK → 解析 PDF 内容流确认 `rg` 消失、`k` 出现。**这段输出就是「处理成印刷厂要的格式」的第一份证据。**
 
-Ghostscript 需单独安装（唯一二进制依赖），装不上的、要账号才能拿的，都在 [docs/04-环境搭建.md](docs/04-环境搭建.md) 里给了网址。
+Ghostscript 需单独安装（唯一二进制依赖），装不上的、要账号才能拿的，都在 [docs/04-环境搭建.md](../../docs/04-环境搭建.md) 里给了网址。
 
 ## 八、English Abstract
 
@@ -310,8 +312,8 @@ TradeLoom is an agentic digital workforce for small export-oriented manufacturer
 
 ## 九、参与
 
-- 想看「要做什么」→ [docs/00-赛题与目标.md](docs/00-赛题与目标.md)
+- 想看「要做什么」→ [docs/00-赛题与目标.md](../../docs/00-赛题与目标.md)
 - 想运行当前工作台 → [README 的“本机已验证的 candidate7 开发入口”](#本机已验证的-candidate7-开发入口)
-- 想检查可选的印刷/PDF 环境 → [docs/04-环境搭建.md](docs/04-环境搭建.md)
-- 想看「为什么做这个」→ [docs/01-业务基线.md](docs/01-业务基线.md)
-- 想帮着补需求 → [docs/02-客户访谈问题表.md](docs/02-客户访谈问题表.md)
+- 想检查可选的印刷/PDF 环境 → [docs/04-环境搭建.md](../../docs/04-环境搭建.md)
+- 想看「为什么做这个」→ [docs/01-业务基线.md](../../docs/01-业务基线.md)
+- 想帮着补需求 → [docs/02-客户访谈问题表.md](../../docs/02-客户访谈问题表.md)
