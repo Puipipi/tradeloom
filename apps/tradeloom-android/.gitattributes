@@ -1,0 +1,13 @@
+# Frozen Android runtime, original resources and original test inputs retain their exact bytes.
+src/** -text whitespace=cr-at-eol
+res/** -text whitespace=cr-at-eol
+AndroidManifest.xml -text
+tests/PolicyTest.java -text
+tests/guard.test.js -text whitespace=cr-at-eol
+DEVICE-CHECKS.md -text whitespace=cr-at-eol
+*.py text eol=lf
+*.json text eol=lf
+README.md text eol=lf
+SOURCES.md text eol=lf
+.gitignore text eol=lf
+.gitattributes text eol=lf
