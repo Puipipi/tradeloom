@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.60"><img src="https://img.shields.io/badge/版本-v6.18.0--rc.60-08CAAE?style=flat-square" alt="版本 v6.18.0-rc.60" /></a>
+  <a href="https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.61"><img src="https://img.shields.io/badge/版本-v6.18.0--rc.61-08CAAE?style=flat-square" alt="版本 v6.18.0-rc.61" /></a>
   <img src="https://img.shields.io/badge/平台-Windows%20x64-0C2542?style=flat-square" alt="平台 Windows x64" />
   <img src="https://img.shields.io/badge/技术栈-Electron%20%7C%20Django%20%7C%20PostgreSQL%2017-0369A1?style=flat-square" alt="技术栈" />
   <img src="https://img.shields.io/badge/数据安全-本地优先%20%26%20DPAPI%20加密-0F766E?style=flat-square" alt="本地优先与加密" />
@@ -29,9 +29,11 @@
 
 ## 三版形态与下载
 
-Windows x64 提供三个独立安装包（Setup EXE），均已内置完整运行环境（Electron、Django/Waitress、PostgreSQL 17），无需手动搭建数据库或 Python 环境。
+Windows x64 单机使用只需老板版。多人协作时，先在一台电脑部署服务器，再让员工使用个人端或安卓端连接。已有业务数据请先备份。
 
-👉 **[前往下载 v6.18.0-rc.60](https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.60)** &nbsp;·&nbsp; **[Windows 三版快速入门指南](https://github.com/Puipipi/tradeloom/releases/download/v6.18.0-rc.60/Windows-Quickstart-zh-CN.md)**
+**[下载老板版 ZIP](https://github.com/Puipipi/tradeloom/releases/download/v6.18.0-rc.61/TradeLoom-LocalOwner-Windows-x64-v6.18.0-rc.61.zip)** · [服务器 ZIP](https://github.com/Puipipi/tradeloom/releases/download/v6.18.0-rc.61/TradeLoom-Server-Windows-x64-v6.18.0-rc.61.zip) · [个人端 ZIP](https://github.com/Puipipi/tradeloom/releases/download/v6.18.0-rc.61/TradeLoom-Personal-Windows-x64-v6.18.0-rc.61.zip) · [安卓测试 APK](https://github.com/Puipipi/tradeloom/releases/download/v6.18.0-rc.61/TradeLoom-enterprise-test-124006.apk)
+
+[RC.61 发布页](https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.61) · [安装与升级说明](https://github.com/Puipipi/tradeloom/releases/download/v6.18.0-rc.61/Quickstart-zh-CN.md) · [SHA-256 校验值](https://github.com/Puipipi/tradeloom/releases/download/v6.18.0-rc.61/SHA256SUMS.txt) · [新版界面预发布](https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.61-ui.1)
 
 | 版本形态 | 适用场景 | 核心特点 |
 | :--- | :--- | :--- |
@@ -123,19 +125,20 @@ Windows x64 提供三个独立安装包（Setup EXE），均已内置完整运�
 
 ## 快速开始
 
-### 方式一：使用 Windows 安装包（推荐）
+### 方式一 · Windows x64 压缩包
 
-1. 前往 **[Releases · v6.18.0-rc.60](https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.60)** 下载对应版本：
-   - 单机/老板自用：`TradeLoom-LocalOwner-Windows-x64-v6.18.0-rc.60-Setup.exe`
-   - 团队多人部署：`TradeLoom-Server-...-Setup.exe` + `TradeLoom-Personal-...-Setup.exe`
-2. 运行安装程序，从开始菜单打开 **TradeLoom Local Owner**（或运行安装目录内的 `Start-LocalOwner.vbs`）。
-3. 首次启动会自动初始化本机 PostgreSQL 17 数据库与服务并直接进入老板工作台，日常业务无需登录或配置外部密钥。
+1. 从 [RC.61 发布页](https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.61)下载所需的成品 ZIP，完整解压到可写目录。GitHub 自动生成的 Source code 包不含运行环境。
+2. 根据用途打开解压后的程序。
+   - 老板版双击 `Start-LocalOwner.vbs`，首次运行会初始化本机数据库并打开工作台。
+   - 服务器双击 `Start-ServerGui.vbs`，按页面提示完成企业设置。
+   - 个人端双击 `TradeLoom 企业服务器客户端.exe`，核对管理员提供的企业连接并登录。
+3. 安卓报工请使用 124006 测试 APK，连接所在企业的 HTTPS 服务。此包已在 Android 11 模拟器上验证。
 4. *（可选）*如需启用内置模型助手，可在「工作台工具 → DeepSeek API Key」中保存本机加密密钥；如需团队发信或 ERP 联动，可在「服务器管理」中按需配置。
 
 <details>
 <summary><strong>隔离沙盒启动（测试验收不污染正式数据）</strong></summary>
 
-在 `LocalOwner` 安装目录打开专用 PowerShell 窗口执行：
+在 `LocalOwner` 解压目录打开专用 PowerShell 窗口执行：
 
 ```powershell
 $env:LOCALAPPDATA = Join-Path $env:TEMP ('TradeLoom-Sandbox-' + [guid]::NewGuid().ToString('N'))

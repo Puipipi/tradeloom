@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.60"><img src="https://img.shields.io/badge/Release-v6.18.0--rc.60-08CAAE?style=flat-square" alt="Release v6.18.0-rc.60" /></a>
+  <a href="https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.61"><img src="https://img.shields.io/badge/Release-v6.18.0--rc.61-08CAAE?style=flat-square" alt="Release v6.18.0-rc.61" /></a>
   <img src="https://img.shields.io/badge/Platform-Windows%20x64-0C2542?style=flat-square" alt="Platform Windows x64" />
   <img src="https://img.shields.io/badge/Stack-Electron%20%7C%20Django%20%7C%20PostgreSQL%2017-0369A1?style=flat-square" alt="Tech Stack" />
   <img src="https://img.shields.io/badge/Privacy-Local--First%20%26%20DPAPI-0F766E?style=flat-square" alt="Local-First Privacy" />
@@ -29,9 +29,11 @@ Small and midsize factories and trading teams run their daily operations across 
 
 ## Choose Your Edition
 
-All three Windows x64 editions ship as standalone Setup EXE installers with bundled runtimes (Python, Django/Waitress, PostgreSQL 17, Electron).
+For a single Windows x64 PC, download LocalOwner. For a team, set up Server on one PC and connect employees through Personal or Android. Back up existing data before upgrading.
 
-👉 **[Download v6.18.0-rc.60](https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.60)** &nbsp;·&nbsp; **[Three-Edition Windows Quick Start (中文)](https://github.com/Puipipi/tradeloom/releases/download/v6.18.0-rc.60/Windows-Quickstart-zh-CN.md)**
+**[LocalOwner ZIP](https://github.com/Puipipi/tradeloom/releases/download/v6.18.0-rc.61/TradeLoom-LocalOwner-Windows-x64-v6.18.0-rc.61.zip)** · [Server ZIP](https://github.com/Puipipi/tradeloom/releases/download/v6.18.0-rc.61/TradeLoom-Server-Windows-x64-v6.18.0-rc.61.zip) · [Personal ZIP](https://github.com/Puipipi/tradeloom/releases/download/v6.18.0-rc.61/TradeLoom-Personal-Windows-x64-v6.18.0-rc.61.zip) · [Android test APK](https://github.com/Puipipi/tradeloom/releases/download/v6.18.0-rc.61/TradeLoom-enterprise-test-124006.apk)
+
+[RC.61 release](https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.61) · [Setup and upgrades (中文)](https://github.com/Puipipi/tradeloom/releases/download/v6.18.0-rc.61/Quickstart-zh-CN.md) · [SHA-256 checksums](https://github.com/Puipipi/tradeloom/releases/download/v6.18.0-rc.61/SHA256SUMS.txt) · [New UI preview](https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.61-ui.1)
 
 | Edition | Best For | Highlights |
 | :--- | :--- | :--- |
@@ -119,19 +121,20 @@ All three Windows x64 editions ship as standalone Setup EXE installers with bund
 
 ## Quick Start
 
-### Option A: Windows Installer (Recommended)
+### Option A · Windows x64 ZIP
 
-1. Download the edition you need from **[Releases · v6.18.0-rc.60](https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.60)**:
-   - Single PC / Owner: `TradeLoom-LocalOwner-Windows-x64-v6.18.0-rc.60-Setup.exe`
-   - Multi-user Team: `TradeLoom-Server-...-Setup.exe` + `TradeLoom-Personal-...-Setup.exe`
-2. Run the Setup EXE and launch **TradeLoom Local Owner** (or `Start-LocalOwner.vbs`).
-3. On first run, TradeLoom automatically initializes its local PostgreSQL 17 instance and opens the workbench directly—no external account or API key is required for core business operations.
+1. Download a Windows ZIP from the [RC.61 release](https://github.com/Puipipi/tradeloom/releases/tag/v6.18.0-rc.61) and extract it to a writable folder. The automatic source archives omit the runtime.
+2. Open the app for your role.
+   - LocalOwner users open `Start-LocalOwner.vbs`. The first run initializes the local database and opens the workbench.
+   - Administrators open `Start-ServerGui.vbs` to configure the company server.
+   - Employees open `TradeLoom 企业服务器客户端.exe`, verify the company connection and sign in.
+3. For mobile reporting, use Android test APK 124006 with your company’s HTTPS service. We verified it on an Android 11 emulator.
 4. *(Optional)* Open **Workbench Tools → DeepSeek API Key** to save your own encrypted model key locally, or configure SMTP / ERPNext inside **Server Management**.
 
 <details>
 <summary><strong>Isolated Sandbox Launch (for testing without touching production data)</strong></summary>
 
-In PowerShell from your `LocalOwner` installation directory:
+In PowerShell from your extracted `LocalOwner` directory:
 
 ```powershell
 $env:LOCALAPPDATA = Join-Path $env:TEMP ('TradeLoom-Sandbox-' + [guid]::NewGuid().ToString('N'))
