@@ -1,4 +1,73 @@
 (() => {
+  // The editor also works without a drawing context. Recheck values on navigation:
+  // accessibility tools and restored form state need not fire an input event.
+  const form = document.getElementById("portable-editor");
+  const refreshDraft = form && guardDraft(form);
+
+  function guardDraft(editor) {
+    const note = document.getElementById("portable-unsaved");
+    const question = document.getElementById("portable-question");
+    const stay = document.getElementById("portable-stay");
+    const discard = document.getElementById("portable-discard");
+    const fields = Array.from(editor.querySelectorAll('input:not([type="hidden"]), select'));
+    let source, departure;
+    const changed = field => {
+      if (field.tagName !== "SELECT") return field.validity?.badInput || field.value !== field.defaultValue;
+      const initial = Array.from(field.options).findIndex(option => option.defaultSelected);
+      return field.selectedIndex !== Math.max(initial, 0);
+    };
+    // Rejected input may be in the defaults (400) or alongside the current version (409).
+    const dirty = () => editor.hasAttribute("data-pending") || fields.some(changed);
+    const refresh = () => {
+      departure = null;
+      question.hidden = true;
+      discard.removeAttribute("href");
+      note.hidden = !dirty();
+    };
+    const normalClick = event => !event.defaultPrevented && event.button === 0 &&
+      !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey;
+    for (const link of document.querySelectorAll("[data-portable-leave]")) {
+      link.addEventListener("click", event => {
+        // The desktop host may retarget the workbench link to a sibling panel.
+        if (!normalClick(event) || (link.target && link.target !== "_self")) return;
+        refresh();
+        if (note.hidden) return;
+        event.preventDefault();
+        source = link;
+        discard.href = link.href;
+        question.hidden = false;
+        stay.focus();
+      });
+    }
+    const keep = () => {
+      refresh();
+      source.focus();
+    };
+    stay.addEventListener("click", keep);
+    question.addEventListener("keydown", event => {
+      if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+      event.preventDefault();
+      keep();
+    });
+    discard.addEventListener("click", event => {
+      if (normalClick(event) && !question.hidden) departure = event;
+    });
+    editor.addEventListener("submit", event => { departure = event; });
+    editor.addEventListener("input", refresh);
+    editor.addEventListener("change", refresh);
+    window.addEventListener("pageshow", refresh);
+    window.addEventListener("beforeunload", event => {
+      // A later listener may veto submission. Never obstruct a policy-forced exit.
+      const allowed = departure && !departure.defaultPrevented;
+      departure = null;
+      if (!editor.isConnected || allowed || !dirty()) return;
+      event.preventDefault();
+      event.returnValue = true;
+    });
+    refresh();
+    return refresh;
+  }
+
   const data = document.getElementById("portable-graph-data");
   if (!data) return;
   const {nodes, edges} = JSON.parse(data.textContent);
@@ -111,6 +180,7 @@
     for (const axis of ["x", "y"]) {
       document.querySelector(`input[name="${axis}_${index}"]`).value = nodes[index][axis];
     }
+    refreshDraft?.();
   }
 
   points.forEach((point, index) => {

@@ -99,6 +99,37 @@ class CanvasDraftReturnTests(EmailVerifiedTestCase):
         self.assertEqual(Fields(self.second.get(self.url)).values, Fields(reopened).values)
         self.saved(2, [[0, 1], [1, 2]])
 
+    def test_leave_guard_distinguishes_rejected_conflicting_and_saved_edits(self):
+        clean = self.client.get(self.url)
+        self.assertContains(clean, 'id="portable-editor"')
+        self.assertNotContains(clean, "data-pending")
+        self.assertContains(clean, 'data-portable-leave href="' + reverse("enterprise-portable-canvas") + '"')
+        self.assertContains(clean, 'data-portable-leave href="' + self.selected + '"')
+        self.assertContains(clean, 'id="portable-question"')
+        self.assertContains(clean, 'type="button" id="portable-stay"')
+        self.assertContains(clean, 'id="portable-discard"')
+        self.assertNotContains(clean, 'data-portable-leave href="#')
+        self.assertNotContains(clean, 'data-portable-leave href="' + self.export + '"')
+        self.assertNotContains(self.client.get(reverse("enterprise-portable-canvas")), 'id="portable-editor"')
+
+        edit = dict(self.first, operation="save", title="合成修订", node_0="修订输入")
+        invalid = self.client.post(self.url, dict(edit, x_0="100001"))
+        self.assertContains(invalid, 'id="portable-editor" data-pending', status_code=400)
+        self.assertContains(invalid, 'data-portable-leave href="' + self.url + '"', status_code=400)
+        self.assertEqual(Fields(invalid).values["node_0"], edit["node_0"])
+        self.assertEqual(Fields(self.second.get(self.url)).values, self.older)
+
+        self.assertRedirects(self.client.post(self.url, edit), self.url)
+        reopened = self.client.get(self.url)
+        self.assertNotContains(reopened, "data-pending")
+        saved = Fields(reopened).values
+        self.assertEqual((saved["revision"], saved["title"], saved["node_0"]), ("2", "合成修订", "修订输入"))
+        conflict = self.second.post(self.url, dict(self.older, title="较早版本的提议"))
+        self.assertContains(conflict, 'id="portable-editor" data-pending', status_code=409)
+        self.assertContains(conflict, "较早版本的提议", status_code=409)
+        self.assertEqual(Fields(conflict).values, saved)
+        self.assertEqual(Fields(self.client.get(self.url)).values, saved)
+
     def test_blank_node_stays_blank_and_cancel_reloads_only_saved_fields(self):
         proposed = dict(self.first, title="撤销这次输入", node_1="", x_2="100001", operation="remove-node:0")
         error = self.client.post(self.url, proposed)
