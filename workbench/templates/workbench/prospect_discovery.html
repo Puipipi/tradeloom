@@ -4,6 +4,7 @@
 {% block content %}
 <div class="page-stack">
 <section class="panel">{% if enterprise_business_pane %}<a href="{% url 'enterprise-workbench-customers' %}">返回客户洞察</a>{% else %}<a href="{% business_path '/customers' %}">返回客户洞察</a>{% endif %}<h2>寻找新客户</h2>
+{% if prospect_strategy %}<p>当前方式 · {{ prospect_strategy }}　<a class="button secondary small" href="{% url 'enterprise-prospect-discovery' %}?costs=1{% if selected %}&amp;search={{ selected.criteria }}{% endif %}">搜客方式与成本</a></p>{% endif %}
 <p>零售商需有目标商品和面向消费者销售的证据；中间人需有代理品类及下游零售买家证据。缺少地区或渠道依据的线索标为待核实。只做批发的供应商从零售结果中排除。</p>
 <p>美国和英国均有多公司行业名录。加拿大的中间人来源为代理名录和代理官网，零售商来源为一家礼品包装店的公开目录；其他市场目前没有自动入口。</p>
 {% if not selected.market_trial_id %}<p>德国市场可选“核实这家公司”并填写公开官网。系统用德语织带品名核对该站文字和商品链接，分开核对零售与代理证据。未接入德国搜索引擎，生成检索词不会发起站外搜索。</p>{% endif %}
@@ -16,6 +17,7 @@
 <form method="post" data-prospect-search-form>{% csrf_token %}{{ form.as_p }}<button class="button primary" type="submit" data-prospect-action data-continuation-available="{% if can_continue %}true{% else %}false{% endif %}" data-initial-label="查找公开网页" data-continuation-label="继续下一批">{% if can_continue %}继续下一批{% else %}查找公开网页{% endif %}</button><p class="intake-message" data-prospect-pending role="status" aria-live="polite" aria-atomic="true" style="margin:0; min-height:0"></p></form>
 {% endif %}
 </section>
+{% if provider_review.disabled %}<p role="status">本批按搜客设置关闭付费检索。可复制下方检索词，手动核对公开渠道。</p>{% endif %}
 {% if channel_form %}{% include "workbench/prospect_channels.html" %}{% endif %}
 {% if selected %}<section class="panel"><h2>{{ selected.product }} · {{ selected.market }}</h2>
 {% if suggestions %}

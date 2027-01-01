@@ -1,0 +1,82 @@
+{% load static %}
+{% if not limited %}
+<link rel="stylesheet" href="{% static 'enterprise_portal/erp_summary.css' %}">
+<div class="erp-summary">
+  <div class="erp-summary__layout">
+    <nav class="erp-summary__rail" aria-label="订单与服务">
+      <a href="#erp-queue">
+        <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M5 3h14v18H5zM8 8h8M8 12h8M8 16h5"/></svg>
+        我的单据
+      </a>
+      {% if not domains or domains.production %}
+      <a href="{% url 'enterprise-trade-operations' %}?report=readiness">
+        <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M3 5h18v16H3zM3 10h18M8 3v4M16 3v4M8 15l3 3 5-5"/></svg>
+        齐套与排产
+      </a>
+      {% endif %}
+      <a href="{% url 'enterprise-trade-operations' %}?report=turnover">
+        <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M3 3v18h18M7 16v-4M12 16V6M17 16V9"/></svg>
+        每月收支
+      </a>
+      <a class="erp-summary__service" href="{% url 'enterprise-erpnext-status' %}">
+        <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M3 4h18v6H3zM3 14h18v6H3zM7 7h1M7 17h1"/></svg>
+        ERPNext 服务
+      </a>
+    </nav>
+    <div class="erp-summary__view" role="region" aria-labelledby="erp-summary-title" tabindex="0">
+      <h2 id="erp-summary-title">经营概览</h2>
+      {% if erp_cards %}
+      <ul class="erp-summary__cards">
+        {% for card in erp_cards %}
+        <li class="erp-summary__card" data-state="{{ card.state }}">
+          <div class="erp-summary__heading">
+            <h3>{{ card.title }}</h3>
+            <span class="erp-summary__state">{% if card.state == 'ready' %}有数据{% elif card.state == 'empty' %}暂无记录{% elif card.state == 'incomplete' %}有缺项{% else %}暂不可用{% endif %}</span>
+          </div>
+          {% if card.state == 'ready' or card.state == 'empty' or card.state == 'incomplete' %}
+            {% if card.value and card.value != '暂无记录' %}<strong class="erp-summary__value">{{ card.value }}</strong>{% endif %}
+          {% endif %}
+          <span class="erp-summary__meta">{{ card.scope|default:"范围未提供" }}</span>
+          <span class="erp-summary__meta">{{ card.as_of|default:"统计时间未提供" }}</span>
+          {% if card.detail %}<span>{{ card.detail }}</span>{% endif %}
+          {% if card.href|slice:":12" == "/enterprise/" or card.href|slice:":1" == "?" or card.href|slice:":1" == "#" or card.href|slice:":2" == "./" %}
+          <a class="erp-summary__link" href="{{ card.href }}" aria-label="查看明细 · {{ card.title }}">查看明细 <span aria-hidden="true">→</span></a>
+          {% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p>暂无可显示的经营指标，可在“我的单据”中核对订单。</p>
+      {% endif %}
+
+      <details class="erp-summary__sources">
+        <summary>数据来源与口径</summary>
+        {% if erp_sources %}
+        <ul class="erp-summary__rows">
+          {% for source in erp_sources %}
+          <li class="erp-summary__row" data-state="{{ source.state }}">
+            <div>
+              <div class="erp-summary__heading">
+                <h3>{{ source.title }}</h3>
+                <span class="erp-summary__state">{% if source.state == 'ready' %}有数据{% elif source.state == 'empty' %}暂无记录{% elif source.state == 'incomplete' %}有缺项{% else %}暂不可用{% endif %}</span>
+                {% if source.value and source.value != '暂无记录' and source.value != '暂不可用' %}
+                <strong>{{ source.value }}</strong>
+                {% endif %}
+              </div>
+              <span class="erp-summary__meta">{{ source.scope|default:"范围未提供" }} · {{ source.as_of|default:"统计时间未提供" }}</span>
+              {% if source.detail %}<div>{{ source.detail }}</div>{% endif %}
+            </div>
+            {% if source.href|slice:":12" == "/enterprise/" or source.href|slice:":1" == "?" or source.href|slice:":1" == "#" or source.href|slice:":2" == "./" %}
+            <a class="erp-summary__link" href="{{ source.href }}" aria-label="查看来源 · {{ source.title }}">查看来源 <span aria-hidden="true">→</span></a>
+            {% endif %}
+          </li>
+          {% endfor %}
+        </ul>
+        {% else %}
+        <p>暂无可显示的来源说明。</p>
+        {% endif %}
+      </details>
+    </div>
+  </div>
+</div>
+{% endif %}

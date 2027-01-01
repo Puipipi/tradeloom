@@ -1,0 +1,41 @@
+{% load static %}<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>今日车间任务单 · 织贸工作台</title>
+<link rel="stylesheet" href="{% static 'enterprise_portal/trade-shop-card.css' %}">
+{% include "enterprise_portal/live_permissions.html" %}</head>
+<body>
+<nav><a href="?order={{ order_id }}&amp;tab={{ tab }}#operation-{{ key }}">返回任务板</a>
+<a href="?order={{ order_id }}&amp;tab=report&amp;floor=1">登记交接</a>
+<button id="print-shop-card" type="button">核对最新版并打印</button>
+<span role="status">仅供本单车间使用，换版或撤回后请收回旧纸单。</span></nav>
+<main id="shop-card" data-marker="{{ marker }}">
+<header><strong>{{ today|date:"Y-m-d" }}　今日车间任务单</strong>　订单 {{ number }} · 第 {{ revision }} 版 · 工序 #{{ key }}</header>
+<h1>{{ d.item }}　{{ d.sequence }} · {{ d.process }}</h1>
+<p class="station">{{ d.station }}　/　{{ d.operator }}　·　{{ d.workers }} 人</p>
+<section><h2>01　今天做多少</h2>
+<div class="numbers"><div>今日定额<b>{{ plan.target_today|default:"未排" }}</b></div><div>已报合格<b>{{ plan.done_today }}</b></div>
+<div>距目标还差<b>{% if plan.target_today %}{{ gap }}{% else %}—{% endif %}</b></div></div>
+<p>计划白班 {{ daily }} 件，±10% 参考 {{ low }} 至 {{ high }} 件。
+{% if d.quota_uplift != None %}上浮 {{ d.quota_uplift }}%，取整 {{ d.day_target }} 件。{% elif d.day_target %}指定每日 {{ d.day_target }} 件。{% endif %}
+{% if plan.target_today %}{{ plan.target_basis }}　{{ plan.progress_text }}。{% endif %}</p>
+{% if stopped %}<p class="alert">设备或工位停机，暂停作业，请先核对复工状态。</p>
+{% else %}<p><strong>现在建议做 {{ plan.next_count }} 件</strong>　{{ plan.work_note }}</p>{% endif %}
+{% if gap %}<p>收班前仍有缺口，请记录待料、停机或返工情况，报告负责人评估支援或加班，未经确认不自行延长工时。</p>{% endif %}
+</section>
+<section><h2>02　先对确认样，再开工</h2>
+<div class="sample">
+{% if image %}<img alt="{{ d.item }} 确认样图" src="?order={{ order_id }}&amp;tab={{ tab }}&amp;plan_id={{ key }}&amp;workshop_image={{ image }}">{% endif %}
+<div><strong>{{ d.task_sample|default:"向负责人核对实样" }}</strong>
+<p>{% if image %}共享样图仅供识别，颜色和手感以本版实样为准。{% else %}无有效共享样图，请核对本版实样。{% endif %}无法确认时暂停并上报。</p>
+{% for check in checks %}<p>□ {{ check }}</p>{% endfor %}</div></div>
+{% if d.note %}<p>现场提醒　{{ d.note }}</p>{% endif %}</section>
+<section><h2>03　快做完时联系下一站</h2>
+{% if plan.handoff %}<p class="station">{{ plan.handoff.sequence }} · {{ plan.handoff.process }} → {{ plan.handoff.station }} · {{ plan.handoff.operator }}</p>
+<p>核对款号、数量和实物位置，登记交出并等接收。未接收先核实，不重复交出。</p>
+{% else %}<p class="station">末道工序 → 核对出货抽检</p><p>完成后报检，未经核对不自行放行。</p>{% endif %}
+<p>报工时点 __________　合格件 ________　待返工 ________　交接人 __________</p></section>
+<footer>仅限当日 · 请以系统最新日报和现场交接为准。纸上记录需另行报工。</footer>
+</main>
+<script src="{% static 'enterprise_portal/trade-shop-card.js' %}" defer></script>
+</body></html>

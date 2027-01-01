@@ -87,7 +87,8 @@
 {% else %}
 <header><div>{% if order %}<small>{{ title }}　/　{{ order.number }}</small>{% elif equipment_page or readiness_page != None or step %}<small>生产与采购</small>{% endif %}
 <h1>{% if order %}{% if limited %}{{ heading }}{% else %}{{ order.customer }}{% if order.market %} · {{ order.market }}{% endif %}{% endif %}{% else %}{{ title }}{% endif %}</h1></div>
-{% if not order and part == 'operations' and not equipment_page and readiness_page == None %}<a href="?report=practice">模拟订单练习</a>{% endif %}
+{% if part == 'operations' and domains %}<a href="?report=domains{% if order %}&amp;order={{ order.pk }}{% endif %}">业务启用 · {{ domains.label }}</a>{% endif %}
+{% if not order and page %}<a href="{% if limited %}{% url 'enterprise-trade-tasks' %}{% else %}{% url 'enterprise-trade-operations' %}{% endif %}?workspace=erp">业务 ERP · {% if limited %}我的待办{% else %}订单工作台{% endif %}</a>{% endif %}
 {% if order %}{% if order_list_return %}<a href="?{{ order_list_return }}">返回搜索结果</a>{% endif %}
 <a href="{{ request.path }}">全部单据</a>
 {% if not limited %}
@@ -95,8 +96,14 @@
   <input type="hidden" name="selected_order" value="{{ order.pk }}">
   <button type="submit" title="展示页隐藏客户、供应商、数量、工价和金额。工作总览和其他窗口仍可能显示真实资料。">隐私展示 · 仅本单进度</button>
 </form>
+<form action="?report=display&amp;redacted=order" method="post">{% csrf_token %}
+  <input type="hidden" name="selected_order" value="{{ order.pk }}">
+  <input type="hidden" name="revision" value="{{ order.revision }}">
+  <button type="submit" name="redacted_copy" value="order" aria-describedby="order-copy-note">下载本单脱敏摘要</button>
+  <small id="order-copy-note">只列各环节有无记录。请核对后只分享脱敏文件。</small>
+</form>
 {% endif %}
-{% if not limited %}{% if part == 'operations' %}<a href="{% url 'enterprise-trade-shipping' %}?order={{ order.pk }}">出货与收款 →</a>{% else %}<a href="{% url 'enterprise-trade-operations' %}?order={{ order.pk }}&tab=report">查看生产进度</a>{% endif %}{% endif %}{% endif %}
+{% if not limited %}{% if part == 'operations' %}<a href="{% url 'enterprise-trade-shipping' %}?order={{ order.pk }}{% if erp_queue %}&amp;tab={% if domains.production %}quality{% else %}ship{% endif %}{{ erp_suffix }}{% endif %}">出货与收款 →</a>{% elif domains.production %}<a href="{% url 'enterprise-trade-operations' %}?order={{ order.pk }}&tab=report{{ erp_suffix }}">查看生产进度</a>{% endif %}{% endif %}{% endif %}
 {% if limited and not order %}<a class="tl-home" href="{% url 'enterprise-home' %}">返回企业首页</a>{% endif %}
 {% if not limited %}<a class="tl-home" href="{% url 'enterprise-workbench-overview' %}"><span aria-hidden="true">←</span> 返回工作总览</a>{% endif %}
 {% if order and tabs %}<a class="step-jump" href="#order-steps">订单环节 <span aria-hidden="true">↓</span></a>{% endif %}
@@ -111,6 +118,7 @@
 {% if equipment_page %}{% include "enterprise_portal/trade_equipment.html" %}
 {% elif readiness_page != None %}{% include "enterprise_portal/trade_ready_watch.html" %}
 {% elif risks %}{% include "enterprise_portal/trade_risks.html" %}
+{% elif cash_health %}{% include "enterprise_portal/trade_cash_health.html" %}
 {% elif turnover %}{% include "enterprise_portal/trade_turnover.html" %}
 {% elif recall_form %}{% include "enterprise_portal/trade_recall.html" %}
 {% elif retail_form %}{% include "enterprise_portal/retail_observations.html" %}
@@ -120,15 +128,15 @@
 {% elif not order %}
 {% if cash_form %}{% include "enterprise_portal/trade_cash.html" %}{% endif %}
 {% if part == "operations" %}
-<nav class="tabs"><a href="?directory=suppliers">找供应商</a><a href="?directory=buyers">找客户</a><a href="?directory=staff">人员与分工</a><a href="{% url 'enterprise-owner-quote-sourcing' %}">采购询价</a>{% if not limited %}<a href="{% url 'enterprise-deadlines' %}">采购回签</a>{% endif %}<a href="{% url 'enterprise-owner-quote-drafts' %}">客户报价</a><a href="?report=styles">同类款式与价格</a><a href="?report=risks">经营总览</a><a href="?report=readiness">齐套与排产</a>
-<a href="?report=equipment">设备保养{% if machines_due %} · {{ machines_due }} 台到期{% endif %}</a>
-<a href="?report=samples">寄样与转单</a><a href="?report=channels">获客渠道与费用</a></nav>
+<nav class="tabs"><a href="?directory=suppliers">找供应商</a>{% if domains.sales %}<a href="?directory=buyers">找客户</a>{% endif %}<a href="?directory=staff">人员与分工</a>{% if domains.sales %}<a href="{% url 'enterprise-owner-quote-sourcing' %}">采购询价</a>{% endif %}{% if not limited %}<a href="{% url 'enterprise-deadlines' %}">采购回签</a>{% endif %}{% if domains.sales %}<a href="{% url 'enterprise-owner-quote-drafts' %}">客户报价</a><a href="?report=styles">同类款式与价格</a>{% endif %}<a href="?report=risks">经营总览</a>{% if domains.production %}<a href="?report=readiness">齐套与排产</a>
+<a href="?report=equipment">设备保养{% if machines_due %} · {{ machines_due }} 台到期{% endif %}</a>{% endif %}
+<a href="?report=samples">寄样与转单</a>{% if domains.sales %}<a href="?report=channels">获客渠道与费用</a>{% endif %}</nav>
 {% if readiness_scope %}{% include "enterprise_portal/trade_ready_watch.html" %}{% endif %}
 {% if request.GET.vendor and warning %}<aside role="alert">{{ warning }}</aside>{% endif %}
 {% if params %}<p class="ok">{% if selection %}已选 {{ selection.label }}，请点要带入的订单。{% elif not page.paginator.count and not q %}还没有单据。先在下方建立询盘或订单，填写款式和数量后再{% if step == "cost" %}核算成本与售价{% else %}查看{{ title }}{% endif %}。{% elif step == "material" %}选订单查看用量、备料与采购。{% elif step == "stock" %}选订单查看物料库存、收货和领料记录。{% elif step == "documents" %}选订单核对采购、入库、出货和回款单。{% else %}选择一张单据开始核算。先填供应商报价和工时，再算售价。{% endif %}</p>{% endif %}
 <datalist id="buyer-picks">{% for c in buyers %}<option value="{{ c.label }}">{{ c.area }}</option>{% endfor %}</datalist>
 <section><details {% if new_open or new.errors or not page.paginator.count and not q %}open{% endif %}><summary>＋ 新建询盘或订单</summary>
-<p>先给询盘一个内部编号。成交后沿用这个编号，逐步补上报价、合同、采购、生产和出货。</p>
+<p>{% if not domains.sales %}可直接建单，录入客户要求、款号与数量，再测算工时和备料。无需先建报价。{% else %}先给询盘一个内部编号。成交后沿用这个编号，逐步补上报价、合同、采购、生产和出货。{% endif %}</p>
 {% include "enterprise_portal/trade_quote.html" %}
 {% if converted.orders %}
 <p>本版报价的这一档已建立单据，请先核对原单。</p>
@@ -166,7 +174,8 @@
 {% if contract and balance == None %}<div role="alert">{% if contract_issue %}合同总额待核对{% else %}流水待核对{% endif %}，暂不显示余额。</div>
 {% elif contract %}<div>实收 · {{ order.currency }}<b>{{ paid }}</b></div>{% if excess %}<div>超收 · {{ order.currency }}<b>{{ excess }}</b></div>{% else %}<div>待收 · {{ order.currency }}<b>{{ balance }}</b></div>{% endif %}{% if not limited %}<div>收支净额<b>{{ net }}</b></div>{% endif %}{% endif %}
 {% if released and limited %}<div><b>已登记放单</b></div>{% endif %}</div>
-{% if not limited %}{% include "enterprise_portal/trade_quote.html" %}
+{% if not limited %}{% if domains.sales %}{% include "enterprise_portal/trade_quote.html" %}
+{% elif order.quote_revision_id %}<p>沿用原单报价记录。需要查看报价版本时，请先启用销售。</p>{% endif %}
 {% if order.carton_limit %}<p class="ok">本单每箱毛重上限 {{ order.carton_limit|floatformat:"-6" }} kg（含尾箱）</p>{% elif tab == 'pack' or tab == 'ship' or tab == 'review' %}<p>本单未指定毛重上限，请核对客户装箱要求。</p>{% endif %}{% endif %}
 {% if limit_form %}
 {% if trade_saved == "limit_saved" %}<p id="carton-limit" role="status">已保存限重，请按本单新上限核对每款装箱记录。</p>{% endif %}
@@ -178,18 +187,27 @@
 {% for row in limit_history %}<p>{{ row.created|date:"Y-m-d H:i" }} · {{ row.actor.username }} · {{ row.details.previous|default:"未指定" }} → {{ row.details.limit }} kg · {{ row.details.evidence }}</p>{% endfor %}
 </details></section>{% endif %}
 {% if alerts %}<aside>{% for note in alerts %}<div>{{ note }}</div>{% endfor %}</aside>{% endif %}
-<div class="tabs" id="order-steps" tabindex="-1" role="navigation" aria-label="订单环节">{% if not limited and part == 'operations' %}<a href="{% url 'enterprise-deadlines' %}?order={{ order.pk }}">采购回签</a>{% endif %}{% for k,name in tabs %}<a {% if k == tab %}aria-current="page"{% endif %} href="?order={{ order.pk }}&tab={{ k }}{{ list_suffix }}">{{ name }}</a>{% endfor %}
+{% if erp_refresh %}{% include "enterprise_portal/erp_context.html" %}{% endif %}
+<div class="tabs" id="order-steps" tabindex="-1" role="navigation" aria-label="订单环节">{% if not limited and part == 'operations' %}<a href="{% url 'enterprise-deadlines' %}?order={{ order.pk }}">采购回签</a>{% endif %}{% for k,name in tabs %}<a {% if k == tab %}aria-current="page"{% endif %} href="?order={{ order.pk }}&tab={{ k }}{{ list_suffix }}{{ erp_suffix }}">{{ name }}</a>{% endfor %}
 {% if not limited %}<a href="?order={{ order.pk }}&amp;tab=documents&amp;kind={% if tab == 'stock' %}receipt{% elif tab == 'payment' %}payment{% elif part == 'shipping' %}shipment{% else %}purchase{% endif %}">单据核对</a>{% endif %}</div>
-{% if not limited and not released and part == "operations" %}<p class="path">先录款式，再比价核算。成交后登记合同，备料并核对指令，最后安排生产和出货。{% if contract.deposit %}约定定金 {{ contract.deposit }} {{ order.currency }}。{% endif %}</p>{% endif %}
-{% if saved %}<p class="ok" role="status"{% if saved_origin %} data-sheet-result tabindex="-1"{% endif %}>已保存 · {{ heading }}。{% if saved_origin %}<a href="?order={{ order.pk }}&amp;tab={{ tab }}&amp;sheet_ref={{ saved_origin.pk }}">回看本次表格来源</a> {{ saved_origin.details.result|default:"" }}{% elif history.0.details.result %}{{ history.0.details.result }}{% endif %} {% if history.0.details.draft %}<a href="{% url 'enterprise-owner-quote-drafts' %}?draft={{ history.0.details.draft }}">打开报价 →</a>{% endif %}{% if next_step %}　<a href="{% if next_shipping %}{% url 'enterprise-trade-shipping' %}{% else %}{% url 'enterprise-trade-operations' %}{% endif %}?order={{ order.pk }}&amp;tab={{ next_step }}">继续 · {{ next_title }} →</a>{% endif %}</p>{% endif %}
-{% if not limited and tab == "design" %}<p><a href="?report=styles">按底布、工艺和规格查同类款式与价格 →</a></p>{% endif %}
+{% if not limited and not released and part == "operations" %}<p class="path">{% if not domains.sales %}核对本单款式和数量，测算工时，备料并核对指令后排产。{% elif not domains.production %}录入款式，核算报价，成交后登记合同。启用生产后从本单接续。{% else %}先录款式，再比价核算。成交后登记合同，备料并核对指令，最后安排生产和出货。{% endif %}{% if contract.deposit %}约定定金 {{ contract.deposit }} {{ order.currency }}。{% endif %}</p>{% endif %}
+{% if saved %}<p class="ok" role="status"{% if saved_origin %} data-sheet-result tabindex="-1"{% endif %}>已保存 · {{ heading }}。{% if saved_origin %}<a href="?order={{ order.pk }}&amp;tab={{ tab }}&amp;sheet_ref={{ saved_origin.pk }}">回看本次表格来源</a> {{ saved_origin.details.result|default:"" }}{% elif history.0.details.result %}{{ history.0.details.result }}{% endif %} {% if history.0.details.draft %}<a href="{% url 'enterprise-owner-quote-drafts' %}?draft={{ history.0.details.draft }}">打开报价 →</a>{% endif %}{% if next_step %}　<a href="{% if next_shipping %}{% url 'enterprise-trade-shipping' %}{% else %}{% url 'enterprise-trade-operations' %}{% endif %}?order={{ order.pk }}&amp;tab={{ next_step }}{{ erp_suffix }}">继续 · {{ next_title }} →</a>{% endif %}</p>{% endif %}
+{% if not limited and tab == "design" and items %}
+<nav class="tabs" aria-label="本单款式交接">
+{% if domains.sales %}<a href="?order={{ order.pk }}&amp;tab=lead">本单销售跟进</a>{% endif %}
+{% if domains.production %}<a href="?order={{ order.pk }}&amp;tab=material">按本单款号备料</a>{% endif %}
+{% if domains.mode != "both" %}<a href="?report=domains&amp;order={{ order.pk }}">沿用本单启用另一项</a>{% endif %}
+</nav>
+{% endif %}
+{% if not limited and domains.sales and tab == "design" %}<p><a href="?report=styles">按底布、工艺和规格查同类款式与价格 →</a></p>{% endif %}
 {% if not limited and tab == 'offer' %}
 <div class="bar"><a href="?directory=suppliers&order={{ order.pk }}">从供应商名录选择</a>
 {% for k,row in items.items %}<a href="{% url 'enterprise-owner-quote-sourcing' %}?design={{ row.pk }}">{{ k }} · 生成采购询价单 →</a>{% empty %}<a href="?order={{ order.pk }}&tab=design">先录款式 →</a>{% endfor %}</div>
 {% if recent_replies %}<details><summary>带入最近的供应商回复</summary>{% for r in recent_replies %}{% if r.exclusion %}<p>{{ r.terms.supplier }} · 不可选 · {{ r.exclusion }}</p>{% else %}<a class="order" href="?order={{ order.pk }}&tab=offer&reply={{ r.pk }}">{{ r.terms.supplier }} · {{ r.terms.specification }} · {{ r.terms.unit_price }} {{ r.terms.currency }} / {{ r.terms.unit }} · 有效至 {{ r.terms.valid_until }}</a>{% endif %}{% endfor %}</details>{% endif %}
 {% if seeded %}<p>已带入单价和起订量。请核对适用数量、规格与交期，补齐运费、税费和样费。</p>{% endif %}
 {% endif %}
-{% if erp_active or tab == "assign" %}{% include "enterprise_portal/trade_erp.html" %}{% endif %}
+{% if erp_active and tab != "assign" or tab == "assign" and domains.production %}{% include "enterprise_portal/trade_erp.html" %}{% endif %}
+{% if erp_active and tab == "payment" or erp_active and tab == "assign" and domains.production %}<small>以上为整单出运与金额对账。每笔流水的业务复核另见「应收应付核销」，两者均不代替放单。</small>{% endif %}
 {% if material_seed %}<p>根据本单成本测算预填了用量和报价，采购前请核对最新条件与交货地点。</p>{% endif %}
 {% if order_review %}{% include "enterprise_portal/trade_order_review.html" with r=order_review %}{% endif %}
 {% if price_trial_form %}{% include "enterprise_portal/trade_price_trial.html" %}{% endif %}
@@ -201,7 +219,7 @@
 {% endif %}
 {% if tab == "ship" %}{% include "enterprise_portal/trade_transport.html" %}{% endif %}
 {% if samples.lines %}{% include "enterprise_portal/trade_samples.html" %}{% endif %}
-{% if not limited and tab == "sample" and groups.lead and items and lead.stage != "拒绝联系" and lead.stage != "暂停" %}
+{% if not limited and domains.sales and tab == "sample" and groups.lead and items and lead.stage != "拒绝联系" and lead.stage != "暂停" %}
 <p><a href="?order={{ order.pk }}&amp;tab=lead#visit-followup">展会或拜访后，选择意向款和寄样记录，安排客户回访 →</a></p>
 {% endif %}
 {% if proof_form %}{% include "enterprise_portal/trade_proofs.html" %}{% endif %}
@@ -238,6 +256,7 @@
 <summary>比较两种收款方式 · 试算实际到手金额</summary>
 <p>填入两家渠道每 1 {{ order.currency }} 可兑的人民币。按换算金额扣百分比，再减固定费，最后四舍五入到分。只做比较，不登记流水。</p>
 {% if bank_form.currency != "CNY" %}
+<p>固定费可选人民币或 {{ order.currency }}。若按 {{ order.currency }} 扣费，系统按对应渠道的汇率换算一次。两家渠道均按单笔收款比较。</p>
 {% if bank_form.reference %}<p>商品台账参考汇率 {{ bank_form.reference.rate }}，{{ bank_form.reference.source }}，{{ bank_form.reference.observed|date:"Y-m-d" }}。{% if bank_form.reference.observed < bank_form.today %}参考日期早于今天，请先向渠道核实。{% endif %}请按实际报价修改。</p>
 {% else %}<p>暂无可用的 {{ bank_form.currency }} 参考汇率，请向两家渠道询价并手工填写。</p>{% endif %}
 <p>按 {{ bank_form.today|date:"Y-m-d" }} 核对所填日期。此处不联网询价、不办理锁汇，实际成交以渠道确认为准。</p>
@@ -273,7 +292,8 @@
 {% if critical %}<section><h2>{% if contract %}特殊工艺与核价记录{% else %}接单前核实工艺{% endif %}</h2>
 {% for code,terms in critical.items %}<p>{{ code }} · {{ terms }} {% if code in unchecked %}　待核实工厂和价格{% endif %}</p>{% endfor %}
 {% for code,d in verified.items %}<p>{{ code }}　{{ d.vendor }} · {{ d.capability }} · 实报测算 #{{ d.cost }}</p>{% endfor %}
-{% if unchecked %}<p>在<a href="?order={{ order.pk }}&amp;tab=offer">供应商比选</a>登记承接工厂与试做凭据、样品合格、交期可行及税运口径，再按<a href="?order={{ order.pk }}&amp;tab=cost">供应商实报测算</a>。改款或换报价后重新核价。</p>{% endif %}
+{% if unchecked and not domains.sales %}<p>当前款式需要核实工厂和价格，请启用销售后完成供应商比选和核价。</p>
+{% elif unchecked %}<p>在<a href="?order={{ order.pk }}&amp;tab=offer">供应商比选</a>登记承接工厂与试做凭据、样品合格、交期可行及税运口径，再按<a href="?order={{ order.pk }}&amp;tab=cost">供应商实报测算</a>。改款或换报价后重新核价。</p>{% endif %}
 {% if contract.process_basis %}<details><summary>签约时的工厂和核价依据</summary>{% for code,d in contract.process_basis.items %}<p>{{ code }} · {{ d.process }} · {{ d.vendor }} · {{ d.capability }} · 实报测算 #{{ d.cost }}</p>{% endfor %}</details>{% endif %}</section>{% endif %}
 {% endif %}{% endif %}
 {% if bill_form and items %}{% include "enterprise_portal/trade_bom.html" %}{% endif %}
@@ -292,6 +312,9 @@
 {% if tab == "review" or tab == "material" or tab == "quality" or tab == "design" or tab == "ship" or tab == "pack" %}
 {% if items %}<section><h2>逐款核对 · {{ items|length }} 款</h2>
 {% for k,row in items.items %}<details {% if tab == 'review' %}open{% endif %}><summary>{{ k }} · {{ row.details.name }}　{{ row.details.qty }} 件　{{ row.details.result }}　{{ row.pending|default:"已齐" }}</summary>
+{% if tab == "design" and not limited and domains.production %}
+<a href="?order={{ order.pk }}&amp;tab=material&amp;from_design={{ row.pk }}#step-form">为 {{ k }} 备料</a>
+{% endif %}
 {% with d=row.details %}{% if tab == "review" and not limited %}
 <p>客户原话　{{ d.request|default:"待核对"|linebreaksbr }}</p>
 <p>工厂做法　{{ d.spec }} · {{ d.color }}　带宽和材质　{{ d.width|default:"待核对" }}　单卷长度与单位　{{ d.length|default:"待核对" }}　{{ d.options }}</p>
@@ -323,13 +346,37 @@
 {% if m.held_unknown %}<small>待复检数量待核对，未入库</small>{% elif m.held_amount %}<small>待复检 {{ m.held_amount }} {{ m.details.unit }}，未入库</small>{% endif %}</td><td>{% if m.shortage %}<em>{{ m.shortage_text }}</em>{% elif m.details.unit == "米" or m.details.unit == "码" %}总量已齐<small>整段用料请核对每卷余长和实物。</small>{% else %}已齐{% endif %}</td><td>{{ m.issued }}</td><td>{{ m.available }}{% if m.sent %}<small>已转出 {{ m.sent }}</small>{% endif %}{% if m.reserved %}<small>其中余料 {{ m.reserved }}，可领 {{ m.free }}</small>{% endif %}</td></tr>{% endfor %}</tbody></table></div></section>{% endif %}{% endif %}
 {% if remnant_form and materials %}{% include "enterprise_portal/trade_remnants.html" %}{% endif %}
 {% if example_routes %}{% include "enterprise_portal/trade_routes.html" %}{% endif %}
-{% if tab == "report" %}<p><a href="?order={{ order.pk }}&amp;tab=report&amp;inspection=1">现场巡检 · 记录问题和复查结果 →</a></p>{% endif %}
+{% if tab == "report" %}
+<section id="floor-signals">
+{% if can_signal %}
+<details><summary>只报异常，不填产量</summary>
+<p>在本单提醒负责人。不会自动调整排期、库存或工钱。</p>
+<form method="post" action="?order={{ order.pk }}&amp;tab=report{{ erp_suffix }}#floor-signals">{% csrf_token %}
+<input type="hidden" name="revision" value="{{ order.revision }}">
+<label>异常类型<select name="reason" required><option value="">请选择</option>{% for reason in floor_reasons %}<option>{{ reason }}</option>{% endfor %}</select></label>
+<label>受影响的款号、工序、预计延误或需要的支援<textarea name="note" rows="2" maxlength="300" required></textarea></label>
+<label><input type="checkbox" name="confirmed" required>已核对本单和现场情况</label>
+<button name="action" value="erp_signal">报给负责人</button></form></details>
+{% endif %}
+{% for issue,answer in floor_signals %}
+<details {% if not answer %}open{% endif %}><summary>车间异常 #{{ issue.pk }}　{{ issue.details.reason }}　{% if answer %}已回复{% else %}待处理{% endif %}</summary>
+<p>{{ issue.created|date:"m-d H:i" }}　{{ issue.details.note }}</p>
+{% if answer %}<p>负责人回复　{{ answer.created|date:"m-d H:i" }}　{{ answer.details.note }}</p>
+{% elif not limited %}<form method="post" action="?order={{ order.pk }}&amp;tab=report{{ erp_suffix }}#floor-signals">{% csrf_token %}
+<input type="hidden" name="revision" value="{{ order.revision }}"><input type="hidden" name="signal" value="{{ issue.pk }}">
+<label>处理结果，报送人可见<input name="note" maxlength="300" required></label>
+<label><input type="checkbox" name="confirmed" required>已核实处理结果，可以结束这条提醒</label>
+<button name="action" value="erp_resolve">回复并结束提醒</button></form>{% endif %}
+</details>{% endfor %}
+</section>
+<p><a href="?order={{ order.pk }}&amp;tab=report&amp;inspection=1">现场巡检 · 记录问题和复查结果 → 过程抽检</a></p>
+{% endif %}
 {% if tab == "report" or tab == "plan" %}
 {% if plans %}
 <section><h2>今日车间任务</h2>
 {% if not limited %}<p><a href="?order={{ order.pk }}&amp;tab=report&amp;balance=1">在制品监测与调人试算 →</a></p>{% endif %}
 {% if tab == "report" %}<nav class="report-actions" aria-label="车间登记">
-<a href="?order={{ order.pk }}&amp;tab=report&amp;floor=1">车间交接 · 登记交出、接收或退回 →</a>
+<a href="?order={{ order.pk }}&amp;tab=report&amp;floor=1">车间交接 · 登记交出、接收或退回 → 定置与动线</a>
 <a href="?order={{ order.pk }}&amp;tab=report&amp;idle=1">停工与等待 · 按工序登记 →</a>
 </nav>{% endif %}
 <p>参考计划、已领材料和前一道的合格件数，不重复计算今天已报的产量。</p>
@@ -337,7 +384,9 @@
 {% if tab == "report" %}<small class="report-pan">左右滑动表格，查看建议、确认样和交接。</small>{% endif %}
 <div class="scroll"{% if tab == "report" %} tabindex="0" role="region" aria-label="今日车间任务明细"{% endif %}><table><thead><tr><th>款号与工序</th><th>今日合格 / 目标</th><th>待处理或返工（估算）</th><th>现在建议做</th><th>确认样</th><th>做完交给</th></tr></thead>
 <tbody>{% for key,p in plans.items %}<tr id="operation-{{ key }}" tabindex="-1">
-<td>{{ p.details.item }} · {{ p.details.sequence }} {{ p.details.process }}<small>{{ p.details.station }} · {{ p.details.operator }}</small>
+<td>{{ p.details.item }} · {{ p.details.sequence }} {{ p.details.process }}
+{% if shop_cards %}<small><a href="?order={{ order.pk }}&amp;tab={{ tab }}&amp;shop_card={{ key }}&amp;card_revision={{ order.revision }}&amp;card_day={{ today|date:'Y-m-d' }}">查看并打印任务单</a></small>{% endif %}
+<small>{{ p.details.station }} · {{ p.details.operator }}</small>
 {% if not limited and p.details.machine_snapshot %}{% with m=p.details.machine_snapshot %}
 <small>排期时指定 {{ m.code }} · {{ m.name }} · {% if m.fit == "supported" %}已登记支持{% else %}适用性待核对{% endif %}</small>
 {% endwith %}{% endif %}</td>
@@ -377,8 +426,17 @@
 {% if not limited and tab == "report" %}<p><a href="?order={{ order.pk }}&amp;tab=report&amp;wages=1">按人时或合格件核算本单工钱 →</a></p>{% endif %}
 {% if daily %}<section><p>合格率按每道工序报工的合格件数占合格与不良总件数的比例计算。返工后另报的合格件也会计入，无法据此判断首次合格率。各工序件数不能相加当作成品产量。</p>
 {% include "enterprise_portal/trade_report.html" with rows=daily label="每日产量" %}{% include "enterprise_portal/trade_report.html" with rows=weekly label="每周汇总 · 周一起" %}</section>{% endif %}
+{% if batch_recovery %}
+<section><h2>首报与返工追溯</h2>
+<p>只列明确首报的批次。首次合格率按首报合格数除以首报总件数。累计只加返工后转为合格的件数，不重复加分母。未转合格数可能含报废件。不同工序的件数不能相加。</p>
+{% for r in batch_recovery %}
+<details{% if forloop.first %} open{% endif %}><summary>{{ r.plan.item }} · {{ r.plan.process }} / {{ r.plan.station }} · 首报 #{{ r.first.pk }} · {{ r.first.details.day }} · 首次合格率 {{ r.initial_rate }} · 累计合格率 {{ r.cumulative_rate }}</summary>
+<p><a href="{% if tab != 'report' %}?order={{ order.pk }}&amp;tab=report{{ list_suffix }}{% endif %}#order-entry-{{ r.first.pk }}">查看首报 #{{ r.first.pk }}</a> · 首报合格 {{ r.first.details.good }} / {{ r.total }} 件，返工合格 {{ r.recovered }} 件，累计合格 {{ r.passed }} 件，未转合格 {{ r.remaining }} 件。</p>
+{% for part in r.first.details.usage_rows %}<p>{{ part.material }} · 批号 {{ part.lot }} · 验收 #{{ part.receipt }}</p>{% empty %}<p>首报未关联验收批号。</p>{% endfor %}
+{% for repair in r.repairs %}<p><a href="{% if tab != 'report' %}?order={{ order.pk }}&amp;tab=report{{ list_suffix }}{% endif %}#order-entry-{{ repair.pk }}">返工 #{{ repair.pk }}</a> · {{ repair.details.day }} · 合格 {{ repair.details.good }} 件，仍不良 {{ repair.details.bad }} 件</p>{% endfor %}
+</details>{% endfor %}</section>{% endif %}
 {% if usage_comparison %}
-<section><h2>实际耗料与报价预留</h2><p>标准用量按合格件数计算，报价损耗按标准用量另加。报废占比按实际投入计算。未注明批号的日报不能追溯到具体批次。</p>
+<section><h2>实际耗料与报价预留</h2><p>标准用量按合格件数计算，报价损耗按标准用量另加。报废占比按实际投入计算。未注明批号的耗料不分配至具体批次。批号行的报工合格率只统计本行日报。返工转合格按首报批号计入标准用量。3% 参考线仅用于比较，不替代报价；超线请核查对应工序与物料，不据此认定责任。</p>
 {% for item,summary in usage_comparison %}<p><strong>{{ item }}</strong> · {{ summary }}</p>{% endfor %}
 </section>{% endif %}
 {% endif %}
@@ -473,10 +531,19 @@
 {% if released %}<strong>当前交单记录</strong>　{% endif %}{% if copy_issue %}提单副本待核对，请核实提单号、交付日期和实际出运记录。{% elif copy_record %}提单副本 {{ copy_record.ref }} 已于 {{ copy_record.day }} 交付。{% else %}<a href="?order={{ order.pk }}&amp;tab=ship">尚未登记交提单副本</a>。{% endif %}</p>
 {% if contract and balance == None %}<p>{% if contract_issue %}合同总额待核对{% else %}流水待核对{% endif %}，暂不能确认收款。</p>
 {% elif contract %}<p>合同 {{ contract.amount }} {{ order.currency }}，扣除退款后实收 {{ paid }} {{ order.currency }}。
-{% if excess %}超收 {{ difference_text }} {{ order.currency }}，请核对凭据，确已退款才登记。{% elif balance %}还差 {{ difference_text }} {{ order.currency }}。{% elif pending_cash %}实收与合同金额相符，放单后流水仍待复核。{% else %}金额已核齐。{% endif %}
+{% if excess %}超收 {{ difference_text }} {{ order.currency }}，请核对凭据，确已退款才登记。{% elif balance %}还差 {{ difference_text }} {{ order.currency }}。{% elif pending_cash %}实收与合同金额相符，放单后流水仍待复核。{% elif bl_issue %}账面金额相符，核销依据待核对。{% else %}金额已核齐。{% endif %}
 <a href="?order={{ order.pk }}&amp;tab=payment">查看到账与退款</a></p>{% else %}<a href="{% url 'enterprise-trade-operations' %}?order={{ order.pk }}&amp;tab=contract">先登记合同</a>{% endif %}
+{% include "enterprise_portal/trade_bl_release.html" %}
 {% if not released and not can_release %}<aside>暂不可放单。请先核清上述各项。</aside>{% endif %}
 </section>{% endif %}{% endif %}
+{% if tab == "contract" and contract.quantity_basis and not limited %}
+<section><h2>签约时的减量与小单复核</h2>
+{% for line in contract.quantity_basis %}
+<p>{{ line.item }}，{{ line.reason }}。询价 #{{ line.offer }}，实需 {{ line.need }} {{ line.unit }}，起订 {{ line.moq }} {{ line.unit }}。整批补价及其他费用 {{ line.extra|default_if_none:"未另列" }} 元，交货 {{ line.lead }} 天。测算 #{{ line.cost }} 合计 {{ line.subtotal }} {{ order.currency }}。</p>
+{% endfor %}
+{% if contract.quantity_difference %}<p>合同金额减测算成本 {{ contract.quantity_difference }} {{ order.currency }}。{% if contract.loss_confirm %}已确认低于测算成本。{% endif %}</p>{% endif %}
+<p>签约时记录　{{ contract.quantity_note }}</p></section>
+{% endif %}
 {% if production_closed %}
 <section><h2>{{ heading }}</h2><p role="status">本单生产登记已结束，仅可查看已有记录。</p>
 {% if print_scope != None %}{% include "enterprise_portal/trade_artwork.html" %}{% endif %}
@@ -484,17 +551,22 @@
 {% include "enterprise_portal/trade_fields.html" %}</fieldset>{% endif %}</section>
 {% elif tab == 'contract' and contract or tab == 'release' and released or tab == 'ship' and shipment == '已交提单副本' %}
 {% if tab == 'contract' %}<section><h2>合同 {{ contract.contract }}</h2><p>本单已登记合同，{% if contract_issue %}总额待核对{% else %}总额 {{ contract.amount }} {{ order.currency }}{% endif %}。下方可核对当时确认的条件。</p><a href="?order={{ order.pk }}&amp;tab=material">查看备料与采购 →</a></section>{% endif %}
-{% if tab == 'ship' %}<section><h2>{% if copy_issue %}提单副本待核对{% else %}提单副本已交{% endif %}</h2><a href="?order={{ order.pk }}&amp;tab=payment">查看到账与支出 →</a></section>{% endif %}
+{% if tab == 'ship' %}<section><h2>{% if copy_issue %}提单副本待核对{% else %}提单副本已交{% endif %}</h2>
+{% if not limited and not copy_issue %}<a href="?order={{ order.pk }}&amp;tab=release#bl_collection">核对尾款催收与放单 →</a> · {% endif %}<a href="?order={{ order.pk }}&amp;tab=payment">查看到账与支出 →</a></section>{% endif %}
 {% else %}
 <section><h2>{{ heading }}</h2><p>{{ hint }}</p>
 {% if tab == "payable" %}
 <p><a href="{% url 'enterprise-trade-operations' %}?order={{ order.pk }}&amp;tab=material">核对采购明细</a>　<a href="{% url 'enterprise-trade-operations' %}?order={{ order.pk }}&amp;tab=stock">查看到货验收</a></p>
 {% for bill in obligations.values %}<article>
-<h3>{{ bill.label }} · 约定 {{ bill.total }} 元</h3>
+<h3>{{ bill.label }} · {% if bill.adjustment %}原约定 {{ bill.gross_total }} 元，已核减 {{ bill.adjustment }} 元，调整后应付 {{ bill.total }} 元{% else %}约定 {{ bill.total }} 元{% endif %}</h3>
+{% if bill.adjustment_hold %}
+<aside>已关联 {{ bill.paid }} 元。{% if bill.adjustment_excess %}已关联金额超出调整后应付 {{ bill.adjustment_excess }} 元。{% endif %}应付调整待复核，暂停新增付款关联。原关联可整笔撤回。</aside>
+{% else %}
 {% if bill.changed %}<aside>验收时核定的数量与登记账期时不同。收齐日期采用验收数量，付款金额仍按原约定，请复核。</aside>{% endif %}
 <p>已核对 {{ bill.paid }} 元，待核对 {{ bill.open }} 元（定金 {{ bill.advance_open }}，尾款 {{ bill.balance_open }}）。</p>
 {% if bill.advance %}定金 {{ bill.advance }} 元，约定 {{ bill.advance_due }} 支付。{% endif %}
 {% if bill.remaining %}尾款 {{ bill.remaining }} 元。{% if bill.full %}全部合格收齐 {{ bill.full|date:"Y-m-d" }}，尾款到期 {{ bill.due|date:"Y-m-d" }}。{% else %}尚未全部合格收齐，尾款未起算。{% endif %}{% endif %}
+{% endif %}
 </article>{% endfor %}
 {% if obligations %}
 <details {% if settlement_form.errors or request.GET.matched %}open{% endif %}><summary>核对采购付款 · 不重复记账</summary>
@@ -533,6 +605,8 @@
 {% if preview.0.picture_check %}<p role="status">{{ preview.0.picture_check }}</p>{% endif %}
 <form method="post" enctype="multipart/form-data" class="bar">{% csrf_token %}<input type="file" name="sheet" accept=".xlsx" required><button name="action" value="preview">查看表格</button></form>
 {% if preview and tab == 'material' %}<p role="status">找到 {{ preview|length }} 条采购明细。采购量供核对，每件用量须单独填写。缺单价的明细可以先带入，补齐后再保存。</p>{% endif %}
+{% if preview.0.import_warnings %}<aside><strong>原表需复核</strong>
+{% for note in preview.0.import_warnings %}<p>{{ note }}</p>{% endfor %}</aside>{% endif %}
 {% if preview.0.process_hints %}<aside><strong>描述中的工艺加价待确认</strong>
 {% for n,code,name,amount in preview.0.process_hints %}<p>第 {{ n }} 行 · {{ code }} · {{ name }} +{{ amount }}</p>{% endfor %}
 <p>请核实币种、按什么单位收、原报价是否已含。未自动加价。</p></aside>{% endif %}
@@ -586,7 +660,7 @@
 <details open><summary>本单支出 · 按柜号和用途核对（{{ order.currency }}）</summary>
 <small>差额为实付减预计。未填预计的流水只计入实付。</small>
 {% for g in expenses %}<p>{{ g.container }} · {{ g.category }}　{{ g.count }} 笔实付 {{ g.total }}
-{% if g.count > g.missing %}　有预算部分差额 {{ g.difference }}{% endif %}{% if g.missing %}　{{ g.missing }} 笔未填预计{% endif %}</p>{% endfor %}
+{% if g.count > g.missing %}　有预算部分差额 {{ g.difference }}{% endif %}{% if g.missing %}　{{ g.missing }} 笔{% if g.invalid %}无有效预计金额{% else %}未填预计{% endif %}{% endif %}</p>{% endfor %}
 </details>{% endif %}
 {% if tab == "report" %}<details id="quick-report" {% if entry_notes != None %}open{% endif %}>
 <summary>粘贴报工日志，先预览再确认</summary>
@@ -661,7 +735,10 @@
 </aside>
 {% endif %}
 {% endif %}
+{% if tab == "quality" %}{% for code,limit in joint_limits.items %}<p>{{ code }} · 标准抽检每件接头上限 {{ limit }} 个{% if code in pending_standard %} · 待完成抽检与复查{% endif %}</p>{% endfor %}{% endif %}
+{% if tab == "stock" %}<p>来料点数核收表 · 按物料逐批填写实点、实际不合格量和库位。抽检个数与库存单位分开记录，按约定比例抽查，不以样本推算整批不良量。</p>{% endif %}
 <form method="post" id="step-form"{% if erp_active and tab == "design" %} enctype="multipart/form-data"{% endif %}{% if inspection_requested %} action="?order={{ order.pk }}&amp;tab=quality{{ list_suffix }}"{% endif %}>{% csrf_token %}
+{% if handoff_item %}<p role="status">已选择本单款号 {{ handoff_item }}。请核对用量后手动保存。<a href="?order={{ order.pk }}&amp;tab=design">重选款式</a></p>{% endif %}
 {% if vendor_card %}<input type="hidden" name="vendor_version" value="{{ vendor_version }}">
 <p>名录 · {{ vendor_card.label }}（第 {{ vendor_card.version }} 版）{% if vendor_group %} · {{ vendor_group.material }} {% if vendor_group.primary %}主供{% else %}备供{% endif %}{% endif %}
 {{ vendor_dates }} {{ vendor_card.supplier.availability }} · 请另核样品、价格、资质与交期。
@@ -694,6 +771,19 @@
 {% if tab == "plan" and groups.report %}<p role="status">本单已有日报，工序顺序已锁定。路线仅供查看，不会替换已排工序。</p>
 {% elif tab == "plan" and form.is_bound %}<p role="status">本次排期未保存，请核对表中的工序和设备。</p>
 {% else %}<p role="status">已带入「{{ operation }}」。请核对本单款号、参数及未填项，保存后才生效。</p>{% endif %}
+{% endif %}
+{% if tab == "contract" and not limited %}
+{% if quantity_review %}
+<aside><strong>减量与小单复核</strong>
+{% for line in quantity_review %}
+<p>{{ line.item }}，{{ line.reason }}。{% if line.issue %}{{ line.issue }}{% else %}
+实需 {{ line.need }} {{ line.unit }}，起订 {{ line.moq }} {{ line.unit }}，整批补价及其他费用 {{ line.extra|default_if_none:"未另列" }} 元。交货 {{ line.lead }} 天。测算 #{{ line.cost }} 合计 {{ line.subtotal }} {{ order.currency }}。{% endif %}</p>
+{% endfor %}
+<p>只列需复核的款式。未覆盖全部款式时，请另核整单利润。报价或工时修改后需重算。</p>
+<label>补价、交期和利润复核依据<input name="quantity_note" maxlength="300"></label>
+<label><input type="checkbox" name="loss_confirm">已核实合同金额低于测算成本的差额，并在上方记录接单原因</label>
+</aside>
+{% endif %}
 {% endif %}
 {% if tab == "cost" and not limited %}{% include "enterprise_portal/trade_roll_cost.html" %}{% endif %}
 {% include "enterprise_portal/trade_fields.html" with step_tab=tab %}
@@ -753,15 +843,21 @@
 <p id="inspection-target" tabindex="-1" role="status">无法在本单抽检历史中唯一定位这条返工记录。请核对款号和记录编号。<a href="?order={{ order.pk }}&amp;tab=quality{{ list_suffix }}">查看本单抽检历史</a></p>
 {% endif %}
 {% if history %}<section{% if report_review %} id="report-history" tabindex="-1"{% endif %}><h2>已记录 · {{ history|length }}</h2>{% for row in history %}
-<details {% if row.inspection_return %}id="inspection-target" tabindex="-1" open{% elif row.inspection_selected %}id="inspection-review" tabindex="-1" open{% else %}{% if order_review or row.sheet_origin %}id="order-entry-{{ row.pk }}" {% endif %}{% if forloop.first and not inspection_requested %}open{% endif %}{% endif %}>
-<summary>{% if tab == "quality" %}抽检 #{{ row.pk }} · {% endif %}{% if limited and tab == "report" and row.report_operation %}<span data-own-report-plan="{{ row.details.plan }}">日报 #{{ row.pk }} · {{ row.created|date:"Y-m-d H:i:s" }} 保存 · {{ row.report_operation }} · 合格 {{ row.details.good }} 件 · 不良 {{ row.details.bad }} 件</span>　{{ row.actor.username }}
+<details {% if row.inspection_return %}id="inspection-target" tabindex="-1" open{% elif row.inspection_selected %}id="inspection-review" tabindex="-1" open{% else %}{% if order_review or row.sheet_origin or tab == "report" or row.erp_anchor %}id="order-entry-{{ row.pk }}" {% endif %}{% if forloop.first and not inspection_requested %}open{% endif %}{% endif %}>
+<summary{% if tab == "payment" and not limited %} id="cash-entry-{{ row.pk }}"{% endif %}>{% if tab == "quality" %}抽检 #{{ row.pk }} · {% endif %}{% if limited and tab == "report" and row.report_operation %}<span data-own-report-plan="{{ row.details.plan }}">日报 #{{ row.pk }} · {{ row.created|date:"Y-m-d H:i:s" }} 保存 · {{ row.report_operation }} · 合格 {{ row.details.good }} 件 · 不良 {{ row.details.bad }} 件</span>　{{ row.actor.username }}
 {% else %}{{ row.created|date:"m-d H:i" }}　{{ row.actor.username }}
-{% if tab == "report" %}{{ row.report_operation|default:"工序待核对" }}　合格 {{ row.details.good }} 件 · 不良 {{ row.details.bad }} 件{% else %}{{ row.details.item }}{% endif %}{% endif %}　{% if row.review_result %}{{ row.review_result }}{% else %}{{ row.details.result }}{% endif %} {% if row.exclusion %}不可选 · {{ row.exclusion }}{% endif %}{% if row.sheet_origin.cache_warning %}
+{% if tab == "report" %}日报 #{{ row.pk }} · {{ row.report_operation|default:"工序待核对" }}　合格 {{ row.details.good }} 件 · 不良 {{ row.details.bad }} 件{% else %}{{ row.details.item }}{% endif %}{% endif %}　{% if row.review_result %}{{ row.review_result }}{% else %}{{ row.details.result }}{% endif %} {% if row.exclusion %}不可选 · {{ row.exclusion }}{% endif %}{% if row.sheet_origin.cache_warning %}
 <strong>{{ row.sheet_origin.cache_warning }}</strong>{% endif %}</summary>
+{% if tab == "payment" and row.business_status %}<p>业务核对 · {{ row.business_status }}{% if row.business_note %} · {{ row.business_note }}{% endif %}</p>{% endif %}
+{% if row.erp_actions or row.erp_origin %}<div class="bar">
+{% if row.erp_origin %}<a href="{{ row.erp_origin.url }}">返回{{ row.erp_origin.name }} #{{ row.erp_origin.pk }}</a>{% endif %}
+{% for url,label in row.erp_actions %}<a href="{{ url }}#erp-context">关联办理 · {{ label }} →</a>{% endfor %}
+</div>{% endif %}
 {% if row.rework_ref %}<a href="?order={{ order.pk }}&amp;tab=quality&amp;rework_ref={{ row.rework_ref }}{{ list_suffix }}#inspection-target">查看返工记录 #{{ row.rework_from }}</a>{% endif %}
 {% if row.inspection_return %}<a href="#inspection-review">返回复检记录 #{{ row.inspection_return }}</a>{% endif %}
 {% if row.sheet_origin %}<p><a href="?order={{ order.pk }}&amp;tab={{ tab }}&amp;sheet_ref={{ row.pk }}">回看表格来源 · 首表第 {{ row.sheet_origin.row }} 行 · 文件版本 {{ row.sheet_origin.digest|slice:":12" }}</a></p>{% endif %}
 {% if tab == "pack" and row.details.confirmed_marks %}<p>已登记客户二次确认</p>{% include "enterprise_portal/carton_marks.html" with marks=row.saved_mark_proofs only %}{% endif %}
+{% if tab == "quality" and row.details.standard_check %}<p>标准抽检 · 当次每箱上限 {{ row.details.inspection_limit }} kg，单件及外箱条码按款式已登记的要求核验。未登记的条码无比对依据。</p>{% endif %}
 {% if row.details.check_problems %}<p>待核对项目 · {{ row.details.check_problems|join:"、" }}</p>{% endif %}
 {% if not limited and tab == "design" and row.details.term_review.reviewed %}
 {% with terms=row.details.term_review %}<details><summary>英文原文与试译复核 · 已核对</summary>

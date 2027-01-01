@@ -249,8 +249,8 @@ def ui_policy_snapshot(user):
     groups = list(user.groups.order_by("pk").values_list("pk", "name"))
     names = {name for _, name in groups}
     caps = _capabilities(user, names)
-    from .models import TradeAssignment
-    assignments = list(TradeAssignment.objects.filter(member=user).order_by("pk").values_list(
+    from .trade_domains import active_assignments, for_owner
+    assignments = list(active_assignments(user).order_by("pk").values_list(
         "pk", "order_id", "duty")) if _eligible_member(user) and names.isdisjoint(_FIXED_ROLES) else []
     caps["trade_tasks"] = bool(assignments)
     # Match the account lifetime used for assistant storage, even if an ID is reused.
@@ -259,6 +259,10 @@ def ui_policy_snapshot(user):
              "active": user.is_active, "staff": user.is_staff,
              "superuser": user.is_superuser, "groups": groups,
              "permissions": sorted(user.get_all_permissions()), "capabilities": caps}
+    if _workflows(caps["owner_tools"], names):
+        phase = for_owner(user.pk)
+        if phase.revision:
+            state["trade_phase"] = (phase.mode, phase.revision)
     revision = hashlib.sha256(json.dumps(state, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     registrar = "工厂登记员" in names
     owner = caps["owner_tools"]

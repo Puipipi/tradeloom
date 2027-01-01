@@ -9,12 +9,13 @@
 {% include "enterprise_portal/live_permissions.html" %}</head><body><main class="trade dates">
 {% url 'enterprise-deadlines' as home %}{% url 'enterprise-trade-operations' as purchase %}
 <header><div><small>{% if order %}订单 {{ order.number }} · {{ order.customer }}{% elif worksheet_stale %}本账号 · 来源待核对{% elif profile_form or worksheet %}本账号 · {% if profile_revision %}资料第 {{ profile_revision }} 版{% else %}尚未保存资料{% endif %}{% else %}北京时间　{{ now|date:"Y 年 n 月 j 日" }}{% endif %}</small>
-<h1>{% if currency_watches %}汇率提醒{% elif order %}采购回签与保密约定{% elif season_settings %}年度开发日历{% elif worksheet %}{{ heading }}{% elif profile_form %}企业常用资料{% else %}企业事项与采购回签{% endif %}</h1></div>
+<h1>{% if compliance %}工商财税提醒{% elif currency_watches %}汇率提醒{% elif order %}采购回签与保密约定{% elif season_settings %}年度开发日历{% elif worksheet %}{{ heading }}{% elif profile_form %}企业常用资料{% else %}企业事项与采购回签{% endif %}</h1></div>
 {% if order %}<a href="{{ purchase }}?order={{ order.pk }}&amp;tab=material">回到订单</a>{% endif %}
-{% if order or entry or conflict or pending_only or profile_form or worksheet or season_settings or currency_watches %}<a href="{{ home }}">全部事项</a>
+{% if order or entry or conflict or pending_only or profile_form or worksheet or season_settings or currency_watches or compliance %}<a href="{{ home }}">全部事项</a>
 {% elif not exhibition %}<a href="?pending=1">只看已提醒事项和待跟进采购</a>{% endif %}
 <a class="tl-home" href="{% url 'enterprise-workbench-overview' %}">← 返回工作总览</a></header>
 {% if conflict %}<aside>这条记录已有更新。请{% if pending_query %}<a href="{{ home }}?{{ pending_query }}">回到列表</a>{% else %}回到列表{% endif %}核对最新内容后再操作。</aside>
+{% elif compliance %}{% include "enterprise_portal/compliance_milestones.html" %}
 {% elif currency_watches %}{% include "enterprise_portal/currency_watch.html" %}
 {% elif worksheet %}
 <section>
@@ -190,11 +191,12 @@
 {% else %}
 {% if saved %}<p class="ok" role="status">记录已更新。</p>{% endif %}
 {% if pending_only %}<p role="status">当前只显示工作总览已提醒的事项和待跟进采购。<a href="{{ home }}">查看全部</a></p>{% endif %}
-{% if not order %}<section><div class="bar"><h2>企业事项 · {{ matters.paginator.count }}</h2><a class="button" href="?profile=1">企业常用资料</a><a class="button" href="?new=1">＋ 新建事项</a><a class="button" href="?exhibition=1">安排展会准备事项</a><a class="button" href="?seasons=1">年度开发日历</a><a class="button" href="?watch=1">汇率提醒</a></div>
+{% if not order %}<section><div class="bar"><h2>企业事项 · {{ matters.paginator.count }}</h2><a class="button" href="?profile=1">企业常用资料</a><a class="button" href="?new=1">＋ 新建事项</a><a class="button" href="?compliance=1">工商财税提醒</a><a class="button" href="?exhibition=1">安排展会准备事项</a><a class="button" href="?seasons=1">年度开发日历</a><a class="button" href="?watch=1">汇率提醒</a></div>
 {% for m in matters %}<div class="line"><span class="flag {{ m.level }}">{{ m.status }}</span><div><a id="matter-{{ m.pk }}" href="?edit={{ m.pk }}{% if pending_query %}&amp;{{ pending_query }}{% endif %}"><strong>{{ m.title }}</strong></a><small>{{ m.category }} · {{ m.contact }}　截止 {{ m.due|date:"Y-m-d" }}　{% if m.done_on %}办结于 {{ m.done_on|date:"Y-m-d" }}{% else %}{{ m.remind_on|date:"Y-m-d" }} 起提醒{% endif %}</small>
 {% if m.details %}<small>{{ m.details|truncatechars:100 }}</small>{% endif %}</div>
-<form method="post" action="?edit={{ m.pk }}{% if pending_query %}&amp;{{ pending_query }}{% endif %}">{% csrf_token %}<input type="hidden" name="revision" value="{{ m.revision }}">
-{% if m.done_on %}<button name="action" value="reopen">重新打开</button>{% else %}<button name="action" value="done">标为办结</button>{% endif %}</form></div>
+{% if m.category in compliance_categories %}<a href="?edit={{ m.pk }}{% if pending_query %}&amp;{{ pending_query }}{% endif %}#handling" aria-label="{% if m.done_on %}查看办结记录{% else %}登记办结{% endif %} · {{ m.title }} · {{ m.due|date:'Y-m-d' }}">{% if m.done_on %}查看办结记录{% else %}登记办结{% endif %}</a>
+{% else %}<form method="post" action="?edit={{ m.pk }}{% if pending_query %}&amp;{{ pending_query }}{% endif %}">{% csrf_token %}<input type="hidden" name="revision" value="{{ m.revision }}">
+{% if m.done_on %}<button name="action" value="reopen">重新打开</button>{% else %}<button name="action" value="done">标为办结</button>{% endif %}</form>{% endif %}</div>
 {% empty %}<p>{% if pending_only %}当前没有需要处理的企业事项。{% else %}还没有事项。可登记实缴、减资、办证、展会报名或补贴申报的截止日。{% endif %}</p>{% endfor %}
 {% if matters.has_previous %}<a href="?{% if pending_only %}pending=1&amp;{% endif %}m={{ matters.previous_page_number }}&amp;p={{ contracts.number }}">上一页</a>{% endif %}
 {% if matters.has_next %}<a href="?{% if pending_only %}pending=1&amp;{% endif %}m={{ matters.next_page_number }}&amp;p={{ contracts.number }}">下一页</a>{% endif %}</section>

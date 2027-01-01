@@ -374,6 +374,7 @@ SECTIONS = {
         extra_days=text("额外开工日期（多个用空格隔开）", required=False, long=True),
         batch_pieces=count("每工位每次合格件数", required=False),
         daily_cycles=count("每工位白班次数", required=False),
+        quota_uplift=number("按白班产能上浮 %（0–10，与每日目标二选一）", max_value=10, required=False),
         day_target=count("本工序每日目标件数", required=False))),
     "report": ("生产日报", dict(
         plan=pick("工序"), day=date("生产日期", today=True), operator=text("记录人或班组"),
@@ -381,10 +382,17 @@ SECTIONS = {
         waste=number("报废耗料"), used=number("实际投入用料（同单位）"),
         note=option("窝工、堵点、物料摆放、下一步及改进"),
         usage_reason=option("耗料差异原因"),
+        report_kind=forms.ChoiceField(label="本次产量性质", required=False,
+            choices=[("", "未区分"), ("首报", "首报 · 本批首次报工"), ("返工", "返工 · 仅处理首报不良件")]),
+        first_report=forms.ChoiceField(label="返工对应的首报（仅返工时选择）", required=False,
+            error_messages={"invalid_choice": "请核对可用首报及未转合格数。"}),
         usage_material=option("物料编号"), usage_unit=option("库存单位"), usage_lot=option("验收批号"),
         usage_other=text("同批成品的其他物料（每行一种）", long=True, required=False),
         usage_confirm=forms.BooleanField(required=False, label="已核对实物、验收批号和领料记录，上方投入只计本次新增领用，不重复计入转序用料"))),
     "quality": ("出货抽检", dict(
+        standard_check=forms.BooleanField(label="标准抽检 · 逐项记录，最重箱 ≤16 kg，本单更严时从严；本款启用后沿用并固定接头上限", required=False),
+        joint_limit=count("每件约定最多接头数（无接头填 0）", 0, required=False),
+        joint_max=count("实查单件最多接头数", 0, required=False),
         item=pick("款号"), day=date("检查日期", today=True), checked=count("抽检件数"),
         defects=count("不合格件数", 0), decision=choices("结论", "待返工 复检通过 通过"),
         note=text("确认样、色差、接头、短码、标签及处理结果", long=True),
@@ -421,15 +429,20 @@ SECTIONS = {
         direction=choices("方向", "客户到账 客户退款 实际支出"), day=date("记账日", today=True),
         amount=number("金额（本单币种）", .000001), ref=text("银行流水或凭证编号"), note=text("用途和核对依据"),
         expense_type=forms.ChoiceField(label="费用类别", required=False, choices=[("", "不分类")] +
-            [(label, label) for label in "货代 拖车 过磅 报关 装柜劳务 工资 包材 银行费用 其他".split()]),
+            [(label, label) for label in "货代 拖车 过磅 报关 装柜劳务 工资 包材 银行费用 税费 其他".split()]),
         container_no=option("柜号或装运批号"), expense_budget=number("本笔原预计金额（本单币种）", required=False),
         expense_lines=text("分项金额和用途（每行一项）", required=False, long=True),
         evidence=option("凭证文件名或存放位置"))),
+    "bl_collection": ("登记尾款催收", dict(
+        copy_id=forms.IntegerField(label="副本交付记录号", min_value=1, widget=forms.HiddenInput),
+        requested_on=date("实际催收日", today=True), request_proof=text("催收方式和凭据编号"),
+        requested=forms.BooleanField(widget=ExplicitCheck, label="已向客户交付此提单副本并催收尾款"))),
     "release": ("放单确认", dict(
         channel=choices("方式", "寄正本 电放"), proof=text("业务与财务确认记录"),
-        confirm=forms.BooleanField(widget=ExplicitCheck, label="已核对实收款、提单与收件人，确认登记放单决定"))),
+        confirm=forms.BooleanField(widget=ExplicitCheck, label="已逐笔核对银行实际到账和退款、提单与收件人，确认登记放单决定"))),
 }
 DUTIES = {"design": "录入款式", "material": "采购备料", "review": "核对指令", "stock": "仓库收发", "report": "生产日报", "payment": "财务对账"}
+DUTIES["reconcile"] = "业务核销（可查看本单流水、应收与供应商应付）"
 SECTIONS["assign"] = ("分配工作", dict(member=text("同事的完整内部用户名"),
     duty=forms.ChoiceField(label="仅开放本单工作", choices=list(DUTIES.items())),
     method=choices("操作", "分配 撤回")))
@@ -454,16 +467,18 @@ for slot in SLOTS:
 
 
 EXTRAS = {
-    "report": ("用料归属 · 按物料和验收批号核对（选填）",
+    "report": ("首报与返工 · 用料归属 · 按物料和验收批号核对（选填）",
+               "每批首次报工选首报，返修时选返工并关联原首报。没有新增耗料请填投入、报废均为 0，不重复填原用量。"
+               "未区分的记录只计入报工统计。"
                "上方投入与报废对应第一种物料。其他物料每行填：物料编号 | 库存单位 | 验收批号 | 投入 | 报废。"
                "同一物料分批请按实际产量分开报工，勿重复填产量。无法归属时整栏留空，按未分配记录。",
-               ("usage_material", "usage_unit", "usage_lot", "usage_other", "usage_confirm")),
+               ("report_kind", "first_report", "usage_material", "usage_unit", "usage_lot", "usage_other", "usage_confirm")),
     "design": ("款式分类 · 材质、工艺、规格和主题",
                "保留上方原文，另填核实过的数字，带宽按毫米。每卷长度可用米或码。不确定的项目留空。",
                tuple(ATTRIBUTES)),
     "quality": ("逐项核对确认样、工艺、条码和箱重",
-                "通过或复检通过前，有条码的款式请填写实扫值，有限重的订单请填最重一箱的毛重。开始填写逐项检查后，请填完整。发现问题可先记待返工。",
-                CHECK_FIELDS),
+                "通过或复检通过前，有条码的款式请填写实扫值，有限重的订单请填最重一箱的毛重。标准抽检请填接头两项、逐项结果及箱重，核对箱唛。开始填写逐项检查后，请填完整。发现问题可先记待返工。",
+                ("joint_limit", "joint_max", *CHECK_FIELDS)),
     "stock": ("到货批次与抽检 · 按约定比例向上取整",
               "按约定抽卷、件或箱，实点和不合格数量仍用库存单位。超限待复检，暂不入库。复检用原批号，同一物料后续到货继续逐批登记。整批退回时在此只填原批号，上面写原实点量、交接位置和退回凭据。",
               ("lot", "lot_units", "draw_pct", "drawn", "failed", "allowed_bad", "inspection_rule", "defect_codes")),
@@ -475,8 +490,8 @@ EXTRAS = {
                 "只在方向为「实际支出」时填写。每行先写金额，再空一格写用途或人员代号。分项合计必须等于流水金额，不会再次计入支出。未估过价请留空。",
                 ("expense_type", "container_no", "expense_budget", "expense_lines", "evidence")),
     "plan": ("车间任务单 · 确认样、每日目标与休息日",
-             "确认样位置对本单日报人员可见。每日目标留空时采用工位总日产量。停工和额外开工按年-月-日填写，可用于检修或调休。白班按单工位日产量计算。可按实测带宽校验，如 63mm 每次 6 卷、25mm 每次 7 卷，次数与件数相乘应等于单工位日产量，按卷排产时一卷计一件。",
-             ("batch_pieces", "daily_cycles", "task_sample", "day_target", "week", "rest_days", "extra_days")),
+             "确认样位置对本单日报人员可见。每日目标与上浮比例都留空时采用工位总日产量。上浮按工位总日产量计算后舍去小数，今日定额不超日初余量。停工和额外开工按年-月-日填写，可用于检修或调休。白班按单工位日产量计算。可按实测带宽校验，如 63mm 每次 6 卷、25mm 每次 7 卷，次数与件数相乘应等于单工位日产量，按卷排产时一卷计一件。",
+             ("batch_pieces", "daily_cycles", "task_sample", "day_target", "quota_uplift", "week", "rest_days", "extra_days")),
     "cost": ("到厂费用与反推采购上限",
              "供应商另列税费与到厂运费时，请核对是否已填在其他费用里。需要反推采购上限时选择「反推估价」，按历史价试算时目标价留空。",
              ("arrival_costs", "target", "reverse_unit", "reverse_extra")),
@@ -531,7 +546,7 @@ class _ReportForm(forms.Form):
 
 def step_form(kind, selections, data=None, initial=None, *, allow_allocation=False):
     base = _ReportForm if kind == "report" else forms.Form
-    if kind in ("bank_review", "release", "cash_review"):
+    if kind in ("bank_review", "release", "cash_review", "bl_collection"):
         base = _ReleaseForm
     elif kind in ("material", "stock"):
         base = _MaterialStockForm

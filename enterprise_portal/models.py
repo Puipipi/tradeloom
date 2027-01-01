@@ -12,6 +12,15 @@ from workbench.models import (
 )
 
 
+class OwnerProspectBudget(models.Model):
+    """One private planning worksheet. Never constitutes consent for external calls."""
+    owner = models.OneToOneField(settings.AUTH_USER_MODEL, primary_key=True, on_delete=models.CASCADE)
+    mode = models.CharField(max_length=12)
+    estimates = models.JSONField(default=dict)
+    revision = models.PositiveIntegerField(default=1)
+    updated = models.DateTimeField(auto_now=True)
+
+
 class EmailSessionRevocation(models.Model):
     user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, primary_key=True)
     generation = models.UUIDField(default=uuid.uuid4, editable=False)
@@ -124,6 +133,20 @@ class PortableCanvas(models.Model):
 
     class Meta:
         indexes = [models.Index(fields=["owner", "-updated_at", "id"], name="portable_canvas_owner_idx")]
+
+
+class WorkflowToolRun(models.Model):
+    """An owner's single-use execution receipt, without raw uploads or provider payloads."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    planner = models.CharField(max_length=12)
+    tools = models.JSONField()
+    results = models.JSONField(default=list)
+    status = models.CharField(max_length=12, default="running")
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["owner", "-created"], name="workflow_tools_recent")]
 
 
 class WorkflowHandoff(models.Model):
@@ -948,6 +971,20 @@ class MachineService(AppendOnlyModel):
     created = models.DateTimeField(auto_now_add=True)
 
 
+class TradeEnablement(models.Model):
+    """Absent for existing owners until they explicitly choose a phase."""
+    MODES = (("both", "销售与生产"), ("sales", "仅销售"), ("production", "仅生产"))
+    owner = models.OneToOneField(settings.AUTH_USER_MODEL, primary_key=True,
+                                 related_name="trade_phase", on_delete=models.CASCADE)
+    mode = models.CharField(max_length=10, choices=MODES, default="both")
+    revision = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        default_permissions = ()
+        constraints = [models.CheckConstraint(condition=models.Q(mode__in=("both", "sales", "production")),
+                                              name="trade_enabled_domain")]
+
+
 class TradeOrder(models.Model):
     """Internal order file. This is not a posted ERP document."""
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -977,6 +1014,19 @@ class TradeStep(AppendOnlyModel):
 
     class Meta:
         ordering = ["id"]
+
+
+from .bridge_models import ErpConnection, ErpOrder, ErpDocument, ErpAudit
+
+
+class TurnoverBookmark(models.Model):
+    """One private comparison per owner. Never cache a balance or a customer name."""
+    owner = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, primary_key=True)
+    currency = models.CharField(max_length=3)
+    through = models.DateField()
+    month = models.DateField()
+    compare = models.DateField()
+    version = models.UUIDField(default=uuid.uuid4, editable=False)
 
 
 class OrderAttachment(AppendOnlyModel):
@@ -1031,6 +1081,18 @@ class StaffPeriod(models.Model):
     employment = models.CharField(max_length=16, blank=True)
     first_day = models.DateField(null=True, blank=True)
     last_day = models.DateField(null=True, blank=True)
+
+
+class StaffReview(AppendOnlyModel):
+    """A human review or unverified status transition at one personnel card version."""
+    contact = models.ForeignKey(TradeContact, related_name="staff_reviews", on_delete=models.PROTECT)
+    revision = models.PositiveIntegerField()
+    snapshot = models.JSONField()
+    recorded_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-revision"]
+        constraints = [models.UniqueConstraint(fields=["contact", "revision"], name="staff_review_revision")]
 
 
 class SupplierDetails(models.Model):
@@ -1097,6 +1159,26 @@ class OwnerCustomerProfile(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=("owner", "customer"), name="unique_owner_customer_profile")]
+
+
+class InquiryReply(models.Model):
+    """One private, editable reply per confirmed inquiry. Local submission freezes its contents."""
+
+    profile = models.ForeignKey(OwnerCustomerProfile, on_delete=models.PROTECT)
+    source_key = models.CharField(max_length=64)
+    revision = models.PositiveIntegerField(default=0)
+    body = models.TextField(blank=True)
+    filename = models.CharField(max_length=160, blank=True)
+    content = models.BinaryField(default=bytes, blank=True)
+    sha256 = models.CharField(max_length=64, blank=True)
+    size = models.PositiveIntegerField(default=0)
+    message_id = models.UUIDField(null=True, unique=True)
+    submitted_at = models.DateTimeField(null=True)
+    handoff_reference = models.CharField(max_length=180, blank=True)
+    handed_off_at = models.DateTimeField(null=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=("profile", "source_key"), name="unique_profile_inquiry_reply")]
 
 
 class OwnerCustomerCommunication(AppendOnlyModel):
@@ -1214,6 +1296,21 @@ class CompanyMilestone(models.Model):
 
     class Meta:
         indexes = [models.Index(fields=["owner", "done_on", "remind_on"], name="tl_milestone_remind")]
+
+
+class ComplianceMilestoneEvent(AppendOnlyModel):
+    """One saved revision of a private registration or tax reminder."""
+    milestone = models.ForeignKey(CompanyMilestone, on_delete=models.PROTECT, related_name="compliance_events")
+    revision = models.PositiveIntegerField()
+    event = models.CharField(max_length=12)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True)
+    recorded_at = models.DateTimeField(auto_now_add=True)
+    snapshot = models.JSONField()
+    note = models.CharField(max_length=600, blank=True)
+
+    class Meta:
+        ordering = ["-revision"]
+        constraints = [models.UniqueConstraint(fields=["milestone", "revision"], name="tl_compliance_revision")]
 
 
 class PurchaseReturn(models.Model):

@@ -1,3 +1,4 @@
+{% if export_form %}{% include "enterprise_portal/trade_export.html" %}{% endif %}
 {% if freight_form or freight_table %}{% include "enterprise_portal/trade_freight.html" %}{% endif %}
 {% if shipment == "未订舱" %}<p>登记订舱单号后，可跟踪交单、进仓和过磅期限。</p>{% else %}
 <section id="transport">

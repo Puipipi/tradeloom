@@ -54,6 +54,7 @@
   border:1px solid var(--border);border-radius:7px;background:var(--panel);color:var(--text);
 }
 .trade header .tl-home {order:-1;font-weight:600;color:var(--accent)}
+:root[data-tradeloom-desktop] .trade header .erp-web-home {display:none}
 .trade header .step-jump {display:none}
 .trade #order-steps {scroll-margin-top:12px}
 @media screen and (max-width:800px), screen and (max-height:610px) {

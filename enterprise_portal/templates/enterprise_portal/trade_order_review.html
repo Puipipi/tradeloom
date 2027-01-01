@@ -20,12 +20,12 @@
   {% if r.expenses %}
     {% if r.variance != None %}<p>有预算的 {{ r.matched }} 笔合计预计 {{ r.budget }}，实付 {{ r.comparable }}，实付减预计 {{ r.variance }}。</p>
     {% else %}<p>没有可比预算。</p>{% endif %}
-    {% if r.unpriced %}<p>另有实付 {{ r.unpriced }} 未填预算，未计入差额。</p>{% endif %}
+    {% if r.unpriced %}<p>另有实付 {{ r.unpriced }} 无有效预算，未计入差额。</p>{% endif %}
     <p>实付按本单登记的流水列示，预计是原预算，不另计入实付。多张订单共用一张运费等支出凭证时，请对照原件核对各单份额与整票总额。仅凭相同编号无法判断是否重复分摊。</p>
     {% if r.incomplete %}<p>{{ r.incomplete }} 笔支出的核对资料不全，已计入实付。{% if r.missing_notes %}其中 {{ r.missing_notes }} 笔支出未填凭证位置。{% endif %}请展开逐笔核对。</p>{% endif %}
     <details><summary>逐笔核对实付（{{ r.expenses|length }} 笔）</summary>
       {% for line in r.expenses %}<p><a href="{{ review_ship }}?order={{ order.pk }}&amp;tab=payment#order-entry-{{ line.pk }}">#{{ line.pk }} {% if line.gaps.ref %}未填编号{% else %}{{ line.ref }}{% endif %}</a>
-        {{ line.category|default:"未分类" }} · 实付 {{ line.amount }}{% if line.difference != None %}，预计 {{ line.budget }}，差额 {{ line.difference }}{% else %}，未填预计{% endif %}{% if line.gaps %}。待核对{{ line.gaps.values|join:"、" }}{% endif %}</p>{% endfor %}
+        {{ line.category|default:"未分类" }} · 实付 {{ line.amount }}{% if line.difference != None %}，预计 {{ line.budget }}，差额 {{ line.difference }}{% elif not line.gaps.budget %}，未填预计{% endif %}{% if line.gaps %}。待核对{{ line.gaps.values|join:"、" }}{% endif %}</p>{% endfor %}
     </details>
   {% else %}<p>暂无实付记录，成本仍待核实。</p>{% endif %}
   <p>以下单列人民币（CNY），不换汇、不重复计入实付。</p>

@@ -46,6 +46,7 @@ MIDDLEWARE = [
     "enterprise_portal.email_login.EmailVerificationMiddleware",
     "enterprise_portal.middleware.EnterpriseRoleBoundaryMiddleware",
     "enterprise_portal.middleware.LivePolicySnapshotMiddleware",
+    "enterprise_portal.bridge_connection.ScopedClientMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]

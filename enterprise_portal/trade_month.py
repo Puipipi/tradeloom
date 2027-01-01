@@ -38,7 +38,7 @@ class _ExpenseGroup:
         return comparable, self.budget, comparable - self.budget, "部分已填" if self.missing else "全部已填"
 
 
-def month_book(user, month, *, include_rates=False, evidence=None):
+def month_book(user, month, *, include_rates=False, evidence=None, prepare=None):
     if not re.fullmatch(r"(?:20[0-9]{2}|2100)-(?:0[1-9]|1[0-2])", month):
         return HttpResponseBadRequest("请选择要导出的记账月份。")
     from openpyxl import Workbook
@@ -225,6 +225,8 @@ def month_book(user, month, *, include_rates=False, evidence=None):
         for column in money_columns:
             comparison.cell(row, column).number_format = "#,##0.00####"
     comparison.auto_filter.ref = comparison.dimensions
+    if prepare is not None:
+        prepare(book)
     out = BytesIO()
     book.save(out)
     response = HttpResponse(out.getvalue(), content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")

@@ -157,6 +157,7 @@ def _arrivals(snapshot):
 
 
 def production_queue(owner, today, *, stoppages=None, arrivals=False):
+    from .bridge_effective import report_orders, report_state
     from .models import TradeOrder, TradeStep
     active = TradeStep.objects.filter(order__owner=owner, kind__in=("contract", "material")).values("order_id")
     # Use the latest shipment, as state() and the owner dashboard do.
@@ -166,8 +167,8 @@ def production_queue(owner, today, *, stoppages=None, arrivals=False):
               .prefetch_related("steps").order_by("due", "number"))
     rows = []
     windows = MachineWindows()
-    for order in orders.iterator(chunk_size=40):
-        snapshot = state(order)
+    for order in report_orders(orders).iterator(chunk_size=40):
+        snapshot = report_state(order)
         windows.collect(order, snapshot)
         line = readiness(order, snapshot, today, stoppages=stoppages)
         if line:

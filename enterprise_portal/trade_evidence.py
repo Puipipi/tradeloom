@@ -20,9 +20,10 @@ from .trade_payment_check import valid_payment
 
 
 TITLES = {"paper": "外部单据明细", "paper_check": "单据核对", "carton_limit": "箱重限制",
-          "supplier_progress": "供应商履约进度",
+          "supplier_progress": "供应商履约进度", "export_event": "出口履约记录",
           "idle":"停工登记", "idle_cancel":"停工撤回",
           "attachment":"凭据归档", "work_rate":"工价核算", "floor_move":"工序交出", "floor_receipt":"工序接收核对",
+          "floor_layout":"定置与动线", "floor_verify":"定置核实",
           "floor_check":"现场巡检", "floor_review":"整改和复查", "route_template":"另存工艺路线"}
 EXTRA = {"result": "处理结果", "process_basis": "签约工艺依据", "proof_results": "产前样核对结果",
          "mark_rows": "箱唛", "inspection": "到货检查", "snapshot": "核对时的明细", "row": "原单明细",
@@ -33,18 +34,22 @@ EXTRA = {"result": "处理结果", "process_basis": "签约工艺依据", "proof
 TOPICS = (("客户与报价", "lead offer labor cost draft"),
           ("合同与样品", "contract proof sample parcel design trial precheck"),
           ("采购与收料", "material supplier_progress stock remnant reuse payable settle"),
-          ("生产与抽检", "review plan report work_rate quality floor_move floor_receipt floor_check floor_review "
+          ("生产与抽检", "review plan report work_rate quality floor_layout floor_verify floor_move floor_receipt floor_check floor_review "
                        "idle idle_cancel route_template assign"),
-          ("装箱与出运", "pack ship transport transit release booking_info customs_info invoice_info freight carton_limit"),
-          ("收付款", "payment bank_review cash_review"), ("争议与追偿", "lot_link complaint claim"),
+          ("装箱与出运", "pack ship transport transit release booking_info customs_info invoice_info freight carton_limit export_event"),
+          ("收付款", "payment bank_review cash_review finance_review bl_collection"), ("争议与追偿", "lot_link complaint claim"),
           ("外部单据", "paper paper_check attachment"))
 TOPIC_BY_KIND = {kind: title for title, kinds in TOPICS for kind in kinds.split()}
 RELATED = {
+    "export_event": {"label":"履约事项", "day":"实际发生日期", "reference":"关联凭据", "note":"登记依据",
+                     "source_step":"关联记录号", "replaces":"更正记录号"},
     "supplier_progress": {"vendor": "供应商", "purchase": "采购单号", "lines": "物料记录号",
                           "sample_due": "打样截止日", "sample_done": "打样完成日",
                           "production_due": "生产截止日", "production_done": "生产完成日",
                           "dispatch_due": "发货截止日", "dispatch_done": "发货完成日",
                           "progress_note": "核对依据或本次跟进结果"},
+    "bl_collection": {"copy_ref":"提单副本编号", "copy_day":"交副本日期", "outstanding":"催收时待收金额", "currency":"币种"},
+    "finance_review": {"payment_id":"流水记录号", "decision":"核销结论", "reason":"核销依据"},
     "cash_review": {"payments": "已核流水记录号", "balance": "复核时合同额减实收"},
     "release": {"paid_at_release": "放单时实收", "copy_ref": "提单副本凭据", "copy_day": "交副本日期"},
     "precheck": {"designs": "核对时款式记录号", "missing": "还缺依据"},
@@ -58,7 +63,7 @@ TYPES = ("销售合同", "客户确认与来信", "产前样", "来料检验", "
 
 
 class FileForm(forms.Form):
-    category = forms.ChoiceField(label="归档类别", choices=[(k,k) for k in TYPES])
+    category = forms.ChoiceField(label="归档类别", choices=[(k,k) for k in TYPES + ("订舱单", "进仓凭据", "磅单", "装船凭据")])
     reference = forms.CharField(label="单号、款号、批号或箱号及说明", max_length=150)
     attachment = OriginalFileField(label="原件（PDF、JPG 或 PNG，最大 8 MB）",
                                    widget=forms.FileInput(attrs={"accept":".pdf,.jpg,.jpeg,.png"}))
@@ -124,13 +129,11 @@ def describe(step):
             from .trade_site_checks import Check, Review
             check_field = (Check if step.kind == "floor_check" else Review).base_fields.get(key)
             label = check_field.label if check_field else "日期" if key == "day" else None
-        if step.kind in ("floor_move", "floor_receipt"):
-            from .trade_floor import Move, Receive
-            if key == "route":
-                label = "交接路线"
-            else:
-                item_field = (Move if step.kind == "floor_move" else Receive).base_fields.get(key)
-                label = item_field.label if item_field else None
+        if step.kind in ("floor_move", "floor_receipt", "floor_layout", "floor_verify"):
+            from .trade_floor import Layout, Move, Receive, Verify
+            model = {"floor_move": Move, "floor_receipt": Receive, "floor_layout": Layout, "floor_verify": Verify}
+            item_field = model[step.kind].base_fields.get(key)
+            label = item_field.label if item_field else {"route": "交接路线", "layout": "定置编号", "zone": "分区"}.get(key)
         if step.kind == "work_rate":
             label = {"report_id":"日报编号", "payee":"个人或班组", "shift":"班次", "method":"计价方式",
                      "wage_rate":"单价", "quantity":"计价数量", "amount":"工钱（元）", "evidence":"依据"}.get(key)

@@ -123,7 +123,7 @@ class MonthEvidence:
         return {key: "货代流水或收付款原件的编号写法不一致，请核对原件归属" for key in keys
                 if len(spellings[key[0], key[2].strip().casefold()]) > 1}
 
-    def write(self, output, workbook):
+    def write(self, output, workbook, *, handoff=None):
         conflicts, latest = self.lookup()
         freight_issues = self._freight_issues(latest)
         notes = [f"{self.month} 月度凭证清单（内部核对）",
@@ -157,6 +157,8 @@ class MonthEvidence:
                         reason = "原件格式、大小或版本待核对"
                 if reason:
                     notes.append(f"{source}　未附　{reason}")
+                    if handoff is not None:
+                        handoff.omitted(step_id, reason)
                     continue
                 count += 1
                 if count > MAX_FILES or output.tell() + size > MAX_BYTES:
@@ -166,6 +168,8 @@ class MonthEvidence:
                     step_id=pk, step__order_id=key[0], step__order__owner=self.owner, step__kind="attachment")
                 name = f"originals/{count:04}.{suffix}"
                 archive.writestr(name, bytes(raw))
+                if handoff is not None:
+                    handoff.included(step_id, name, edition, raw)
                 notes.append(f"{source}　已附　{data['category']} 第 {edition} 版　{name}")
                 if step_id in self.freight:
                     currency, amount = self.freight[step_id]
@@ -188,6 +192,8 @@ class MonthEvidence:
                     if len(sources) > 1:
                         notes.append("同单同额、编号不同，请核对是否重复登记。" + "、".join(sources))
             notes.append(f"共附 {count} 份，未附 {len(self.entries) - count} 条。")
+            if handoff is not None:
+                handoff.finish(archive, notes, workbook)
             archive.writestr("index.txt", "\n".join(notes).encode("utf-8-sig"))
         if output.tell() > MAX_BYTES:
             raise PackLimit

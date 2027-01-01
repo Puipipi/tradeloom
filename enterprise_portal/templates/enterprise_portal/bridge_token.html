@@ -1,0 +1,5 @@
+{% csrf_token %}
+<input type="hidden" name="revision" value="{{ conn.revision|default:'0' }}">
+<input type="hidden" name="version" value="{{ queue.version|default:'0' }}">
+{% if card %}<input type="hidden" name="key" value="{{ card.key }}"><input type="hidden" name="approval" value="{{ card.digest }}">{% endif %}
+{% if explicit %}<label class="check"><input type="checkbox" name="confirm" value="yes" required>{{ explicit }}</label>{% else %}<input type="hidden" name="confirm" value="yes">{% endif %}

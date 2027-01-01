@@ -1,0 +1,75 @@
+{% load l10n %}
+<section id="comparison" aria-labelledby="comparison-title">
+  <div class="bar">
+    <h2 id="comparison-title">{{ t.focus.month }} · {{ t.currency }} 收支</h2>
+    <a href="{{ t.chart }}">返回十二个月走势</a>
+  </div>
+  <p>计入 {{ d.orders }} 张订单的 {{ d.count }} 笔流水，净额 <strong>{{ t.focus.amounts.3 }} {{ t.currency }}</strong>。<a href="#movements">逐笔查看</a></p>
+  {% if t.alternatives %}
+    <form class="bar" method="get" action="#comparison">
+      <input type="hidden" name="report" value="turnover">
+      <input type="hidden" name="currency" value="{{ t.currency }}">
+      <input type="hidden" name="through" value="{{ t.through|date:'Y-m-d' }}">
+      <input type="hidden" name="month" value="{{ t.focus.month }}">
+      <label>与哪个月比较 <select name="compare" required>
+        {% for option in t.alternatives %}<option value="{{ option }}"{% if option == t.other.month %} selected{% endif %}>{{ option }}</option>{% endfor %}
+      </select></label>
+      <button class="primary">生成对比表</button>
+      {% if t.other %}<a href="{{ t.swap }}">交换月份</a><a href="{{ t.focus.url }}">只看本期</a>{% endif %}
+    </form>
+  {% elif t.partial %}<p>该月尚未结束或截止日期未覆盖整月，仅展示已有记录。请选择完整月份进行比较。</p>
+  {% else %}<p>本期内还没有其他完整月份的同币种流水可供比较。</p>{% endif %}
+  {% if t.other %}
+    <div class="scroll">
+      <table aria-label="两个月的收支和经营记录对比">
+        <thead><tr><th>项目</th><th>本期 {{ t.focus.month }}</th><th>对照 {{ t.other.month }}</th><th>本期减对照</th></tr></thead>
+        <tbody>{% for label,current,base,change in t.comparison %}
+          <tr><th scope="row">{{ label }}</th><td>{{ current|default_if_none:"无记录" }}</td>
+            <td>{{ base|default_if_none:"无记录" }}</td><td>{{ change|default_if_none:"—" }}</td></tr>
+        {% endfor %}</tbody>
+      </table>
+    </div>
+    <p>收藏仅保存本账号的币种、月份和截止日期。再次打开会按当前记录重算，后补的流水可能改变结果。</p>
+    {% if t.save_ticket %}
+    <form method="post" action="?report=turnover-pin">{% csrf_token %}
+      <button name="ticket" value="{{ t.save_ticket }}">{% if t.saved %}替换已收藏的对比{% else %}收藏这组对比{% endif %}</button>
+    </form>
+    {% else %}<p role="status">这组对比已收藏。</p>{% endif %}
+  {% else %}
+    <p>报工人时 {{ t.focus.facts.hours|default_if_none:"无记录" }} · 零售价观察 {{ t.focus.facts.observations|default:"无记录" }}</p>
+  {% endif %}
+  <small>人时按该币种全部订单的日报日期统计。零售价观察按同币种市场记录的观察日期统计，和有流水的订单不一定相关。无记录时不算差额。</small>
+  {% if t.focus.facts.excluded or t.other.facts.excluded %}<p>所选期间有日期或人时异常的日报，未计入人时合计。</p>{% endif %}
+  {% if t.focus.facts.recent %}
+  <details><summary>本期最近的零售价观察（最多 3 条）</summary>
+    {% for sample in t.focus.facts.recent %}
+    <p>{{ sample.day|date:"Y-m-d" }} · {{ sample.market }} · {{ sample.store }} · {{ sample.item }} · {{ sample.spec }}
+      · 每包 {{ sample.amount|floatformat:"-6" }} {{ sample.unit }} · {{ sample.price|floatformat:"-6" }} {{ t.currency }}
+      <a href="?report=retail&amp;series={{ sample.pk|unlocalize }}">核对同店同款价格记录</a></p>
+    {% endfor %}
+  </details>
+  {% endif %}
+</section>
+{% if d.picked %}
+<section id="posting" tabindex="-1" aria-labelledby="posting-title">
+  <h2 id="posting-title">流水 #{{ d.picked.pk|unlocalize }} · {{ d.picked.number }}</h2>
+  <p>{{ d.picked.day }} · {{ d.picked.direction }} · {{ d.picked.amount }} {{ t.currency }}</p>
+  <p>{{ d.picked.customer }} · {{ d.picked.market|default:"市场未填" }} · 凭据 {{ d.picked.ref|default:"未登记" }}</p>
+  <nav class="tabs"><a href="{{ d.back }}">返回原流水位置</a><a href="{{ d.picked.order_url }}">核对原单到账与支出</a></nav>
+</section>
+{% endif %}
+<section id="movements" aria-labelledby="movements-title">
+  <div class="bar"><h2 id="movements-title">{{ t.focus.month }} · {{ t.currency }} 流水</h2><a href="{{ t.selection }}">返回月份对比</a></div>
+  <div class="scroll"><table>
+    <thead><tr><th>实际日期</th><th>订单</th><th>客户</th><th>市场</th><th>方向</th><th>金额</th></tr></thead>
+    <tbody>{% for row in d.records %}
+      <tr id="movement-{{ row.pk|unlocalize }}" tabindex="-1"><td>{{ row.day }}</td>
+        <td><a href="{{ row.url }}"{% if row.pk == d.picked.pk %} aria-current="true"{% endif %}>{{ row.number }} · #{{ row.pk|unlocalize }}</a></td>
+        <td>{{ row.customer }}</td><td>{{ row.market|default:"未填" }}</td><td>{{ row.direction }}</td><td>{{ row.amount }}</td></tr>
+    {% endfor %}</tbody>
+  </table></div>
+  {% if d.pages > 1 %}<nav class="tabs" aria-label="流水分页">
+    {% if d.previous %}<a href="{{ d.previous }}">上一页</a>{% endif %}第 {{ d.page }} / {{ d.pages }} 页
+    {% if d.next %}<a href="{{ d.next }}">下一页</a>{% endif %}
+  </nav>{% endif %}
+</section>

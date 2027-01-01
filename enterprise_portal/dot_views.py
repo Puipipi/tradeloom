@@ -78,6 +78,12 @@ def _duplicate(rules, role, clock, prompt):
     return rules.filter(enabled=True, kind="daily", role=role, clock=clock, prompt=prompt).exists()
 
 
+def _single_command(request, allowed):
+    # A receipt must never double as a claim or as permission for a manual retry.
+    return (not request.FILES and set(request.POST) <= allowed | {"csrfmiddlewaretoken"}
+            and all(len(values) == 1 for _, values in request.POST.lists()))
+
+
 @transaction.atomic
 def _change(request):
     user, data = request.user, request.POST
@@ -175,8 +181,12 @@ def automation(request):
     number = request.GET.get("runs_page")
     error = ""
     if request.method == "POST":
-        error = _change(request)
         action = request.POST.get("action")
+        if "retry" in request.POST.getlist("action") and not _single_command(
+                request, {"action", "id", "run", "attempt"}):
+            error = "重试请求包含重复或多余的字段，未重试。请刷新记录后再操作。"
+        else:
+            error = _change(request)
         if action in ("retry", "cancel_once", "skip_today"):
             # The row keeps its original creation time on retry. Find it even if the page has shifted.
             key = {"event": request.POST.get("day")} if action == "skip_today" else {"pk": request.POST.get("run")}
@@ -290,6 +300,27 @@ def claim(user, now):
     return None
 
 
+@transaction.atomic
+def _accept_receipt(user, receipt, status, now):
+    # Run IDs and retry tokens are unique separately. Resolve before filtering
+    # by state so even a closed run's replay cannot settle a different root.
+    try:
+        run = (DotRun.objects.select_for_update(of=("self",)).select_related("rule")
+               .only("pk", "retry_receipt", "status", "claimed", "rule__kind")
+               .get(Q(pk=receipt) | Q(retry_receipt=receipt), rule__owner=user))
+    except (DotRun.DoesNotExist, DotRun.MultipleObjectsReturned):
+        return False
+    if ((run.retry_receipt or run.pk) != receipt or run.status != "sending"
+            or not run.claimed or run.claimed < now - ACK_TIMEOUT):
+        return False
+    if ((status == "queued" and run.rule.kind != "daily")
+            or (status == "notified" and run.rule.kind != "mail")):
+        return False
+    run.status = status
+    run.save(update_fields=["status"])
+    return True
+
+
 def _desktop_allowed(request):
     return _owner(request) and request.headers.get("X-TradeLoom-Revision") == ui_policy_snapshot(request.user)["ui_revision"]
 
@@ -303,9 +334,10 @@ def desktop(request):
     user = request.user
     if request.method == "GET":
         return JsonResponse({"token": get_token(request), "enabled": _active_rules(user, _binding(user)).exists()})
-    if len(request.POST.getlist("action")) != 1:
-        return JsonResponse({"ok": False}, status=400)
     action = request.POST.get("action")
+    fields = {"action", "id", "status"} if action == "ack" else {"action"}
+    if request.GET or not _single_command(request, fields):
+        return JsonResponse({"ok": False}, status=400)
     if action == "claim":
         # Never hold up a due task on the (potentially slow) mailbox connection.
         now = timezone.now()
@@ -326,23 +358,14 @@ def desktop(request):
         if not still_current():
             return JsonResponse({"ok": False}, status=403)
         return JsonResponse({"job": claim(user, timezone.now()), "warning": warning})
-    if action == "ack" and len(request.POST.getlist("status")) == 1:
+    if action == "ack":
         status = request.POST.get("status")
         if status in ("not_sent", "unconfirmed", "queued", "notified"):
-            kind = "mail" if status == "notified" else "daily"
-            receipts = request.POST.getlist("id")
-            if len(receipts) != 1 or not re.fullmatch(r"[0-9a-f]{32}", receipts[0]):
+            receipt = request.POST.get("id", "")
+            if not re.fullmatch(r"[0-9a-f]{32}", receipt):
                 return JsonResponse({"ok": False}, status=400)
-            receipt = receipts[0]
-            # Match the history/inbox timeout even if no desktop has polled since the claim.
             now = timezone.now()
-            runs = DotRun.objects.filter(
-                Q(pk=receipt, retry_receipt__isnull=True) | Q(retry_receipt=receipt),
-                rule__owner=user, status="sending", claimed__gte=now - ACK_TIMEOUT,
-            )
-            if status in ("queued", "notified"):
-                runs = runs.filter(rule__kind=kind)
-            accepted = bool(runs.update(status=status))
+            accepted = _accept_receipt(user, receipt, status, now)
             # The next claim still checks dates, mailbox binding and ownership
             # under its own lock. Never reserve a second task with this receipt.
             more = accepted and status in ("queued", "notified") and _ready_pending(

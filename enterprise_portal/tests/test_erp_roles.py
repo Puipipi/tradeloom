@@ -19,7 +19,7 @@ def sheet(color="red"):
     return SimpleUploadedFile("sheet.png", buf.getvalue())
 
 
-class ErpTests(EmailVerifiedTestCase):
+class ErpFixture(EmailVerifiedTestCase):
     setUpTestData = classmethod(flow.TradeHandoffTests.setUpTestData.__func__)
     step = flow.TradeHandoffTests.step
     step_url = flow.TradeHandoffTests.step_url
@@ -101,6 +101,8 @@ class ErpTests(EmailVerifiedTestCase):
         self.submit("review", dict(decision="核对通过", note="逐项核对", sample="样"))
         self.assertTrue(state(self.order)["approved"])
 
+
+class ErpTests(ErpFixture):
     def test_full_order_through_reconciliation_and_refund(self):
         self.approved()
         self.step("contract", contract="C1", amount=600, deposit=0, balance_date=day(6), terms="模拟")

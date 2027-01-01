@@ -22,7 +22,7 @@ from .policy import can_view_business_workflows
 from .save_confirmation import confirmed_redirect, consume_confirmation
 from .trade_forms import DUTIES
 from .trade_supply import SupplyForm, credential_dates, find_material, material_name, supplier_search
-from .trade_staff import PeriodForm, StaffingTrial, availability, covering
+from .trade_staff import PeriodForm, SkillReview, StaffingTrial, availability, covering, current_assessment, with_reviews
 
 BOOKS = {
     "suppliers": ("找供应商", "供应商", ("待核实","已询价","已收样","合作中","暂停合作")),
@@ -81,6 +81,12 @@ def card_for(owner,book,pk):
 def directory(request, book):
     if book not in BOOKS or not can_view_business_workflows(request.user):
         raise PermissionDenied
+    if book == "staff":
+        if any(len(request.GET.getlist(k)) > 1 for k in ("directory", "edit", "staffing", *StaffingTrial.base_fields)):
+            raise PermissionDenied
+        if any(len(values) != (len(set(values)) if key == "skill_tags" else 1)
+               for key, values in request.POST.lists()):
+            raise PermissionDenied
     title,label,states=BOOKS[book]
     target=None
     if request.GET.get("order") and book=="suppliers":
@@ -130,12 +136,16 @@ def directory(request, book):
                 data = data.copy()
                 for key in ("notes", "area", "next_day"):
                     data.setdefault(key, getattr(selected, key) or "")
+    if book == "staff" and not selected:
+        seed["status"] = "候选"
     form=Card(book,data,instance=selected,initial=seed)
     supply = SupplyForm(selected, data) if book == "suppliers" else None
     period = PeriodForm(data, instance=getattr(selected, "period", None)) if book == "staff" else None
+    assessment = SkillReview(data) if book == "staff" else None
+    assessment_valid = assessment is None or assessment.is_valid()
     extra = supply or period
     extra_valid = extra is None or extra.is_valid()
-    if request.method=="POST" and form.is_valid() and extra_valid:
+    if request.method=="POST" and form.is_valid() and extra_valid and assessment_valid:
         try:
             with transaction.atomic():
                 row=form.save(commit=False)
@@ -150,6 +160,9 @@ def directory(request, book):
                     row.save()
                     if extra and any(key in data for key in extra.fields):
                         extra.save_for(row)
+                    if assessment is not None:
+                        persisted = TradeContact.objects.select_related("period").get(pk=row.pk, owner=request.user, kind="staff")
+                        assessment.save_for(persisted)
                     url = f"{request.path}?directory={book}&saved=1{edit_suffix if selected else suffix}"
                     return confirmed_redirect(request, url, key="directory_" + book)
         except IntegrityError:
@@ -165,7 +178,7 @@ def directory(request, book):
         material = material_name(request.GET.get("material", ""))
     staffing = estimate = None
     if period:
-        cards = cards.select_related("period")
+        cards = with_reviews(cards)
         staffing = StaffingTrial(request.GET if "staffing" in request.GET else None)
         if staffing.is_valid():
             estimate = staffing.estimate(cards)
@@ -189,12 +202,15 @@ def directory(request, book):
         for card in page:
             card.date_notice = credential_dates(card)
     jobs=[]
-    jobs_page = staff_query = None
+    jobs_page = staff_query = reviews = None
     if book=="staff":
         from django.http import QueryDict
         from .models import TradeAssignment
         now = timezone.localdate()
+        if selected:
+            reviews = Paginator(selected.staff_reviews.all(), 12).get_page(request.GET.get("review_page"))
         for member in page:
+            member.assessment = current_assessment(member)
             member.unavailable = availability(member, now, now)
         assignments = (TradeAssignment.objects.filter(order__owner=request.user)
                        .select_related("order", "member").only("order__number", "member__username", "duty")
@@ -209,7 +225,8 @@ def directory(request, book):
         supplier_edit_version=(data.get("version", "") if data is not None else getattr(selected, "version", "")),
         supply=supply, attention=attention, material=material, supply_note=supply_note, period=period,
         staffing=staffing, estimate=estimate, jobs_page=jobs_page, staff_query=staff_query,
-        links=links,selected=selected,expanded=bool(selected or seed or form.errors or (extra and extra.errors) or book=="staff" and not page.paginator.count),
+        assessment=assessment, staff_reviews=reviews,
+        links=links,selected=selected,expanded=bool(selected or (seed and book != "staff") or form.errors or (extra and extra.errors) or (assessment and assessment.errors) or book=="staff" and not page.paginator.count),
         page=page,q=q,inactive=INACTIVE,today=timezone.localdate(),jobs=jobs,
         saved=consume_confirmation(request, key="directory_" + book)))
 

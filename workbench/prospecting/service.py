@@ -667,11 +667,16 @@ def advance(search_id, *, owner=None, recheck_pass=None):
             "contact": _has_contact(c.evidence),
         }
     search.frontier.sort(key=lambda t: -ranking(search, t))
-    margin, next_index, model_note = (
-        local_model.assess(companies, search.frontier)
-        if companies
-        else ({}, None, "无新增公司证据，未重复评估")
-    )
+    margin, next_index, model_note = {}, None, "无新增公司证据，未重复评估"
+    if companies:
+        use_model = True
+        if owner is not None:
+            from enterprise_portal.prospect_budget import current
+            use_model = current(owner)[0] != "rules"
+        if use_model:
+            margin, next_index, model_note = local_model.assess(companies, search.frontier)
+        else:
+            model_note = "按搜客设置使用本地规则，未调用本机模型"
     for c in companies:
         if c.pk in margin:
             c.assessment["model"] = margin[c.pk]

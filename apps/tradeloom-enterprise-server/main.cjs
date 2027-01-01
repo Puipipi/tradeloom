@@ -787,16 +787,16 @@ function missingAppNotice(dataRoot) {
 function packagedServiceState(packageRoot, dataRoot) {
   // Read the list from the package only. Two RCs can have the same marketing version.
   const assets = path.join('enterprise_portal', 'desktop-assets-v14.json')
-  const read = (root, file, limit = 4 * 1024 * 1024) => {
+  const read = (root, file, limit = 4 * 1024 * 1024, allowEmpty = false) => {
     const name = path.join(root, file)
     const info = fs.statSync(name, { throwIfNoEntry: false })
-    if (!info?.isFile() || info.size < 1 || info.size > limit) throw new Error('Invalid application file')
+    if (!info?.isFile() || (!allowEmpty && info.size < 1) || info.size > limit) throw new Error('Invalid application file')
     return fs.readFileSync(name)
   }
   let expected
   try {
     const marker = read(packageRoot, assets, 16384)
-    const { desktop, required } = JSON.parse(marker.toString('utf8'))
+    const { desktop, required, updateFiles, businessIndex } = JSON.parse(marker.toString('utf8'))
     const minimum = [
       'enterprise_portal/templates/enterprise_portal/service_home.html',
       'enterprise_portal/portable_canvas.py',
@@ -878,6 +878,20 @@ function packagedServiceState(packageRoot, dataRoot) {
       'workbench/static/workbench/inquiry-transcript.js',
     ]
     const extraAssets = [
+      'enterprise_portal/static/enterprise_portal/deadlines.js',
+      'enterprise_portal/static/enterprise_portal/journey-return.js',
+      'enterprise_portal/static/enterprise_portal/material-preview.js',
+      'enterprise_portal/static/enterprise_portal/material-surface.js',
+      'enterprise_portal/static/enterprise_portal/panel-snapshot.js',
+      'enterprise_portal/static/enterprise_portal/stock-entry-readonly.js',
+      'enterprise_portal/static/enterprise_portal/swatch-search.js',
+      'enterprise_portal/static/enterprise_portal/trade-demand.js',
+      'enterprise_portal/static/enterprise_portal/workflow-record-target.js',
+      'workbench/static/workbench/artifact-browser.js',
+      'workbench/static/workbench/delivery-return.js',
+      'workbench/static/workbench/enterprise-customer.js',
+      'workbench/static/workbench/intake.js',
+      'workbench/static/workbench/owner-customer-followup.js',
       'workbench/static/workbench/inquiry-transcript.js',
       'enterprise_portal/static/enterprise_portal/workbench-workflow-canvas.js',
       'enterprise_portal/static/enterprise_portal/workbench-workflow-node-editor.js',
@@ -903,11 +917,30 @@ function packagedServiceState(packageRoot, dataRoot) {
     ]
     if (desktop !== '6.18.0-rc.61' || !Array.isArray(required) || required.length > 192 ||
         !minimum.every(file => required.includes(file)) ||
-        required.some(file => typeof file !== 'string' ||
+        !Array.isArray(updateFiles) || updateFiles.length !== 84 ||
+        !updateFiles.includes('enterprise_portal/static/enterprise_portal/stock-entry-readonly.js')) return 'incomplete'
+    // The RC61 additions are mandatory. Keep the original list's independent 192-file bound.
+    const files = [...required, ...updateFiles]
+    if (files.some(file => typeof file !== 'string' ||
           !extraAssets.includes(file) &&
           !/^(?:enterprise_portal|workbench)\/(?:[a-z0-9_-]+\/)*[a-z0-9_-]+\.(?:html|css|py)$/.test(file)) ||
-        new Set(required).size !== required.length) return 'incomplete'
-    expected = new Map([[assets, marker], ...required.map(file => [file, read(packageRoot, file)])])
+        new Set(files).size !== files.length) return 'incomplete'
+    // New launchers need the complete business inventory. Never let a missing
+    // list silently fall back to the older, partial v14 minimum.
+    const inventory = 'enterprise_portal/desktop-business-v1.txt'
+    const index = read(packageRoot, inventory, 65536)
+    const body = index.toString('utf8').replace(/\r\n/g, '\n')
+    if (!body.endsWith('\n')) return 'incomplete'
+    const names = body.slice(0, -1).split('\n')
+    const allowed = /^(?:manage\.py|config\/(?:[a-z0-9_-]+\/)*[a-z0-9_-]+\.py|(?:enterprise_portal|workbench)\/(?:[a-z0-9_-]+\/)*[a-z0-9_-]+\.(?:html|css|py)|(?:enterprise_portal|workbench)\/static\/(?:[a-z0-9_-]+\/)*[a-z0-9_-]+\.(?:js|svg)|workbench\/(?:native_artifact_validator\.mjs|workflow_definition_validator\.mjs|intent\/(?:prompt\.md|rules\.json)))$/
+    const seen = new Set(files)
+    if (names.length > 1024 || names.some((name, i) => name.length > 240 || !allowed.test(name) ||
+        seen.has(name) || (i > 0 && name <= names[i - 1]))) return 'incomplete'
+    const payload = [...required, '', ...updateFiles, ''].join('\n') + '\n' + body
+    if (require('node:crypto').createHash('sha256').update(payload).digest('hex') !== businessIndex) return 'incomplete'
+    expected = new Map([[assets, marker], [inventory, index]])
+    for (const file of files) expected.set(file, read(packageRoot, file))
+    for (const file of names) expected.set(file, read(packageRoot, file, undefined, file.endsWith('/__init__.py')))
   } catch { return 'incomplete' }
   // Initial launch checks the package only. The branch opening a service
   // checks its private copy immediately before requesting upgrade consent.
@@ -916,7 +949,7 @@ function packagedServiceState(packageRoot, dataRoot) {
   const installed = path.join(dataRoot, 'app')
   try {
     for (const [name, data] of expected) {
-      if (!data.equals(read(installed, name, data.length))) return 'upgrade'
+      if (!data.equals(read(installed, name, data.length, data.length === 0))) return 'upgrade'
     }
   } catch { return 'upgrade' }
   return 'current'

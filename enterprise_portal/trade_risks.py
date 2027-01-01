@@ -6,7 +6,7 @@ from django.core.paginator import Paginator
 from django.db.models.fields.json import KeyTextTransform
 
 from .models import TradeOrder, TradeStep
-from .trade_cash import installments
+from .trade_cash import installments, payable_hold
 from .trade_equipment import stopped_stations
 from .trade_logic import show, state
 from .trade_readiness import MACHINE_CONFLICT, MachineWindows, readiness, receipt_conflicts
@@ -59,20 +59,30 @@ def assess(order, snapshot, today, *, stoppages=None):
             timing="已逾期" if day<today else "今天到期" if day==today else "一周内到期"
             flag(int(day>today),day,f"{label}{timing} · {show(amount)} {currency}",tab)
 
-    if snapshot.get("payment_issue"):
-        flag(0,today,snapshot["payment_issue"],"payment")
+    adjustments = snapshot.get("adjustments", {})
+    issue = snapshot.get("payment_issue")
+    if issue or adjustments.get("ar_hold"):
+        flag(0, today, issue or "销售红字及实际退款待核对", "payment")
     else:
-        for day,amount,name in installments(contract,snapshot["paid"]):
+        for day,amount,name in installments(contract, snapshot["paid"], balance=snapshot.get("balance")):
             money(day,amount,"应收"+name,"payment",order.currency)
     if snapshot["pending_cash"]:
         flag(0, today, "放单后到账或退款待逐笔复核", "payment")
-    if snapshot["excess"]:
-        flag(0,today,"到账超过合同额，请核对收款","payment")
-    for bill in snapshot["obligations"].values():
+    if snapshot["excess"] and not adjustments.get("ar_hold"):
+        message = "到账超过调整后应收，请核对收款和退款" if adjustments.get("ar") else "到账超过合同额，请核对收款"
+        flag(0,today,message,"payment")
+    held = False
+    for pair, bill in snapshot["obligations"].items():
+        if payable_hold(snapshot, pair):
+            flag(0, today, bill["label"] + " · 退货和应付调整待核对", "payable")
+            held = True
+            continue
         money(bill["advance_due"],bill["advance_open"],bill["label"]+" · 应付定金","payable","CNY")
         money(bill["due"],bill["balance_open"],bill["label"]+" · 应付尾款","payable","CNY")
-    if snapshot["can_release"]:
-        flag(1,today,"已满足放单条件，请人工核对","release")
+    if not held and payable_hold(snapshot):
+        flag(0, today, "采购退货和应付调整待核对", "payable")
+    if snapshot["can_release"] and not issue and not adjustments.get("ar_hold"):
+        flag(1,today,"账面金额相符，请核对银行实收、核销和放单条件","release")
     events.sort(key=lambda e:(e["level"],e["when"]))
     level=events[0]["level"] if events else 2
     return dict(pk=order.pk,number=order.number,customer=order.customer,receipt_conflicts=conflicts,
@@ -83,6 +93,7 @@ def assess(order, snapshot, today, *, stoppages=None):
 
 def board(owner,today,params):
     from django.db.models import Q
+    from .bridge_effective import report_orders, report_state
     # Unsigned work can occupy the same unit, but only signed orders belong on this board.
     relevant=TradeStep.objects.filter(Q(kind="contract") | Q(kind="plan", details__machine_snapshot__isnull=False),
                                       order__owner=owner).values("order_id")
@@ -94,8 +105,8 @@ def board(owner,today,params):
     rows=[]
     windows=MachineWindows()
     stoppages=None
-    for order in orders.iterator(chunk_size=40):
-        snapshot=state(order)
+    for order in report_orders(orders).iterator(chunk_size=40):
+        snapshot=report_state(order)
         windows.collect(order,snapshot)
         if not snapshot["contract"]:
             continue

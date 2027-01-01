@@ -482,6 +482,36 @@ def _fair_cost_notes(val, records, skipped, upload):
         raise ValidationError([recovery, *notes])
 
 
+def _plan_discrepancies(records, val):
+    """Cross-check the original plan. Never turn a cached carton range into a receipt."""
+    if not records or val(12, 6) != "箱号" or val(12, 14) != "箱数":
+        return
+    ranges = []
+    issues = []
+    for record in records:
+        n = record["number"]
+        cells = [val(n, c) for c in (6, 7, 14)]
+        if not any(cells):
+            continue
+        counts = [val(n, c) for c in (12, 13)]
+        if not all(re.fullmatch(r"[0-9]{1,12}", x) and int(x) > 0 for x in cells + counts):
+            issues.append(f"第 {n} 行的 F、G 箱号或 N 箱数缺失或不是正整数，请核实尾箱。")
+            continue
+        start, end, boxes, qty, pack = map(int, cells + counts)
+        if end - start + 1 != boxes or boxes != (qty + pack - 1) // pack:
+            issues.append(f"F{n} 至 G{n} 的箱号范围、N{n} 箱数与 L{n}、M{n} 计算结果不一致，请核实尾箱。")
+        if end >= start:
+            ranges.append((start, end, n))
+    previous = None
+    for start, end, n in sorted(ranges):
+        if previous and start <= previous[0]:
+            issues.append(f"第 {previous[1]} 行与第 {n} 行的箱号重叠，请先核对原生产单。")
+        if not previous or end > previous[0]:
+            previous = end, n
+    if issues:
+        records[0]["import_warnings"] = issues
+
+
 def extract(rows,tab, *, code_source=None, padded_codes=()):
     def val(n,c, *, limit=180):
         if n>len(rows) or c>len(rows[n-1]):
@@ -596,6 +626,7 @@ def extract(rows,tab, *, code_source=None, padded_codes=()):
             result[0]["context"] = warning + " · " + result[0]["context"]
         if tab == "design":
             check_rows(result)
+        _plan_discrepancies(result, val)
         if result and instructions:
             result[0]["packing_notes"] = instructions
         if result:
@@ -681,6 +712,9 @@ def extract(rows,tab, *, code_source=None, padded_codes=()):
         if result:
             measured = {operation(r["values"].get("process", "")) for r in result if "seconds" in r["values"]}
             result[0]["scope_gaps"] = list(sheet_scope(rows, measured))
+            if "实际" in val(5, 10) and "工价" in val(5, 10):
+                result[0]["import_warnings"] = [
+                    "J5 下方列有实际工价。请分开核对计时、计件和理论折损，不能用理论时薪直接结算。"]
     elif tab in ("design","cost") and val(3,4)=="产品描述" and val(3,14)=="装箱率":
         skipped = {}
         for n in range(4,513):

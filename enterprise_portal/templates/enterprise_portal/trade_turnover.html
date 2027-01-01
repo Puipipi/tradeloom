@@ -1,28 +1,85 @@
-<nav class="tabs"><a href="?report=risks">← 返回经营总览</a><a href="{% url 'enterprise-trade-shipping' %}">出货与收款 →</a></nav>
-<section>
-  <h2>近十二个月 · 截至 {{ today|date:"Y-m-d" }}</h2>
-  <p>按每笔登记的实际日期统计。净额为客户到账减退款、减实际支出。未到账的合同金额不计入。各币种分别看，本月还未结束。</p>
+<nav class="tabs"><a href="?report=risks">← 返回经营总览</a>
+  <a href="?report=cash_health">现金流与支出核对</a>
+  <a href="{% url 'enterprise-trade-shipping' %}">出货与收款 →</a></nav>
+{% if turnover.problem %}
+<section role="alert"><p>{{ turnover.problem }}</p>
+  {% if turnover.retry %}<p><a href="{{ turnover.retry }}">查看该期间可选的币种</a></p>{% endif %}
+  <a href="?report=turnover">重新查看每月收支</a>
+</section>
+{% else %}
+<section id="monthly">
+  <h2>近十二个月 · 截至 {{ turnover.through|date:"Y-m-d" }}</h2>
+  <form method="get" action="#monthly" class="bar">
+    <input type="hidden" name="report" value="turnover">
+    {% if turnover.currency %}<input type="hidden" name="currency" value="{{ turnover.currency }}">{% endif %}
+    <label>截止日期 <input type="date" name="through" min="2000-01-01" max="{{ today|date:'Y-m-d' }}" value="{{ turnover.through|date:'Y-m-d' }}" required></label>
+    <button>按日期查看{% if turnover.currency %} {{ turnover.currency }}{% endif %}</button>
+    {% if turnover.through != today %}<a href="?report=turnover{% if turnover.currency %}&amp;currency={{ turnover.currency|urlencode }}{% endif %}">回到今天</a>{% endif %}
+  </form>
+  {% if turnover.saved %}
+  <form method="post" action="?report=turnover-pin" class="bar">{% csrf_token %}
+    <a href="{{ turnover.saved_url }}">已保存的对比 · {{ turnover.saved.currency }} · {{ turnover.saved.month }} 与 {{ turnover.saved.compare }}（截至 {{ turnover.saved.through }}）</a>
+    <button name="ticket" value="{{ turnover.remove_ticket }}">取消收藏</button>
+  </form>
+  {% endif %}
+  <p>按登记的实际日期统计。收支净额为客户到账减退款、减实际支出。未到账的合同金额不计入，各币种分别看。点击图中圆点或表格月份核对流水。</p>
   {% if turnover.names %}
-    <nav class="tabs" aria-label="订单币种">{% for currency in turnover.names %}
-      <a href="?report=turnover&amp;currency={{ currency|urlencode }}"{% if currency == turnover.currency %} aria-current="page"{% endif %}>{{ currency }}</a>
+    <nav class="tabs" aria-label="订单币种">{% for currency,url in turnover.currencies %}
+      <a href="{{ url }}"{% if currency == turnover.currency %} aria-current="page"{% endif %}>{{ currency }}</a>
     {% endfor %}</nav>
     <div class="metrics">{% for name,amount in turnover.totals %}<div>{{ name }} · {{ turnover.currency }}<b>{{ amount }}</b></div>{% endfor %}</div>
     {% if turnover.excluded %}<p>本币种有待核对的记录。收支金额和月度笔数仅汇总可计入的流水。请在「出货与收款」核对原单，日期不明的记录无法归月。</p>{% endif %}
+    {% load static %}
+    <link rel="stylesheet" href="{% static 'enterprise_portal/turnover-chart.css' %}">
+    <div class="turnover-chart" data-turnover-chart>
+      <div class="turnover-chart__content">
+        <div class="turnover-chart__bar" hidden>
+          <button type="button" aria-haspopup="dialog" aria-expanded="false" data-chart-toggle>
+            <span class="turnover-chart__expand">展开图表</span><span class="turnover-chart__restore">收起图表</span>
+          </button>
+          <span>{{ turnover.currency }} · 截至 {{ turnover.through|default:today|date:"Y-m-d" }}</span>
+          {% if turnover.focus %}
+            <span>已选 {{ turnover.focus.month }}{% if turnover.other %} · 对比 {{ turnover.other.month }}{% endif %}</span>
+          {% else %}
+            <label hidden>高亮月份
+              <select data-chart-month>
+                <option value="">不标记</option>
+                {% for point in turnover.series reversed %}{% if point.count %}
+                <option value="{{ point.month }}" data-x="{{ point.x }}">{{ point.month }} · {{ point.amounts.3 }} {{ turnover.currency }}</option>
+                {% endif %}{% endfor %}
+              </select>
+            </label>
+          {% endif %}
+        </div>
+        <div class="turnover-chart__plot" role="region" aria-label="每月收支净额图，可滚动查看" tabindex="0"
+             {% if turnover.focus %}data-focus-x="{{ turnover.focus.x }}"{% endif %}>
     <figure class="retail-trend">
       <figcaption>每月收支净额（{{ turnover.currency }}） · 横线下方表示净流出，断开的月份暂无可计入的流水</figcaption>
-      <svg width="100%" viewBox="0 0 640 192" role="img" aria-label="按月查看收支净额。金额及笔数见下表">
+      <svg width="100%" viewBox="0 0 640 192" role="group" aria-label="按月查看收支净额。金额及笔数见下表">
         <path d="M12 86H628" stroke="currentColor" opacity=".45"/>
         <path d="{{ turnover.line }}" stroke="currentColor" stroke-width="2" fill="none"/>
         {% for point in turnover.series %}
-          {% if point.count %}<circle cx="{{ point.x }}" cy="{{ point.y }}" r="4" fill="currentColor"><title>{{ point.month }} · {{ point.amounts.3 }}</title></circle>{% endif %}
+          {% if point.count %}
+          <a href="{{ point.url }}" aria-label="查看 {{ point.month }} 流水，净额 {{ point.amounts.3 }} {{ turnover.currency }}">
+            <title>{{ point.month }} · {{ point.amounts.3 }}</title>
+            <circle cx="{{ point.x }}" cy="{{ point.y }}" r="16" fill="transparent"/>
+            <circle cx="{{ point.x }}" cy="{{ point.y }}" r="4" fill="currentColor"/>
+            {% if point == turnover.focus or point == turnover.other %}<circle cx="{{ point.x }}" cy="{{ point.y }}" r="8" fill="none" stroke="currentColor" stroke-width="2"/>{% endif %}
+          </a>
+          {% endif %}
           <text x="{{ point.x }}" y="182" font-size="12" text-anchor="middle" fill="currentColor">{{ point.month|slice:"2:" }}</text>
         {% endfor %}
       </svg>
     </figure>
+        </div>
+      </div>
+      <dialog class="turnover-chart__dialog" aria-label="每月收支净额（{{ turnover.currency }}）" aria-modal="true"></dialog>
+    </div>
+    <script src="{% static 'enterprise_portal/turnover-chart.js' %}" defer></script>
     <div class="scroll"><table>
       <thead><tr><th>月份</th><th>笔数</th><th>客户到账</th><th>退款</th><th>实际支出</th><th>收支净额</th></tr></thead>
       <tbody>{% for point in turnover.series reversed %}
-        <tr><th scope="row">{{ point.month }}{% if forloop.first %} · 本月{% endif %}</th>
+        <tr><th scope="row">{% if point.url %}<a href="{{ point.url }}"{% if point == turnover.focus %} aria-current="true"{% endif %}>{{ point.month }}</a>{% else %}{{ point.month }}{% endif %}{% if forloop.first %} · 截至 {{ turnover.through|date:"j" }} 日{% endif %}</th>
           {% if point.count %}<td>{{ point.count }}</td>{% for amount in point.amounts %}<td>{{ amount }}</td>{% endfor %}
           {% else %}<td colspan="5">暂无可计入的流水</td>{% endif %}
         </tr>
@@ -32,3 +89,7 @@
     <p>近十二个月尚未登记收支。在「出货与收款」打开订单，选择「到账与支出」即可登记。</p>
   {% endif %}
 </section>
+{% if turnover.focus %}{% include "enterprise_portal/turnover_review.html" with t=turnover d=turnover.detail %}{% endif %}
+<nav class="tabs" aria-label="其他经营走势"><a href="?report=risks#workshop">近两周工时与产量</a>
+  <a href="?report=retail">各市场零售价走势</a><a href="?report=styles">同类款式与成交价</a></nav>
+{% endif %}

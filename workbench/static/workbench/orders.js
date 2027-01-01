@@ -35,15 +35,23 @@
     if (className) element.className = className
     return element
   }
-  const showOrder = order => {
+  const showOrder = (order, localOrderUrl) => {
     results.replaceChildren()
     results.classList.add('has-order-results')
     const summary = node('header', undefined, 'order-result-head')
-    summary.append(node('h3', `订单 ${order.order_key}`), node('span', `来源匹配：${stateLabel(order.match_status)}`, 'order-match'))
+    const local = order.match_status === 'missing' && !order.candidates.length && localOrderUrl
+    const match = local ? '导入来源：未匹配' : `来源匹配：${stateLabel(order.match_status)}`
+    summary.append(node('h3', `订单 ${order.order_key}`), node('span', match, 'order-match'))
     results.append(summary)
     const candidates = node('section', undefined, 'order-section order-source-section')
-    candidates.append(node('h4', '来源候选'))
-    if (!order.candidates.length) candidates.append(node('p', '没有精确匹配的来源候选。'))
+    candidates.append(node('h4', local ? '本机订单' : '来源候选'))
+    if (local) {
+      const link = node('a', `打开本机订单 ${order.order_key}`)
+      link.href = localOrderUrl
+      const line = node('p')
+      line.append(link)
+      candidates.append(line)
+    } else if (!order.candidates.length) candidates.append(node('p', '没有精确匹配的来源候选。'))
     else {
       const list = node('ul')
       for (const candidate of order.candidates) {
@@ -99,7 +107,9 @@
     }
     results.append(erpSection)
   }
+  let latestSearch = 0
   const search = async key => {
+    const sequence = ++latestSearch
     status.textContent = '正在读取订单跟进记录…'
     results.replaceChildren()
     try {
@@ -109,6 +119,7 @@
         : globalThis.TradeLoomBusiness?.businessUrl(`/api/orders${query}`) || `/api/orders${query}`
       const response = await fetch(apiUrl, { headers: { Accept: 'application/json' }, credentials: 'same-origin', cache: 'no-store' })
       const body = await response.json()
+      if (sequence !== latestSearch) return
       if (!response.ok || body.ok !== true || body.order?.order_key !== key) {
         status.textContent = ({
           enterprise_session_required: '登录已失效，请重新登录后查询。',
@@ -117,11 +128,11 @@
         })[body.error_code] || '暂时无法读取订单跟进记录，请稍后重试。'
         return
       }
-      showOrder(body.order)
+      showOrder(body.order, body.local_order_url)
       status.textContent = '订单跟进读取完成。'
       history.replaceState(null, '', `${form.dataset.historyPath || '/business/orders'}?order_key=${encodeURIComponent(key)}`)
     } catch {
-      status.textContent = '暂时无法读取订单跟进记录，请稍后重试。'
+      if (sequence === latestSearch) status.textContent = '暂时无法读取订单跟进记录，请稍后重试。'
     }
   }
   form.addEventListener('submit', event => {

@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import os
 import re
+import stat
+import sys
+import time
 import xml.etree.ElementTree as ET
-import io
 from pathlib import Path
 from typing import Mapping
 
@@ -160,10 +163,44 @@ def write_staging_files(directory: Path, files: Mapping[str, bytes]) -> None:
             os.fsync(handle.fileno())
 
 
+def _staging_identity(staging: Path) -> tuple:
+    """Pin the generated directory and its flat file set across a short rename retry."""
+    def identity(path, kind):
+        info = path.lstat()
+        if not kind(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise DeliveryStorageError("Invalid delivery staging entry")
+        return info.st_dev, info.st_ino, info.st_ctime_ns, info.st_mtime_ns, info.st_size
+
+    directory = identity(staging, stat.S_ISDIR)
+    files = {path.name: identity(path, stat.S_ISREG) for path in staging.iterdir()}
+    return directory, files
+
+
 def publish_staging_directory(staging: Path, final: Path) -> None:
-    if final.exists():
-        raise DeliveryStorageError("Delivery version directory already exists")
-    os.replace(staging, final)
+    expected = _staging_identity(staging)
+    _, directory_inode, *_ = expected[0]
+    delays = iter((0.025, 0.05, 0.1, 0.2))
+    while True:
+        try:
+            final.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            raise DeliveryStorageError("Delivery version directory already exists")
+        try:
+            # Windows rename also refuses a destination created after the check.
+            os.rename(staging, final)
+            return
+        except OSError as error:
+            if sys.platform != "win32" or getattr(error, "winerror", None) not in (5, 32, 33):
+                raise
+            delay = next(delays, None)
+            # Never retry when the filesystem cannot identify the original directory.
+            if delay is None or not directory_inode:
+                raise
+            time.sleep(delay)
+            if _staging_identity(staging) != expected:
+                raise DeliveryStorageError("Delivery staging changed before publication") from error
 
 
 def stored_file_path(workflow_id: str, step_id: str, filename: str) -> str:

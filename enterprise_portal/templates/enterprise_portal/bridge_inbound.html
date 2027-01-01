@@ -1,0 +1,181 @@
+{% load static %}
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>带入销售订单 · 织贸</title>
+  <link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}">
+  <link rel="stylesheet" href="{% static 'enterprise_portal/bridge.css' %}">
+  {% include "enterprise_portal/live_permissions.html" %}
+</head>
+<body>
+<main class="bridge">
+  {% url 'enterprise-erp-bridge' as bridge_url %}
+  {% url 'enterprise-erp-inbound' as inbound_url %}
+  <header class="row">
+    <div class="expand">
+      <a href="{{ bridge_url }}?tab=orders">‹ 返回订单与单据</a>
+      <h1>{% if review %}核对销售订单{% else %}从 ERPNext 带入销售订单{% endif %}</h1>
+    </div>
+    {% if company %}<strong>{{ company }}</strong>{% endif %}
+  </header>
+  {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+
+  {% if not enabled %}
+    <section>
+      <h2>{% if company %}连接已暂停{% else %}尚未绑定 ERPNext 公司{% endif %}</h2>
+      <p>请先核实公司和连接状态，再读取销售订单。</p>
+      <a href="{{ bridge_url }}?tab=connection">打开连接设置 ›</a>
+    </section>
+  {% elif currency_issue %}
+    <section>
+      <h2>请先核对币种</h2>
+      <p>{{ currency_issue }}</p>
+      <a href="{{ bridge_url }}?tab=connection">查看连接设置 ›</a>
+    </section>
+  {% elif not review %}
+    <section>
+      <h2>读取一张已提交的原单</h2>
+      <p>适用于本公司尚未交货、开票或收取预付款的普通销售订单。各款须使用同一交期和成品仓。</p>
+      <form class="row" method="post" action="{{ inbound_url }}" autocomplete="off">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="preview">
+        <input type="hidden" name="revision" value="{{ revision }}">
+        <label class="expand" for="sales-order">ERPNext 销售订单号
+          <input id="sales-order" name="name" maxlength="80" required placeholder="请输入完整单号" spellcheck="false">
+        </label>
+        <button type="submit">读取并预览</button>
+      </form>
+      <p>预览只读取原单。确认后在织贸建立订单并关联原单，不会向 ERPNext 写入数据。</p>
+    </section>
+  {% else %}
+    <form method="post" action="{{ inbound_url }}" autocomplete="off">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="adopt">
+      <input type="hidden" name="name" value="{{ review.name }}">
+      <input type="hidden" name="revision" value="{{ review.revision }}">
+      <input type="hidden" name="approval" value="{{ review.approval }}">
+      <section>
+        <div class="row">
+          <h2 class="expand">{{ review.name }} · {{ review.local_customer }}</h2>
+          <span class="tag wait">待确认 · 尚未建单</span>
+          <a href="{{ inbound_url }}">换一张原单</a>
+        </div>
+        <dl class="grid">
+          <div><dt>ERPNext 客户</dt><dd>{{ review.customer }}</dd></div>
+          <div><dt>销售日期</dt><dd>{{ review.sales_date }}</dd></div>
+          <div><dt>交货日期</dt><dd>{{ review.due }}</dd></div>
+          <div><dt>合同总额</dt><dd>{{ review.amount }} {{ review.currency }}</dd></div>
+          {% if review.buyer_po %}<div><dt>客户采购单号</dt><dd>{{ review.buyer_po }}</dd></div>{% endif %}
+          {% if review.po_date %}<div><dt>客户下单日</dt><dd>{{ review.po_date }}</dd></div>{% endif %}
+          {% if review.selling_price_list %}<div><dt>销售价目表</dt><dd>{{ review.selling_price_list }}</dd></div>{% endif %}
+        </dl>
+        <p>织贸沿用原单号。原单更新于 {{ review.modified }}。如原单有误，请先核实来源，重新读取后再确认。</p>
+        {{ review.order_form.non_field_errors }}
+        <div class="grid">
+          {% for field in review.order_fields %}
+            <div><label for="{{ field.id_for_label }}">{{ field.label }}{{ field }}</label>{{ field.errors }}</div>
+          {% endfor %}
+        </div>
+      </section>
+
+      {% for row in review.designs %}
+        <section>
+          <div class="row">
+            <h2 class="expand">第 {{ forloop.counter }} 款 · {{ row.item }}{% if row.name %}　{{ row.name }}{% endif %}</h2>
+            <strong>小计 {{ row.amount }} {{ review.currency }}</strong>
+          </div>
+          <dl class="grid">
+            <div><dt>ERPNext 成品编码</dt><dd>{{ row.item_code }}</dd></div>
+            <div><dt>数量</dt><dd>{{ row.qty }} {{ row.uom }}</dd></div>
+            <div><dt>成交单价</dt><dd>{{ row.rate }} {{ review.currency }} / {{ row.uom }}</dd></div>
+            <div><dt>成品仓</dt><dd>{{ row.warehouse }}</dd></div>
+          </dl>
+          <p>原单明细 {{ row.line }}　请按客户确认资料补齐款式与包装。标有 * 的项目必填。</p>
+          {{ row.form.non_field_errors }}
+          <div class="grid">
+            {% for field in row.main_fields %}
+              <div>
+                <label for="{{ field.id_for_label }}"><span>{{ field.label }}{% if field.field.required %} *{% endif %}</span>{{ field }}</label>
+                {{ field.errors }}
+              </div>
+            {% endfor %}
+          </div>
+          <details{% if row.form.errors %} open{% endif %}>
+            <summary>其他规格、条码与选配</summary>
+            <div class="grid">
+              {% for field in row.options %}
+                <div>
+                  {% if field.use_fieldset %}
+                    <fieldset><legend>{{ field.label }}</legend>{{ field }}</fieldset>
+                  {% elif field.field.widget.input_type == "checkbox" %}
+                    <label class="check" for="{{ field.id_for_label }}">{{ field }} {{ field.label }}</label>
+                  {% else %}
+                    <label for="{{ field.id_for_label }}">{{ field.label }}{{ field }}</label>
+                  {% endif %}
+                  {{ field.errors }}
+                </div>
+              {% endfor %}
+            </div>
+          </details>
+        </section>
+      {% endfor %}
+
+      <section>
+        <h2>合同与付款约定 · {{ review.currency }}</h2>
+        {% if review.payment_schedule %}
+          <div class="table">
+            <table>
+              <thead><tr><th scope="col">原单付款计划</th><th scope="col">到期日</th><th scope="col">约定金额</th></tr></thead>
+              <tbody>{% for part in review.payment_schedule %}
+                <tr><td>第 {{ forloop.counter }} 期</td><td>{{ part.due_date }}</td><td>{{ part.payment_amount }} {{ review.currency }}</td></tr>
+              {% endfor %}</tbody>
+            </table>
+          </div>
+        {% endif %}
+        {% if review.balance_date %}<p>尾款到期日 {{ review.balance_date }}</p>{% endif %}
+        {% if review.payment_schedule|length == 2 %}
+          <label class="check"><input type="checkbox" name="confirm_deposit" value="yes" required>已核实第一期是合同定金，第二期是尾款，金额及到期日均与合同一致。</label>
+        {% else %}
+          <p>按合同填写定金。明确约定没有定金时填 0，有定金时请填写定金到期日。</p>
+        {% endif %}
+        {{ review.contract_form.non_field_errors }}
+        <div class="grid">
+          {% for field in review.contract_fields %}
+            <div>
+              <label for="{{ field.id_for_label }}"><span>{{ field.label }}{% if field.field.required %} *{% endif %}</span>{{ field }}</label>
+              {{ field.errors }}
+            </div>
+          {% endfor %}
+        </div>
+      </section>
+
+      {% if review.mapping_additions %}
+        <section>
+          <h2>本次新增的公司共用资料</h2>
+          <div class="table">
+            <table>
+              <thead><tr><th scope="col">类别</th><th scope="col">织贸</th><th scope="col">ERPNext</th></tr></thead>
+              <tbody>{% for mapping in review.mapping_additions %}
+                <tr><td>{{ mapping.label }}</td><td>{{ mapping.source|default:"本公司" }}</td><td>{{ mapping.target }}</td></tr>
+              {% endfor %}</tbody>
+            </table>
+          </div>
+          <label class="check"><input type="checkbox" name="confirm_mappings" value="yes" required>已核对以上对应关系，同意保存为公司共用资料，供其他订单复用。</label>
+        </section>
+      {% endif %}
+      <footer>
+        <h2>建立织贸订单并关联 {{ review.name }}</h2>
+        <p>确认时将再次读取原单。此次只保存织贸订单、款式和合同，不登记生产审批、收款或发货，也不会向 ERPNext 重复建单。</p>
+        <label class="check"><input type="checkbox" name="confirm" value="yes" required>已核对原单、款式、成交价及合同依据，并确认每款的一个 ERPNext 数量单位对应织贸一件成品。</label>
+        <div class="row">
+          <button type="submit">确认建立并关联原单</button>
+          <a href="{{ bridge_url }}?tab=orders">取消并返回订单列表</a>
+        </div>
+      </footer>
+    </form>
+  {% endif %}
+</main>
+</body>
+</html>

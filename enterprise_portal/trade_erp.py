@@ -17,9 +17,11 @@ from .trade_logic import require, state, validate
 
 
 ACTIONS = {
+    "erp_signal": "report", "erp_resolve": "report",
     "erp_bom": "assign", "erp_cancel": "assign", "erp_producer": "assign",
     "erp_pmc": "review", "erp_plan": "report", "erp_issue": "report", "erp_reconcile": "payment",
 }
+FLOOR_REASONS = ("缺料", "工期", "人员支援", "设备停机", "质量异常")
 
 
 def last(s, kind):
@@ -40,12 +42,81 @@ def components(raw):
         if not line.strip():
             continue
         parts = [x.strip() for x in line.split("|")]
-        require(len(parts) == 4, "每行请填写物料编码|名称规格|单位|单件用量。")
+        require(len(parts) in (4, 5), "每行请填写物料编码|名称规格|单位|单件用量，可在第五栏注明配置。")
         code, name, unit, usage = [fields[k].clean(v) for k, v in zip(("material", "name", "unit", "usage"), parts)]
         require(code.casefold() not in result and len(result) < 50, "每款最多 50 行，物料编码不可重复。")
         result[code.casefold()] = dict(material=code, name=name, unit=unit, usage=format(usage, "f"))
+        if len(parts) == 5:
+            result[code.casefold()]["category"] = fields["category"].clean(parts[4])
     require(result, "请先录入标准物料。")
     return list(result.values())
+
+
+def component_text(row):
+    parts = [row.get("master", row["material"]), row["name"], row["unit"], row["usage"]]
+    if row.get("category"):
+        parts.append(row["category"])
+    return "|".join(parts)
+
+
+def configured_materials(post, owner, boms, item):
+    """Copy an owner's immutable revision. A common part is not a common receipt lot."""
+    source_id = post.get("erp_source")
+    prefix = post.get("lot_prefix", "").strip()
+    require(len(prefix) <= 40 and not any(x in prefix for x in "|\n\r\x00"), "请核对物料批号前缀。")
+    choices = {k for k in post if k.startswith("include_component_")}
+    if source_id is not None:
+        require("components" not in post and source_id.isascii() and source_id.isdecimal()
+                and len(source_id) <= 18, "请选择一份可用的原配置。")
+        source = TradeStep.objects.filter(order__owner=owner, kind="erp_bom", pk=source_id).first()
+        require(source, "原配置不可用，请重新选择。")
+        selected = []
+        for i, c in enumerate(source.details["components"], 1):
+            if c.get("category") == "选配件":
+                key = f"include_component_{i}"
+                if key not in choices:
+                    continue
+                require(post[key] == "on", "选配项有误，请重新选择。")
+                choices.remove(key)
+            selected.append(component_text(c))
+        require(not choices, "选配项与原配置不符。")
+        rows = components("\n".join(selected))
+    else:
+        require(not choices, "选配项缺少原配置。")
+        rows = components(scalar(post, "components", 12000))
+    masters, lots = {}, set()
+    for code, bom in boms.items():
+        if code == item:
+            continue
+        for c in bom.details["components"]:
+            lots.add(c["material"].casefold())
+            masters[c.get("master", c["material"]).casefold()] = c["name"], c["unit"]
+    for row in rows:
+        part = row["material"]
+        if prefix:
+            row["master"] = part
+            row["material"] = SECTIONS["material"][1]["material"].clean(f"{prefix}-{part}")
+        require(row["material"].casefold() not in lots, "跨款请使用不同物料批号。可填写本款专用的批号前缀。")
+        previous = masters.get(part.casefold())
+        require(not previous or previous == (row["name"], row["unit"]),
+                "同一物料编码的名称规格和单位不一致，请核实或另设编码。")
+    return rows
+
+
+def shared_requirements(rows):
+    groups = {}
+    for style in rows:
+        for line in style["rows"]:
+            code = line.get("master", line["material"])
+            key = code.casefold(), line["name"], line["unit"]
+            group = groups.setdefault(key, dict(code=code, name=line["name"], unit=line["unit"],
+                                                 styles=[], total=Decimal(0), pending=False))
+            group["styles"].append(style["code"])
+            if line["total"] is None:
+                group["pending"] = True
+            else:
+                group["total"] += line["total"]
+    return [g for g in groups.values() if len(g["styles"]) > 1]
 
 
 def bill(s):
@@ -125,6 +196,10 @@ def before_save(request, s, kind, data):
         match = next((c for c in boms[data["item"]].details["components"] if c["material"] == data["material"]), None)
         require(match and all(data[k] == match[k] for k in ("name", "unit"))
                 and data["usage"] == Decimal(match["usage"]), "采购编码、规格、单位与单件用量须符合本款审核配置。")
+        if match.get("category"):
+            require(data["category"] == match["category"], "采购的配置类型与审核清单不符。")
+        if match.get("master"):
+            data["erp_master"] = match["master"]
         data["erp_pmc"] = decision.pk
     if kind == "review" and data["decision"] == "核对通过":
         for row in boms.values():
@@ -137,7 +212,9 @@ def before_save(request, s, kind, data):
         require(any(p.details["item"] == s["materials"][data["material"]].details["item"]
                     for p in s["plans"].values()), "请先安排本款工序。")
     if kind == "plan":
-        require(all(m.received > 0 for m in s["materials"].values() if m.details["item"] == data["item"]),
+        supplies = [m for m in s["materials"].values() if m.details["item"] == data["item"]]
+        require(not any(getattr(m, "stock_hold", False) for m in supplies), "请先核对本款供应商退货与库存。")
+        require(all(getattr(m, "net_received", m.received) > 0 for m in supplies),
                 "请先由仓管登记本款各物料合格到货。")
 
 
@@ -214,22 +291,40 @@ def record(request, order, tab, limited, action):
     s = state(order)
     boms = bill(s)
     groups = s["groups"]
-    require(not s["released"], "本单已放单，不能再修改。")
-    if action != "erp_bom":
+    require(not s["released"] or action == "erp_resolve", "本单已放单，不能再修改。")
+    if action not in ("erp_bom", "erp_signal", "erp_resolve"):
         require(boms and not cancelled(s), "未启用标准配置或已撤销。")
     if action in ("erp_bom", "erp_cancel"):
         require(not any(groups[k] for k in ("material", "stock", "plan", "pack", "ship"))
                 and (boms or not s["items"]), "请在首款录入前启用，已有采购或生产记录不能改配或撤销。")
-    if action in ("erp_bom", "erp_producer"):
+    if action in ("erp_signal", "erp_resolve"):
+        fields = {"action", "revision", "confirmed", "note", "csrfmiddlewaretoken",
+                  "reason" if action == "erp_signal" else "signal"}
+        if set(post) - fields or "erp_ref" in request.GET:
+            raise PermissionDenied
+        pending = [row for row, answer in s["floor_signals"] if answer is None]
+        data = dict(note=scalar(post, "note", 300))
+        if action == "erp_signal":
+            require(not cancelled(s) and s["shipment"] not in ("已出运", "已交提单副本"),
+                    "生产已结束或协作已撤销，不能新增车间异常。")
+            data["reason"] = forms.ChoiceField(choices=[(x, x) for x in FLOOR_REASONS]).clean(post.get("reason"))
+            require(not any(row.actor_id == user.pk and row.details == data for row in pending), "已报过相同异常，请等待处理。")
+        else:
+            if limited:
+                raise PermissionDenied
+            original = next((r for r in pending if str(r.pk) == post.get("signal")), None)
+            require(original, "未找到本单待处理的异常，请刷新后核对。")
+            data["signal"] = original.pk
+    elif action in ("erp_bom", "erp_producer"):
         assignment = order.assignments.select_related("member").filter(member__username=scalar(post, "producer", 150),
                                                                         duty="report").first()
         require(assignment and trade_member(assignment.member), "请先分配本单生产日报，再指定排产领料人员。")
         data = dict(producer_id=assignment.pk)
         if action == "erp_bom":
             item = scalar(post, "item", 120)
-            rows = components(scalar(post, "components", 12000))
-            existing = {c["material"].casefold() for k, v in boms.items() if k != item for c in v.details["components"]}
-            require(not any(c["material"].casefold() in existing for c in rows), "跨款请使用不同物料批号。")
+            rows = configured_materials(post, user, boms, item)
+            if post.get("erp_source"):
+                data["source_bom"] = int(post["erp_source"])
             require(item in boms or len(boms) < 50, "每单最多 50 款。")
             data.update(item=item, components=rows)
     elif action == "erp_cancel":
@@ -277,12 +372,23 @@ def record(request, order, tab, limited, action):
             raise ValidationError("排期与人员安排冲突，请联系负责人核查。") from None
     order.revision += 1
     order.save(update_fields=["revision", "updated"])
+    if action in ("erp_signal", "erp_resolve"):
+        from .trade_views import saved_redirect
+        return saved_redirect(request, order, tab, "erp_recorded", "floor-signals")
+    if "erp_return" in request.GET or "erp_ref" in request.GET:
+        from .trade_views import saved_redirect
+        return saved_redirect(request, order, tab, "erp_recorded", "erp")
     return redirect(f"{request.path}?order={order.pk}&tab={tab}#erp")
 
 
 def panel(request, ctx, s):
     tab, limited, order = ctx["tab"], ctx["limited"], ctx["order"]
     boms = bill(s)
+    if tab == "report":
+        ctx["floor_signals"] = [(r, answer) for r, answer in reversed(s["floor_signals"])
+                                if not limited or r.actor_id == request.user.pk]
+        ctx["can_signal"] = not (s["released"] or cancelled(s) or s["shipment"] in ("已出运", "已交提单副本"))
+        ctx["floor_reasons"] = FLOOR_REASONS
     if tab == "assign" and not limited:
         templates = TradeStep.objects.filter(order__owner=request.user, kind="erp_bom").order_by("-pk")
         ctx["erp_can_configure"] = not s["materials"] and (bool(boms) or not s["items"])
@@ -300,8 +406,9 @@ def panel(request, ctx, s):
                 raise Http404
             source = get_object_or_404(templates, pk=key)
             ctx["erp_seed"] = source.details["item"]
-            ctx["erp_lines"] = "\n".join("|".join(c[k] for k in ("material", "name", "unit", "usage"))
-                                              for c in source.details["components"])
+            ctx["erp_lines"] = "\n".join(component_text(c) for c in source.details["components"])
+            if request.GET.getlist("erp_manual") != ["1"]:
+                ctx["erp_source"] = source
     if not boms or tab not in ("assign", "design", "review", "material", "stock", "report", "payment"):
         return
     ctx.update(erp_active=True, erp_cancelled=cancelled(s), erp_approved=bool(accepted(s)),
@@ -342,7 +449,11 @@ def panel(request, ctx, s):
                 if request.GET.getlist("erp_line") == [c["material"]]:
                     # Do not carry an unrelated price or supplier from a previous default.
                     ctx["form"].initial = {k: c[k] for k in ("material", "name", "unit", "usage")}
+                    if c.get("category"):
+                        ctx["form"].initial["category"] = c["category"]
                     ctx["form"].initial["item"] = code
                     ctx.pop("material_seed", None)
     if tab == "material" and ctx["erp_approved"]:
         ctx["erp_pmc_id"] = accepted(s).pk
+    if tab in ("assign", "review", "material"):
+        ctx["erp_shared"] = shared_requirements(ctx["erp_rows"])

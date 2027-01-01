@@ -1,0 +1,40 @@
+{% load static %}{% if limited is False and rows and not retry and request.user.is_authenticated %}
+<link rel="stylesheet" href="{% static 'enterprise_portal/erp_selector.css' %}">
+<p data-selector-warning role="status" hidden>选单栏与本页单据不一致。请先保留草稿，再刷新页面核对。</p>
+<details class="erp-selector" data-size="{{ rows|length }}" hidden>
+  <summary>按进度选单 · 本页 {{ rows|length }} 单</summary>
+  <div class="erp-pick-tools">
+    <button type="button" data-width aria-pressed="false">仅显示编号</button>
+    <small>上下键切换，左右键移到相邻栏。标记仅在本页保留。</small>
+  </div>
+  <div class="erp-pick-grid">
+    <div>
+      <strong>进度</strong>
+      <div class="erp-pick-list" data-groups role="group" aria-label="本页订单进度"></div>
+    </div>
+    <div>
+      <strong>单据</strong>
+      <div class="erp-pick-list" data-orders role="group" aria-label="所选进度下的单据">
+        {% for row in rows %}{% if row.setup and row.order.pk and row.order.owner_id and row.order.owner_id == request.user.pk %}
+        <button type="button" data-id="{{ row.order.pk }}" data-phase="{{ row.phase }}"
+                data-due="{{ row.order.due|date:'Y-m-d' }}" data-handoff="{{ row.handoff }}">
+          {{ forloop.counter }} <span>{{ row.order.number }} · {{ row.order.customer }}</span>
+        </button>
+        {% endif %}{% endfor %}
+      </div>
+    </div>
+    <div class="erp-pick-preview">
+      <div aria-live="polite" aria-atomic="true">
+        <small data-path></small>
+        <strong data-label></strong>
+        <div data-info></div>
+        <small>单据标识 <bdi data-key></bdi></small>
+      </div>
+      <label><input type="checkbox" autocomplete="off" data-mark>标记本单</label>
+      <small data-marked role="status"></small>
+      <button type="button" data-locate>定位原单办理入口</button>
+    </div>
+  </div>
+</details>
+<script src="{% static 'enterprise_portal/erp_selector.js' %}" defer></script>
+{% endif %}

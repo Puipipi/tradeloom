@@ -9,7 +9,7 @@ from django.core.exceptions import ValidationError
 from django.utils import timezone
 from .supplier_checks import offer_block, process_block, process_costs, process_requirements
 from .trade_remnants import count_lot, counted_lots
-from .trade_report_materials import attributed, batch_lines, issue_covered, record_usage, return_covered
+from .trade_report_materials import attributed, batch_lines, issue_covered, link_repair, record_usage, return_covered
 from .trade_packing import carton_marks, validate_barcodes
 from .trade_units import arrival_issue, compare_yard_price, minimum_issue, offer_billable, purchase_unit
 from .trade_process_fees import cost_processes
@@ -18,7 +18,7 @@ from .trade_payment_review import review_state, save_review
 from .trade_payment_check import valid_payment
 from .trade_samples import parcel_status, proof_status, validate_parcel, validate_proof, validate_sample
 from .trade_claims import claim_status, complaints, validate_claim, validate_complaint, validate_link
-from .trade_inspection import credited_quantity, inspect_receipt, inspection_lots, outgoing_inspection
+from .trade_inspection import credited_quantity, inspect_receipt, inspection_lots, outgoing_inspection, standard_items, standard_limit
 from .trade_transport import current_transit, freight_quote, transit_alerts, transport_alerts, update_transit, validate_transport
 from .trade_calendar import ShiftCalendar, share_shift
 from .trade_buyer import current_shipping_documents
@@ -133,6 +133,8 @@ def _both_suggested_today(first, second):
 
 
 def state(order):
+    from .bridge_effective import effects
+    adjustments = effects(order)
     rows = list(order.steps.all())
     groups = defaultdict(list)
     payment_issue = ""
@@ -188,10 +190,16 @@ def state(order):
     contract_issue = total is None
     if contract_issue and not payment_issue:
         payment_issue = "合同总额待核对，暂不显示余额。"
-    if payment_issue:
+    original_issue = payment_issue
+    credit = adjustments["ar"]
+    if not payment_issue and (adjustments["ar_hold"] or not 0 <= credit <= total):
+        payment_issue = "销售调整回执待核对，请先回读 ERP 单据。"
+    if original_issue:
         paid = outflow = balance = None
+    elif payment_issue:
+        balance = None
     else:
-        balance = total - paid
+        balance = total - credit - paid
     today = timezone.localdate()
     alerts = []
     claims, claim_alerts = claim_status(groups, today)
@@ -209,7 +217,7 @@ def state(order):
     if contract and not payment_issue:
         if balance < 0:
             alerts.append(f"超收 {show(-balance)} {order.currency}，请核对到账和退款凭据")
-        if contract.get("deposit_date") and contract["deposit_date"] <= today.isoformat() and paid < dec(contract["deposit"]):
+        if contract.get("deposit_date") and contract["deposit_date"] <= today.isoformat() and paid < min(total - credit, dec(contract["deposit"])):
             alerts.append("定金未收齐")
         if balance > 0 and contract["balance_date"] <= today.isoformat():
             alerts.append("尾款到期")
@@ -223,6 +231,7 @@ def state(order):
     if proof_pending:
         alerts.append("产前样待确认 · " + "、".join(proof_pending))
     inventory = defaultdict(lambda: [dec(0), dec(0)])
+    reductions = defaultdict(list)
     credited_lots = set()
     delivered = set()
     carried, sent = defaultdict(Decimal), defaultdict(Decimal)
@@ -233,7 +242,12 @@ def state(order):
         stock = inventory[d["material"]]
         if d["movement"] == "到货验收":
             delivered.add(d["material"])
-            stock[0] += credited_quantity(d, credited_lots)
+            credited = credited_quantity(d, credited_lots)
+            if adjustments["returns"]:
+                returned = adjustments["returns"].get(step.pk)
+                if returned is not None:
+                    reductions[d["material"]].append((stock[0], credited, returned))
+            stock[0] += credited
         elif d["movement"] == "余料转入":
             carried[d["material"]] += dec(d["amount"])
         elif d["movement"] in ("生产领料", "余料退库"):
@@ -246,23 +260,49 @@ def state(order):
             alerts.append(f'{entry["material"]} · 批号 {entry["lot"]} 待复检，尚未入库')
     remnants, reserved = counted_lots(groups["remnant"])
     full = bool(materials)
+    held_stock = adjustments["stock_hold"]
+    if reductions or held_stock:
+        # A gross replay can reuse prefetched TradeStep instances. Keep its
+        # derived fields separate from this view's net limits and holds.
+        from copy import copy
+        materials = {code: copy(row) if code in reductions or "*" in held_stock or code in held_stock else row
+                     for code, row in materials.items()}
     for code, row in materials.items():
         d = row.details
         row.received, row.issued = inventory[code]
         row.carried, row.sent = carried[code], sent[code]
-        row.available = row.received + row.carried - row.issued - row.sent
-        row.reserved = reserved[code]
-        row.free = row.available - row.reserved
         row.required, row.billable = material_quantities(items[d["item"]].details["qty"], d)
-        row.shortage = max(dec(0), row.required - row.received - row.carried)
+        row.stock_hold = "*" in held_stock or code in held_stock
+        row.supplier_returned = paid_back = dec(0)
+        for before, credited, returned in reductions.get(code, ()):
+            # The purchase receipt allocates paid units before spare units. A
+            # later free delivery cannot replace returned paid units on paper.
+            paid = min(credited, max(dec(0), row.billable - before))
+            if not 0 < returned <= credited or (0 < paid < credited and returned != credited):
+                row.stock_hold = True
+                continue
+            row.supplier_returned += returned
+            paid_back += min(returned, paid)
+        row.net_received = row.received - row.supplier_returned
+        row.available = row.net_received + row.carried - row.issued - row.sent
+        row.reserved = reserved[code]
+        if row.supplier_returned and row.available < row.reserved:
+            row.stock_hold = True
+        row.free = dec(0) if row.stock_hold else row.available - row.reserved
+        row.shortage = max(dec(0), row.required - row.net_received - row.carried)
+        if row.stock_hold:
+            full = False
+            alerts.append(f'{code} 供应商退货与库存待核对，请先刷新原单，暂不可领料或新增余料。')
         # Percentage spares can add decimals beyond the precision of individual receipts.
         row.required_text = format(row.required.normalize(), "f")
         row.billable_text = format(row.billable.normalize(), "f")
         row.shortage_text = format(row.shortage.normalize(), "f")
         # Stock carried from another order may cover production but is not a supplier receipt.
-        if code in delivered and row.received < row.required:
-            outstanding = row.required - row.received
-            paid_units = max(dec(0), row.billable - row.received)
+        if hasattr(row, "replenish"):
+            del row.replenish
+        if code in delivered and not row.stock_hold and row.net_received < row.required:
+            outstanding = row.required - row.net_received
+            paid_units = min(outstanding, max(dec(0), row.billable - row.received) + paid_back)
             row.replenish = dict(
                 total=format(outstanding.normalize(), "f"),
                 paid=format(paid_units.normalize(), "f"),
@@ -345,6 +385,8 @@ def state(order):
             gap = row.target_today - row.done_today
             if row.target_today:
                 row.target_basis = "按工位日产量" if by_capacity else ""
+                if row.details.get("quota_uplift") is not None:
+                    row.target_basis = f'按白班产能上浮 {row.details["quota_uplift"]}%'
                 if row.target_today < target:
                     row.target_basis = "按日初剩余量"
                 if gap > 0:
@@ -404,7 +446,12 @@ def state(order):
                     alerts.append(f'{d[key]} 今日有多道工序建议开工，请核对人手和设备')
                 booking[station].append(row)
             start = row.finish + timedelta(days=1)
+    open_checks = [c for c in floor_checks(groups).values() if c["status"] in ("待整改", "待复查")]
+    holds = {c["original"]["item"] for c in open_checks if c["original"].get("process_plan")}
+    standards = standard_items(groups)
+    last_process = recent([r for r in groups["floor_check"] if r.details.get("process_plan")], "item")
     packing = []
+    pending_standard = set()
     for code,item in items.items():
         stages = by_item[code]
         reasons = []
@@ -412,21 +459,33 @@ def state(order):
             reasons.append("缺物料清单")
         if any(m.shortage for m in materials.values() if m.details["item"] == code):
             reasons.append("到货不足")
+        if any(m.stock_hold for m in materials.values() if m.details["item"] == code):
+            reasons.append("供应商退货与库存待核对")
         if not stages or any(r.left for r in stages):
             reasons.append("工序未完成")
+        inspection_issues = []
+        if code in holds:
+            inspection_issues.append("过程抽检待整改或待复查")
         if code not in quality or quality[code].details["decision"] == "待返工":
-            reasons.append("待检或待返工")
-        elif order.carton_limit is not None:
+            inspection_issues.append("待检或待返工")
+        elif code in standards and (not quality[code].details.get("standard_check")
+                                    or code in last_process and last_process[code].pk > quality[code].pk):
+            inspection_issues.append("待标准出货抽检")
+        elif order.carton_limit is not None or code in standards:
+            limit = standard_limit(order.carton_limit) if code in standards else order.carton_limit
             # An updated packing declaration cannot replace a measured inspection.
             measured = dec(quality[code].details.get("measured_gross"))
-            if not 0 < measured <= order.carton_limit:
+            if not 0 < measured <= limit:
                 issue = "抽检毛重超过现限重，请重新称重" if measured > 0 else "已设限重，请补测箱重"
-                reasons.append(issue)
+                inspection_issues.append(issue)
                 alerts.append(f"{code} {issue}，并在出货抽检中登记")
+        reasons.extend(inspection_issues)
+        if code in standards and inspection_issues:
+            pending_standard.add(code)
         if code not in packs:
             reasons.append("未装箱")
         elif not carton_fits(order, packs[code].details,
-                             int(item.details["qty"]) % int(item.details["per_box"])):
+                             int(item.details["qty"]) % int(item.details["per_box"]), code in standards):
             reasons.append("超过毛重上限")
             alerts.append(f"{code} 超过本单每箱毛重上限，请重新装箱")
         item.pending = "、".join(reasons)
@@ -466,7 +525,9 @@ def state(order):
     elif copy_issue:
         phase="提单副本待核对"
     elif shipment=="已交提单副本":
-        phase = "待复核收款风险" if bank_review["hold"] else ("待放单" if can_release else "待核收款")
+        from .trade_bl_release import pending_phase
+        phase = "待复核收款风险" if bank_review["hold"] else (
+            pending_phase(order, rows, groups) if can_release else "待核收款")
     elif shipment in ("已报关","已出运") or ready:
         phase=shipment if shipment!="未订舱" else "可安排出运"
     elif not items:
@@ -486,27 +547,38 @@ def state(order):
     links = recent(groups["settle"], "transaction_ref")
     links = {key: row.details for key, row in links.items()}
     bills = obligations((r.details for r in groups["payable"]), (r.details for r in groups["stock"]), links)
+    from .trade_payables import adjust_bills
+    adjust_bills(bills, adjustments)
     for bill in bills.values():
+        if bill.get("adjustment_hold"):
+            alerts.append(f'{bill["label"]} · 应付调整待复核，暂停新增付款关联')
+            continue
         if bill["advance_open"] and bill["advance_due"] <= today.isoformat():
             alerts.append(f'{bill["label"]} · 定金待核对 {show(bill["advance_open"])} 元')
         if bill["balance_open"] and bill["due"] and bill["due"] <= today:
             alerts.append(f'{bill["label"]} · 尾款待核对 {show(bill["balance_open"])} 元')
-    open_checks = [c for c in floor_checks(groups).values() if c["status"] in ("待整改", "待复查")]
     if open_checks:
         overdue = sum(c["original"]["due"] < today.isoformat() for c in open_checks)
         alerts.insert(0, f"现场巡检有 {len(open_checks)} 项待处理，逾期 {overdue} 项，请到生产日报核对")
+    resolved = {r.details["signal"]: r for r in groups.get("erp_resolve", ())}
+    signals = [(r, resolved.get(r.pk)) for r in groups.get("erp_signal", ())]
+    open_signals = sum(answer is None for _, answer in signals)
+    if open_signals:
+        alerts.insert(0, f"{open_signals} 条车间异常待处理，请查看生产日报")
     notices = list(dict.fromkeys(alerts))
-    return dict(phase=phase, rows=rows, items=items, materials=materials, plans=plans, packs=packs, approved=approved,
+    return dict(phase=phase, joint_limits=standards, pending_standard=pending_standard, rows=rows, items=items, materials=materials, plans=plans, packs=packs, approved=approved,
                 claims=claims, complaints=cases,
                 critical=critical, process_hints=process_hints, verified=verified, unchecked=unchecked,
+                floor_signals=signals, open_signals=open_signals,
                 proofs=proofs, proof_pending=proof_pending,
                 purchases=purchases(materials), parcels=parcels, inspection_lots=lots, remnants=remnants,
+                adjustments=adjustments,
                 obligations=bills, links=links,
                 disbursements={str(r.pk): r.details for r in groups["payment"]
                                if r.details["direction"] == "实际支出" and r.details.get("ref")},
                 firm_costs=[r for r in groups["cost"] if r.details.get("source") == "供应商实报"],
                 contract=contract, lead=lead, paid=paid, outflow=outflow, payment_issue=payment_issue,
-                contract_issue=contract_issue, net=None if payment_issue else paid-outflow,
+                contract_issue=contract_issue, original_issue=original_issue, net=None if original_issue else paid-outflow,
                 balance=balance, excess=None if payment_issue else max(-balance, 0), alerts=notices, daily=summarize(daily), weekly=summarize(weekly),
                 difference_text="" if payment_issue else show(abs(balance)), copy_issue=copy_issue,
                 copy_record=last("ship") if shipment == "已交提单副本" and not copy_issue else None,
@@ -628,15 +700,36 @@ def usage_comparison(s):
         yield item, result
 
 
-def carton_fits(order, pack, tail):
-    return order.carton_limit is None or (
-        dec(pack["gross"]) <= order.carton_limit and
-        (not tail or 0 < dec(pack.get("tail_gross")) <= order.carton_limit))
+def carton_fits(order, pack, tail, standard=False):
+    limit = standard_limit(order.carton_limit) if standard else order.carton_limit
+    return limit is None or (
+        dec(pack["gross"]) <= limit and
+        (not tail or 0 < dec(pack.get("tail_gross")) <= limit))
 
 
-def check_carton_limit(order, pack, tail):
-    require(carton_fits(order, pack, tail),
-            f"超过本单每箱毛重上限 {show(order.carton_limit or 0)} kg，请核对整箱和尾箱并重新装箱。")
+def check_carton_limit(order, pack, tail, standard=False):
+    limit = standard_limit(order.carton_limit) if standard else order.carton_limit
+    require(carton_fits(order, pack, tail, standard),
+            f"超过本单每箱毛重上限 {show(limit or 0)} kg，请核对整箱和尾箱并重新装箱。")
+
+
+def _free_on_day(s, data, amount):
+    """Check a new issue or reservation without rewriting any receipt or WIP history."""
+    from types import SimpleNamespace
+    groups = s["groups"]
+    returns = s.get("adjustments", {}).get("returns", {})
+    if returns:
+        # Only original receipt IDs and verified quantities are available here.
+        # Reserve from that receipt day, never borrow a later lot. These outflows
+        # are private to the daily free-stock calculation and are never persisted.
+        stock = list(groups["stock"])
+        for step in groups["stock"]:
+            d = step.details
+            if d["material"] == data["material"] and d["movement"] == "到货验收" and step.pk in returns:
+                stock.append(SimpleNamespace(details=dict(material=d["material"], day=d.get("day"),
+                                                         movement="生产领料", amount=returns[step.pk])))
+        groups = dict(groups, stock=stock)
+    return issue_covered(groups, dict(data, amount=amount))
 
 
 def check_return(data, material, s):
@@ -680,7 +773,8 @@ def report_usage_check(plan, data, s):
     if len(supplies) == len(stages) == 1:
         material = supplies[0]
         expected = data["good"] * dec(material.details["usage"])
-        if data["used"] - data["waste"] < expected:
+        # Repaired pieces already had their initial input reported. Only new consumption is posted here.
+        if data.get("report_kind") != "返工" and data["used"] - data["waste"] < expected:
             problems.append("本次投入扣除报废后，低于合格品标准用量")
         earlier = sum(dec(r.details["used"]) for r in s["groups"]["report"]
                       if r.details["plan"] == data["plan"])
@@ -719,6 +813,15 @@ def check_expense(data):
     data["result"] = "。".join(notes)
 
 
+def posted_budget(data):
+    """Invalid legacy estimates cannot be compared or erase an actual payment."""
+    from .trade_forms import SECTIONS
+    try:
+        return SECTIONS["payment"][1]["expense_budget"].clean(data.get("expense_budget"))
+    except ValidationError:
+        return None
+
+
 def expense_summary(payments):
     groups = {}
     for row in payments:
@@ -730,10 +833,13 @@ def expense_summary(payments):
                                              difference=dec(0), missing=0, count=0))
         group["total"] += dec(d["amount"])
         group["count"] += 1
-        if d.get("expense_budget") in (None, ""):
+        budget = posted_budget(d)
+        if budget is None:
             group["missing"] += 1
+            if d.get("expense_budget") not in (None, ""):
+                group["invalid"] = True
         else:
-            group["difference"] += dec(d["amount"]) - dec(d["expense_budget"])
+            group["difference"] += dec(d["amount"]) - budget
     return list(groups.values())
 
 
@@ -768,7 +874,10 @@ def retail_range(data, currency):
 def validate(order, data, kind, s):
     g, items, materials, plans = s["groups"], s["items"], s["materials"], s["plans"]
     if kind in ("payment", "settle", "release", "cash_review"):
-        require(not s.get("payment_issue"), "本单流水待核对，请联系负责人。")
+        issue = s.get("payment_issue")
+        if kind in ("payment", "settle"):
+            issue = s.get("original_issue", issue)
+        require(not issue, "本单流水待核对，请联系负责人。")
     item = data.get("item")
     qty = int(items[item].details["qty"]) if item in items else 0
     # Document corrections append a proof only. They cannot change production, cargo or release.
@@ -961,6 +1070,8 @@ def validate(order, data, kind, s):
             raise ValidationError("签约前请先按本版特殊工艺核厂并按供应商实报核价：" + "、".join(s["unchecked"]))
         if s["verified"]:
             data["process_basis"] = s["verified"]
+        from .supplier_checks import confirm_quantity
+        confirm_quantity(order, s, data)
         require(data["deposit"]<=data["amount"] and (not data["deposit"] or data["deposit_date"] and data["deposit_date"]<=data["balance_date"]), "核对定金、定金到期日和尾款到期日。")
     elif kind == "material":
         require(not g["stock"] and not g["plan"],"已收料或排产，不能替换物料清单。")
@@ -990,6 +1101,13 @@ def validate(order, data, kind, s):
         require(items and all(any(m.details["item"]==code for m in materials.values()) for code in items), "请给每一款补齐物料后再核对。")
         require(not g["stock"] and not g["plan"],"已经安排生产或收货，核对结论已锁定。")
     elif kind == "remnant":
+        mat = materials[data["material"]]
+        existing = s["remnants"].get((data["material"], data["tag"].casefold()))
+        extra = data["remaining"] - (dec(existing.details["remaining"]) if existing else 0)
+        if extra > 0:
+            require(not getattr(mat, "stock_hold", False), "供应商退货待核对，暂不可新增余料。")
+            if getattr(mat, "supplier_returned", 0):
+                require(_free_on_day(s, data, extra), "扣除供应商退货后，盘点当日或之后的可用库存不足。")
         count_lot(data, s)
     elif kind == "claim":
         validate_claim(data, s)
@@ -1008,14 +1126,25 @@ def validate(order, data, kind, s):
             acceptance_basis(data, s)
         elif data["movement"] != "整批退回":
             require(not data["bad"],"仅到货验收填写不合格数。")
+            if data["movement"] == "生产领料":
+                require(not getattr(mat, "stock_hold", False), "供应商退货待核对，暂不可领料。")
             limit = mat.free if data["movement"]=="生产领料" else mat.issued
             require(data["amount"]<=limit, f"超过可用数量 {show(limit)}。")
             if data["movement"] == "余料退库":
                 check_return(data, mat, s)
-            elif data["movement"] == "生产领料" and data["day"] < timezone.localdate():
-                require(issue_covered(g, data), "请核对领料日期和数量。从领料当天起，每天都要有足够的可用库存。")
+            elif data["movement"] == "生产领料" and (
+                    getattr(mat, "supplier_returned", 0) or data["day"] < timezone.localdate()):
+                require(_free_on_day(s, data, data["amount"]), "请核对领料日期和数量。从领料当天起，每天都要有足够的可用库存。")
     elif kind == "plan":
         ShiftCalendar(data)
+        if data.get("quota_uplift") is not None:
+            require(not data.get("day_target"), "每日目标和上浮比例不能同时填写。")
+            daily = data["machines"] * data["rate"]
+            target = int(daily * (100 + data["quota_uplift"]) / 100)
+            require(1 <= target <= 99999999, "上浮后整件数须在 1 至 99999999 之间。")
+            data["day_target"] = target
+        else:
+            data.pop("quota_uplift", None)
         pieces, cycles = data.get("batch_pieces"), data.get("daily_cycles")
         if pieces or cycles:
             require(pieces and cycles and pieces * cycles == data["rate"],
@@ -1037,18 +1166,24 @@ def validate(order, data, kind, s):
         require(all(m.issued>0 for m in materials.values() if m.details["item"]==code), "本款还有物料未领用。")
         require(all(r.done>=plan.done+data['good'] for r in plans.values() if r.details["item"]==code
                     and int(r.details["sequence"])<int(plan.details["sequence"])), "超过前一道工序已完成数量。")
+        link_repair(data, s)
         record_usage(plan, data, s)
         report_usage_check(plan, data, s)
     elif kind == "quality":
         require(any(r.details["item"]==item for r in plans.values()) and not any(r.left for r in plans.values() if r.details["item"]==item),"请先完成该款工序。")
         require(data["defects"]<=data["checked"]<=qty and (not data["defects"] or data["decision"]=="待返工"), "请核对抽检数量，有不合格件时先登记待返工。")
+        if data["decision"] != "待返工":
+            require(not any(c["original"].get("process_plan") and c["original"]["item"] == item
+                            and c["status"] in ("待整改", "待复查") for c in floor_checks(g).values()),
+                    "过程抽检待整改或待复查，请先完成现场复查。")
         outgoing_inspection(data, s, order.carton_limit)
     elif kind == "pack":
         tail = qty % int(items[item].details["per_box"])
         boxes = ceil(qty/int(items[item].details["per_box"]))
         require(data["gross"]>=data["net"],"毛重不能小于净重。")
         require(not tail or (data["tail_gross"] and data["tail_net"] and data["tail_gross"]>=data["tail_net"]),"非整箱需要核实尾箱净重和毛重。")
-        check_carton_limit(order, data, tail)
+        check_carton_limit(order, data, tail, item in standard_items(g))
+        require(item not in s.get("pending_standard", ()), "请先完成本款标准出货抽检。")
         end = data["first"]+boxes-1
         for key,r in s["packs"].items():
             require(key==item or end<int(r.details["first"]) or data["first"]>int(r.details["end"]),"箱号已被其他款使用。")
@@ -1085,9 +1220,11 @@ def validate(order, data, kind, s):
     elif kind == "transport":
         validate_transport(data, s)
     elif kind == "ship":
+        require(not s.get("pending_standard"), "请先完成各款标准出货抽检。")
+        standards = standard_items(g)
         for key, pack in s["packs"].items():
             design = items[key].details
-            check_carton_limit(order, pack.details, int(design["qty"]) % int(design["per_box"]))
+            check_carton_limit(order, pack.details, int(design["qty"]) % int(design["per_box"]), key in standards)
         steps=["未订舱","已订舱","已报关","已出运","已交提单副本"]
         require(steps.index(data["stage"])==steps.index(s["shipment"])+1,"按订舱、报关、出运、交提单副本的顺序记录。")
         require(data["stage"] not in steps[2:] or s["ready"],"请先完成合同、各款备料、生产、质检和装箱。")

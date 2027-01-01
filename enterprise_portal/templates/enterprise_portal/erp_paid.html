@@ -1,0 +1,126 @@
+{% load static %}
+<!doctype html>
+<html lang="zh-Hans"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>已付未交付 · 织贸工作台</title>
+<link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}">
+<link rel="stylesheet" href="{% static 'enterprise_portal/trade.css' %}">
+{% include "enterprise_portal/live_permissions.html" %}
+</head><body><main class="trade">
+{% url 'enterprise-trade-operations' as ops %}
+{% url 'enterprise-trade-shipping' as shipping %}
+<header>
+<a class="tl-home" href="{{ ops }}?workspace=erp">← 返回 ERP</a>
+<div><small>订单履约　/　负责人</small><h1>已付未交付</h1></div>
+{% if detail %}<a href="?{{ back }}#row-{{ detail.order.pk }}">返回筛选结果</a>{% endif %}
+</header>
+{% if detail %}
+{% with d=detail o=detail.order %}
+<section>
+<h2>{{ o.customer }} · {{ o.number }}</h2>
+<p>{{ d.label }}　·　订单第 {{ o.revision }} 版　·　约定交期 {{ o.due|date:"Y-m-d" }}</p>
+{% for issue in d.issues %}<aside>{{ issue }}</aside>{% endfor %}
+<nav class="tabs" aria-label="本单核对入口">
+{% if packing %}<a href="{{ shipping }}?order={{ o.pk }}&amp;tab=pack">核对装箱</a>{% endif %}
+<a href="{{ shipping }}?order={{ o.pk }}&amp;tab=ship">核对出运</a>
+<a href="{{ ops }}?order={{ o.pk }}&amp;tab=documents&amp;kind=payment">原件与回款单</a>
+<a href="{{ shipping }}?order={{ o.pk }}&amp;tab=payment">到账与退款</a>
+{% if reconciliation %}<a href="{{ shipping }}?order={{ o.pk }}&amp;tab=reconcile">逐笔核销</a>{% endif %}
+</nav>
+</section>
+<section>
+<h2>交付进度</h2>
+<div class="metrics">
+<div>实际出运<b>{% if d.departure %}{{ d.departure.details.day }} · {{ d.departure.details.ref }}{% else %}未核实{% endif %}</b></div>
+<div>放单登记<b>{% if d.released %}已登记{% else %}未登记{% endif %}</b></div>
+<div>客户接收<b>未关联逐包回执</b></div>
+</div>
+{% if not d.departure %}<p>待发核对 · {% if packing and not d.count %}缺装箱记录。{% endif %}{% if d.latest %}末次登记为{{ d.latest.details.stage }}，{% endif %}尚无可核实的实际出运记录。{% if not d.outstanding %}未见待处理的履约异常，具体原因请核对。{% endif %}</p>{% endif %}
+{% for row in d.outstanding %}<aside>待处理异常 #{{ row.pk }} · {{ row.details.reference }} · {{ row.details.note }}</aside>{% endfor %}
+{% for row in d.groups.ship %}<p>{{ row.details.day }}　{{ row.details.stage }}　{{ row.details.ref }} · #{{ row.pk }}</p>{% endfor %}
+{% for row in d.groups.export_event %}{% if row.details.event == "bill" %}<p>取得提单 · {{ row.details.reference }}　#{{ row.pk }}{% if row.details.replaces %} · 更正 #{{ row.details.replaces }}{% endif %}</p>{% endif %}{% endfor %}
+{% with t=d.transit %}{% if t.details.arrived %}<p>实际到港 {{ t.details.arrived }}</p>{% endif %}{% endwith %}
+<p>出运按整单登记。到港、放单、寄样签收及内部交接均不能证明客户收到本批货。缺逐包接收依据时保留待办。</p>
+</section>
+{% if packing %}<section>
+<h2>装箱包明细 · {{ d.count }} 包</h2>
+<p>同单同款保留所有版本，只计最新一条。指纹按本版装箱记录内容计算，原件指纹另查。</p>
+{% for item, versions in d.packages.items %}
+{% for row in versions reversed %}
+<details id="pack-{{ row.pk }}"{% if forloop.first %} open{% endif %}>
+<summary>{{ item }} · 第 {{ row.edition }} 版 · {% if forloop.first %}当前{% else %}历史{% endif %} · 记录 #{{ row.pk }}</summary>
+<p>箱号 {{ row.details.first|default:"待核" }}–{{ row.details.end|default:"待核" }}　{{ row.details.boxes|default:"待核" }} 箱　{{ row.details.marks }}</p>
+<p>{{ row.created|date:"Y-m-d H:i" }} · {{ row.details.result }}</p>
+<p>记录 SHA-256　<code>{{ row.digest }}</code></p>
+</details>
+{% endfor %}
+{% empty %}<p>本单尚无可识别的装箱包，未用订单数补计。</p>{% endfor %}
+</section>
+{% else %}<p>当前未启用生产，未读取装箱记录。</p>{% endif %}
+<section>
+<h2>账款来源 · {{ o.currency }}</h2>
+{% if d.status == "review" %}<aside>暂不计入已付汇总。请并列核对原始金额和凭据。</aside>{% endif %}
+<p>合同 {{ d.ar.total|default_if_none:"待核" }}　登记净收 {{ d.ar.net|default_if_none:"待核" }}　已核销净额 {{ d.ar.verified_net|default_if_none:"待核" }}　{% if d.ar.cleared %}本单应收已核销{% else %}本单应收待核{% endif %}</p>
+{% for row, result in d.receipts %}
+<p>流水 #{{ row.pk }}　{{ row.details.ref }}　{{ row.details.day }}　{{ row.details.direction }} {{ row.details.amount }} {{ row.details.currency|default:o.currency }}{% if row.details.receipt_total %}（整笔 {{ row.details.receipt_total }}，仅计本单份额）{% endif %} · {{ result }}</p>
+{% endfor %}
+{% for row in d.shared %}<p>同号来源 · {{ row.order.number }}　流水 #{{ row.pk }}　{{ row.details.ref }}　{{ row.details.direction }} {{ row.details.amount }} {{ row.order.currency }}</p>{% endfor %}
+{% for paper in d.papers %}<p>回款单 #{{ paper.pk }} · {{ paper.batch }} 第 {{ paper.line }} 行　{{ paper.ref }}　{{ paper.value }} {{ paper.unit }}　{{ paper.status }}　{{ paper.comparison }}　{{ paper.issues|join:"，" }}</p>{% endfor %}
+</section>
+<section>
+<h2>本单归档原件</h2>
+<p>按归档类别和说明查版本。来信、签章或同名文件不能自动匹配某包的接收结果。</p>
+{% for row in d.groups.attachment reversed %}
+<div id="original-{{ row.pk }}" class="order">
+<strong>{{ row.details.category }} · {{ row.details.reference }} · 第 {{ row.details.edition }} 版 · #{{ row.pk }}</strong>
+{% if row.available %}
+<a href="{{ ops }}?order={{ o.pk }}&amp;tab=documents&amp;kind=payment&amp;original={{ row.pk }}">下载 {{ row.details.filename }}</a>
+{% if row.digest %}<p>原件 SHA-256　<code>{{ row.digest }}</code></p>{% else %}
+<a href="?{{ back }}&amp;order={{ o.pk }}&amp;source={{ row.pk }}#original-{{ row.pk }}">核对原件指纹</a>{% endif %}
+{% else %}原件缺失{% endif %}
+</div>{% empty %}<p>尚未归档原件。</p>{% endfor %}
+</section>
+<a href="?{{ back }}#row-{{ o.pk }}">← 返回筛选结果</a>
+{% endwith %}
+{% else %}
+<section>
+<form method="get" class="bar">
+<label for="paid-search">客户或订单号</label>
+<input id="paid-search" name="q" value="{{ q }}" maxlength="160" type="search">
+{% if status %}<input type="hidden" name="status" value="{{ status }}">{% endif %}
+<button type="submit">查找</button><a href="{% url 'enterprise-erp-paid' %}">重置</a>
+</form>
+<nav class="tabs" aria-label="履约分组">
+<a href="?q={{ q|urlencode }}"{% if not status %} aria-current="page"{% endif %}>全部</a>
+{% for key, label, counts in groups %}
+<a href="?q={{ q|urlencode }}&amp;status={{ key }}"{% if key == status %} aria-current="page"{% endif %}>{{ label }} · {{ counts.orders }} 单{% if packing %} / {{ counts.packages }} 包{% endif %}</a>
+{% endfor %}
+</nav>
+<div class="metrics">
+<div>客户名称去重<b>{{ summary.customers }} 家</b></div>
+<div>业务单<b>{{ summary.orders }} 单</b></div>
+{% if packing %}<div>按款装箱包<b>{{ summary.packages }} 包</b></div>{% endif %}
+<div>已核清净收款{% for code, amount in summary.amounts %}<b>{{ amount }} {{ code }}</b>{% empty %}<b>暂无可计金额</b>{% endfor %}</div>
+</div>
+<p>汇总当前筛选的全部页。客户按订单所填名称去重。{% if packing %}每单每款的最新装箱记录算一包，可含多箱。无装箱记录时计零包。{% else %}当前未启用生产，未读取装箱记录。{% endif %}</p>
+<p>已付须本单应收逐笔核销、余额为零。仅按订单汇总一次，分币种显示。部分到账、待核销及证据冲突另列待核对，不计入已付金额。</p>
+{% if not reconciliation %}<aside>当前未接入独立核销，已有收款仅列待核对。</aside>{% endif %}
+</section>
+<section>
+<h2>订单与装箱记录</h2>
+{% for d in page %}
+<div id="row-{{ d.order.pk }}" class="order">
+<strong><a href="?{{ back }}&amp;order={{ d.order.pk }}">{{ d.order.number }}　{{ d.order.customer }}</a></strong>
+<span>{{ d.label }}</span>{% if packing %}<span>{{ d.count }} 包</span>{% endif %}
+{% if d.status == "review" %}<span>{{ d.issues.0 }}</span>{% else %}<span>{{ d.ar.net }} {{ d.order.currency }}</span>{% endif %}
+<a href="?{{ back }}&amp;order={{ d.order.pk }}">查看版本与依据 →</a>
+</div>
+{% empty %}<p>没有符合条件的收款订单。可切换分组或清除查询条件。</p>{% endfor %}
+{% if page.has_other_pages %}<nav class="bar" aria-label="结果翻页">
+{% if page.has_previous %}<a href="?{{ query }}&amp;page={{ page.previous_page_number }}">上一页</a>{% endif %}
+第 {{ page.number }} / {{ page.paginator.num_pages }} 页
+{% if page.has_next %}<a href="?{{ query }}&amp;page={{ page.next_page_number }}">下一页</a>{% endif %}
+</nav>{% endif %}
+</section>
+{% endif %}
+</main></body></html>

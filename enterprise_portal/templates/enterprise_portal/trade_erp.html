@@ -6,12 +6,26 @@
 <details {% if erp_seed %}open{% endif %}><summary>预设标准物料与款式 BOM</summary>
 <p>按款录入，每款最多 50 项。先给生产人员分配日报，再授权其为本单排产、领料。新配置会要求该款重新交单并重新审核。</p>
 {% if erp_templates %}<details><summary>从本人最近的配置带入，核对后保存</summary>
-{% for r in erp_templates %}<p><a href="?order={{ order.pk }}&amp;tab=assign&amp;erp_template={{ r.pk }}#erp">{{ r.order.number }} · {{ r.details.item }} · #{{ r.pk }}</a></p>{% endfor %}
+{% for r in erp_templates %}<p><a href="?order={{ order.pk }}&amp;tab=assign{{ erp_suffix }}&amp;erp_template={{ r.pk }}#erp">{{ r.order.number }} · {{ r.details.item }} · #{{ r.pk }}</a></p>{% endfor %}
 </details>{% endif %}
-<form method="post" action="?order={{ order.pk }}&amp;tab=assign#erp">{% csrf_token %}
+<form method="post" action="?order={{ order.pk }}&amp;tab=assign{{ erp_suffix }}#erp">{% csrf_token %}
 <input type="hidden" name="revision" value="{{ order.revision }}">
 <label>款号<input name="item" maxlength="120" required value="{{ erp_seed }}"></label>
-<label>每行填写 物料编码|名称规格|单位|单件用量<textarea name="components" required rows="4" maxlength="12000" placeholder="M01|红色织带|码|1.5">{{ erp_lines }}</textarea></label>
+<label>本款批号前缀（选填）<input name="lot_prefix" maxlength="40" placeholder="如 A01"></label>
+<p>不同款共用同一物料时，保留原编码，分别填不同前缀。按款收发，按物料汇总净用量。</p>
+{% if erp_source %}
+<input type="hidden" name="erp_source" value="{{ erp_source.pk }}">
+<fieldset><legend>按配置 #{{ erp_source.pk }} 选料</legend>
+{% for part in erp_source.details.components %}
+<label>{% if part.category == "选配件" %}<input type="checkbox" name="include_component_{{ forloop.counter }}">{% else %}随款保留　{% endif %}
+{{ part.master|default:part.material }}　{{ part.name }}　每件 {{ part.usage }} {{ part.unit }}　{{ part.category }}</label>
+{% endfor %}</fieldset>
+<p>只带入勾选的选配件。请核对新款号、批号和全部配置。<a href="?order={{ order.pk }}&amp;tab=assign{{ erp_suffix }}&amp;erp_template={{ erp_source.pk }}&amp;erp_manual=1#erp">带入全部并手工修改</a></p>
+<details><summary>查看原配置文本</summary><pre>{{ erp_lines }}</pre></details>
+{% else %}
+<label>每行填写 物料编码|名称规格|单位|单件用量<textarea name="components" required rows="4" maxlength="12000" placeholder="M01|红色织带|码|1.5&#10;M02|吊牌|张|1|选配件">{{ erp_lines }}</textarea></label>
+<p>第五栏可写标准件、选配件或包装材料。本次填写的各行均加入本款，复用时可选择选配件。</p>
+{% endif %}
 <label>指定排产和领料的生产账号<select name="producer" required><option value="">选择本单生产账号</option>{% for person in erp_producers %}<option>{{ person }}</option>{% endfor %}</select></label>
 <label><input type="checkbox" name="confirmed" required>确认本款配置与本单授权，业务可选款并提交生产单</label>
 <button name="action" value="erp_bom">保存标准配置</button>
@@ -36,11 +50,15 @@
 {% elif tab != "payment" %}
 <p>{% if erp_reviewed %}生产指令已核对。{% elif erp_approved %}PMC 已通过。采购按审核清单登记，齐备后请再次核对生产指令。{% else %}等待业务提交或 PMC 核对。{% endif %}</p>
 {% endif %}
+{% if erp_shared %}<aside><strong>跨款共用物料</strong>
+{% for m in erp_shared %}<p>{{ m.code }}　{{ m.name }}（{{ m.styles|join:"、" }}）
+{% if m.pending %}有款式尚未提交当前生产单，暂不合计。{% else %}合计净需 {{ m.total }} {{ m.unit }}，未含另备。{% endif %}</p>{% endfor %}
+<p>供核料参考，按各款独立批号办理采购和收发。</p></aside>{% endif %}
 {% for r in erp_rows %}
 <details open><summary>{{ r.code }} · 配置 #{{ r.bom }} · {% if r.qty %}{{ r.qty }} 件{% else %}待业务提交{% endif %}</summary>
 {% if r.sheet %}<a href="?order={{ order.pk }}&amp;tab={{ tab }}&amp;erp_sheet={{ r.sheet }}" download>下载本版生产单 #{{ r.sheet }}</a>{% endif %}
-{% for c in r.rows %}<p>{{ c.material }} · {{ c.name }} · 每件 {{ c.usage }} {{ c.unit }}{% if c.total %} · 净需 {{ c.total }} {{ c.unit }}（另备另计）{% endif %}
-{% if erp_pmc_id %}<a href="?order={{ order.pk }}&amp;tab=material&amp;erp_line={{ c.material|urlencode }}&amp;erp_pmc={{ erp_pmc_id }}#step-form">带入这项配置</a>{% endif %}</p>{% endfor %}
+{% for c in r.rows %}<p>{{ c.material }}{% if c.master %}（物料 {{ c.master }}）{% endif %} {{ c.category }} · {{ c.name }} · 每件 {{ c.usage }} {{ c.unit }}{% if c.total %} · 净需 {{ c.total }} {{ c.unit }}（另备另计）{% endif %}
+{% if erp_pmc_id and not erp_origin or erp_pmc_id and erp_origin.value == r.code %}<a href="?order={{ order.pk }}&amp;tab=material{{ erp_suffix }}{% if erp_origin %}&amp;erp_ref={{ erp_origin.pk }}{% endif %}&amp;erp_line={{ c.material|urlencode }}&amp;erp_pmc={{ erp_pmc_id }}#step-form">带入这项配置</a>{% endif %}</p>{% endfor %}
 </details>{% endfor %}
 {% for r in erp_decisions %}<p>PMC #{{ r.pk }} · {% if r.pk != erp_verdict.pk or erp_cancelled %}历史 · {% endif %}{{ r.details.decision }} · {{ r.details.note }}</p>{% endfor %}
 {% if tab == "review" and not erp_verdict and not erp_cancelled %}
@@ -60,15 +78,22 @@
 <label><input type="checkbox" name="confirmed" required>确认实际领取数量</label><button name="action" value="erp_issue">登记领料</button></form></details>
 {% endif %}
 {% if tab == "assign" or tab == "payment" %}
+<p>整单对账只反映登记金额是否相符。逐笔核销和放单以各自记录为准。</p>
 {% if erp_balance %}
-<p>出运 #{{ erp_balance.shipment }} · 合同 #{{ erp_balance.contract }} · 应收 {{ erp_balance.expected }} · 净收 {{ erp_balance.paid }} · 差额 {{ erp_balance.balance }} {{ order.currency }} · {% if erp_done %}{{ erp_balance.result }}{% else %}待核对{% endif %}</p>
+<p>出运 #{{ erp_balance.shipment }} · 合同 #{{ erp_balance.contract }} · 合同金额 {{ erp_balance.expected }} · 登记净收 {{ erp_balance.paid }} · 差额 {{ erp_balance.balance }} {{ order.currency }} · {% if not erp_done %}待核对{% elif erp_balance.result == "已核销" %}登记金额相符{% else %}{{ erp_balance.result }}{% endif %}</p>
 {% if tab == "payment" and not erp_done and not released %}
 <form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
 <label>核对凭据或差异说明<input name="note" maxlength="180" required></label>
-<label><input type="checkbox" name="confirmed" required>已核对本单合同、出运与收退款。差额不为零时只记录差异，不代替放单。</label>
-<button name="action" value="erp_reconcile">记录核销结果</button></form>{% endif %}
-{% else %}<p>出运并核实合同金额后可登记核销。</p>{% endif %}
-{% for r in erp_history %}<p>历史 #{{ r.pk }} · {{ r.created|date:"Y-m-d H:i" }} · 经办 #{{ r.actor_id }} · {{ r.details.basis.result }} · 净收 {{ r.details.basis.paid }} · 差额 {{ r.details.basis.balance }} · 流水 {{ r.details.basis.payments|join:"、" }} · {{ r.details.note }}</p>{% endfor %}
+<label><input type="checkbox" name="confirmed" required>已核对本单合同、出运与收退款。</label>
+<button name="action" value="erp_reconcile">记录整单对账结果</button></form>{% endif %}
+{% else %}<p>出运并核实合同金额后可登记整单对账结果。</p>{% endif %}
+{% for r in erp_history %}{% with b=r.details.basis %}
+<p>历史 #{{ r.pk }} · {{ r.created|date:"Y-m-d H:i" }} · 经办 #{{ r.actor_id }} ·
+{% if b.result == "已核销" %}
+  {% if b.payments and b.expected and b.paid and b.balance != None and b.balance != "" %}登记金额相符{% else %}待核对{% endif %}
+{% else %}{{ b.result|default:"待核对" }}{% endif %}
+· 登记净收 {{ b.paid }} · 差额 {{ b.balance }} · 流水 {{ b.payments|join:"、" }} · {{ r.details.note }}</p>
+{% endwith %}{% endfor %}
 {% endif %}
 {% endif %}
 </section>

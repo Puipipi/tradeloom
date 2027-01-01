@@ -1,6 +1,7 @@
 from django.urls import path
 
-from . import catalog_images, deadlines
+from . import erp_paid, workflow_tools
+from . import catalog_images, deadlines, trade_decisions
 from . import assistant_records, dot_views, portable_canvas, source_fields, views, workbooks
 from . import owner_dns_monitor_views
 from . import owner_mailbox_monitor_views
@@ -8,6 +9,10 @@ from . import owner_sitemap_monitor_views
 from . import owner_sitemap_delivery_views
 
 urlpatterns = [
+    path("business/erp/paid/", erp_paid.paid_queue, name="enterprise-erp-paid"),
+    path("workflow-tools/", workflow_tools.toolbox, name="enterprise-workflow-tools"),
+    path("workbench/panes/trade-decisions/<uuid:order_id>/", trade_decisions.delivery_decision,
+         name="enterprise-trade-delivery-decision"),
     path("business/deadlines/", deadlines.board, name="enterprise-deadlines"),
     path("workbench/panes/products/catalog/images/", catalog_images.catalog_images, name="enterprise-catalog-images"),
     path("business/automation/", dot_views.automation, name="enterprise-dot"),

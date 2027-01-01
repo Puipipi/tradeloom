@@ -3,7 +3,9 @@ from decimal import Decimal, DecimalException, ROUND_CEILING, localcontext
 
 from django.core.exceptions import ValidationError
 
+from .trade_cash import payable_hold
 from .trade_forms import SECTIONS
+from .trade_logic import posted_budget
 from .trade_price_trial import _cost_inputs
 from .trade_units import arrival_issue
 from .trade_wages import rate_values
@@ -104,7 +106,7 @@ def _wages(groups):
 
 
 def order_review(order, snapshot, source):
-    if snapshot.get("payment_issue"):
+    if snapshot.get("payment_issue") or snapshot.get("adjustments", {}).get("ar_hold"):
         return None
     groups = snapshot["groups"]
     if not (order.quote_revision_id or snapshot["contract"] or groups["payment"]):
@@ -133,23 +135,25 @@ def order_review(order, snapshot, source):
         if data["direction"] != "实际支出":
             continue
         # Payment splits, whole-bank receipt totals and supplier matches are not extra cash.
-        expected = data.get("expense_budget")
+        expected = posted_budget(data)
         delta = None
-        if expected in (None, ""):
+        if expected is None:
             unpriced += amount
         else:
-            expected = Decimal(str(expected))
             budget += expected
             comparable += amount
             matched += 1
             delta = amount - expected
         gaps = {key: label for key, label in fields if not str(data.get(key) or "").strip()}
+        if expected is None and data.get("expense_budget") not in (None, ""):
+            gaps["budget"] = "预算异常"
         if "evidence" in gaps:
             missing_notes += 1
         expenses.append(dict(pk=row.pk, ref=data.get("ref"), category=data.get("expense_type"),
                              amount=amount, budget=expected, difference=delta, gaps=gaps))
     wage_total, pending = _wages(groups)
     bills = snapshot["obligations"]
+    supplier_hold = payable_hold(snapshot)
     return dict(quote_cost=quote_cost, quote_spread=quote_spread, styles=styles, missing_styles=list(missing),
                 style_issues=list(missing.items()),
                 received=snapshot["paid"] + refunds, refunds=refunds,
@@ -157,5 +161,6 @@ def order_review(order, snapshot, source):
                 expenses=expenses, missing_notes=missing_notes, unpriced=unpriced, matched=matched,
                 incomplete=sum(bool(line["gaps"]) for line in expenses),
                 budget=budget, comparable=comparable, variance=comparable - budget if matched else None,
-                supplier_open=sum(b["open"] for b in bills.values()) if bills else None,
+                supplier_adjustment_hold=supplier_hold,
+                supplier_open=sum(b["open"] for b in bills.values()) if bills and not supplier_hold else None,
                 wage_total=wage_total, pending_wages=pending)

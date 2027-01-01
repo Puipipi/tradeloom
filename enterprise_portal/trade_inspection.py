@@ -110,7 +110,40 @@ def inspect_receipt(data, snapshot):
                       f'合格入库 {accepted_quantity(data):f} {unit}')
 
 
+def standard_items(groups):
+    """One joint allowance per style, shared between in-process and outgoing checks."""
+    limits = {}
+    for group, flag in (("quality", "standard_check"), ("floor_check", "process_plan")):
+        for row in groups.get(group, []):
+            if row.details.get(flag):
+                limits.setdefault(row.details["item"], row.details["joint_limit"])
+    return limits
+
+
+def agreed_joints(data, item, groups):
+    limit = standard_items(groups).get(item)
+    if limit is not None and data.get("joint_limit") != limit:
+        raise ValidationError(f"本款请保持原接头上限，每件最多 {limit} 个。")
+
+
+def standard_limit(limit):
+    return min(limit, Decimal(16)) if limit is not None else Decimal(16)
+
+
+def check_joints(data):
+    if data.get("joint_limit") is None or data.get("joint_max") is None:
+        raise ValidationError("请填写约定和实查单件最多接头数，无接头填 0。")
+    actual = "不符合" if data["joint_max"] > data["joint_limit"] else "符合"
+    if data.get("joints") != actual:
+        raise ValidationError(f"请核对接头数量，按实测结果应选「{actual}」。")
+
+
 def check_details(data, design, limit, pending):
+    if data.get("standard_check"):
+        check_joints(data)
+        if data.get("marks_ok") == "不适用":
+            raise ValidationError("标准抽检请实际核对箱唛。")
+        limit = standard_limit(limit)
     evidence_required = limit is not None or any(barcode(design.get(field)) for field, _ in BARCODES)
     # A scan or weight alone can satisfy an explicit requirement without starting a full checklist.
     checklist = any(data.get(k) for k in CHECKS)
@@ -161,6 +194,22 @@ def outgoing_inspection(data, snapshot, limit):
         if row.details["decision"] != "待返工":
             break
         pending.append(row)
+    if item in standard_items(groups) and not data.get("standard_check"):
+        raise ValidationError("本款已启用标准抽检，请继续勾选并逐项核对。")
+    if data.get("standard_check"):
+        from django.utils import timezone
+        if data["day"] > timezone.localdate():
+            raise ValidationError("检查日期不能晚于今天。")
+        agreed_joints(data, item, groups)
+        if any(r.details.get("process_plan") and r.details["item"] == item and r.details["day"] > day
+               for r in groups.get("floor_check", [])):
+            raise ValidationError("出货抽检日期不能早于本款过程抽检。")
+        data["inspection_limit"] = str(standard_limit(limit))
+    elif any(data.get(k) is not None for k in ("joint_max", "joint_limit")):
+        raise ValidationError("已填接头数，请勾选标准抽检。")
+    else:
+        for key in ("standard_check", "joint_max", "joint_limit"):
+            data.pop(key, None)
     check_details(data, snapshot["items"][item].details, limit, pending)
     decision = data["decision"]
     design = snapshot["items"][item]

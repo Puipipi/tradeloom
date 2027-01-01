@@ -11,7 +11,7 @@ from workbench.models import ProspectSearch
 from workbench.prospecting.views import SearchForm, has_available_continuation
 from workbench.prospecting import service, sites
 
-from . import prospect_batch, prospect_channels, prospect_provider
+from . import prospect_batch, prospect_budget, prospect_channels, prospect_costs, prospect_provider
 from .email_login import is_verified_enterprise_session
 from .models import OwnerMarketTrial
 from .policy import capability_policy, is_enterprise_owner
@@ -65,7 +65,7 @@ def discovery(request):
     denied = _denial(request)
     if denied:
         return denied
-    allowed = {"search", "history_page", "companies_page", "runs_page", "reuse", "word", "channel_page"}
+    allowed = {"search", "history_page", "companies_page", "runs_page", "reuse", "word", "channel_page", "costs"}
     if set(request.GET) - allowed or any(len(request.GET.getlist(key)) != 1 for key in request.GET):
         return HttpResponseBadRequest("查询参数无效")
     try:
@@ -84,6 +84,11 @@ def discovery(request):
         selected = ProspectSearch.objects.filter(criteria=key, owner_key=str(request.user.pk)).first()
         if selected is None:
             return JsonResponse({"ok": False, "error_code": "not_found"}, status=404)
+
+    if "costs" in request.GET:
+        if request.GET["costs"] != "1" or set(request.GET) - {"costs", "search"}:
+            return HttpResponseBadRequest("成本页参数无效。")
+        return prospect_costs.worksheet(request, selected)
 
     provider_run = None
     if any(k.startswith("provider-") for k in request.POST):
@@ -145,6 +150,7 @@ def discovery(request):
     ).get_page(history_page)
     context = {
         "form": form, "selected": selected, "history": history,
+        "prospect_strategy": prospect_budget.summary(request.user),
         "can_continue": not form.is_bound and has_available_continuation(selected),
         "business_embed": True, "enterprise_business_pane": True,
     }

@@ -17,6 +17,7 @@ from workbench.models import OwnerSku
 from . import trade_logic, workbooks
 from .customer_insights import _alias_matches
 from .dot_views import ACK_TIMEOUT
+from .trade_decisions import delivery_status
 from .email_login import is_verified_enterprise_session
 from .models import (
     DotRun, OwnerCustomerProfile, TradeOrder,
@@ -298,7 +299,9 @@ def records(request):
         for order in rows:
             state = trade_logic.state(order)
             item = {"number": order.number, "due": order.due, "phase": state["phase"],
-                    "shipment": state["shipment"], "released": state["released"]}
+                    "shipment": state["shipment"], "released": state["released"],
+                    "delivery_decision": delivery_status(order, state["groups"]),
+                    "quote_reference": bool(order.quote_revision_id and order.quote_tier)}
             if kind == "order":
                 if caps["customer_insights"]:
                     item["customer"] = order.customer
@@ -310,7 +313,10 @@ def records(request):
             result["scope"] = ("本人业务单的出运与放单进度。pending_release 统计匹配范围内尚未登记放单的业务单，未出运和已出运的都计入。按单号查询时只统计该单。"
                                "与助手消息箱分开统计。")
         result["scope"] += ("total 为匹配的业务单总数（单）。shipment 为出运状态。"
-                            "released 表示放单登记状态，true 为已登记放单，false 为未放单。")
+                            "released 表示放单登记状态，true 为已登记放单，false 为未放单。"
+                            "due 是预计日期。delivery_decision 表示内部交期方案，proposed 仅有预计日期，confirmed 负责人已确认，"
+                            "withdrawn 已撤回，review 须重新核对。quote_reference 仅指有建单报价引用。"
+                            "这些记录和助手回执均不能证明已发报价、对外承诺交期或实际放单。")
     else:
         return JsonResponse({"ok": False}, status=400)
     # Keep dense multilingual previews below the desktop tool's transport limit.

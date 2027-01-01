@@ -124,6 +124,7 @@ def _serialize_attempt(
         result_ref = f"subtask:{subtask.id}:output_refs.result" if step.status == "completed" else None
     return {
         "workflow_id": workflow.id,
+        "decision_scope": "internal_only",
         "subtask_id": subtask.id,
         "workflow_status": workflow.status,
         "subtask_status": historical_status,

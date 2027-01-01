@@ -13,9 +13,12 @@ from enterprise_portal.business import (batch_confirm, batch_csv, batch_detail, 
 from enterprise_portal.business import read as business_read
 from enterprise_portal.company_identity import connection_info
 from enterprise_portal.connection_contract import CONNECTION_INFO_PATH
+from enterprise_portal.customer_inquiry_reply import inquiry_reply
 from enterprise_portal.email_login import sign_in
 from enterprise_portal.trade_views import trade_page
 from enterprise_portal.orders import erpnext_status, order_api, order_search
+from enterprise_portal.bridge_views import bridge
+from enterprise_portal.bridge_inbound_view import inbound
 from enterprise_portal import erpnext_gateway
 from enterprise_portal import prospecting as enterprise_prospecting
 from enterprise_portal.owner_quote_views import owner_quote_drafts, owner_quote_market_start, owner_supplier_sourcing
@@ -74,6 +77,8 @@ urlpatterns = [
     path("enterprise/workbench/panes/overview/", views.workbench_overview, name="enterprise-workbench-overview"),
     path("enterprise/workbench/panes/orders/", order_search, {"embedded": True}, name="enterprise-workbench-orders"),
     path("enterprise/workbench/panes/erpnext-status/", erpnext_status, name="enterprise-erpnext-status"),
+    path("enterprise/workbench/panes/erp/", bridge, name="enterprise-erp-bridge"),
+    path("enterprise/workbench/panes/erp/inbound/", inbound, name="enterprise-erp-inbound"),
     path("enterprise/workbench/panes/products/", products_pane, name="enterprise-workbench-products"),
     path("enterprise/workbench/panes/products/fx-reference/", owner_sku_fx_reference,
          name="enterprise-workbench-products-fx-reference"),
@@ -92,6 +97,8 @@ urlpatterns = [
          name="enterprise-workbench-customer-decide-alias"),
     path("enterprise/workbench/panes/customers/<str:customer_id>/followup/<str:action_id>/", customer_operations.update_followup,
          name="enterprise-workbench-customer-update-followup"),
+    path("enterprise/workbench/panes/customers/<str:customer_id>/inquiries/<str:source>/reply/", inquiry_reply,
+         name="enterprise-inquiry-reply"),
     path("enterprise/workbench/panes/customers/<str:customer_id>/", customer_operations.customer_detail,
          name="enterprise-workbench-customer-detail"),
     path("enterprise/workbench/panes/files/", version_list, {"pane": "files"}, name="enterprise-workbench-files"),

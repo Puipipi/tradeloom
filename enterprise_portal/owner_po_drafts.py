@@ -220,6 +220,19 @@ def status_post(request):
             editor = _editor(result.operation, result.remote_current)
             if editor is None:
                 message = "本地记录仍可查看，但 ERPNext 未返回完整的未提交草稿，当前不能编辑。"
+                if client and result.remote_error == "invalid_response" and result.operation.remote_name:
+                    from .bridge_remote import get, Problem
+                    op = result.operation
+                    try:
+                        if op.instance_id == client.instance_id:
+                            current = get(client, "Purchase Order", op.remote_name)
+                            if (current.get("company") == op.request_payload.get("company") and
+                                    current.get("supplier") == op.request_payload.get("supplier") and
+                                    current.get("docstatus") in (1, 2)):
+                                status = "已提交" if current["docstatus"] == 1 else "已撤销"
+                                message = f"采购订单 {op.remote_name} {status}，当前不能编辑。远端状态为 {current.get('status', '')}。"
+                    except (ErpNextError, Problem, AttributeError, TypeError):
+                        pass
         return _render(request, message=message, editor=editor)
 
     if action == "update":

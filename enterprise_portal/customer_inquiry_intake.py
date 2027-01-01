@@ -190,13 +190,24 @@ def _identity(profile):
     return [profile.owner_id, str(profile.customer_id), profile.pk, profile.revision, profile.customer.display_name]
 
 
-def history(owner_id, customer_id):
+def reply_key(profile, record):
+    # Identical source text or reference at another customer must have its own draft.
+    data = [profile.owner_id, profile.pk, str(profile.customer_id), record]
+    return hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def history(owner_id, customer_id, *, reply_profile=None):
     from .customer_insights import _family_ids
     family = OwnerCustomerProfile.objects.filter(
         owner_id=owner_id, customer_id__in=_family_ids(customer_id), details__has_key="inquiries"
-    ).values_list("details__inquiries", flat=True)
-    return sorted((record for rows in family for record in rows or []),
-                  key=lambda r: r["received"], reverse=True)
+    ).values_list("pk", "details__inquiries")
+    records = []
+    for pk, rows in family:
+        for record in rows or []:
+            if reply_profile and pk == reply_profile.pk:
+                record = {**record, "reply_key": reply_key(reply_profile, record)}
+            records.append(record)
+    return sorted(records, key=lambda r: r["received"], reverse=True)
 
 
 def _check(profile, record):

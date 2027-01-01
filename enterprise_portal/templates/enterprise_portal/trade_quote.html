@@ -1,3 +1,5 @@
+{% if order and not limited %}<p><a href="{% url 'enterprise-trade-delivery-decision' order.pk %}">交期决定与人工记录</a> · 预计日期不代表已对外承诺。助手回执不代替本人确认。</p>{% endif %}
+{% if source and not order %}<p>确认转单只保存内部单据，不会发出报价或向客户承诺交期。</p>{% endif %}
 {% if order.quote_revision_id and not source %}
 <p role="alert">原报价无法核对，未带入价格、款式或供应商。请先核实原单，已有生产记录可继续查看。</p>
 {% endif %}

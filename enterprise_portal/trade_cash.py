@@ -2,13 +2,13 @@
 from collections import defaultdict
 from datetime import date, timedelta
 from decimal import Decimal, ROUND_CEILING, ROUND_HALF_UP, localcontext
-from itertools import groupby
+from itertools import chain, groupby
 import re
 
 from django import forms
 from django.utils import timezone
 
-from .models import TradeStep
+from .models import TradeOrder, TradeStep
 from .trade_logic import contract_total
 from .trade_payment_check import valid_payment
 from .trade_payables import obligations
@@ -189,15 +189,16 @@ class CashPlan(forms.Form):
         return rows
 
 
-def installments(contract,net):
-    """Allocate confirmed net receipts to the deposit first, then to the remaining price."""
-    total = contract_total(contract)
-    if net is not None and total is not None:
-        yield from _installments(contract, net, total)
-
-
-def _installments(contract, net, total):
-    unpaid=max(total-net,0)
+def installments(contract, net, *, balance=None):
+    """Cap deposit-first scheduling at the already adjusted amount still collectible."""
+    if net is None:
+        return
+    if balance is None:
+        total = contract_total(contract)
+        if total is None:
+            return
+        balance = total - net
+    unpaid = max(balance, 0)
     deposit=min(unpaid,max(Decimal(str(contract["deposit"]))-net,0)) if contract.get("deposit_date") else 0
     if deposit:
         yield date.fromisoformat(contract["deposit_date"]),deposit,"定金"
@@ -205,13 +206,61 @@ def _installments(contract, net, total):
         yield date.fromisoformat(contract["balance_date"]),unpaid-deposit,"尾款"
 
 
-def receivables(user, currency, *, incomplete=None):
-    rows = (TradeStep.objects.filter(order__owner=user, order__currency=currency,
-                                     kind__in=["contract", "payment"])
-            .order_by("order_id", "pk").values_list("order_id", "order__number", "kind", "details"))
-    for order_id, steps in groupby(rows.iterator(), key=lambda row: row[0]):
+def payable_hold(snapshot, pair=None):
+    held = snapshot.get("adjustments", {}).get("ap_hold", ())
+    bills = snapshot["obligations"]
+    if pair is None:
+        return bool(held or any(b.get("adjustment_hold") for b in bills.values()))
+    return "*" in held or pair in held or bool(bills[pair].get("adjustment_hold"))
+
+
+def _cash_rows(user, rows, cache, uncertain):
+    """Stream ordinary history. Share one version-checked native snapshot per tracked order."""
+    from .trade_logic import state
+
+    values = rows.order_by("order_id", "pk").values_list(
+        "order_id", "order__number", "kind", "details", "order__erp_tracking__version",
+        "order__erp_tracking__connection__revision", "order__revision")
+    for oid, steps in groupby(values.iterator(), key=lambda row: row[0]):
+        first = next(steps)
+        ref, stamp = first[1], first[4:]
+        if not stamp or stamp[0] is None:
+            if oid in cache:
+                uncertain.add(oid)
+                continue
+            yield oid, ref, chain((first,), steps), None
+            continue
+        if oid not in cache:
+            current = TradeOrder.objects.filter(
+                owner=user, pk=oid, erp_tracking__connection__owner=user, erp_tracking__version=stamp[0],
+                erp_tracking__connection__revision=stamp[1], revision=stamp[2])
+            order = current.first()
+            if not order:
+                uncertain.add(oid)
+                continue
+            snap = state(order)
+            if not current.exists():
+                uncertain.add(oid)
+                continue
+            # Keep only the report fields, never the complete production history.
+            cache[oid] = stamp, {k: snap[k] for k in (
+                "paid", "contract", "balance", "payment_issue", "obligations", "adjustments") if k in snap}
+        seen, snapshot = cache[oid]
+        if stamp != seen:
+            uncertain.add(oid)
+            continue
+        yield oid, ref, (), snapshot
+
+
+def receivables(user, currency, *, incomplete=None, _cache=None, _uncertain=None):
+    cache = {} if _cache is None else _cache
+    uncertain = set() if _uncertain is None else _uncertain
+    rows = TradeStep.objects.filter(order__owner=user, order__currency=currency,
+                                    kind__in=["contract", "payment"])
+    for order_id, number_ref, steps, snapshot in _cash_rows(user, rows, cache, uncertain):
         contract, net = None, Decimal(0)
-        for _, number_ref, kind, data in steps:
+        balance = None
+        for _, _, kind, data, *_ in steps:
             if kind == "contract":
                 contract = data
             elif not valid_payment(data):
@@ -220,27 +269,45 @@ def receivables(user, currency, *, incomplete=None):
                 net += Decimal(str(data["amount"]))
             elif net is not None and data["direction"] == "客户退款":
                 net -= Decimal(str(data["amount"]))
+        if snapshot is not None:
+            contract, net, balance = snapshot["contract"], snapshot["paid"], snapshot["balance"]
+            if snapshot.get("adjustments", {}).get("ar_hold"):
+                uncertain.add(order_id)
+                continue
         if not contract:
             continue
-        total = contract_total(contract)
-        if net is None or total is None:
+        if snapshot is None:
+            total = contract_total(contract)
+            balance = total - net if total is not None and net is not None else None
+        if net is None or balance is None or (snapshot is not None and snapshot["payment_issue"]):
             if incomplete is not None:
                 incomplete.add(order_id)
             continue
-        for day,amount,name in _installments(contract, net, total):
+        for day,amount,name in installments(contract, net, balance=balance):
             yield day, amount, number_ref + " · " + name, order_id
+    if incomplete is not None:
+        incomplete.update(uncertain)
 
 
-def supplier_schedule(user):
+def supplier_schedule(user, *, incomplete=None, _cache=None):
+    cache = {} if _cache is None else _cache
+    uncertain = set() if incomplete is None else incomplete
     signed = TradeStep.objects.filter(order__owner=user, kind="payable").values("order_id")
-    rows = (TradeStep.objects.filter(order_id__in=signed, kind__in=["payable", "stock", "settle"])
-            .order_by("order_id", "pk").values_list("order_id", "order__number", "kind", "details"))
-    for order_id, steps in groupby(rows.iterator(), key=lambda row: row[0]):
-        grouped = defaultdict(list)
-        for _, ref, kind, details in steps:
-            grouped[kind].append(details)
-        links = {d["transaction_ref"]: d for d in grouped["settle"]}
-        for bill in obligations(grouped["payable"], grouped["stock"], links).values():
+    rows = TradeStep.objects.filter(order_id__in=signed, kind__in=["payable", "stock", "settle"])
+    for order_id, ref, steps, snapshot in _cash_rows(user, rows, cache, uncertain):
+        if snapshot is None:
+            grouped = defaultdict(list)
+            for _, _, kind, details, *_ in steps:
+                grouped[kind].append(details)
+            links = {d["transaction_ref"]: d for d in grouped["settle"]}
+            bills = obligations(grouped["payable"], grouped["stock"], links)
+        else:
+            bills = snapshot["obligations"]
+            if payable_hold(snapshot):
+                uncertain.add(order_id)
+        for pair, bill in bills.items():
+            if snapshot is not None and payable_hold(snapshot, pair):
+                continue
             label = ref + " · " + bill["label"]
             if bill["advance_open"]:
                 yield date.fromisoformat(bill["advance_due"]), bill["advance_open"], label + " · 采购定金", order_id
@@ -249,12 +316,13 @@ def supplier_schedule(user):
 
 
 def forecast(user, today, currency, opening, expenses):
+    cache, uncertain = {}, set()
     daily = defaultdict(lambda: [Decimal(0), Decimal(0)])
     details, periods = [], []
     overdue = income = outgo = late_payable = pending = Decimal(0)
     undated = []
     if currency == "CNY":
-        for day, amount, label, order_id in supplier_schedule(user):
+        for day, amount, label, order_id in supplier_schedule(user, incomplete=uncertain, _cache=cache):
             if day is None:
                 pending += amount
                 undated.append((label, amount, order_id))
@@ -264,7 +332,8 @@ def forecast(user, today, currency, opening, expenses):
                 daily[max(day, today)][1] += amount
                 details.append((day, label, -amount, order_id))
     incomplete = set()
-    for day, amount, label, order_id in receivables(user, currency, incomplete=incomplete):
+    for day, amount, label, order_id in receivables(
+            user, currency, incomplete=incomplete, _cache=cache, _uncertain=uncertain):
         if day > today + timedelta(days=90):
             continue
         if day < today:
@@ -273,7 +342,10 @@ def forecast(user, today, currency, opening, expenses):
             daily[day][0] += amount
         details.append((day, label, amount, order_id))
     if incomplete:
-        return dict(currency=currency, periods=[], incomplete=len(incomplete))
+        result = dict(currency=currency, periods=[], incomplete=len(incomplete))
+        if uncertain:
+            result["adjustment_incomplete"] = len(uncertain)
+        return result
     for day, amount, note in expenses:
         daily[day][1] += amount
         details.append((day, note, -amount, None))

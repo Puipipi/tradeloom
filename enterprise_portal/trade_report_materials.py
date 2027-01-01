@@ -182,6 +182,56 @@ def record_usage(plan, data, snapshot):
     data.update(usage_rows=facts, usage_checked=True)
 
 
+def repair_index(rows):
+    repairs = defaultdict(list)
+    for row in rows:
+        if row.details.get("report_kind") == "返工":
+            repairs[row.details["first_report"]].append(row)
+    return repairs
+
+
+def recovery_rows(snapshot, reporter=None):
+    reports = snapshot["groups"]["report"]
+    repairs = repair_index(reports)
+    for row in reversed(reports):
+        d = row.details
+        if d.get("report_kind") != "首报" or (reporter is not None and row.actor_id != reporter.pk):
+            continue
+        plan = snapshot["plans"][d["plan"]].details
+        good, bad = int(d["good"]), int(d["bad"])
+        total = good + bad
+        linked = repairs[str(row.pk)]
+        recovered = sum(int(r.details["good"]) for r in linked)
+        yield dict(first=row, plan=plan, total=total, remaining=bad - recovered,
+                   recovered=recovered, repairs=linked, passed=good + recovered,
+                   initial_rate=f"{Decimal(100) * good / total:.1f}%",
+                   cumulative_rate=f"{Decimal(100) * (good + recovered) / total:.1f}%")
+
+
+def first_options(snapshot, reporter):
+    for result in recovery_rows(snapshot, reporter):
+        plan, first = result["plan"], result["first"]
+        if result["remaining"]:
+            yield (str(first.pk), f'#{first.pk} · {plan["item"]} · {plan["process"]} / {plan["station"]}'
+                   f' · {first.details["day"]} · 未转合格 {result["remaining"]} 件')
+
+
+def link_repair(data, snapshot):
+    key = data.get("first_report")
+    if data.get("report_kind") != "返工":
+        _check(not key, "只有返工可指定首报。")
+        data.pop("first_report", None)
+        if not data.get("report_kind"):
+            data.pop("report_kind", None)
+        return
+    origin = next((r for r in recovery_rows(snapshot) if str(r["first"].pk) == key), None)
+    _check(origin and origin["first"].details["plan"] == data["plan"], "请选择本工序的原首报。")
+    latest = max(r.details["day"] for r in [origin["first"], *origin["repairs"]])
+    _check(data["day"].isoformat() >= latest, "返工日期不能早于首报或上次返工。")
+    _check(data["good"] + data["bad"] <= origin["remaining"],
+           f'本次返工件数超过该首报未转合格的 {origin["remaining"]} 件。')
+
+
 def _amount(value):
     return format(value.normalize(), "f") if value else "0"
 
@@ -221,34 +271,69 @@ def batch_lines(snapshot, rows, supplies, estimate, offers, design):
         operations[code].add(plan)
         grouped[plan, code, part["unit"], part["lot"], part["receipt"]].append((row, part))
     match = _quote_material(estimate, offers, supplies, design)
+    repairs = repair_index(rows)
+    materials = {d["material"]: d for d in supplies}
     for (plan, code, unit, lot, receipt), entries in grouped.items():
         process = snapshot["plans"][plan].details
-        good = sum(int(r.details["good"]) for r, _ in entries)
+        # Consumption follows its own receipt. Recovered output belongs only to the
+        # original cohort, including a repair with no additional material at all.
+        originals = [r for r, _ in entries if r.details.get("report_kind") != "返工"]
+        firsts = [r for r in originals if r.details.get("report_kind") == "首报"]
+        links = [r for first in firsts for r in repairs[str(first.pk)]]
+        recovered = sum(int(r.details["good"]) for r in links)
+        initial_good = sum(int(r.details["good"]) for r in firsts)
+        total = initial_good + sum(int(r.details["bad"]) for r in firsts)
+        good = sum(int(r.details["good"]) for r in originals) + recovered
+        attempts = sum(int(r.details["good"]) for r, _ in entries)
         bad = sum(int(r.details["bad"]) for r, _ in entries)
         used = sum(Decimal(part["used"]) for _, part in entries)
         waste = sum(Decimal(part["waste"]) for _, part in entries)
         rate = f" {100 * waste / used:.1f}%" if used else "待核对"
-        yield_rate = f"{Decimal(100) * good / (good + bad):.1f}%" if good + bad else "待核对"
+        yield_rate = f"{Decimal(100) * attempts / (attempts + bad):.1f}%" if attempts + bad else "待核对"
         sources = "、".join(f"#{row.pk}" for row, _ in entries[:5]) + (" 等" if len(entries) > 5 else "")
         summary = (f'{process["sequence"]} {process["process"]} · {code} · 批号 {lot}（验收 #{receipt}） · '
-                   f'日报 {sources}，合格 {good} 件，合格率 {yield_rate} · '
+                   f'日报 {sources}，合格 {attempts} 件，合格率 {yield_rate} · '
                    f'投入 {_amount(used)} {unit}，报废 {_amount(waste)} {unit}，报废占投入{rate}。')
+        material = materials.get(code, {})
+        if material:
+            summary += f'{material.get("category", "")} · {material.get("name", code)}。'
+        if total:
+            summary += (f"明确首报 {total} 件，首次合格率 {Decimal(100)*initial_good/total:.1f}%，"
+                        f"返工合格 {recovered} 件，累计合格率 {Decimal(100)*(initial_good+recovered)/total:.1f}%。")
+        if links or len(originals) != len(entries):
+            summary += f"按原批归属合格 {good} 件；返工新增耗料按实报批号另计。"
         if len(operations[code]) > 1:
             yield summary + "同物料跨工序，未拆分报价预留，不重复套用。"
-        elif code != match:
-            yield summary + "报价依据待核对，未找到唯一同口径物料。"
-        elif not good or not used:
+            continue
+        if code != match:
+            summary += "报价依据待核对，未找到唯一同口径物料。"
+        if not good or not used:
             yield summary + "合格件或投入为零，暂不比较报价预留。"
-        else:
-            with localcontext() as ctx:
-                ctx.prec = 64
-                usage = Decimal(estimate.details["usage"])
-                loss = Decimal(estimate.details["loss"])
-                standard = good * usage
+            continue
+        if material.get("unit") != unit or not material.get("usage"):
+            yield summary
+            continue
+        with localcontext() as ctx:
+            ctx.prec = 64
+            usage = Decimal(material["usage"])
+            if not usage.is_finite() or usage <= 0:
+                yield summary + "标准用量待核对。"
+                continue
+            standard = good * usage
+            loss = Decimal(estimate.details["loss"]) if code == match else None
+            if loss is not None:
                 allowance = standard * loss / 100
-                comparison = (f"测算 #{estimate.pk} · 每件 {_amount(usage)} {unit}，"
-                              f"标准 {_amount(standard)} {unit}，报价预留 {_amount(allowance)} {unit}（标准的 {_amount(loss)}%）。"
-                              f"报废占标准 {100 * waste / standard:.1f}%，"
-                              + _variance("报废", waste - allowance, "预留", unit) + "；"
-                              + _variance("投入", used - standard - allowance, "标准加预留", unit) + "。")
-            yield summary + comparison
+                summary += (f"测算 #{estimate.pk} · 每件 {_amount(usage)} {unit}，"
+                            f"标准 {_amount(standard)} {unit}，报价预留 {_amount(allowance)} {unit}（标准的 {_amount(loss)}%）。"
+                            f"报废占标准 {100 * waste / standard:.1f}%，"
+                            + _variance("报废", waste - allowance, "预留", unit) + "；"
+                            + _variance("投入", used - standard - allowance, "标准加预留", unit) + "。")
+                if waste > allowance:
+                    summary += "高损耗 · 超报价预留。"
+            if loss != 3:
+                reference = standard * Decimal("0.03")
+                summary += (f"按备料定额 {_amount(standard)} {unit} 的 3% 参考线 {_amount(reference)} {unit}（仅试算，非报价）。"
+                            + _variance("报废", waste - reference, "参考线", unit) + "。")
+                if waste > reference:
+                    summary += "高损耗 · 超参考线。"
+        yield summary

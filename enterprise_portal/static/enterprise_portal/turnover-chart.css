@@ -1,0 +1,106 @@
+/* Only the monthly owner chart moves into the top layer. */
+.turnover-chart {
+  max-inline-size: 760px;
+  margin-block: 1rem;
+}
+.turnover-chart [hidden], .turnover-chart__dialog:not([open]),
+.turnover-chart__restore, .turnover-chart__dialog .turnover-chart__expand { display: none; }
+.turnover-chart__dialog .turnover-chart__restore { display: inline; }
+
+.turnover-chart__bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem 1rem;
+  padding: .5rem;
+  border-radius: 8px;
+  background: var(--soft);
+  font-variant-numeric: tabular-nums;
+}
+.turnover-chart__bar [data-chart-toggle] {
+  display: inline-flex;
+  align-items: center;
+  gap: .55em;
+  min-height: 44px;
+  padding: .5em .8em;
+  color: var(--accent);
+  font-weight: 600;
+}
+.turnover-chart__bar [data-chart-toggle]::before {
+  content: "";
+  border: .38em solid transparent;
+  border-inline-start-color: currentColor;
+  margin-inline-end: -.38em;
+}
+.turnover-chart__dialog [data-chart-toggle]::before {
+  transform: rotate(90deg);
+  transform-origin: 25% 50%;
+}
+.trade .turnover-chart__bar label:not([hidden]) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5em;
+  margin: 0 0 0 auto;
+}
+.turnover-chart__bar select { font-variant-numeric: tabular-nums; }
+.turnover-chart__plot {
+  overflow: auto;
+  padding: .5rem;
+  scroll-padding: .5rem;
+}
+.trade .turnover-chart .retail-trend {
+  margin: 0;
+  max-width: none;
+}
+.turnover-chart svg { min-inline-size: 36rem; }
+.turnover-chart [data-highlight] {
+  stroke: var(--accent);
+  stroke-width: 4;
+  fill: var(--panel);
+  r: 8px;
+}
+.turnover-chart svg a:focus-visible { outline-offset: -1px; }
+
+/* Native modal inertness covers clicks and focus. Lock document scrolling too. */
+html.turnover-chart-open, html.turnover-chart-open body {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+.turnover-chart__dialog {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: calc(100vw - 1.5rem);
+  height: calc(100vh - 1.5rem);
+  height: calc(100dvh - 1.5rem);
+  max-width: none;
+  max-height: none;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: clamp(.5rem, 1.5vw, 1.5rem);
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.turnover-chart__dialog::backdrop { background: rgb(9 18 36 / 54%); }
+.turnover-chart__dialog .turnover-chart__content {
+  display: grid;
+  grid-template-rows: auto minmax(6rem, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+  height: 100%;
+  gap: .75rem;
+}
+.turnover-chart__dialog .turnover-chart__plot {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: safe center;
+  overscroll-behavior: contain;
+}
+.turnover-chart__dialog svg { min-inline-size: 52rem; }
+@media print {
+  .turnover-chart .turnover-chart__bar { display: none; }
+  .turnover-chart__plot { overflow: visible; }
+  .turnover-chart svg { min-inline-size: 0; }
+}

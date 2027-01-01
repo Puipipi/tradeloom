@@ -525,7 +525,22 @@ def save_entry(request, context, entry):
 
 
 def board_view(request):
+    from . import compliance_milestones as compliance
+
     data = request.GET
+    if "compliance" in data:
+        if (data.getlist("compliance") != ["1"] or data.get("new", "1") != "1"
+                or set(data) - {"compliance", "edit", "new", "state", "m", "save_revision", "save_receipt"}
+                or any(len(v) != 1 for _, v in data.lists())):
+            return HttpResponseBadRequest("请重新选择工商财税事项。")
+        if not {"edit", "new"}.intersection(data):
+            return compliance.index(request, today())
+    if len(data.getlist("edit")) + len(data.getlist("new")) > 1:
+        return HttpResponseBadRequest("请一次只选一条企业事项。")
+    if request.method == "POST" and {"edit", "new"}.intersection(data):
+        if (set(data) - {"edit", "new", "compliance", "state", "pending", "m", "p", "save_revision", "save_receipt"}
+                or len(request.POST.getlist("category")) > 1):
+            return HttpResponseBadRequest("请一次只选一条企业事项。")
     if "draft" in data or "copy" in data:
         if (any(len(v) != 1 for _, v in data.lists())
                 or set(data) not in ({"copy"}, {"contract", "draft"}, {"order", "line", "draft"})
@@ -556,6 +571,8 @@ def board_view(request):
     posting = request.method == "POST"
     orders = TradeOrder.objects.filter(owner=user)
     matters = CompanyMilestone.objects.filter(owner=user)
+    if "compliance" in data:
+        matters = matters.filter(category__in=compliance.CATEGORIES)
     contracts = PurchaseReturn.objects.filter(order__owner=user)
     if "copy" in data:
         if posting:
@@ -596,6 +613,7 @@ def board_view(request):
     now = today()
     ctx = {"now": now, "tomorrow": now + timedelta(days=1), "week": now + timedelta(days=7)}
     ctx["pending_query"] = _pending_query(data)
+    ctx["compliance_categories"] = compliance.CATEGORIES
     entry = None
     if "seasons" in data:
         ctx["saved"] = consume_confirmation(request, key="season_calendar")
@@ -655,6 +673,12 @@ def board_view(request):
         entry = by_id(matters, data["edit"])
     elif "new" in data:
         entry = CompanyMilestone(owner=user)
+    if isinstance(entry, CompanyMilestone):
+        if ("compliance" in data or entry.category in compliance.CATEGORIES
+                or request.POST.get("category") in compliance.CATEGORIES):
+            return compliance.editor(request, ctx, entry)
+        if "milestone" in request.POST:
+            return HttpResponseBadRequest("请核对工商财税事项。")
     if entry is not None:
         response = save_entry(request, ctx, entry)
         if response is not None:

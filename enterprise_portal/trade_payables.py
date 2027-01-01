@@ -1,10 +1,67 @@
 """Supplier terms and acceptance dates for one internal order."""
 from collections import Counter, defaultdict
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from .trade_inspection import credited_quantity
 
 from django.core.exceptions import ValidationError
+
+
+def _held(holds, key):
+    return holds == "*" or "*" in holds or key in holds
+
+
+def adjust_bills(bills, adjustments):
+    """Apply verified reductions to a native projection, never to the source terms or links."""
+    reductions = adjustments.get("ap", {})
+    holds = adjustments.get("ap_hold", set())
+    zero = Decimal(0)
+    with localcontext() as ctx:
+        ctx.prec = 64
+        for key, bill in bills.items():
+            held = _held(holds, key)
+            reduction = reductions.get(key, zero)
+            if "total" not in bill:
+                if held or key in reductions:
+                    bill["adjustment_hold"] = True
+                    if "cleared" in bill:
+                        bill["cleared"] = False
+                continue
+            previous = bill["total"]
+            gross = bill.setdefault("gross_total", previous)
+            if (not isinstance(reduction, Decimal) or not reduction.is_finite()
+                    or reduction < 0 or reduction > gross):
+                held = True
+            if held:
+                reduction = zero
+            if not reduction and not held and "adjustment_hold" not in bill:
+                continue
+            # Recompute from original facts even when projecting the same bill again.
+            total = gross - reduction
+            paid = bill.get("paid")
+            if paid is None and "open" in bill:
+                paid = previous - bill["open"] + bill.get("adjustment_excess", zero)
+            advance = bill.get("advance")
+            if advance is None and "remaining" in bill:
+                advance = previous - bill["remaining"]
+            verified = bill.get("verified_paid")
+            excess = max(zero, (paid or zero) - total)
+            held = held or excess > 0 or (verified is not None and verified > total)
+            bill.update(total=total, adjustment=reduction, adjustment_hold=held, adjustment_excess=excess)
+            if "open" in bill:
+                bill["open"] = max(zero, total - paid)
+            if "remaining" in bill:
+                bill["remaining"] = max(zero, total - advance)
+            if "balance_open" in bill:
+                if paid is not None and advance is not None:
+                    bill["balance_open"] = max(zero, total - max(advance, paid))
+                else:
+                    bill["balance_open"] = max(zero, bill["balance_open"] + total - previous)
+            if "advance_open" in bill and advance is not None and paid is not None:
+                bill["advance_open"] = max(zero, min(advance, total) - paid)
+            if "cleared" in bill:
+                bill["cleared"] = not held and paid == verified == total
+    return bills
 
 
 def purchases(materials):
@@ -41,9 +98,21 @@ def record_terms(data, snapshot):
 
 def split_bills(bills):
     """Only unpaid POs that can be matched together in this order."""
-    unpaid = [b for b in bills if b["open"] > 0]
+    unpaid = [b for b in bills if not b.get("adjustment_hold") and b["open"] > 0]
     counts = Counter(b["vendor"] for b in unpaid)
     return {"share_" + str(b["id"]): b for b in unpaid if counts[b["vendor"]] > 1}
+
+
+def _matchable_bills(snapshot):
+    """Reject stale projections if the current review differs from the bill used for matching."""
+    review = snapshot.get("adjustments")
+    for key, bill in snapshot["obligations"].items():
+        if bill.get("adjustment_hold"):
+            continue
+        if review is not None and (_held(review.get("ap_hold", set()), key)
+                                   or review.get("ap", {}).get(key, 0) != bill.get("adjustment", 0)):
+            continue
+        yield bill
 
 
 def record_match(data, snapshot, currency):
@@ -73,8 +142,9 @@ def record_match(data, snapshot, currency):
         data["amount_cny"] = actual
     elif not data.get("amount_cny"):
         raise ValidationError("外币订单请填写凭证上的实际人民币金额，并注明折算依据。")
+    bills = _matchable_bills(snapshot)
     if data["target_bill"] == "split":
-        options = split_bills(snapshot["obligations"].values())
+        options = split_bills(bills)
         if len(shares) < 2 or not shares.keys() <= options.keys():
             raise ValidationError("请在同一供应商的至少两张待付采购单上填写金额。")
         vendors = {options[k]["vendor"] for k in shares}
@@ -95,8 +165,10 @@ def record_match(data, snapshot, currency):
         data.update(vendor=vendor, purchase="", allocations=allocations, label=label,
                     result=f'流水 {payment["ref"]} 已分配至 {label}，合计 {data["amount_cny"]} 元。')
         return
-    bill = next(b for b in snapshot["obligations"].values() if b["id"] == data["target_bill"])
-    if data["amount_cny"] > bill["open"]:
+    bill = next((b for b in bills if b["id"] == data["target_bill"]), None)
+    if bill is None:
+        raise ValidationError("采购单或应付调整待复核，请刷新后重新核对。")
+    if not 0 < data["amount_cny"] <= bill["open"]:
         raise ValidationError("本笔超过该采购单待付金额，请核对流水和采购单。")
     data.update(vendor=bill["vendor"], purchase=bill["purchase"], label=bill["label"],
                 result=f'流水 {payment["ref"]} 已核对至 {bill["label"]}，计 {data["amount_cny"]} 元。')

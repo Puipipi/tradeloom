@@ -168,12 +168,13 @@
     {% else %}
       <section>
         <h2>服务端业务工作流</h2>
+        <p><a href="{% url 'enterprise-workflow-tools' %}">AI 工具箱</a> · 用一句话或结构化指令组合查询，核对后运行。</p>
         <p><a href="{% url 'enterprise-portable-canvas' %}">便携工作流画布</a></p>
         <ul>
           {% for row in rows %}
             <li><a href="{% url 'enterprise-workflow-detail' row.id %}" aria-describedby="plan-{{ forloop.counter }}">{{ row.title }}</a>
               <div id="plan-{{ forloop.counter }}">计划编号 <bdi>{{ row.id }}</bdi></div>
-              <div>{{ row.kind }} · {{ row.status }} · {{ row.updated_at|date:"Y-m-d H:i" }}</div>
+              <div>{{ row.kind }} · {{ row.status }}{% if row.receipt_note %} · {{ row.receipt_note }}{% endif %} · {{ row.updated_at|date:"Y-m-d H:i" }}</div>
             </li>
           {% empty %}<li>当前没有已保存的业务工作流。</li>{% endfor %}
         </ul>

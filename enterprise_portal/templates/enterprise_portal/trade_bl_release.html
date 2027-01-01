@@ -1,0 +1,38 @@
+{% if not limited %}
+{% if bl_basis %}
+<p>{% if released %}放单时{% else %}本次核对{% endif %} · 合同原额 {{ bl_basis.gross }} {{ release_snapshot.currency|default:order.currency }}，
+已核实红字调减 {{ bl_basis.credit }}，调整后应收 {{ bl_basis.collectible }}。退款已计入实收净额。</p>
+{% endif %}
+<div id="bl_collection">
+{% if bl_history %}
+<h3>副本与尾款催收记录</h3>
+{% for item in bl_history %}
+<p>副本 {{ item.details.copy_ref }} · {{ item.details.requested_on }} 催收 · 登记时待收 {{ item.details.outstanding }} {{ item.details.currency }}<br>
+{{ item.details.request_proof }} · {{ item.actor.username }} 于 {{ item.created|date:"Y-m-d H:i" }} 登记（记录 #{{ item.pk }}）</p>
+{% endfor %}
+{% endif %}
+{% if bl_collection_form %}
+<h3>登记尾款催收</h3>
+<p>核对副本 {{ copy_record.ref }} 和待收金额后，由经办人自行联系客户。此处只记录已发生的催收，不发送消息，也不登记到账。</p>
+<form method="post" action="?order={{ order.pk }}&amp;tab=release#bl_collection">
+{% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
+<input type="hidden" name="action" value="bl_collection">
+{{ bl_collection_form.non_field_errors }}{{ bl_collection_form.copy_id }}{{ bl_collection_form.copy_id.errors }}
+{% for field in bl_collection_form.visible_fields %}<label>{{ field.label }} {{ field }}{{ field.errors }}</label>{% endfor %}
+<button type="submit">保存催收记录</button>
+</form>
+{% elif copy_record and not bl_requested and not released and balance == 0 and not bl_adjustment_hold %}
+<p>本次副本未登记催收。请按实际到账核对，无须补填未发生的催收。</p>
+{% endif %}
+</div>
+{% if bl_issue %}<p role="alert">{{ bl_issue }}</p>{% endif %}
+{% if bl_legacy %}<p>历史放单未列出逐笔核销依据，请查原始流水与放单记录。</p>{% endif %}
+{% if bl_entries %}
+<h3>{% if released %}放单时核对的银行流水{% else %}本单银行到账与退款{% endif %}</h3>
+<ul>{% for row, checked in bl_entries %}
+<li>#{{ row.pk }} · {{ row.details.day }} · {{ row.details.direction }} {{ row.details.amount }} {{ release_snapshot.currency|default:order.currency }} · 凭证 {{ row.details.ref|default:"待核对" }}{% if checked %} · {{ checked.verified_on }} 已核销（记录 #{{ checked.review_id }}）{% endif %}</li>
+{% endfor %}</ul>
+{% endif %}
+{% if not released %}<p>付款通知或截图不能代替银行实际到账。登记放单决定不会寄出正本，也不会向货代申请电放。
+{% if bl_reconcile %}<a href="?order={{ order.pk }}&amp;tab=reconcile">核对本单应收与逐笔核销 →</a>{% endif %}</p>{% endif %}
+{% endif %}

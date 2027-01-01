@@ -234,6 +234,9 @@ function returnToSignIn(context) {
 
 function restrictedSurface(url) {
   const { pathname } = new URL(url)
+  if (pathname === '/enterprise/workbench/panes/trade-shipping/') {
+    return workbenchSurfaces.find(([id]) => id === 'trade-operations')
+  }
   return workbenchSurfaces.find(([, , route]) => pathname.startsWith(route))
 }
 
@@ -263,7 +266,8 @@ async function openFallbackSurface(surface) {
     await refreshLocalMenu()
     return
   }
-  await context.win.loadURL(context.origin + surface[2]).catch(() => {})
+  // Keep the pathname separate so revocation covers the queue and its detail pages.
+  await context.win.loadURL(context.origin + surface[2] + (surface[4] || '')).catch(() => {})
 }
 
 // These are the authenticated web fallback within the existing Personal menu.
@@ -619,10 +623,12 @@ async function openSharedWorkbench(parent, origin, productSession, restoreContex
           return getLocalProviderStore()?.read(origin, companyId, scope)
         } catch { return undefined }
       }
+      const desktopRoot = path.join(runtimeBase, 'original-runtime-desktop040')
+      const desktopAvailable = fs.existsSync(desktopRoot)
       const legacyRoot = path.join(runtimeBase, 'original-runtime')
       const legacyAvailable = fs.existsSync(path.join(legacyRoot, 'release-manifest.json'))
       const provider = path.join(runtimeBase, 'assistant-provider.cjs')
-      if (legacyAvailable && fs.existsSync(provider)) {
+      if ((fs.existsSync(path.join(desktopRoot, 'release-manifest.json')) || legacyAvailable) && fs.existsSync(provider)) {
         const { createAssistantProvider } = require(provider)
         nativeAssistant = createAssistantProvider({ origin, session: productSession,
           profileBase: path.join(app.getPath('userData'), 'original-assistant-profiles'),
@@ -634,7 +640,7 @@ async function openSharedWorkbench(parent, origin, productSession, restoreContex
       const stageRoot = path.join(runtimeBase, 'original-runtime-stage617')
       const stageAvailable = fs.existsSync(path.join(stageRoot, 'release-manifest.json'))
       const accountProvider = path.join(runtimeBase, 'account-provider.cjs')
-      if ((stageAvailable || legacyAvailable) && fs.existsSync(accountProvider)) {
+      if ((desktopAvailable || stageAvailable || legacyAvailable) && fs.existsSync(accountProvider)) {
         try {
           const { createAccountProvider } = require(accountProvider)
           const { createOriginalRuntime } = require(path.join(runtimeBase, 'original-runtime-manifest.cjs'))
@@ -645,8 +651,9 @@ async function openSharedWorkbench(parent, origin, productSession, restoreContex
               if (!ownsSession() || !permits(policy, 'local_workbench') || policy.ui_revision !== revision) return undefined
               return readTenantDeepSeekKey(scope)
             },
-            profileBase: path.join(app.getPath('userData'), stageAvailable ? 'stage617-native-account' : 'original-account-profiles'),
-            runtime: stageAvailable ? createOriginalRuntime(stageRoot, 'stage6.17') : createOriginalRuntime(legacyRoot),
+            profileBase: path.join(app.getPath('userData'), desktopAvailable || stageAvailable ? 'stage617-native-account' : 'original-account-profiles'),
+            runtime: desktopAvailable ? createOriginalRuntime(desktopRoot, 'desktop040')
+              : stageAvailable ? createOriginalRuntime(stageRoot, 'stage6.17') : createOriginalRuntime(legacyRoot),
           })
         } catch { /* Keep the established workbench and role assistants available. */ }
       }
@@ -806,7 +813,7 @@ async function providerSettingsContext(event) {
   const companyId = connectedCompanyId
   if (edition === 'factory' || !context || !companyId || pendingSignIns.has(event.sender)) return null
   const provider = enterpriseModule('assistant-provider.cjs')
-  if (!provider || !['original-runtime', 'original-runtime-stage617'].some(runtime =>
+  if (!provider || !['original-runtime', 'original-runtime-stage617', 'original-runtime-desktop040'].some(runtime =>
     fs.existsSync(path.join(path.dirname(provider), runtime, 'release-manifest.json')))) return null
   const store = getLocalProviderStore()
   if (!store?.available()) return null

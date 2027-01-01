@@ -21,7 +21,8 @@ from django.views.decorators.http import require_GET, require_POST, require_http
 from workbench.models import Product, Task, WorkflowTask
 from workbench.views import overview_context
 
-from .models import EnterpriseEntry, TradeAssignment
+from .models import EnterpriseEntry
+from .trade_domains import active_assignments
 from .save_confirmation import confirmed_redirect, consume_confirmation
 from .website_notice import current as current_website_notice
 
@@ -127,7 +128,7 @@ def home(request: HttpRequest, *, desktop_overview=False) -> HttpResponse:
         "can_view_trade_tasks": (
             not desktop_overview and verified and trade_member(request.user)
             and request.headers.get("Sec-Fetch-Site") not in {"cross-site", "same-site"}
-            and TradeAssignment.objects.filter(member=request.user).exists()
+            and active_assignments(request.user).exists()
         ),
         "can_view_deliveries": is_enterprise_owner(request.user),
         "desktop_overview": desktop_overview,

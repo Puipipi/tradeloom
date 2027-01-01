@@ -1,0 +1,97 @@
+{% extends "workbench/base.html" %}
+{% load static %}
+{% block stylesheets %}{{ block.super }}<link rel="stylesheet" href="{% static 'enterprise_portal/prospect-costs.css' %}">{% endblock %}
+{% block content %}
+<div class="page-stack prospect-costs">
+  <section class="panel">
+    <a href="{{ back }}">返回寻找新客户</a>
+    <h2>搜客方式与成本</h2>
+    {% for message in messages %}<p role="status">{{ message }}</p>{% endfor %}
+    {% if current %}<p>当前方式 · <strong>{{ current }}</strong>　保存于 {{ updated|date:"Y-m-d H:i" }}</p>
+    {% else %}<p>尚未保存偏好。当前沿用已有配置，有本机模型时尝试排序，付费检索需逐次确认。</p>{% endif %}
+    <p>只影响你以后的搜客批次。切换方式不会取消已发出的请求，也不会改动 ERPNext、客户草稿或工作台助手设置。</p>
+    {% if last %}<p>最近一批 · {{ last.created|date:"Y-m-d H:i" }}　{{ last.receipt.model|default:"未记录排序结果" }}</p>{% endif %}
+  </section>
+
+  <form method="post" action="{{ here }}" class="page-stack" autocomplete="off">
+    {% csrf_token %}<input type="hidden" name="stamp" value="{{ stamp }}">
+    <section class="panel">
+      <h3>选择后续批次的处理方式</h3>
+      <p>三种方式都可以手动生成检索词。点击“查找公开网页”会访问外站，即使只用规则也需要联网。</p>
+      <fieldset>
+        <legend>我的搜客设置</legend>
+        {{ form.mode.errors }}
+        {% for radio in form.mode %}
+        <label class="cost-choice">{{ radio.tag }}<span><strong>{{ radio.choice_label }}</strong><br>
+          {% if radio.data.value == "rules" %}跳过本机模型并关闭 SerpApi，保留规则筛选和手动检索。
+          {% elif radio.data.value == "local" %}有新证据时尝试使用服务端本机的 Ollama 排序。不可用时保留规则结果，关闭 SerpApi。
+          {% else %}保留本机排序。批量清单可选 SerpApi，每批仍须核对公开内容并单次同意。超时或无结果也可能计费。{% endif %}
+        </span></label>
+        {% endfor %}
+      </fieldset>
+      <p>保存设置不会调用模型或发起检索。费用可暂时留空。</p>
+      <div class="cost-actions">
+        <button type="submit" name="action" value="compare" formaction="{{ here }}#comparison" class="button secondary">试算，不保存</button>
+        <button type="submit" name="action" value="save" class="button primary">保存设置与估算</button>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h3>已有工具与依赖</h3>
+      <p>下列状态来自服务端配置。打开此页不会测试连接、额度、模型权重或响应质量。</p>
+      <ul>
+        <li><strong>织贸业务单与客户档案</strong>　可直接使用，不依赖外部 ERP 或付费模型。
+          <a href="{% url 'enterprise-trade-operations' %}">生产与采购</a> · <a href="{% url 'enterprise-workbench-customers' %}">客户档案</a></li>
+        <li><strong>开源 ERPNext</strong>　{{ dependencies.erp }}。已有部署可核对库存单据和采购草稿。
+          <a href="{% url 'enterprise-erpnext-status' %}">打开服务页并检查连接</a>，将访问已配置的 ERPNext。</li>
+        <li><strong>本机排序</strong>　{{ dependencies.model }}。部署在企业服务器时，本机指服务器。请核对所用模型的许可。</li>
+        <li><strong>SerpApi 检索</strong>　{% if dependencies.search %}已配置专用检索服务，额度待核对{% else %}未配置专用检索服务，可先用手动入口{% endif %}。</li>
+        <li><strong>客户跟进</strong>　默认可用本地模板。{% if dependencies.draft %}已配置 DeepSeek 辅助选句，需在客户页另行同意本次请求，可能计费{% else %}未配置 DeepSeek 辅助选句{% endif %}。此项与桌面助手的配置相互独立。</li>
+      </ul>
+    </section>
+
+    <section class="panel" id="estimates">
+      <h3>按相同业务量比较成本</h3>
+      <p>统一折算为人民币。请按相同的订单量和获客目标填写账单或预算，含税口径保持一致。开源也要考虑部署、主机、维护和算力。未知留空，确认无支出才填 0。</p>
+      {% if form.errors %}<p role="alert">请检查标记项。设置和估算尚未保存。</p>{% endif %}
+      <div class="cost-grid">
+        <label>{{ form.months.label }}{{ form.months }}{{ form.months.errors }}</label>
+        <label>{{ form.volume.label }}{{ form.volume }}{{ form.volume.errors }}</label>
+      </div>
+      <p>部署与设备只计一次。其他费用按月填写。估算开源替代时，把 ERPNext 迁移、主机和维护开销计入要比较的方案。现用系统只作对照，可把已支付的检索费并入订阅。不要重复计算套餐内的用量。</p>
+      <div class="cost-grid">
+        {% for mode, name, fields in groups %}
+        <fieldset><legend>{{ name }}</legend>
+          {% for field in fields %}<label>{{ field.label }}{% if not forloop.first %} / 月{% endif %}{{ field }}{{ field.errors }}</label>{% endfor %}
+          {% if mode == "metered" %}
+          <label>{{ form.requests.label }}{{ form.requests }}{{ form.requests.errors }}</label>
+          <label>{{ form.rate.label }}{{ form.rate }}{{ form.rate.errors }}</label>
+          {% endif %}
+        </fieldset>
+        {% endfor %}
+      </div>
+      <div class="cost-actions">
+        <button type="submit" name="action" value="compare" formaction="{{ here }}#comparison" class="button secondary">试算，不保存</button>
+        <button type="submit" name="action" value="save" class="button primary">保存设置与估算</button>
+      </div>
+      <div id="comparison" aria-live="polite">
+        {% if comparison %}
+        <h3>{% if form.is_bound %}本次试算 · 尚未保存{% else %}成本估算{% endif %}</h3>
+        <div class="cost-grid">
+          {% for item in comparison %}
+          <section><h4>{{ item.name }}</h4>
+            <p>每月经常性支出　{{ item.monthly|default:"未知" }}{% if item.monthly %} 元{% endif %}</p>
+            {% if item.mode == "metered" %}<p>其中检索费　{{ item.fees|default:"未知" }}{% if item.fees %} 元/月{% endif %}</p>{% endif %}
+            <p>周期总额　{{ item.total|default:"未知" }}{% if item.total %} 元{% endif %}</p>
+            <strong>平均每单　{{ item.average|default:"未知" }}{% if item.average %} 元{% endif %}</strong>
+            {% if item.mode != "baseline" %}<p>与现用系统相比，周期内{{ item.change|default:"差额未知" }}</p>{% endif %}
+          </section>
+          {% endfor %}
+        </div>
+        <p>周期总额为一次性投入加上各月支出。每月检索费按次数乘平均单价计算。平均每单按周期总额除以同期业务单量计算。先按原始数值计算，再显示到分。缺项不按零元算。这里不读取账单，也不限制实际扣费。</p>
+        {% else %}<p>请修正输入后重新试算。</p>{% endif %}
+      </div>
+    </section>
+  </form>
+</div>
+{% endblock %}

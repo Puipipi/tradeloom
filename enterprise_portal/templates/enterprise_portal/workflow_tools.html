@@ -1,0 +1,123 @@
+{% load static %}<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>AI 工具箱 · 业务工作流</title>
+  <link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}">
+  <link rel="stylesheet" href="{% static 'enterprise_portal/portal.css' %}">
+  <link rel="stylesheet" href="{% static 'enterprise_portal/workflow-tools.css' %}">
+</head>
+<body class="portal business-workflows-page">
+  <header class="portal-header">
+    <h1>AI 工具箱</h1>
+    <a href="{% url 'enterprise-workflows' %}">返回业务工作流</a>
+  </header>
+  <main class="portal-content tool-workflow">
+    {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+    {% if ticket %}
+      <section>
+        <h2>核对工具和来源</h2>
+        <p>{{ planner }} · 请在 15 分钟内核对，确认后按顺序运行一次。各记录独立选取，不自动关联。</p>
+        <ol>{% for row in rows %}<li><strong>{{ row.label }}</strong><br>{{ row.source }}</li>{% endfor %}</ol>
+        <form method="post" enctype="multipart/form-data">
+          {% csrf_token %}
+          <input type="hidden" name="action" value="execute">
+          <input type="hidden" name="ticket" value="{{ ticket }}">
+          {% if tools.tariff %}
+            <label><input type="checkbox" required name="official"> 允许向上列官方税则来源查询该编码及市场所需的原产地。仅作参考，不写回税率。</label>
+          {% endif %}
+          {% if tools.crawl %}
+            <label><input type="checkbox" required name="public"> 允许继续本人上述搜索的一批公开网页，沿用已有队列、访问限制和本机排序设置，更新搜索记录。未授权付费搜索。</label>
+          {% endif %}
+          {% if tools.mail %}
+            <label>单段纯文本邮件，最多 64 KiB <input type="file" name="mail" accept=".eml" required></label>
+            <label><input type="checkbox" required name="buyer"> 我有权使用这份邮件，已核实客户和款号。未标注说话人的内容仅含买方正文。</label>
+          {% endif %}
+          {% if tools.voice %}
+            <label>16 位 PCM WAV，1 秒至 15 分钟，最多 32 MiB <input type="file" name="voice" accept=".wav" required></label>
+            <label><input type="checkbox" required name="audio"> 我已核实客户并获准本机转写该录音，转写后将核对说话人。</label>
+            <small>SenseVoiceSmall by FunAudioLLM / FunASR, Alibaba Group · 模型许可见 enterprise-runtime-bundle/inquiry-asr/model/sensevoice-license.txt，来源见 inquiry-asr/NOTICE.txt。</small>
+          {% endif %}
+          {% if tools.images %}
+            <label>本款图片，最多 8 张，每张不超过 8 MiB <input type="file" name="images" accept=".jpg,.jpeg,.png,.tif,.tiff" multiple required></label>
+            <label><input type="checkbox" required name="photos"> 我有权处理这些图片，预览长边缩至最多 1200 像素的版本。</label>
+          {% endif %}
+          <p>保存工具次序、来源、摘要与错误。不留存附件、邮件正文、转写稿或图片预览。不会发送消息、报价、承诺交期或放单。</p>
+          <button name="confirm" value="run">确认并运行一次</button>
+          <a href="{% url 'enterprise-workflow-tools' %}">取消并返回</a>
+        </form>
+      </section>
+    {% else %}
+      {% if run %}
+      <section aria-labelledby="result-heading">
+        <h2 id="result-heading">{{ run.state }} · {{ run.label }}</h2>
+        <p>已确认本次工具方案 · {{ run.created|date:"Y-m-d H:i:s" }} · 历史快照 {{ run.pk }}，来源链接打开当前记录。</p>
+        <ol>
+        {% for item in run.results %}
+          <li><strong>{{ item.label }}{% if item.error %} · 失败{% elif item.skipped %} · 跳过{% elif item.warning %} · 待核对{% endif %}</strong>
+            <p>{{ item.summary }}</p>
+            {% for bar in item.bars %}<label>{{ bar.label }} <meter min="0" max="{{ bar.scale }}" value="{{ bar.value }}"></meter> {{ bar.value }}</label>{% endfor %}
+            {% for detail in item.details %}<div>{{ detail }}</div>{% endfor %}
+            <small>{{ item.source }}</small>
+            {% if item.url %}<a href="{{ item.url }}" rel="noreferrer">核对{{ item.label }}来源</a>{% endif %}
+          </li>
+        {% empty %}<li>尚无完整回执。若执行中断，请先核对原页面，勿重复发起。</li>{% endfor %}
+        </ol>
+        {% if previews.batch %}
+          <h3>继续核对站外检索</h3>
+          <p>从这次搜索带入公开品类。仅生成清单，下一页另行决定是否付费。生成新清单会替换本会话已有的待确认清单。</p>
+          <form action="{% url 'enterprise-prospect-discovery' %}#batch-search" method="post" autocomplete="off">
+            {% csrf_token %}
+            <input type="hidden" name="batch-mode" value="{{ previews.batch.mode }}">
+            <input type="hidden" name="batch-products" value="{{ previews.batch.product }}">
+            <input type="hidden" name="batch-markets" value="{{ previews.batch.region }}">
+            <input type="hidden" name="batch-engines" value="Google">
+            <input type="hidden" name="batch-engines" value="Bing">
+            <label><input type="checkbox" name="batch-approved" required> 我已核对并允许生成公开检索清单 · {{ previews.batch.product }} · {{ previews.batch.market }} · {% if previews.batch.mode == "retailer" %}零售商{% else %}中间人{% endif %} · Google 和 Bing</label>
+            <button>到潜客搜索核对清单</button>
+          </form>
+        {% endif %}
+        {% if previews.mail %}<h3>买方摘录 · 仅本次可见</h3>
+          {% for group in previews.mail %}{% for quote in group.quotes %}
+            <p>{{ group.name }} · 第 {{ quote.line }} 行 · {{ quote.source }}</p>
+          {% endfor %}{% endfor %}
+        {% endif %}
+        {% if previews.voice %}<h3>待核对转写稿 · 仅本次可见</h3>{{ previews.voice|linebreaksbr }}{% endif %}
+        {% if previews.images %}<h3>图片缩略预览 · 仅本次可见</h3>
+          {% for image in previews.images %}{% if image.src %}<img src="{{ image.src }}" alt="第 {{ forloop.counter }} 张处理预览">{% endif %}{% endfor %}
+        {% endif %}
+      </section>
+      {% endif %}
+      <section>
+        <h2>组合工具</h2>
+        <p>填写本人的完整编号或名称，用逗号分隔步骤。先生成方案，再核对来源、授权和附件。</p>
+        <form method="post" action="{% url 'enterprise-workflow-tools' %}">
+          {% csrf_token %}
+          <input type="hidden" name="action" value="review">
+          <label>工作指令<textarea name="instruction" rows="3" maxlength="1500" required placeholder="查订单 SO-1，再画进度图"></textarea></label>
+          <label><input type="checkbox" name="model"> 请已配置的本机模型编排自由表述，仅传入这段指令。未勾选时使用本地规则或 JSON。</label>
+          <button>生成待核对方案</button>
+        </form>
+        <details>
+          <summary>查看支持的指令和来源</summary>
+          <ul>
+            <li>查订单 SO-1，再画进度图</li>
+            <li>查客户 公司全名，查 SKU R-1，解析邮件，转写语音</li>
+            <li>查 SKU R-1，批量预览图片</li>
+            <li>查 SKU R-1，查美国关税（或“查英国关税”“查欧盟关税 原产地 CN”）</li>
+            <li>查潜客搜索 彩带，继续一批公开网页。产品重名时请用完整搜索标识。<a href="{% url 'enterprise-prospect-discovery' %}">查看潜客搜索或核对付费检索</a></li>
+            <li><code>{"steps":[{"tool":"order","key":"SO-1"},{"tool":"chart"}]}</code></li>
+            <li>order、customer、sku、search 需 key。chart 跟在 order 后，crawl 跟在 search 后，voice 需 customer，mail 需 customer 和 sku，images 需 sku。税则跟在 sku 后，例如 <code>{"tool":"tariff","market":"EU","origin":"CN"}</code>。US、GB 不传 origin。</li>
+          </ul>
+        </details>
+      </section>
+      <section>
+        <h2>本人最近 15 次运行</h2>
+        <ul>{% for item in recent %}<li><a href="?run={{ item.pk }}">{{ item.created|date:"Y-m-d H:i:s" }} · {{ item.label }} · {{ item.state }}</a></li>{% empty %}<li>暂无运行记录。</li>{% endfor %}</ul>
+      </section>
+    {% endif %}
+  </main>
+  {% include "enterprise_portal/live_permissions.html" %}
+</body>
+</html>

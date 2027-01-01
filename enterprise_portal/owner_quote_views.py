@@ -37,6 +37,7 @@ from .owner_quote_erp import (
 from workbench.models import OwnerQuoteErpDraftLink
 from workbench.models import ProspectCompany, ProspectSearch
 from .policy import capability_policy, is_enterprise_owner, can_view_business_workflows
+from . import trade_domains
 from .owner_supplier_quotes import (
     add_supplier_reply, create_customer_quote, create_sourcing,
 )
@@ -191,6 +192,7 @@ def _market_quote_context(request, trial, *, candidate=None, page_number=1, erro
 @login_required
 @require_http_methods(["GET"])
 @never_cache
+@trade_domains.phase_writes
 def owner_quote_market_start(request, trial_id):
     if not is_verified_enterprise_session(request):
         from django.contrib.auth.views import redirect_to_login
@@ -198,6 +200,8 @@ def owner_quote_market_start(request, trial_id):
     caps = capability_policy(request.user)
     if not is_enterprise_owner(request.user) or not caps["quotation_data"]:
         return HttpResponseForbidden("只有已验证的企业老板可以使用个人报价草稿。")
+    if not trade_domains.for_owner(request.user.pk).sales:
+        return trade_domains.unavailable(request)
     if set(request.GET) - {"candidate", "page"} or any(len(request.GET.getlist(key)) != 1 for key in request.GET):
         from django.http import HttpResponseBadRequest
         return HttpResponseBadRequest("查询参数无效，请重新打开市场试验。")
@@ -467,6 +471,7 @@ def _context(request, *, draft=None, selected_revision=None, initial=None, new_i
 @require_http_methods(["GET", "POST"])
 @csrf_protect
 @never_cache
+@trade_domains.phase_writes
 def owner_quote_drafts(request):
     if not is_verified_enterprise_session(request):
         from django.contrib.auth.views import redirect_to_login
@@ -474,6 +479,8 @@ def owner_quote_drafts(request):
     caps = capability_policy(request.user)
     if not is_enterprise_owner(request.user) or not caps["quotation_data"]:
         return HttpResponseForbidden("只有已验证的企业老板可以使用个人报价草稿。")
+    if not trade_domains.for_owner(request.user.pk).sales:
+        return trade_domains.unavailable(request)
 
     if "negotiation" in request.GET:
         from .owner_quote_negotiation import review
@@ -653,6 +660,7 @@ def owner_quote_drafts(request):
 @require_http_methods(["GET", "POST"])
 @csrf_protect
 @never_cache
+@trade_domains.phase_writes
 def owner_supplier_sourcing(request, sourcing_id=None):
     if not is_verified_enterprise_session(request):
         from django.contrib.auth.views import redirect_to_login
@@ -660,6 +668,8 @@ def owner_supplier_sourcing(request, sourcing_id=None):
     caps = capability_policy(request.user)
     if not is_enterprise_owner(request.user) or not caps["quotation_data"]:
         return HttpResponseForbidden("只有已验证的企业老板可以登记供应商询价与回复。")
+    if not trade_domains.for_owner(request.user.pk).sales:
+        return trade_domains.unavailable(request)
 
     source_token = ""
     source_origin = None

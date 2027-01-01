@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from contextvars import ContextVar
 import re
 from typing import Any
 
@@ -42,7 +43,15 @@ _ERROR_STATUSES = {
 }
 
 
+scoped_client = ContextVar("erp_scoped_client", default=None)
+
+
 def _client_from_settings() -> ErpNextClient | None:
+    factory = scoped_client.get()
+    return factory() if factory else environment_client()
+
+
+def environment_client() -> ErpNextClient | None:
     values = (
         getattr(settings, "TRADELOOM_ERPNEXT_BASE_URL", ""),
         getattr(settings, "TRADELOOM_ERPNEXT_INSTANCE_ID", ""),

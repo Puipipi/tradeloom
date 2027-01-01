@@ -1,0 +1,91 @@
+{% include 'enterprise_portal/bridge_balances.html' %}
+{% if conn.enabled and adjustments %}{% include 'enterprise_portal/bridge_credit_forms.html' %}{% endif %}
+{% if work_styles %}
+<section><details><summary>已有 ERPNext 生产工单</summary>
+<p>仅关联本单已提交的工单。工单需使用已领入在制仓的材料。完成入库后不能补绑工单。</p>
+<form method="post" class="row map">
+<label>款式 <select name="source" required><option value="">选择款式</option>{% for code in work_styles %}<option value="{{ code }}">{{ code }}</option>{% endfor %}</select></label>
+<label>工单号 <input name="name" required maxlength="255"></label>
+{% include 'enterprise_portal/bridge_token.html' with explicit="已核对同一销售单、款式和数量" %}
+<button name="action" value="work_order">核对并关联工单</button></form></details></section>
+{% endif %}
+{% if stages or stage_error %}
+<section>
+<h2>织贸工序与报工</h2>
+{% if stage_error %}<p role="alert">{{ stage_error }}</p>{% endif %}
+{% for op in stages %}
+<details><summary>{{ op.item }} · 第 {{ op.sequence }} 道 · {{ op.process }} · {{ op.station }}　合格 {{ op.good }}{% if op.waiting != None %}　上道转入待完成 {{ op.waiting }}{% endif %}</summary>
+{% for entry in op.reports %}<p>{{ entry.day }} · 日报 #{{ entry.source }} · {{ entry.kind }}　合格 {{ entry.good }}　不良 {{ entry.bad }}　{{ entry.hours }} 人时{% if entry.first_report %}　对应首报 #{{ entry.first_report }}{% endif %}</p>{% empty %}<p>待报工</p>{% endfor %}
+</details>
+{% endfor %}
+<p>各道合格数分别统计。末道完成并通过检验后核对入库，ERPNext 回执以本单单据为准。</p>
+</section>
+{% endif %}
+<section>
+<div class="row"><h2 class="expand">本单核对</h2><a href="?tab=masters&amp;order={{ order.pk }}">核对客户、物料与科目</a><a href="?tab=history&amp;order={{ order.pk }}">查看核对记录</a></div>
+<p>织贸保留业务原件，ERPNext 负责正式库存与账务。已有单据请直接关联。核对时间 {{ queue.checked|date:"Y-m-d H:i:s"|default:"尚未核对" }}。</p>
+{% if conn.enabled %}<details><summary>补充本单缺少的交易依据</summary>
+<p>已填商业发票时直接沿用本单成交价。仅在原始资料缺少价格、日期或来票凭证时补充。</p>
+{% for code,rate in rates %}<form method="post" class="row map">{% include 'enterprise_portal/bridge_token.html' %}
+<input type="hidden" name="field" value="rates"><input type="hidden" name="source" value="{{ code }}">
+<label>{{ code }} · 成交单价 {{ order.currency }} <input type="number" name="value" step="0.000001" min="0.000001" required value="{{ rate }}"></label><button name="action" value="parameter">确认单价</button></form>{% endfor %}
+<form method="post" class="row map">{% include 'enterprise_portal/bridge_token.html' %}<input type="hidden" name="field" value="sales_date"><label>实际签单日期 <input type="date" name="value" required value="{{ queue.parameters.sales_date }}"></label><button name="action" value="parameter">确认日期</button></form>
+{% for code in purchases %}<form method="post" class="row map">{% include 'enterprise_portal/bridge_token.html' %}<input type="hidden" name="field" value="purchase_dates"><input type="hidden" name="source" value="{{ code }}"><label>{{ code }} · 采购日期 <input type="date" name="value" required></label><button name="action" value="parameter">确认采购日期</button></form>{% endfor %}
+{% for r in receipts %}<article><strong>到货记录 #{{ r.pk }} · {{ r.details.material }}　{{ r.details.day }}</strong>
+{% if r.bill_locked %}<p>已登记开票依据或已发起采购发票，请在本单核对原凭证。</p>{% else %}
+<form method="post" class="row map">{% include 'enterprise_portal/bridge_token.html' %}
+<input type="hidden" name="field" value="purchase_bills"><input type="hidden" name="source" value="{{ r.pk }}">
+<label>供应商发票号 <input name="reference" required maxlength="120"></label><label>开票日 <input type="date" name="day" required></label><label>票面金额 <input name="value" type="number" required min="0.01" step="0.01"></label><label>到期日（原单无账期才需补）<input type="date" name="due_date"></label><button name="action" value="parameter">核对来票</button></form>
+{% endif %}
+{% if r.return_locked %}<p>已有退货处理记录，请在本单核对原凭证。</p>{% else %}
+<details><summary>合格入库后实际退回供应商</summary>
+<form method="post" class="row map">
+<input type="hidden" name="field" value="supplier_returns"><input type="hidden" name="source" value="{{ r.pk }}">
+<label>退料凭证 <input name="reference" required maxlength="120"></label><label>退料日 <input type="date" name="day" required></label>
+<label>实退数量 <input name="value" type="number" min="0.000001" step="0.000001" required></label>
+{% include 'enterprise_portal/bridge_token.html' with explicit="已核对出库原件及退货数量" %}<button name="action" value="parameter">登记退料依据</button></form></details>{% endif %}</article>{% endfor %}
+</details>{% endif %}</section>
+{% for card in cards %}{% with d=card.document %}
+<section id="doc-{{ card.key }}">
+<div class="row"><h2 class="expand">{{ card.label }}</h2><span class="tag{% if card.blocked or d.note %} wait{% endif %}">{{ card.state }}</span></div>
+<p>{{ card.doctype }} · 织贸记录 #{{ card.source }}{% if d.name %}　<strong>{{ d.name }}</strong>　{{ d.current.status }}{% endif %}{% if d.checked %}　回读于 {{ d.checked|date:"m-d H:i:s" }}{% endif %}</p>
+{% if d.current %}<div class="row totals">
+{% if d.current.grand_total != None %}<strong>总额 {{ d.current.grand_total }} {{ d.current.currency }}</strong>{% endif %}
+{% if d.current.outstanding_amount != None %}<strong>未核销 {{ d.current.outstanding_amount }} {{ d.current.currency }}</strong>{% endif %}
+{% if d.current.paid_amount %}已付 {{ d.current.paid_amount }}　已收 {{ d.current.received_amount }}{% endif %}</div>{% endif %}
+{% if card.blocked %}<p class="warning">{{ card.blocked }}</p>{% endif %}{% if d.note %}<p class="warning">{{ d.note }}</p>{% endif %}
+{% if card.payload %}<details {% if card.can_submit or card.can_create %}open{% endif %}><summary>核对业务明细</summary>
+<dl class="grid">{% for k,v in card.fields %}<div><dt>{{ k }}</dt><dd>{{ v }}</dd></div>{% endfor %}</dl>
+{% if card.payload.items and card.payload.items.0.item_code %}
+<div class="table"><table><thead><tr><th>物料</th><th>数量</th><th>单价</th><th>仓库</th><th>上游单据</th></tr></thead>
+<tbody>{% for line in card.payload.items %}<tr><td>{{ line.item_code }}</td><td>{{ line.qty }} {{ line.uom }}</td><td>{{ line.rate|default_if_none:"—" }}</td>
+<td>{{ line.warehouse }} {{ line.s_warehouse }}{% if line.t_warehouse %} → {{ line.t_warehouse }}{% endif %}</td>
+<td>{{ line.purchase_order }} {{ line.purchase_receipt }} {{ line.against_sales_order }} {{ line.delivery_note }}</td></tr>{% endfor %}</tbody></table></div>{% endif %}
+{% for ref in card.payload.references %}<p>{{ ref.reference_doctype }}　{{ ref.reference_name }}　核销 {{ ref.allocated_amount }}</p>{% endfor %}</details>{% endif %}
+{% if d.current %}<details><summary>ERPNext 回读明细</summary><p>版本 {{ d.modified }}</p>
+{% if d.doctype == 'Work Order' %}<p>关联款式 {{ d.payload.source }} · 销售单 {{ d.payload.sales_order }} · 物料清单 {{ d.current.bom_no }} · 已完工 {{ d.current.produced_qty }} / {{ d.current.qty }} {{ d.current.stock_uom }}</p>{% endif %}
+{% for line in d.current.items %}{% if line.item_code %}<p>{{ line.item_code }}　{{ line.qty }} {{ line.uom }}　{{ line.rate }}　{{ line.warehouse }} {{ line.s_warehouse }} {{ line.t_warehouse }}</p>{% endif %}{% endfor %}
+{% for ref in d.current.references %}<p>{{ ref.reference_name }}　核销 {{ ref.allocated_amount }}</p>{% endfor %}
+</details>{% endif %}
+{% if conn.enabled %}
+{% if card.can_link %}<form method="post" class="row map">
+<label>已有 ERP 单据 <input name="name" maxlength="255" placeholder="准确单号" required></label>
+{% include 'enterprise_portal/bridge_token.html' with explicit="已核对为同一笔业务" %}<button name="action" value="link" class="secondary">核验并关联</button></form>{% endif %}
+{% if card.can_link and d.state == "unknown" or card.can_link and d.state == "sending" %}
+<p><a href="?tab=orders&amp;order={{ order.pk }}&amp;recover={{ card.key|urlencode }}#doc-{{ card.key }}">查找回执缺失的原单</a></p>
+{% if card.matches != None %}
+{% for candidate in card.matches %}
+<form method="post" class="row map">
+<input type="hidden" name="name" value="{{ candidate.name }}">
+<span>{{ candidate.name }} · {% if candidate.docstatus == 1 %}已提交{% else %}草稿{% endif %} · {{ candidate.modified }}</span>
+{% include 'enterprise_portal/bridge_token.html' with explicit="已核对原单号与业务明细" %}
+<button name="action" value="link">回读并关联</button></form>
+{% empty %}<p>本次未找到完全匹配的原单。请核实原单号，不能据此重复建单。</p>{% endfor %}
+{% endif %}
+{% endif %}
+{% if card.can_create %}<form method="post" class="row map">
+{% if card.legacy %}<label class="check"><input name="distinct" value="yes" type="checkbox" required>已核实与原采购草稿 {{ card.legacy|join:"、" }} 是不同业务</label>{% endif %}
+{% include 'enterprise_portal/bridge_token.html' with explicit="已核对明细，确认没有重复单据" %}<button name="action" value="create">创建 ERP 草稿</button></form>
+{% elif card.can_submit %}<form method="post" class="row map">{% include 'enterprise_portal/bridge_token.html' with explicit="已核对草稿及库存、账务影响，批准正式提交" %}<button class="submit" name="action" value="submit">正式提交 {{ d.name }}</button></form>{% endif %}
+{% endif %}</section>{% endwith %}
+{% empty %}<section>暂无可生成的单据。请在织贸录入合同、物料或实际收发记录。</section>{% endfor %}

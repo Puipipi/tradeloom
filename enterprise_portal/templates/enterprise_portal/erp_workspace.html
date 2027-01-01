@@ -1,0 +1,89 @@
+{% load static %}
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>业务 ERP · {% if limited %}我的待办{% else %}订单工作台{% endif %}</title>
+<link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}">
+<link rel="stylesheet" href="{% static 'enterprise_portal/trade.css' %}?v=erp-workspace1">
+{% include "enterprise_portal/live_permissions.html" %}
+</head>
+<body><main class="trade">
+<header>
+  <div><h1>业务 ERP · {% if limited %}我的待办{% else %}订单工作台{% endif %}</h1></div>
+  <a class="tl-home erp-web-home" href="{% url 'enterprise-home' %}">返回企业首页</a>
+  {% if not limited %}<a class="tl-home" href="{% url 'enterprise-workbench-overview' %}">返回工作总览</a>{% endif %}
+</header>
+{% if limited %}
+<p>仅显示分配给你的订单。选择本单已授权的工作继续办理。</p>
+{% else %}
+<nav class="tabs" aria-label="业务 ERP">
+  <a href="{% url 'enterprise-trade-operations' %}?new=1">{% if domains.sales %}新建询盘或订单{% else %}新建生产单{% endif %}</a>
+  <a href="{% url 'enterprise-trade-operations' %}">{% if domains.production %}生产与采购{% else %}销售与订单{% endif %}</a>
+  <a href="{% url 'enterprise-trade-shipping' %}">出货与收款</a>
+  <a href="{% url 'enterprise-trade-operations' %}?report=risks">经营总览</a>
+  <a href="{% url 'enterprise-erp-paid' %}">已付未交付</a>
+  <a href="{% url 'enterprise-erp-bridge' %}">ERPNext 业务核对</a>
+</nav>
+<p>仅显示当前账号的单据。{% if domains.production %}需要按标准物料协作时，请在首次录入款式前打开“分工与标准物料”，分配工作并配置款式 BOM。{% else %}生产环节已暂停，原有单据与历史记录保留。{% endif %}</p>
+{% endif %}
+{% if not limited and not retry %}
+  {% include "enterprise_portal/erp_summary.html" with erp_cards=erp_cards erp_sources=erp_sources limited=limited domains=domains only %}
+{% endif %}
+<section aria-labelledby="erp-queue">
+<h2 id="erp-queue">{% if limited %}已分配订单{% else %}我的单据{% endif %}</h2>
+<form class="bar" method="get">
+  <input type="hidden" name="workspace" value="erp">
+  <label>查找单号{% if not limited %}或客户{% endif %}<input type="search" name="q" maxlength="100" value="{{ q }}"></label>
+  <button type="submit">查找</button>
+  {% if q %}<a href="{{ landing }}">清除搜索</a>{% endif %}
+  {% if not retry %}<small>共 {{ page.paginator.count }} 单 · 按最近更新排列</small>{% endif %}
+</form>
+{% if retry %}
+<p role="alert">单据暂时无法读取，请重试。</p><a href="{{ retry }}" data-erp-retry="1">重新读取</a>
+{% else %}
+{% if limited is False and rows and not retry %}
+  {% include "enterprise_portal/erp_selector.html" %}
+{% endif %}
+{% for row in rows %}
+<article aria-labelledby="erp-{{ row.order.pk }}">
+  {% if limited %}
+  <div class="bar">
+    <strong id="erp-{{ row.order.pk }}">
+      {% if request.GET.workspace %}{{ row.order.number }}{% else %}<a class="order" href="?order={{ row.order.pk }}">{{ row.order.number }}</a>{% endif %}
+    </strong>
+    <span>交货 {{ row.order.due|date:"Y-m-d" }}</span><small>单据标识 {{ row.order.pk|stringformat:"s"|slice:":8" }}</small>
+  </div>
+  <nav class="tabs" aria-label="{{ row.order.number }} 的已分配工作">
+    {% for label,url in row.actions %}<a href="{{ url }}">{{ label }}</a>{% endfor %}
+  </nav>
+  {% else %}
+  <div class="order">
+    <strong id="erp-{{ row.order.pk }}">{{ row.order.number }} · {{ row.order.customer }}</strong>
+    <span>交货 {{ row.order.due|date:"Y-m-d" }}</span><span>{{ row.phase }}</span>{% if domains.production %}<span>{{ row.handoff }}</span>{% endif %}
+    <a href="{{ row.setup }}">{% if domains.production %}分工与标准物料{% else %}分配工作{% endif %}</a>
+    <a href="{% url 'enterprise-erp-bridge' %}?order={{ row.order.pk }}">核对 ERP 单据</a>
+    {% if row.waiting %}<a href="{{ row.floor }}"><strong>{{ row.waiting }} 条车间异常待处理</strong></a>{% endif %}
+  </div>
+  <details><summary>办理 {{ row.order.number }} 的业务</summary>
+    <nav class="tabs" aria-label="{{ row.order.number }} 的业务环节">
+      {% for label,url in row.actions %}<a href="{{ url }}">{{ label }}</a>{% endfor %}
+    </nav>
+  </details>
+  {% endif %}
+</article>
+{% empty %}
+<p>{% if q %}没有匹配的单据，请更换关键词或清除搜索。{% elif limited %}当前没有分配给你的工作。{% else %}还没有单据。请先新建询盘或订单。{% endif %}</p>
+{% endfor %}
+{% if page.has_other_pages %}
+<nav class="bar" aria-label="单据分页">
+  {% if page.has_previous %}<a href="{{ landing }}&amp;q={{ q|urlencode }}&amp;page={{ page.previous_page_number }}">上一页</a>{% endif %}
+  <span>第 {{ page.number }} / {{ page.paginator.num_pages }} 页</span>
+  {% if page.has_next %}<a href="{{ landing }}&amp;q={{ q|urlencode }}&amp;page={{ page.next_page_number }}">下一页</a>{% endif %}
+</nav>
+{% endif %}
+{% endif %}
+</section>
+</main></body>
+</html>

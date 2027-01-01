@@ -278,7 +278,9 @@ def profile_context(user, customer_id, context, family):
         "profile_form": ProfileForm(initial=initial), "contacts": contacts,
         "contact_form": ContactForm(auto_id="contact_%s"), "status_choices": STATUSES,
         "inquiry_form": intake.IntakeForm(profile) if profile and not profile.archived else None,
-        "inquiry_history": intake.history(user.pk, customer_id),
+        "inquiry_history": intake.history(user.pk, customer_id, reply_profile=(
+            profile if context["caps"]["batch_detail"] and not (paused(profile) or wait or pending) else None
+        )),
         "reply_monitor": reply_monitor(logs, history),
         "communication_form": CommunicationForm(actions), "communications": history, "current_communication": current,
         "merged_stops": ",".join(map(str, pending)),

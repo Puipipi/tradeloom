@@ -4,7 +4,10 @@
 <div class="panel-heading">
   <div class="jr-heading"><h2>生意进度</h2><time datetime="{{ journey.today|date:'Y-m-d' }}">{{ journey.today|date:"Y 年 n 月 j 日" }}</time></div>
   <div class="jr-heading">
+    <a class="button secondary" href="{{ ops }}?workspace=erp">业务 ERP · 订单工作台</a>
     <a class="button secondary" href="{{ ops }}?report=display&amp;scope=overview" title="只展示业务环节是否有记录，其他窗口仍可能显示原始资料">隐私展示</a>
+    <button class="button secondary" type="submit" form="overview-redacted-copy" name="redacted_copy" value="overview"
+            title="按下载时本人各单的环节记录汇总，隐藏客户、供应商、金额和工价。请核对文本文件后再分享。">下载总览脱敏摘要</button>
     <a class="button" href="{{ ops }}?new=1">＋ 新建询盘或订单</a>
   </div>
 </div>

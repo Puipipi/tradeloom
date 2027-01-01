@@ -15,8 +15,29 @@ const v12 = 'enterprise_portal/desktop-assets-v12.json'
 const v13 = 'enterprise_portal/desktop-assets-v13.json'
 const marker = 'enterprise_portal/desktop-assets-v14.json'
 const desktop = '6.18.0-rc.61'
+const { updateFiles } = JSON.parse(read(marker))
+const inventory = 'enterprise_portal/desktop-business-v1.txt'
+const supplemental = read(inventory).trimEnd().split(/\r?\n/)
+const fixtureIndex = 'enterprise_portal/trade_backplan.py\n'
+function encodeMarker(fields) {
+  const { required: base, updateFiles: extra } = fields
+  const body = [base, extra].map(group => Array.isArray(group) ? group.join('\n') : '').join('\n\n')
+  const businessIndex = require('node:crypto').createHash('sha256').update(body + '\n\n' + fixtureIndex).digest('hex')
+  return JSON.stringify({ ...fields, businessIndex })
+}
 const required = [
   home,
+  'enterprise_portal/portable_canvas.py',
+  'enterprise_portal/templates/enterprise_portal/workbench_workflow_canvas.html',
+  'enterprise_portal/static/enterprise_portal/workbench-workflow-canvas.css',
+  'enterprise_portal/static/enterprise_portal/dsh-workflow.css',
+  'enterprise_portal/static/enterprise_portal/workbench-workflow-canvas.js',
+  'enterprise_portal/static/enterprise_portal/workbench-workflow-node-editor.js',
+  'enterprise_portal/static/enterprise_portal/dsh-workflow-geometry.js',
+  'enterprise_portal/management/commands/prepare_enterprise_startup.py',
+  'enterprise_portal/workbooks.py',
+  'workbench/intake/api.py',
+  'workbench/intake/parser.py',
   'enterprise_portal/policy.py',
   'enterprise_portal/middleware.py',
   'enterprise_portal/customer_breaks.py',
@@ -89,7 +110,7 @@ const required = [
 const start = server.indexOf('function packagedServiceState(')
 const end = server.indexOf('async function start()', start)
 assert.ok(start >= 0 && end > start)
-const state = runInNewContext(server.slice(start, end) + '\npackagedServiceState', { fs, path, Buffer })
+const state = runInNewContext(server.slice(start, end) + '\npackagedServiceState', { fs, path, Buffer, require })
 
 test('Server and LocalOwner retain v11 through v13 and agree on the v14 private backend', () => {
   const backend = read('scripts/ServerGuiBackend.ps1')
@@ -105,17 +126,23 @@ test('Server and LocalOwner retain v11 through v13 and agree on the v14 private 
   assert.ok(assets.required.includes('enterprise_portal/static/enterprise_portal/portal.css'))
   assert.ok(assets.required.includes('enterprise_portal/customer_operations.py'))
   assert.ok(assets.required.length <= 192)
+  // Both the frozen v14 group and the digest-bound supplement are mandatory.
+  const mandatory = [...assets.required, ...supplemental]
   for (const name of fs.readdirSync(path.join(root, 'enterprise_portal'))) {
     if (/^trade_[a-z0-9_]+[.]py$/.test(name))
-      assert.ok(assets.required.includes('enterprise_portal/' + name), name)
+      assert.ok(mandatory.includes('enterprise_portal/' + name), name)
   }
   for (const file of JSON.parse(read(v13)).required) assert.ok(assets.required.includes(file), file)
   for (const file of required) assert.ok(assets.required.includes(file), file)
-  for (const file of assets.required) {
+  assert.equal(updateFiles.length, 84)
+  assert.ok(updateFiles.includes('enterprise_portal/static/enterprise_portal/stock-entry-readonly.js'))
+  const files = [...assets.required, ...updateFiles, ...supplemental]
+  assert.equal(new Set(files).size, files.length)
+  for (const file of files) {
     assert.equal(typeof file, 'string')
     assert.ok(!/[\\:\0]/.test(file) && file.split('/').every(p => p && p !== '.' && p !== '..'), file)
     const stat = fs.statSync(path.join(root, file))
-    assert.ok(stat.isFile() && stat.size > 0, file)
+    assert.ok(stat.isFile() && (stat.size > 0 || (supplemental.includes(file) && file.endsWith('/__init__.py'))), file)
   }
 })
 
@@ -133,8 +160,10 @@ function fixture(t) {
   const app = path.join(data, 'app')
   // An updated package still carries the historical markers.
   for (const file of [v11, v12, v13]) write(pkg, file, read(file))
-  for (const file of required) write(pkg, file, 'content for ' + file + '\n')
-  write(pkg, marker, JSON.stringify({ desktop, required }) + '\n')
+  for (const file of [...required, ...updateFiles]) write(pkg, file, 'content for ' + file + '\n')
+  write(pkg, inventory, fixtureIndex)
+  write(pkg, fixtureIndex.trim(), 'fixture\n')
+  write(pkg, marker, encodeMarker({ desktop, updateFiles, required }) + '\n')
   const check = () => state(pkg, data)
   const configure = () => write(data, 'server-config.json', '{}')
   const install = () => {
@@ -155,7 +184,8 @@ test('v11, v12 and pre-migration v13 are not current, even with all the service 
   const { pkg, app, check, configure } = fixture(t)
   configure()
   assert.equal(check(), 'upgrade')
-  for (const file of required) write(app, file, fs.readFileSync(path.join(pkg, file)))
+  for (const file of [...required, ...updateFiles]) write(app, file, fs.readFileSync(path.join(pkg, file)))
+  for (const file of [inventory, fixtureIndex.trim()]) write(app, file, fs.readFileSync(path.join(pkg, file)))
   write(app, v11, read(v11))
   assert.equal(check(), 'upgrade')
   write(app, v12, read(v12))
@@ -169,7 +199,7 @@ test('v11, v12 and pre-migration v13 are not current, even with all the service 
 test('marker bytes must match even when both JSON documents have the same values and length', t => {
   const { app, check, install } = fixture(t)
   install()
-  write(app, marker, JSON.stringify({ desktop, required }) + ' ')
+  write(app, marker, encodeMarker({ desktop, updateFiles, required }) + ' ')
   assert.equal(check(), 'upgrade')
 })
 
@@ -207,7 +237,8 @@ test('same-version package detects a monitor-only change with unchanged v14 mark
   const monitor = 'enterprise_portal/owner_mailbox_monitor.py'
   const shipped = read(marker)
   write(pkg, marker, shipped)
-  for (const file of JSON.parse(shipped).required) write(pkg, file, 'fixture\n')
+  write(pkg, inventory, read(inventory))
+  for (const file of [...JSON.parse(shipped).required, ...supplemental]) write(pkg, file, 'fixture\n')
   write(pkg, monitor, 'revision = 2\n')
   install()
   write(app, monitor, 'revision = 1\n')
@@ -233,14 +264,19 @@ test('same-size edits to any installed required file trigger upgrade with the sa
 test('invalid release manifests fail closed before checking installation state', t => {
   const { pkg, check } = fixture(t)
   for (const invalid of [
-    ...required.map(removed => JSON.stringify({ desktop, required: required.filter(file => file !== removed) })),
-    JSON.stringify({ desktop, required: [...required, home] }),
-    JSON.stringify({ desktop, required: [...required, 'workbench/static/workbench/unlisted.js'] }),
-    '{', 'null', JSON.stringify({ desktop: '6.18.0-rc.60', required }),
-    JSON.stringify({ desktop }), JSON.stringify({ desktop, required: required[0] }),
-    JSON.stringify({ desktop, required: [] }), JSON.stringify({ desktop, required: [...required, null] }),
-    JSON.stringify({ desktop, required: [...required, 'enterprise_portal/../' + required[0]] }),
-    JSON.stringify({ desktop, required: [...required, required[0].replaceAll('/', '\\')] }),
+    encodeMarker({ desktop, required }),
+    ...[null, updateFiles[0], [], updateFiles.slice(1), [...updateFiles, home],
+      [home, ...updateFiles.slice(1)], [updateFiles[1], ...updateFiles.slice(1)],
+      ['workbench/static/workbench/unlisted.js', ...updateFiles.slice(1)],
+    ].map(revision => encodeMarker({ desktop, required, updateFiles: revision })),
+    ...required.map(removed => encodeMarker({ desktop, updateFiles, required: required.filter(file => file !== removed) })),
+    encodeMarker({ desktop, updateFiles, required: [...required, home] }),
+    encodeMarker({ desktop, updateFiles, required: [...required, 'workbench/static/workbench/unlisted.js'] }),
+    '{', 'null', encodeMarker({ updateFiles, desktop: '6.18.0-rc.60', required }),
+    encodeMarker({ desktop, updateFiles }), encodeMarker({ desktop, updateFiles, required: required[0] }),
+    encodeMarker({ desktop, updateFiles, required: [] }), encodeMarker({ desktop, updateFiles, required: [...required, null] }),
+    encodeMarker({ desktop, updateFiles, required: [...required, 'enterprise_portal/../' + required[0]] }),
+    encodeMarker({ desktop, updateFiles, required: [...required, required[0].replaceAll('/', '\\')] }),
   ]) {
     write(pkg, marker, invalid)
     assert.equal(check(), 'incomplete', invalid)
@@ -250,10 +286,10 @@ test('invalid release manifests fail closed before checking installation state',
 test('package preflight runs before GUI installs and checks all listed files', t => {
   const { pkg, data, app, configure } = fixture(t)
   assert.equal(state(pkg), 'ready')
-  const list = JSON.parse(read(marker)).required
+  const list = [...JSON.parse(read(marker)).required, ...updateFiles]
   write(pkg, marker, read(marker))
   assert.equal(state(pkg), 'incomplete')
-  for (const file of list) write(pkg, file, read(file))
+  for (const file of [...list, inventory, ...supplemental]) write(pkg, file, fs.readFileSync(path.join(root, file)))
   assert.equal(state(pkg), 'ready')
   configure()
   fs.cpSync(pkg, app, { recursive: true })
@@ -277,8 +313,16 @@ test('a release list cannot exceed 192 items, even if every listed file is prese
     write(pkg, name, 'fixture')
     files.push(name)
   }
-  write(pkg, marker, JSON.stringify({desktop, required: files.slice(0, 192)}))
+  write(pkg, marker, encodeMarker({desktop, updateFiles, required: files.slice(0, 192)}))
   assert.equal(check(), 'fresh')
-  write(pkg, marker, JSON.stringify({desktop, required: files}))
+  write(pkg, marker, encodeMarker({desktop, updateFiles, required: files}))
   assert.equal(check(), 'incomplete')
+})
+
+test('stock list left behind by a partial same-version update requires upgrade', t => {
+  const { pkg, app, check, install } = fixture(t)
+  const file = 'enterprise_portal/static/enterprise_portal/stock-entry-readonly.js'
+  install()
+  checkFile(app, file, check, 'upgrade', 'current')
+  checkFile(pkg, file, check, 'incomplete', 'current')
 })

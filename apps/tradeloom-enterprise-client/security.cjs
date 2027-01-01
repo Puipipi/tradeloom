@@ -65,6 +65,7 @@ async function checkCompany(fetch, serverOrigin, expected = '') {
     }
     // Electron can leave response.url empty for a direct response. The request rejects redirects.
     if (result.headers?.get('cf-mitigated') === 'challenge') throw new CompanyChallengeError()
+    if (result.status === 403) throw new CompanyCheckError('企业信息核对请求被拒绝（HTTP 403）。本次核对未发送账号或密码，请联系公司管理员确认访问权限。')
     if (result.status === 530) throw new CompanyPublicConnectionError()
     if ([502, 503, 504].includes(result.status)) {
       throw new CompanyDiscoveryUnavailableError('公司服务器暂时无法响应，请稍后重试。如果问题持续，请联系公司管理员检查服务状态。')
@@ -101,6 +102,8 @@ function isSameOriginRequest(requestUrl, serverOrigin) {
 
 const workbenchSurfaces = Object.freeze([
   ['records', '业务记录', PERSONAL_OVERVIEW_PATH, 'personal'],
+  ['trade-operations', '业务 ERP · 订单工作台', '/enterprise/workbench/panes/trade-operations/', 'personal', '?workspace=erp'],
+  ['trade-tasks', '业务 ERP · 我的待办', '/enterprise/workbench/panes/trade-tasks/', 'personal', '?workspace=erp'],
   ['products', '商品', '/enterprise/business/products/', 'personal'],
   ['customers', '客户', '/enterprise/business/customers/', 'personal'],
   ['quotations', '报价', '/enterprise/business/quotations/', 'personal'],
@@ -113,6 +116,8 @@ function availableWorkbenchSurfaces(policy) {
   if (policy?.authentication?.email_verified !== true || policy.configuration_conflict !== false) return []
   return workbenchSurfaces.filter(([id, , , group]) => {
     if (policy.role === 'registrar' && id !== 'records') return false
+    if (id === 'trade-operations' && policy.role !== 'owner') return false
+    if (id === 'trade-tasks' && (policy.role !== 'member' || policy.capabilities?.trade_tasks !== true)) return false
     return Array.isArray(policy.workbench?.[group]) && policy.workbench[group].includes(id)
   })
 }

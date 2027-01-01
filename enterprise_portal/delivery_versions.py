@@ -3,7 +3,7 @@ from io import BytesIO
 from urllib.parse import urlencode
 
 from django.core.paginator import Paginator
-from django.db.models import F, OuterRef, Subquery
+from django.db.models import F
 from django.http import FileResponse, HttpResponse, HttpResponseForbidden, JsonResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
@@ -20,6 +20,7 @@ from workbench.delivery.service import (
 from workbench.delivery.storage import DELIVERY_FILES, DeliveryStorageError, resolve_artifact_file
 from workbench.models import ArtifactVersion, EventLog, HumanReview, WorkflowStep
 
+from .delivery_receipts import workflow_receipts
 from .email_login import is_verified_enterprise_session
 from .markdown_preview import render_catalog_markdown
 from .policy import can_view_business_workflows, is_enterprise_owner
@@ -93,46 +94,10 @@ def _catalog_conflicts(page, *, include_headers=False):
     task_ids = {v.artifact.task_id for v in page
                 if (v.status == "approved" and v.version == v.artifact.current_version)
                 or (include_headers and v.artifact.status == "approved")}
-    if not task_ids:
-        return set()
-    latest = WorkflowStep.objects.filter(
-        task_id=OuterRef("task_id"), step_key="generate_deliverables",
-    ).order_by("-attempt", "-created_at", "-id").values("id")[:1]
-    steps = {
-        task: (step, output)
-        for task, step, output in WorkflowStep.objects.filter(
-            task_id__in=task_ids, pk=Subquery(latest), status="completed",
-        ).values_list("task_id", "pk", "output_refs")
-    }
-    # Independently registered documents have no workflow generation receipt.
-    if not steps:
-        return set()
-    reviews = {}
-    for task, refs in EventLog.objects.filter(
-        task_id__in=steps, event_type="delivery_bundle_reviewed",
-        payload_summary__refs__generation_step_id__in=[step for step, _ in steps.values()],
-    ).order_by("created_at", "id").values_list("task_id", "payload_summary__refs"):
-        if isinstance(refs, dict) and refs.get("generation_step_id") == steps[task][0]:
-            reviews.setdefault(task, refs)
-
-    files = {task: [] for task in steps}
-    for task, kind, pk in ArtifactVersion.objects.filter(
-        artifact__task_id__in=steps, artifact__artifact_type__in=DELIVERY_FILES,
-        artifact__current_version=F("version"), artifact__status="approved", status="approved",
-    ).values_list("artifact__task_id", "artifact__artifact_type", "pk"):
-        files[task].append((kind, pk))
-
-    conflicts = set()
-    for task, (_, output) in steps.items():
-        ids = output.get("artifact_version_ids") if isinstance(output, dict) else None
-        review = reviews.get(task, {})
-        actual = sorted(pk for _, pk in files[task])
-        if (not isinstance(ids, list) or len(ids) != len(DELIVERY_FILES)
-                or not all(isinstance(pk, str) for pk in ids) or sorted(ids) != actual
-                or {kind for kind, _ in files[task]} != set(DELIVERY_FILES)
-                or review.get("decision") != "approve" or review.get("artifact_version_ids") != actual):
-            conflicts.add(task)
-    return conflicts
+    # Standalone registered files have no generation. For generated files the
+    # catalog and workflow must agree on the current review, independently of completion.
+    return {task for task, evidence in workflow_receipts(task_ids).items()
+            if evidence["generated"] and not evidence["catalog_approved"]}
 
 
 def _catalog_sources(sources):
@@ -314,7 +279,7 @@ def download_version(request, workflow_id, version_id):
     response["X-Content-Type-Options"] = "nosniff"
     return response
 
-def workflow_delivery_review(workflow_id, status, current_step, *, review_ids=()):
+def workflow_delivery_review(workflow_id, status, current_step, *, review_ids=(), evidence=None):
     """Keep a saved review link tied to the generation that issued it."""
     steps = WorkflowStep.objects.filter(task_id=workflow_id, step_key="generate_deliverables").order_by(
         "-attempt", "-created_at", "-id"
@@ -343,6 +308,12 @@ def workflow_delivery_review(workflow_id, status, current_step, *, review_ids=()
     mismatch = {"result": "审核记录与当前交付版本不一致，请核对版本。", "approved": False} if event else None
     if historical:
         mismatch = unavailable
+    else:
+        evidence = evidence or workflow_receipts([workflow_id])[workflow_id]
+        if event and event[0] == "approve" and not evidence["approved"]:
+            return mismatch
+        if not event and evidence["stage"] != "candidate":
+            return None
     refs = step["output_refs"]
     ids = refs.get("artifact_version_ids") if isinstance(refs, dict) else None
     if (not isinstance(ids, list) or len(ids) != len(DELIVERY_FILES)

@@ -20,6 +20,7 @@ from workbench.prospecting import keywords, pages
 
 from .operations_ai import NoRedirect
 from .policy import is_enterprise_owner
+from . import prospect_budget
 from .prospect_batch import LANGS, REGIONS, public_photo
 
 ENDPOINT = "https://serpapi.com/search.json"
@@ -68,6 +69,10 @@ def review(request, plan):
     if not request.session.session_key or not is_enterprise_owner(request.user):
         return {}
     slot = _slot(request)
+    mode, revision = prospect_budget.current(request.user)
+    if mode != "metered":
+        Session.objects.filter(session_key=slot).delete()
+        return {"disabled": True} if plan else {}
     calls = _calls(plan) if plan else []
     if not calls or len(calls) > MAX_CALLS or not _allowed(calls):
         Session.objects.filter(session_key=slot).delete()
@@ -76,7 +81,8 @@ def review(request, plan):
         if len(calls) > MAX_CALLS:
             return {"limit": MAX_CALLS, "count": len(calls)}
         return {"blocked": True}
-    token = signing.dumps({"nonce": secrets.token_urlsafe(24), "mode": plan["mode"], "calls": calls},
+    token = signing.dumps({"nonce": secrets.token_urlsafe(24), "mode": plan["mode"], "calls": calls,
+                           "budget_revision": revision},
                           salt=SALT, compress=True)
     Session.objects.update_or_create(session_key=slot, defaults={
         "session_data": pages.digest(token), "expire_date": timezone.now() + timedelta(seconds=TTL)})
@@ -175,6 +181,9 @@ def execute(request):
         return {"cancelled": True}
     if not 1 <= len(values["calls"]) <= MAX_CALLS or not _allowed(values["calls"]):
         return HttpResponse("图片域名或批次范围已变，请重新生成。", status=409)
+    mode, revision = prospect_budget.current(request.user)
+    if mode != "metered" or values.get("budget_revision", 0) != revision:
+        return HttpResponse("搜客设置已更改，未请求检索服务。请重新生成清单。", status=409)
     key = _key()
     if not key:
         return HttpResponse("未配置专用检索服务，请返回并使用手动入口。", status=503)

@@ -108,8 +108,27 @@ function Test-TradeLoomAppAssets {
                        'workbench/static/workbench/inquiry-transcript.js')) {
       if ($paths -cnotcontains $key) { return $false }
     }
+    # Match packagedServiceState. Both groups come from the package, never from the installed copy.
+    $updates = $manifest.updateFiles
+    if ($updates -isnot [array] -or $updates.Count -ne 84 -or
+        $updates -cnotcontains 'enterprise_portal/static/enterprise_portal/stock-entry-readonly.js') { return $false }
+    $paths = $paths + $updates
     $seen = [Collections.Generic.HashSet[string]]::new()
     $extraAssets = @(
+      'enterprise_portal/static/enterprise_portal/deadlines.js',
+      'enterprise_portal/static/enterprise_portal/journey-return.js',
+      'enterprise_portal/static/enterprise_portal/material-preview.js',
+      'enterprise_portal/static/enterprise_portal/material-surface.js',
+      'enterprise_portal/static/enterprise_portal/panel-snapshot.js',
+      'enterprise_portal/static/enterprise_portal/stock-entry-readonly.js',
+      'enterprise_portal/static/enterprise_portal/swatch-search.js',
+      'enterprise_portal/static/enterprise_portal/trade-demand.js',
+      'enterprise_portal/static/enterprise_portal/workflow-record-target.js',
+      'workbench/static/workbench/artifact-browser.js',
+      'workbench/static/workbench/delivery-return.js',
+      'workbench/static/workbench/enterprise-customer.js',
+      'workbench/static/workbench/intake.js',
+      'workbench/static/workbench/owner-customer-followup.js',
       'workbench/static/workbench/inquiry-transcript.js',
       'enterprise_portal/static/enterprise_portal/workbench-workflow-canvas.js',
       'enterprise_portal/static/enterprise_portal/workbench-workflow-node-editor.js',
@@ -139,9 +158,34 @@ function Test-TradeLoomAppAssets {
            $relative -cnotmatch '^(?:enterprise_portal|workbench)/(?:[a-z0-9_-]+/)*[a-z0-9_-]+\.(?:html|css|py)\z') -or
           -not $seen.Add($relative)) { return $false }
     }
-    foreach ($relative in (@($AssetMarker) + $paths)) {
+    # Read only the package's fixed inventory. Keep the historical groups and
+    # their limits independent. Preserve empty supplemental Python initializers.
+    $inventory = 'enterprise_portal/desktop-business-v1.txt'
+    $index = [IO.FileInfo]::new([IO.Path]::Combine($PackageRoot, $inventory))
+    if (-not $index.Exists -or $index.Length -lt 1 -or $index.Length -gt 65536) { return $false }
+    $body = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($index.FullName)).Replace("`r`n", "`n")
+    if (-not $body.EndsWith("`n")) { return $false }
+    $names = $body.Substring(0, $body.Length - 1).Split([char]10)
+    if ($names.Count -gt 1024) { return $false }
+    $allowed = '^(?:manage\.py|config/(?:[a-z0-9_-]+/)*[a-z0-9_-]+\.py|(?:enterprise_portal|workbench)/(?:[a-z0-9_-]+/)*[a-z0-9_-]+\.(?:html|css|py)|(?:enterprise_portal|workbench)/static/(?:[a-z0-9_-]+/)*[a-z0-9_-]+\.(?:js|svg)|workbench/(?:native_artifact_validator\.mjs|workflow_definition_validator\.mjs|intent/(?:prompt\.md|rules\.json)))\z'
+    $previous = ''
+    $emptyAllowed = [Collections.Generic.HashSet[string]]::new()
+    foreach ($name in $names) {
+      if ($name.Length -gt 240 -or $name -cnotmatch $allowed -or
+          [string]::CompareOrdinal($previous, $name) -ge 0 -or -not $seen.Add($name)) { return $false }
+      if ($name.EndsWith('/__init__.py')) { $null = $emptyAllowed.Add($name) }
+      $previous = $name
+    }
+    $payload = ($manifest.required -join "`n") + "`n`n" + ($updates -join "`n") + "`n`n" + $body
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+      $digest = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($payload))).Replace('-', '').ToLowerInvariant()
+    } finally { $sha.Dispose() }
+    if ($manifest.businessIndex -isnot [string] -or $manifest.businessIndex -cne $digest) { return $false }
+    foreach ($relative in (@($AssetMarker, $inventory) + $paths + $names)) {
       $source = [IO.FileInfo]::new([IO.Path]::Combine($PackageRoot, $relative))
-      if (-not $source.Exists -or $source.Length -lt 1 -or $source.Length -gt 4MB) { return $false }
+      if (-not $source.Exists -or ($source.Length -lt 1 -and -not $emptyAllowed.Contains($relative)) -or
+          $source.Length -gt 4MB) { return $false }
       if ($InstalledRoot) {
         $installed = [IO.FileInfo]::new([IO.Path]::Combine($InstalledRoot, $relative))
         if (-not $installed.Exists -or $installed.Length -ne $source.Length -or

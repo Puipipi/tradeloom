@@ -1,5 +1,6 @@
 """Detect ambiguous fair-sheet product codes without rewriting the source workbook."""
 from collections import defaultdict
+from decimal import Decimal
 import re
 from unicodedata import normalize
 from django.core.exceptions import ValidationError
@@ -12,7 +13,7 @@ def canonical(value):
     return normalize("NFKC", value).strip().casefold()
 
 
-def _uncertain_codes(upload, codes, records):
+def _uncertain_codes(upload, codes, records, fixed):
     """Check codes and identify cached form values in one bounded pass."""
     from openpyxl import load_workbook
 
@@ -26,6 +27,12 @@ def _uncertain_codes(upload, codes, records):
             for n, row in enumerate(cells, 4):
                 if n not in codes:
                     continue
+                # Compare literal arithmetic only. Never evaluate uploaded formulas.
+                formula = row[21]
+                if formula.data_type == "f" and isinstance(formula.value, str):
+                    raw = formula.value.replace(" ", "")
+                    if len(raw) <= 180 and re.fullmatch(r"=[0-9.+*/()%-]+", raw):
+                        fixed[n] = raw
                 record = by_row.get(n)
                 if record:
                     for index, column, key in ((4, "F", "old"), (12, "N", "per_box"), (26, "AB", "usage")):
@@ -52,7 +59,10 @@ def _uncertain_codes(upload, codes, records):
 def audit_codes(val, records, source=None):
     """Check the numbering even on rows that only contain a pre-filled code."""
     codes = {n: val(n, 2) for n in range(4, 513) if val(n, 2)}
-    uncertain = _uncertain_codes(source, codes, records) if source is not None and codes else {}
+    fixed = {}
+    uncertain = _uncertain_codes(source, codes, records, fixed) if source is not None and codes else {}
+    if records:
+        _cost_risks(val, records, fixed)
     keys = {n: canonical(code) for n, code in codes.items() if n not in uncertain}
     positions = defaultdict(list)
     notes, blocked = [], {}
@@ -97,3 +107,75 @@ def audit_codes(val, records, source=None):
             row["context"] += " · 纯数字款号请对照原表核实前导零和位数"
     if notes and records:
         records[0]["code_checks"] = notes
+
+
+def _fob_difference(val, records):
+    """Compare only an unambiguous list of named addends with the saved allocation basis."""
+    label = re.sub(r"\s+", "", canonical(val(3, 21)))
+    match = re.fullmatch(r"fob费用:?(.{1,250})", label)
+    if not match:
+        return
+    number = r"[0-9]{1,12}(?:\.[0-9]{1,4})?"
+    term = re.compile(r"(货代费?|拖车费?|过磅费?|报关费?|装柜费?|银行扣款|银行手续费):?(" + number + r")元?")
+    body = match[1]
+    seen = set()
+    total = Decimal(0)
+    offset = 0
+    while offset < len(body):
+        piece = term.match(body, offset)
+        if not piece:
+            return
+        key = piece[1].removesuffix("费")
+        if key in seen:
+            return
+        seen.add(key)
+        total += Decimal(piece[2])
+        offset = piece.end()
+        if body[offset:offset + 1] == "+":
+            offset += 1
+            if offset == len(body):
+                return
+    if len(seen) < 2:
+        return
+    for record in records:
+        n = record["number"]
+        raw = val(n, 21)
+        if re.fullmatch(number, raw) and Decimal(raw) != total:
+            return (f"U3 列明的 FOB 费用合计 {total:f}，U{n} 分摊基数为 {raw}，"
+                    f"相差 {abs(Decimal(raw) - total):f}。请核对取整、银行扣款和原始凭据，勿直接改账。")
+
+
+def _cost_risks(val, records, fixed):
+    """Check companion columns from this layout, including rows skipped for missing prices."""
+    warnings = []
+    rows = range(4, 513)
+    if "包材" in val(3, 23) and "纸箱" in val(3, 23):
+        previous = {}
+        for n, formula in fixed.items():
+            pack = val(n, 14)
+            if not re.fullmatch(r"[1-9]\d{0,7}", pack):
+                continue
+            first = previous.setdefault(formula, (n, pack))
+            if first[1] != pack:
+                warnings.append(f"N{first[0]}、N{n} 装箱率不同，W{first[0]}、W{n} 却沿用同一固定包材公式。"
+                                "请按各款纸箱单价、件数和尾箱重算。")
+                break
+    if "FOB" in val(3, 21).upper():
+        difference = _fob_difference(val, records)
+        if difference:
+            warnings.append(difference)
+        gaps = [n for n in rows if canonical(val(n, 22)) in _ERRORS]
+        if gaps:
+            warnings.append(f"V 列有 {len(gaps)} 个费用分摊错误，首处 V{gaps[0]}。请核对箱规和整柜件数，不能按零费用报价。")
+    if re.search(r"(?:未[计含]|不含|没考虑|未考虑).{0,12}运费", val(3, 29)):
+        warnings.append("AC3 注明运费未计入。请核实损耗和到厂运费，已含运费的实报不要重复计入。")
+    if "码长" in val(3, 28):
+        for record in records:
+            n = record["number"]
+            size = re.search(r"[×xX*]\s*(\d{1,8}(?:\.\d{1,6})?)\s*(?:米|m)(?![a-zA-Z米])", val(n, 8))
+            yards = val(n, 28)
+            if (size and re.fullmatch(r"\d{1,8}(?:\.\d{1,15})?", yards)
+                    and abs(Decimal(size[1]) - Decimal(yards) * Decimal("0.9144")) > Decimal("0.000001")):
+                record["context"] += f" · H{n} 米制规格与 AB{n} 码长折算不一致，请核实净长及另计损耗，避免重复加量"
+    if warnings:
+        records[0]["import_warnings"] = warnings

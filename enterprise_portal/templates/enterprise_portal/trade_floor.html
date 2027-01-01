@@ -8,7 +8,31 @@
 <a href="?order={{ order.pk }}&amp;tab=report">← 返回生产日报</a>
 <a class="tl-home" href="{% url 'enterprise-workbench-overview' %}">返回工作总览</a></header>
 <p>交接记录供老板和本单有报工权限的人员查看。请只写交接信息。交出数占用本工序已报合格数，接收不新增产量，退回后可重新交出。未交数仅按已登记交接推算，请先核实旧订单实物。</p>
-{% if saved and not move.is_bound and not receive.is_bound %}<p role="status">已登记交接。</p>{% endif %}
+<section><h2>本单定置与动线</h2>
+<p>先找分区和架位，再按本单动线核对实物标识和现场规范。以下是指定位置和历次人工核对，不代表实时库存或现场安全结论。位置不符或通道有异常，请按现场制度处置并<a href="?order={{ order.pk }}&amp;tab=report&amp;inspection=1">登记现场巡检或复查</a>。</p>
+{% for key,i in issues.items %}<p role="alert">巡检 #{{ key }} · {{ i.zone }} · {{ i.place }} · 待处理。请核对是否影响本次流转。</p>{% endfor %}
+{% for row in points %}{% with d=row.details %}
+<article class="order"><strong>{{ d.zone }} · {{ d.slot }} · 定置 #{{ row.pk }}</strong><span>{{ d.route }}</span>
+<span>动线 · {{ d.path_note }}</span><span>现场规范 · {{ d.rule }}</span>
+{% if row.blocks %}<strong>暂停核实与接收 · 巡检 #{{ row.blocks|join:"、#" }} 待处理</strong>{% endif %}
+{% if row.last_check %}<small>上次核对 {{ row.last_check.created|date:"Y-m-d H:i" }} · {{ row.last_check.details.inspector }} · 标识 {{ row.last_check.details.tag }}</small>{% else %}<small>本版尚无定置核实记录</small>{% endif %}
+</article>{% endwith %}{% empty %}<p>暂无在用定置点。请先按本单物料和工序核对现场。</p>{% endfor %}
+{% for row in outdated %}<p>旧定置 #{{ row.pk }} · {{ row.details.route }} · 物料或工序已变更，不能沿用，请负责人重新登记。</p>{% endfor %}
+{% if not released %}
+{% if not limited %}<details {% if layout.is_bound %}open{% endif %}><summary>指定或更新位置与动线</summary>
+<p>原料和包材按备料配置分区。半成品交下一工序，末道成品送出货抽检。每个对象指定一个位置，更新仅用于今后核对。只填可向本单报工人员公开的信息。</p>
+<form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
+{% include "enterprise_portal/trade_fields.html" with form=layout %}<button name="action" value="floor_layout">保存定置与动线</button></form></details>{% endif %}
+{% if points or verify.is_bound %}<details {% if verify.is_bound %}open{% endif %}><summary>核实现场摆放与通道</summary>
+<p>按定置号核对分区与位置，只记本次实见的标识。核实不代替入库、报工、抽检或交接。</p>
+<form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
+{% include "enterprise_portal/trade_fields.html" with form=verify %}<button name="action" value="floor_verify">登记本次核实</button></form></details>{% endif %}
+{% endif %}
+<details><summary>历次位置与核实记录</summary>
+{% for row in versions %}{% with d=row.details %}<p>定置 #{{ row.pk }} · {{ row.created|date:"Y-m-d H:i" }} · {{ d.route }} · {{ d.zone }} · {{ d.slot }} · {{ d.path_note }} · {{ d.rule }}</p>{% endwith %}{% endfor %}
+{% for row in sightings %}{% with d=row.details %}<p>核实 #{{ row.pk }} · 定置 #{{ d.layout }} · {{ row.created|date:"Y-m-d H:i" }} · {{ d.inspector }} · {{ d.zone }} · {{ d.observed_slot }} · {{ d.tag }}</p>{% endwith %}{% endfor %}
+</details></section>
+{% if saved and not move.is_bound and not receive.is_bound and not layout.is_bound and not verify.is_bound %}<p role="status">已登记交接。</p>{% endif %}
 {% if not released %}<section><details {% if move.is_bound or not pending %}open{% endif %}><summary>从工位交出</summary>
 {% if move.fields.plan.choices|length > 1 or move.is_bound %}
 <form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ order.revision }}">
@@ -20,7 +44,7 @@
 {% endif %}
 <section><h2>各批去向</h2>{% for key,d,r in history %}
 <div class="order"><strong>#{{ key }} · {{ d.tag }} · {{ d.units }} 件 · {{ d.route }}</strong>
-<span>{{ d.sender }} 交出 · {{ d.zone }} · {{ d.slot }}</span>
+<span>{{ d.sender }} 交出 · {{ d.zone }} · {{ d.slot }}{% if d.layout %} · 定置 #{{ d.layout }}{% endif %}</span>
 {% if r %}<span>{{ r.receiver }} 点到 {{ r.checked }} 件 · {{ r.decision }} · {{ r.placement }}</span>
 {% else %}<span>待接收</span>{% endif %}</div>
 {% empty %}<p>尚无交接记录。</p>{% endfor %}</section>

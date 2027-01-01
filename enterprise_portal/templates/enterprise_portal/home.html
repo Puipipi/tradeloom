@@ -12,6 +12,9 @@
     <form method="post" action="/accounts/logout/">{% csrf_token %}<button type="submit">退出登录</button></form>
   </div></header>{% endif %}
   <main id="portal-content" class="portal-content">
+  {% if can_view_workflows and not desktop_overview %}
+    <nav aria-label="订单协作"><a href="{% url 'enterprise-trade-operations' %}?workspace=erp">业务 ERP · 订单工作台</a></nav>
+  {% endif %}
   {% if desktop_overview and not can_view_workflows %}
     <p>当前账号无权查看经营概览。{% if caps.records_read or can_add %}下方可处理已授权的登记记录。{% endif %}</p>
   {% endif %}
@@ -19,7 +22,7 @@
   {% if not desktop_overview %}{% if can_view_business or can_view_customers or can_view_quotations or can_view_orders or can_view_deliveries or can_view_workflows %}<section><h2>服务端只读业务资料</h2><nav>{% if can_view_business %}<a href="{% url 'enterprise-products' %}">批次与商品</a>{% endif %}{% if can_view_customers %}<a href="{% url 'enterprise-customers' %}">客户名录</a>{% endif %}{% if can_view_quotations %}<a href="{% url 'enterprise-quotations' %}">来源报价</a>{% endif %}{% if can_view_orders %}<a href="{% url 'enterprise-orders' %}">订单与生产</a>{% endif %}{% if can_view_deliveries %}<a href="{% url 'enterprise-delivery-versions' %}">交付版本</a>{% endif %}{% if can_view_workflows %}<a href="{% url 'enterprise-workflows' %}">业务工作流</a><a href="{% url 'enterprise-workflow-handoff-receive' %}">接收工作流</a><a href="{% url 'enterprise-workflow-runs' %}">运行记录</a>{% endif %}</nav><p>只读当前企业数据库；不是完整ERP，不与个人本地工作台自动共享。</p></section>{% endif %}
 
   {% if can_view_trade_tasks %}
-    <nav aria-label="订单协作"><a href="{% url 'enterprise-trade-tasks' %}">我的待办</a></nav>
+    <nav aria-label="订单协作">业务 ERP · <a href="{% url 'enterprise-trade-tasks' %}">我的待办</a></nav>
   {% endif %}
   {% if can_view_workflows %}
     <section><h2>来源工作簿</h2><a href="{% url 'enterprise-workbooks' %}">导入或查阅工作簿</a></section>

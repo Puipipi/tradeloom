@@ -8,8 +8,63 @@ from django.utils import timezone
 from .models import TradeStep
 from .save_confirmation import confirmed_redirect, consume_confirmation
 from .trade_floor import lock_for_work
-from .trade_forms import date, option, text
+from .trade_forms import count, date, option, text
+from .trade_inspection import CHECKS, agreed_joints, check_joints, standard_items
 from .trade_logic import floor_checks, require, state
+
+
+PROCESS = {key: label for key, label in CHECKS.items() if key != "marks_ok"}
+
+
+def process_fields(form, snapshot):
+    fields = {
+        "process_plan": forms.ChoiceField(label="抽查工序", required=False,
+            error_messages={"invalid_choice": "请核对本单有效工序。"}, choices=[("", "不登记过程抽检")] + [
+            (key, f'{r.details["item"]} · {r.details["process"]} · {r.details["station"]} · #{key}')
+            for key, r in snapshot["plans"].items()]),
+        "checked": count("抽查件数", required=False),
+        "defects": count("不合格件数", 0, required=False),
+        "joint_limit": count("每件约定最多接头数（无接头填 0）", 0, required=False),
+        "joint_max": count("实查单件最多接头数", 0, required=False),
+        **{k: forms.ChoiceField(label=v, required=False, choices=[
+            ("", "请选择"), ("符合", "符合"), ("不符合", "不符合"), ("不适用", "不适用")
+        ]) for k, v in PROCESS.items()},
+    }
+    points = [(key, code + " · " + point) for code, item in snapshot["items"].items()
+              for key, point in zip(getattr(item, "proof_ids", []), getattr(item, "proof_checks", []))]
+    if points:
+        fields["checked_proof"] = forms.MultipleChoiceField(
+            label="只勾选本款已核对通过的产前样要求", required=False, choices=points, widget=forms.CheckboxSelectMultiple)
+    form.fields.update(fields)
+    form.extra_names = tuple(fields)
+    form.extra_inputs = [form[k] for k in fields]
+    form.extra_title = "过程抽检 · 按工序核对确认样及工艺"
+    form.extra_note = ("普通巡检留空。首次标准抽检将固定本款每件接头上限。抽查时请在上方写明抽样依据，按实填写件数并逐项选择。发现不合格请选择待整改。"
+                       "本款此后须做标准出货抽检，另核条码、毛重和箱唛。")
+    form.extra_open = form.is_bound and any(field.value() not in (None, "", []) for field in form.extra_inputs)
+
+
+def validate_process(data, snapshot):
+    require(snapshot["shipment"] not in ("已出运", "已交提单副本"), "已出运，不能补录过程抽检。")
+    row = snapshot["plans"].get(data["process_plan"])
+    require(row, "请重新选择工序。")
+    code = row.details["item"]
+    design = snapshot["items"][code]
+    require(data["checked"] and data["defects"] is not None and
+            data["defects"] <= data["checked"] <= int(design.details["qty"]), "请核对抽查及不合格件数。")
+    agreed_joints(data, code, snapshot["groups"])
+    check_joints(data)
+    require(all(data[k] for k in PROCESS) and data["match_sample"] != "不适用", "请逐项核对工艺和确认样。")
+    passed = set(data.pop("checked_proof", []))
+    required = set(getattr(design, "proof_ids", []))
+    require(passed <= required, "请只勾选本款核对点。")
+    if "不符合" in [data[k] for k in PROCESS] or passed != required:
+        require(data["defects"], "未通过项目请填写不合格件数。")
+    require(not data["defects"] or data["result"] == "待整改", "不合格件须登记待整改。")
+    data.update(item=code, process=row.details["process"], station=row.details["station"],
+                checklist=[(label, data[k]) for k, label in PROCESS.items()],
+                proof_results=[(point, key in passed) for key, point in
+                               zip(getattr(design, "proof_ids", []), row.proof_checks)])
 
 
 class Check(forms.Form):
@@ -27,6 +82,10 @@ class Check(forms.Form):
 
     def clean(self):
         data = super().clean()
+        if not data.get("process_plan"):
+            for key in getattr(self, "extra_names", ()):
+                if data.pop(key, None) not in (None, "", []):
+                    raise ValidationError("请为过程抽检选择工序。")
         if data.get("day") and data["day"] > timezone.localdate():
             self.add_error("day", "巡检日期不能晚于今天。")
         if data.get("result") == "待整改":
@@ -60,6 +119,8 @@ def save_check(request, order, limited, action, data):
             require(issue and issue["status"] == "待复查", "请先登记整改经过并提交复查。")
         data["day"] = timezone.localdate().isoformat()
     else:
+        if data.get("process_plan"):
+            validate_process(data, state(current))
         data = dict(data, day=data["day"].isoformat(), due=data["due"].isoformat() if data["due"] else "")
     TradeStep.objects.create(order=current, actor=request.user, kind=action, details=data)
     current.revision += 1
@@ -67,10 +128,12 @@ def save_check(request, order, limited, action, data):
 
 
 def inspections(request, order, limited):
-    entries = floor_checks(state(order)["groups"])
+    snapshot = state(order)
+    entries = floor_checks(snapshot["groups"])
     pending = {k:r for k,r in entries.items() if r["status"] in ("待整改","待复查")}
     action = request.POST.get("action")
     check = Check(request.POST if action == "floor_check" else None)
+    process_fields(check, snapshot)
     review = Review(request.POST if action == "floor_review" else None)
     review.fields["issue"].choices = [("", "请选择问题")] + [
         (k, f'#{k} · {r["original"]["place"]} · {r["status"]}') for k,r in pending.items()
@@ -96,4 +159,5 @@ def inspections(request, order, limited):
     saved = (consume_confirmation(request, key="trade_site_checks")
              and request.GET.get("save_revision") == str(order.revision))
     return render(request, "enterprise_portal/trade_site_checks.html", dict(
+        joint_limits=standard_items(snapshot["groups"]),
         order=order, saved=saved, check=check, review=review, entries=ordered, count=len(pending), limited=limited))

@@ -22,12 +22,14 @@ from workbench.models import OwnerSku
 from .email_login import is_verified_enterprise_session
 from .models import TradeOrder, TradeStep, TradeAssignment
 from .policy import can_view_business_workflows, trade_member
+from . import trade_domains
 from .trade_forms import SECTIONS, DUTIES, NewOrder, invoice_form, step_form
 from .trade_units import offer_billable
 from .trade_logic import validate, state, require, dec, usage_comparison, expense_summary
 from .owner_quotes import create_quote, OwnerQuoteError
 from .trade_sheets import preview
 from .trade_claims import conflicting_claims, receipts, trace_box
+from . import erp_context
 from . import trade_contacts as contacts
 from .trade_buyer import buyer_boundary
 from .models import OwnerSupplierReply
@@ -36,7 +38,8 @@ from .trade_payables import split_bills
 from .trade_payment_check import valid_payment
 from .trade_packing import allocate_freight, carton_range_issue, container_check, packing_totals
 from . import trade_quote
-from .trade_cash import CashPlan, ReceiptTrial, forecast
+from .trade_cash import CashPlan, forecast
+from .bridge_fx import FeeCurrencyTrial
 from .trade_make_buy import MakeBuyForm, compare
 from .trade_bom import BillTrial, bill_trial, purchase_draft
 from .trade_remnants import available_lots, transfer_lot
@@ -55,8 +58,8 @@ def cash_context(request,ctx):
 
 PARTS = {
     "operations": ("生产与采购", "lead design sample offer labor cost draft contract material review stock plan report assign"),
-    "shipping": ("出货与收款", "quality pack ship payment payable release"),
-    "tasks": ("我的待办", "design material review stock report payment"),
+    "shipping": ("出货与收款", "quality pack ship payment payable release reconcile"),
+    "tasks": ("我的待办", "design material review stock report payment reconcile"),
 }
 HINT = {
     "sample":"同一款、同一编号重填时以最后一次为准，改版另收费请换新编号。旧版只填本次新增费用。客户承担且达到约定数量时可全额抵扣，不抵扣请留空门槛。",
@@ -78,7 +81,7 @@ HINT = {
     "ship":"按实际进度依次登记订舱、报关、出运和交提单副本。这里只记录结果，不代办手续。",
     "payment":"仅登记已经核实的本币种流水，一笔一号。支出不冲减应收货款。",
     "payable":"先在生产与采购核对指令。按供应商和采购单合并物料，以双方约定的人民币总额为准。重填同一采购单会更新约定，旧记录仍可查。",
-    "release":"提单副本已交且实收与合同相符时才可登记。仍须人工向货代办理。",
+    "release":"交副本后核对尾款。银行实收逐笔核销且合同款已收齐，方可登记放单决定。寄正本或电放仍须人工办理。",
 }
 
 
@@ -119,6 +122,7 @@ def assign(order, data):
     if data["method"]=="撤回":
         require(member and TradeAssignment.objects.filter(**args).delete()[0], "没有这项分配，请核对账号。")
     else:
+        require(trade_domains.for_owner(order.owner_id).allows(data["duty"]), "该环节未启用，只能撤回已有分工。")
         require(member and trade_member(member), "请填写可用的普通同事账号。")
         require(TradeAssignment.objects.get_or_create(**args)[1], "这项工作已经分配。")
     return dict(data, result=data["method"]+" · "+DUTIES[data["duty"]])
@@ -198,7 +202,7 @@ def _quote_review(snapshot):
         row.review_result = f"{text} · {note}"
 
 
-def choices_for(s, tab, buyer_user=None):
+def choices_for(s, tab, buyer_user=None, *, reporter=None):
     if buyer_user is not None and tab in ("offer", "cost", "draft"):
         _quote_review(s)
     fields = SECTIONS[tab][1]
@@ -238,6 +242,8 @@ def choices_for(s, tab, buyer_user=None):
     if tab in ("stock", "remnant", "reuse"):
         values["material"] = [(k, k+" · "+v.details["name"]+"（"+v.details["unit"]+"）") for k, v in s["materials"].items()]
     if tab == "report":
+        from .trade_report_materials import first_options
+        values["first_report"] = list(first_options(s, reporter))
         values["plan"] = [(k, f'{v.details["item"]} · {v.details["process"]} / {v.details["station"]}')
                           for k, v in s["plans"].items()]
     if tab == "cost":
@@ -312,7 +318,10 @@ def save_step(request, order, tab, limited, *, sheet_source=None):
                 raise PermissionDenied
         elif current.owner_id!=request.user.pk or not can_view_business_workflows(request.user):
             raise PermissionDenied
-        if tab in ("release", "payment", "cash_review") and current.revision != order.revision:
+        if tab in ("release", "bl_collection"):
+            from . import trade_bl_release
+            trade_bl_release.check_request(request, current, tab, limited)
+        if tab in ("release", "payment", "cash_review", "bl_collection") and current.revision != order.revision:
             raise _PaymentSnapshotChanged
         if tab == "report":
             version = str(current.revision)
@@ -327,7 +336,7 @@ def save_step(request, order, tab, limited, *, sheet_source=None):
                 limited or "machine" in request.GET or
                 any(k in request.POST or k in request.GET for k in ("machine_id", "machine_revision", "machine_snapshot")) or
                 any(len(request.GET.getlist(k)) > 1 for k in ("order", "tab")) or
-                any(len(request.POST.getlist(k)) > 1 for k in ("machine", "station", "process", "machines", "batch_pieces", "daily_cycles", "rate"))):
+                any(len(request.POST.getlist(k)) > 1 for k in ("machine", "station", "process", "machines", "batch_pieces", "daily_cycles", "rate", "day_target", "quota_uplift"))):
             raise PermissionDenied
         if tab == "proof":
             fields = (*SECTIONS["proof"][1], "revision", "action")
@@ -340,6 +349,10 @@ def save_step(request, order, tab, limited, *, sheet_source=None):
                 any(len(request.GET.getlist(key)) > 1 for key in ("order", "tab")) or
                 any(len(request.POST.getlist(key)) > 1 for key in SECTIONS["claim"][1])):
             raise PermissionDenied
+        if tab == "assign" and "reconcile" in request.POST.getlist("duty"):
+            if (len(request.GET.getlist("order")) != 1 or request.GET.getlist("tab") != ["assign"]
+                    or any(len(request.POST.getlist(k)) != 1 for k in ("member", "method", "duty", "revision"))):
+                raise PermissionDenied
         if tab in ("payment", "payable", "settle", "cash_review"):
             # Reject ambiguity before single-value form widgets silently take the last value.
             fields = (*SECTIONS[tab][1], "receipt_total", "revision", "action")
@@ -358,7 +371,7 @@ def save_step(request, order, tab, limited, *, sheet_source=None):
         elif tab == "parcel":
             form = parcel_form(s, request.POST.get("editing"), request.POST)
         else:
-            form = step_form(tab, choices_for(s, tab, None if limited else request.user), request.POST,
+            form = step_form(tab, choices_for(s, tab, None if limited else request.user, reporter=request.user if limited else None), request.POST,
                              allow_allocation=not limited)
         if not form.is_valid():
             return form
@@ -370,6 +383,14 @@ def save_step(request, order, tab, limited, *, sheet_source=None):
             form.add_error("billing_pack", "整包计费依据重复，请核对后只填一次。")
             return form
         data = form.cleaned_data
+        if tab == "contract":
+            if any(len(v) != 1 for _, v in request.POST.lists()):
+                raise ValidationError("合同字段重复，请重新核对。")
+            if request.POST.getlist("quantity_note"):
+                data["quantity_note"] = forms.CharField(max_length=300, required=False).clean(request.POST["quantity_note"])
+            if request.POST.getlist("loss_confirm") == ["on"]:
+                data["loss_confirm"] = True
+        erp_ref = erp_context.bind_write(request, current, tab, limited, s, data)
         if tab in ("proof", "stock"):
             from .supplier_defects import record_findings
             record_findings(request.user, tab, data, s)
@@ -398,13 +419,17 @@ def save_step(request, order, tab, limited, *, sheet_source=None):
             if limited:
                 raise PermissionDenied
             contacts.bind_supplier(request, data)
-        if tab=="draft":
+        if tab == "bl_collection":
+            details = trade_bl_release.collection_details(current, s, data)
+        elif tab=="draft":
             details = make_draft(current,data,s)
         elif tab=="assign":
             details = assign(current,data)
         else:
             try:
                 details = validate(current,data,tab,s)
+                if tab == "release":
+                    details.update(trade_bl_release.locked_evidence(current, request.user, s))
                 if tab == "plan":
                     from .trade_equipment import record_machine
                     record_machine(current, details)
@@ -428,6 +453,8 @@ def save_step(request, order, tab, limited, *, sheet_source=None):
         if tab == "design" and "term_token" in request.POST:
             from .trade_term_review import review as review_terms
             details["term_review"] = review_terms(request, current, details)
+        if erp_ref is not None:
+            details["erp_source_step"] = erp_ref
         if sheet_source and not limited and tab in _SHEET_TABS:
             # The saved item is authoritative even when it differs from the suggestion.
             details["sheet_source"] = sheet_source
@@ -466,12 +493,15 @@ def change_carton_limit(request, order, data):
 _SAVE_FLAGS = {
     "booking_info_saved", "customs_info_saved", "invoice_info_saved", "remnant_saved",
     "claim_saved", "complaint_saved", "proof_saved", "linked", "transferred",
-    "limit_saved", "route_saved", "saved",
+    "limit_saved", "route_saved", "saved", "export_saved", "erp_recorded",
 }
 
 
 def saved_redirect(request, order, tab, flag, fragment, **extra):
-    query = urlencode({"order": order.pk, "tab": tab, **extra, flag: "1"})
+    navigation = erp_context.queue_params(request)
+    if flag in ("saved", "erp_recorded") and "erp_ref" in request.GET:
+        navigation["erp_ref"] = request.GET["erp_ref"]
+    query = urlencode({"order": order.pk, "tab": tab, **navigation, **extra, flag: "1"})
     if flag in _SAVE_FLAGS:
         url = f"{request.path}?{query}&receipt={uuid.uuid4().hex}"
         # Each writer checks the locked order revision and advances it once.
@@ -534,6 +564,7 @@ def _sheet_notes(first, identifiers, omissions):
     # Keep counts and at least the first skipped coordinate ahead of a long
     # identifier list, without dropping the other warnings on the preview.
     yield from omissions[:2]
+    yield from first.get("import_warnings", ())
     yield from identifiers
     yield from omissions[2:]
     for key in ("spare_terms", "contract_checks", "packing_notes"):
@@ -788,7 +819,7 @@ def order_context(request, order, tab, limited, ctx, s, action):
             return draft_response
     sheet_key = _sheet_key(request, ctx["part"], order, tab)
     ctx["trade_saved"] = consume_save(request, order)
-    picks = choices_for(s, tab, None if limited else request.user)
+    picks = choices_for(s, tab, None if limited else request.user, reporter=request.user if limited else None)
     if action in ("share_sample_image", "withdraw_sample_image"):
         if limited or tab != "plan" or ctx["part"] != "operations":
             raise PermissionDenied
@@ -858,7 +889,7 @@ def order_context(request, order, tab, limited, ctx, s, action):
         except ValidationError as exc:
             ctx["trace_warning"] = " ".join(exc.messages)
     initial = {k:v[0][0] for k,v in picks.items()
-               if len(v)==1 and isinstance(SECTIONS[tab][1].get(k), forms.ChoiceField)}
+               if k != "first_report" and len(v)==1 and isinstance(SECTIONS[tab][1].get(k), forms.ChoiceField)}
     if action == "instruction_book":
         if tab != "review" or limited:
             raise PermissionDenied
@@ -958,6 +989,8 @@ def order_context(request, order, tab, limited, ctx, s, action):
                     initial.update(item=last["item"],vendor=chosen["vendor"],unit=chosen["unit"],unit_price=chosen["price"],
                                    usage=last["usage"],tax=chosen["tax"])
                     ctx["material_seed"]=True
+        if ctx.get("handoff_item"):
+            initial["item"] = ctx["handoff_item"]
         if tab=="ship":
             stages=["已订舱","已报关","已出运","已交提单副本"]
             if len(s["groups"]["ship"])<4:
@@ -1046,6 +1079,16 @@ def order_context(request, order, tab, limited, ctx, s, action):
         check.fields["compare_item"].choices = picks["item"]
     if tab == "payable" and not limited:
         ctx["settlement_form"] = step_form("settle", picks, request.POST if matching else None)
+    collection_post = action == "bl_collection"
+    if collection_post and (limited or tab != "release"):
+        raise PermissionDenied
+    if tab == "release" and not limited:
+        from .trade_bl_release import collection_for
+        if collection_post or (s["copy_record"] and not s["released"] and not collection_for(s)
+                               and s["balance"] is not None and s["balance"] > 0):
+            latest = s["groups"]["ship"][-1].pk if s["copy_record"] else None
+            ctx["bl_collection_form"] = step_form("bl_collection", {}, request.POST if collection_post else None,
+                                                   initial={"copy_id": latest})
     cash_post = action == "cash_review"
     if cash_post and (tab != "payment" or limited or not s["released"]):
         raise PermissionDenied
@@ -1116,6 +1159,17 @@ def order_context(request, order, tab, limited, ctx, s, action):
         ctx["shipping_days"], ctx["transport_history"] = transport_readback(s)
         defaults = s["transit"] or {"expected": s["transport"].get("arrival_port")}
         ctx["transit_form"] = step_form("transit", {}, request.POST if transit_post else None, initial=defaults)
+    export_post = action == "export_record"
+    if export_post and (limited or tab != "ship" or ctx["part"] != "shipping"):
+        raise PermissionDenied
+    if tab == "ship" and not limited:
+        from . import trade_export
+        trade_export.panel(order, s, ctx)
+        filters = _order_list_filters(request.GET.get("list_q"), request.GET.get("list_page"), None)
+        export_return = {"list_" + k: v for k, v in filters.items()}
+        if request.GET.getlist("erp_return") == ["1"]:
+            export_return["erp_return"] = "1"
+        ctx["export_suffix"] = "&" + urlencode(export_return) if export_return else ""
     freight_post = action == "freight"
     if freight_post and (tab != "ship" or limited or s["shipment"] in ("已出运", "已交提单副本")):
         raise PermissionDenied
@@ -1137,8 +1191,8 @@ def order_context(request, order, tab, limited, ctx, s, action):
     if comparing_net and (tab != "payment" or limited):
         raise PermissionDenied
     if tab == "payment" and not limited:
-        bank = ctx["bank_form"] = ReceiptTrial(request.POST if comparing_net else None,
-                                              order=order, balance=s["balance"], owner=request.user)
+        bank = ctx["bank_form"] = FeeCurrencyTrial(request.POST if comparing_net else None,
+                                                  order=order, balance=s["balance"], owner=request.user)
     customs_post = action == "customs_info"
     if customs_post and (tab != "pack" or limited):
         raise PermissionDenied
@@ -1216,7 +1270,7 @@ def order_context(request, order, tab, limited, ctx, s, action):
             defaults = dict(case.details, prior=str(case.pk), change="")
         ctx["complaint_form"] = step_form("complaint", {}, request.POST if complaint_post else None, initial=defaults)
     if any((cash_post, bank_post, precheck_post, trial_post, complaint_post, claim_post, proof_post, parcel_post, transport_post, freight_post, transit_post,
-            booking_post, invoice_post, customs_post, remnant_post)):
+            booking_post, invoice_post, customs_post, remnant_post, collection_post)):
         secondary = action
         try:
             invalid = save_step(request, order, secondary, limited)
@@ -1227,6 +1281,11 @@ def order_context(request, order, tab, limited, ctx, s, action):
                 fragment = "parcels" if parcel_post else secondary
                 return saved_redirect(request, order, tab, secondary + "_saved", fragment)
             ctx[secondary+"_form"] = invalid
+    elif export_post:
+        invalid = trade_export.record(request, order)
+        if invalid is None:
+            return saved_redirect(request, order, tab, "export_saved", "export-milestones", **export_return)
+        ctx["export_form"] = invalid
     elif lookup_post:
         name_form = ctx["name_form"]
         if request.POST.get("revision") != str(order.revision):
@@ -1447,11 +1506,43 @@ def _inspection_links(history, selected):
 @never_cache
 @csrf_protect
 @require_http_methods(["GET","POST"])
+@trade_domains.phase_writes
 def trade_page(request, *, part):
     user = request.user
     if not is_verified_enterprise_session(request) or request.headers.get("Sec-Fetch-Site") in {"cross-site","same-site"}:
         raise PermissionDenied
     title, allowed = PARTS[part]
+    erp_context.check_query(request)
+    domains = trade_domains.Domains()
+    if "domains" in request.GET.getlist("report"):
+        if part != "operations" or not can_view_business_workflows(user):
+            raise PermissionDenied
+        return trade_domains.settings_page(request, trade_domains.for_owner(user.pk))
+    if "from_design" in request.GET:
+        if (part != "operations" or set(request.GET) != {"order", "tab", "from_design"}
+                or not request.GET["order"] or request.GET["tab"] != "material"
+                or any(len(v) != 1 for _, v in request.GET.lists())):
+            raise PermissionDenied
+    if "redacted" in request.GET or "redacted_copy" in request.POST:
+        from .trade_redacted_copy import redacted_copy
+        return redacted_copy(request, part)
+    if "cash_health" in request.GET.getlist("report"):
+        if part != "operations" or request.method != "GET" or not can_view_business_workflows(user):
+            raise PermissionDenied
+        from .trade_cash_health import cash_health_page
+        return cash_health_page(request)
+    if {"turnover", "turnover-pin"}.intersection(request.GET.getlist("report")):
+        if part != "operations" or not can_view_business_workflows(user):
+            raise PermissionDenied
+        from .turnover_review import review
+        return review(request, timezone.localdate())
+    if {"shop_card", "card_revision", "card_day"}.intersection(request.GET):
+        if (request.method != "GET" or part not in ("operations", "tasks")
+                or set(request.GET) != {"order", "tab", "shop_card", "card_revision", "card_day"}
+                or not request.GET["order"] or request.GET["tab"] not in ("report", "plan")
+                or (part == "tasks" and request.GET["tab"] != "report")
+                or any(len(values) != 1 for _, values in request.GET.lists())):
+            raise PermissionDenied
     if "rework_ref" in request.GET:
         if part != "shipping" or request.method != "GET":
             raise PermissionDenied
@@ -1479,7 +1570,8 @@ def trade_page(request, *, part):
             if request.method == "GET" or _is_report_form_navigation(request):
                 return render(request, "enterprise_portal/portal_access_denied.html", status=403)
             raise PermissionDenied
-        orders = TradeOrder.objects.filter(assignments__member=user).distinct()
+        active = trade_domains.active_assignments(user)
+        orders = TradeOrder.objects.filter(pk__in=active.values("order_id"))
         if not orders.exists():
             # An already open tab can outlive the last assignment. Keep the
             # denial and never look up the order supplied by the old tab.
@@ -1491,16 +1583,39 @@ def trade_page(request, *, part):
             if request.method == "GET" and part == "operations":
                 return render(request, "enterprise_portal/portal_access_denied.html", status=403)
             raise PermissionDenied
+        if not (part == "operations" and request.method == "GET"
+                and request.GET.getlist("report") == ["practice"]
+                and not {"order", "tab", "workspace"}.intersection(request.GET)):
+            domains = trade_domains.for_owner(user.pk)
+        if part == "operations" and not domains.production:
+            title = "销售与订单"
+        if not domains.accepts(request, part):
+            return trade_domains.unavailable(request)
         orders = TradeOrder.objects.filter(owner=user)
+    if "workspace" in request.GET or (limited and request.method == "GET" and not request.GET):
+        from .erp_workspace import workspace
+        return workspace(request, orders, part, PARTS, domains)
     # A member link can default to the first assigned duty, including reporting.
     # Never pick the last of multiple targets, even for a preview or receipt GET.
     requested_tabs = request.GET.getlist("tab")
+    if "reconcile" in requested_tabs:
+        if (requested_tabs != ["reconcile"] or part not in ("shipping", "tasks")
+                or not request.GET.get("order") or len(request.GET.getlist("order")) != 1
+                or set(request.GET) - {"order", "tab", "list_q", "list_page", "erp_return"}
+                or (request.method == "POST" and request.POST.getlist("action") != ["finance_review"])):
+            raise PermissionDenied
     if (part in ("tasks", "operations") and ("report" in requested_tabs or (limited and not requested_tabs))
             and (len(request.GET.getlist("order")) > 1 or len(requested_tabs) > 1)):
         return render(request, "enterprise_portal/trade.html", {
             "title": title, "ambiguous_report": True, "limited": limited,
         }, status=400)
     actions = request.POST.getlist("action")
+    if "export_order" in request.POST and (part != "shipping" or actions != ["export_record"]
+            or request.GET.getlist("tab") != ["ship"] or len(request.GET.getlist("order")) != 1):
+        raise PermissionDenied
+    if part == "shipping" and request.method == "POST" and "month_accountant" in actions:
+        from .trade_accountant import accountant_export
+        return accountant_export(request)
     if "actual_order" in request.POST and (actions != ["review_actuals"] or part != "shipping"
             or request.GET.getlist("tab") != ["payment"] or len(request.GET.getlist("order")) != 1):
         raise PermissionDenied
@@ -1522,7 +1637,7 @@ def trade_page(request, *, part):
             raise PermissionDenied
         from .trade_display import masked_order
         return masked_order(request, orders, part)
-    ctx = dict(title=title,part=part,limited=limited,new=NewOrder(),today=timezone.localdate())
+    ctx = dict(title=title,part=part,limited=limited,new=NewOrder(),today=timezone.localdate(),domains=domains)
     if "balance" in request.GET or ("balance_preview" in actions and request.GET.get("tab") == "report"):
         if (part != "operations" or request.method not in ("GET", "POST")
                 or set(request.GET) != {"order", "tab", "balance"}
@@ -1549,12 +1664,6 @@ def trade_page(request, *, part):
             return swatch_page(request)
         from .trade_recall import recall
         ctx.update(title="历史查找",**recall(request,ctx["today"]))
-        return render(request,"enterprise_portal/trade.html",ctx)
-    if request.GET.get("report") == "turnover":
-        if part!="operations" or request.method!="GET":
-            raise PermissionDenied
-        from .trade_turnover import months
-        ctx.update(title="每月收支",turnover=months(user,ctx["today"],request.GET.get("currency")))
         return render(request,"enterprise_portal/trade.html",ctx)
     if request.GET.get("report") == "risks":
         if part!="operations" or (request.method!="GET" and request.POST.get("action")!="forecast"):
@@ -1660,7 +1769,7 @@ def trade_page(request, *, part):
     ref = request.GET.get("order","")
     if not ref:
         if part == "operations":
-            if request.method == "GET" and not request.GET:
+            if domains.production and request.method == "GET" and not request.GET:
                 from .trade_readiness import watch_context
                 watch_context(request, ctx, summary=True)
             from .models import WorkshopMachine
@@ -1704,7 +1813,7 @@ def trade_page(request, *, part):
             orders=orders.filter(condition)
         from django.core.paginator import Paginator
         if limited:
-            own_duties = TradeAssignment.objects.filter(member=user).only("order_id", "duty").order_by("pk")
+            own_duties = active.only("order_id", "duty").order_by("pk")
             orders = orders.only("number", "due", "updated").prefetch_related(
                 Prefetch("assignments", queryset=own_duties, to_attr="my_tasks"))
         else:
@@ -1760,12 +1869,21 @@ def trade_page(request, *, part):
         if not limited and request.GET.get("tab") == "documents":
             from .trade_documents import documents
             return documents(request, order)
-        tabs = allowed.split()
         if limited:
-            duties=set(order.assignments.filter(member=user).values_list("duty",flat=True))
+            domains = ctx["domains"] = trade_domains.for_owner(order.owner_id)
+            if not domains.accepts(request, part) or (domains.mode != "both" and
+                    request.method == "POST" and "tab" not in request.GET):
+                return trade_domains.unavailable(request, member=True)
+        tabs = [key for key in allowed.split() if domains.allows(key)]
+        if limited:
+            duties=set(active.filter(order=order).values_list("duty",flat=True))
             tabs=[t for t in tabs if t in duties]
         if not tabs:
             raise PermissionDenied
+        # Explicit links keep a changed default from reinterpreting an old form.
+        if (request.method == "GET" and "tab" not in request.GET and domains.mode != "both"
+                and (limited or not domains.allows(allowed.split()[0]))):
+            return redirect(f"{request.path}?order={order.pk}&tab={tabs[0]}" + ctx.get("list_suffix", ""))
         tab=ctx["tab"]=request.GET.get("tab",tabs[0])
         if tab not in tabs:
             if limited:
@@ -1775,6 +1893,9 @@ def trade_page(request, *, part):
             return render(request, "enterprise_portal/trade.html", {
                 "title": title, "step_unavailable": True,
             }, status=403)
+        if tab == "reconcile":
+            from .trade_reconciliation_views import reconciliation
+            return reconciliation(request, order, limited, tabs)
         if "sheet_ref" in request.GET:
             step = get_object_or_404(order.steps, pk=request.GET["sheet_ref"], kind=tab, actor=user)
             source = _saved_sheet_source(step)
@@ -1784,6 +1905,9 @@ def trade_page(request, *, part):
                 "title": title, "order": order, "tab": tab, "heading": SECTIONS[tab][0],
                 "sheet_origin": source, "source_step": step,
             })
+        if "shop_card" in request.GET:
+            from .trade_shop_card import shop_card
+            return shop_card(request, order, limited, ctx["today"])
         if "erp_sheet" in request.GET:
             from .trade_erp import sheet
             return sheet(request, order, tab, limited)
@@ -1829,7 +1953,7 @@ def trade_page(request, *, part):
                 raise PermissionDenied
             from .trade_site_checks import inspections
             return inspections(request, order, limited)
-        if "floor" in request.GET or action in ("floor_move", "floor_receipt"):
+        if "floor" in request.GET or action in ("floor_move", "floor_receipt", "floor_layout", "floor_verify"):
             if tab != "report" or request.GET.get("floor") != "1":
                 raise PermissionDenied
             from .trade_floor import floor
@@ -1840,10 +1964,20 @@ def trade_page(request, *, part):
                 raise PermissionDenied
             from .trade_wages import wage_review
             return wage_review(request, order)
-        ctx.update(tabs=[(k,SECTIONS[k][0]) for k in tabs],heading=SECTIONS[tab][0],hint=HINT[tab])
+        ctx.update(tabs=[(k, "应收应付核销" if k == "reconcile" else SECTIONS[k][0]) for k in tabs],
+                   heading=SECTIONS[tab][0],hint=HINT[tab])
         s = state(order)
+        if "from_design" in request.GET:
+            selected = next((k for k, row in s["items"].items()
+                             if str(row.pk) == request.GET["from_design"]), None)
+            if selected is None or ("item" in request.POST and request.POST.getlist("item") != [selected]):
+                return render(request, "enterprise_portal/trade_domains.html", {
+                    "title": "请重新选择本单款式", "retry_order": order.pk,
+                }, status=409)
+            ctx["handoff_item"] = selected
         if not limited:
             s["alerts"] = contacts.owner_alerts(s)
+        erp_context.prepare(request, ctx, s)
         _mark_previous_customer(s["groups"], tab)
         if "visit" in request.POST:
             if limited or tab != "lead" or part != "operations" or len(request.GET.getlist("order")) != 1:
@@ -1878,11 +2012,13 @@ def trade_page(request, *, part):
                 "title": title, "payment_retry_order_id": order.pk, "tab": tab,
             })
         except (ValidationError, OwnerQuoteError, DecimalException) as exc:
+            if tab == "release" and getattr(exc, "code", None) == "bl_finance":
+                ctx["bl_issue"] = exc.messages[0]
             if tab == "report" and getattr(exc, "code", None) == "report_review":
                 ctx["report_review"] = True
             ctx["warning"]=" ".join(exc.messages) if isinstance(exc,ValidationError) else (
                 str(exc) if isinstance(exc,OwnerQuoteError) else "数值过大，请核对数量与金额。")
-            ctx["form"] = step_form(tab, choices_for(s, tab, None if limited else request.user), request.POST,
+            ctx["form"] = step_form(tab, choices_for(s, tab, None if limited else request.user, reporter=request.user if limited else None), request.POST,
                                     allow_allocation=not limited)
         if tab == "payment" and request.method == "POST":
             if action == "cash_review" and ctx.get("cash_review_form") is not None:
@@ -1896,7 +2032,17 @@ def trade_page(request, *, part):
                 ctx["payment_old_revision"] = request.POST.get("revision", "")
         if not limited:
             ctx.update(s)
-            ctx["assignments"]=[(a.member.username,DUTIES[a.duty]) for a in order.assignments.select_related("member")]
+            if tab == "contract" and not s["contract"]:
+                from .supplier_checks import quantity_review
+                ctx["quantity_review"] = quantity_review(order, s)
+            ctx["assignments"]=[(a.member.username, DUTIES[a.duty] + ("" if domains.allows(a.duty) else "（已暂停）"))
+                                for a in order.assignments.select_related("member")]
+            if tab == "assign" and not domains.production:
+                ctx["form"].fields["duty"].choices = [
+                    (k, v if domains.allows(k) else v + "（已暂停，仅可撤回）") for k, v in DUTIES.items()]
+            if tab == "release":
+                from .trade_bl_release import release_context
+                release_context(order, user, s, ctx)
             if tab == "release" and s["released"]:
                 from .trade_evidence import BillReleaseReview
                 bill_review = BillReleaseReview(order.owner_id)
@@ -1948,6 +2094,7 @@ def trade_page(request, *, part):
             if tab == "stock":
                 ctx["held_lots"] = held
         if tab in ("plan", "report") and s["plans"]:
+            ctx["shop_cards"] = s["approved"] and not s["released"] and s["shipment"] not in ("已出运", "已交提单副本")
             # Preserve every inspection checkpoint. Label its latest source on the task card only.
             revised = {r.details["item"] for r in s["groups"]["design"]
                        if r.pk != s["items"][r.details["item"]].pk}
@@ -1976,6 +2123,8 @@ def trade_page(request, *, part):
             ctx["alerts"].extend(schedule_collisions(order, s, observe=reserve))
             ctx["backplan"] = capacity.summary()
             ctx["support_windows"] = support.windows()
+            from .trade_report_materials import recovery_rows
+            ctx["batch_recovery"] = list(recovery_rows(s))
             ctx["usage_comparison"] = list(usage_comparison(s))
         if not limited and tab in ("sample", "contract", "cost", "payment"):
             ctx["samples"] = sample_summary(s)
@@ -2010,7 +2159,9 @@ def trade_page(request, *, part):
                 next_step="quality"
             if tab=="payment" and not s["can_release"]:
                 next_step=None
-            if next_step:
+            if not domains.sales and tab in ("design", "labor"):
+                next_step = "labor" if tab == "design" else "material"
+            if next_step and domains.allows(next_step):
                 ctx["next_step"]=next_step
                 ctx["next_title"]=SECTIONS[next_step][0]
                 ctx["next_shipping"]=next_step in PARTS["shipping"][1].split()
@@ -2018,6 +2169,9 @@ def trade_page(request, *, part):
                 item.details.get("code") or item.details.get("carton_code") for item in s["items"].values())):
             ctx["form"].extra_open = True
         history=[]
+        if tab == "payment":
+            from .trade_reconciliation_views import payment_feedback
+            payment_feedback(order, s, user, limited)
         for row in reversed(s["groups"][tab]):
             if limited and row.actor_id!=user.pk:
                 continue
@@ -2070,7 +2224,8 @@ def trade_page(request, *, part):
                                         getattr(ctx.get("form"), "is_bound", False))
         ctx.update(history=history,copyable=tab in _REPEATABLE and not ctx.get("production_closed"),
                    sheets=tab in _SHEET_TABS)
-        if tab == "assign" or s["groups"].get("erp_bom"):
+        if tab == "report" or (tab == "assign" and domains.production) or s["groups"].get("erp_bom"):
             from .trade_erp import panel
             panel(request, ctx, s)
+        erp_context.related(request, ctx, s)
     return render(request,"enterprise_portal/trade.html",ctx)

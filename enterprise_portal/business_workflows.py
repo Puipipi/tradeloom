@@ -3,6 +3,7 @@ from urllib.parse import urlencode
 
 from django.core import signing
 from django.core.paginator import Paginator
+from django.db import transaction
 from django.db.models import Prefetch, Q, Window
 from django.db.models.functions import Coalesce, RowNumber
 from django.http import Http404, HttpResponse, HttpResponseBadRequest, HttpResponseForbidden
@@ -20,13 +21,14 @@ from workbench.delivery.service import (
     DeliveryNotFound,
     MAX_GENERATION_ATTEMPTS,
     _consecutive_generation_failures,
-    _delivery_review_summary,
     complete_workflow_with_deliverables,
     generate_deliverables,
     review_delivery_bundle,
 )
 from workbench.delivery.storage import DeliveryStorageError, read_task_image
-from workbench.models import EventLog, HumanReview, Product, SubTask, Task, TaskFile, WorkflowStep, WorkflowTask
+from workbench.models import (
+    EventLog, HumanReview, Product, SubTask, Task, TaskFile, WorkflowStep, WorkflowTask,
+)
 from workbench.views import AGENT_ROLE_LABELS, STATUS_LABELS, STEP_LABELS, TASK_TYPE_LABELS
 from workbench.workflows.dispatch_target import resolve_dispatch_target
 from workbench.workflows.execution import DispatchTargetNotFound, dispatch_saved_subtask
@@ -49,6 +51,7 @@ from workbench.workflows.review_images import (
 )
 from workbench.workflows.validation import ReviewImageChanged, frozen_image_candidates_for_review, matches_review_image
 
+from .delivery_receipts import workflow_receipts
 from .delivery_versions import workflow_delivery_review
 from .email_login import is_verified_enterprise_session
 from .policy import can_view_business_workflows
@@ -128,31 +131,25 @@ def workflow_list(request):
     page = Paginator(_workflows(), 25).get_page(request.GET.get("page"))
     return render(request, "enterprise_portal/business_workflows.html", {
         "page": page,
-        "rows": [_summary(row) for row in page],
+        "rows": [{**_summary(row), "receipt_note": row["receipt_note"]} for row in _list_rows(page)],
     })
 
 
-def _delivery_completion_recorded(workflow_id):
-    """Compare saved evidence only. The workflow's status and available actions stay independent."""
-    step = WorkflowStep.objects.filter(task_id=workflow_id, step_key="generate_deliverables").select_related(
-        "task",
-    ).only("id", "status", "task__id").order_by("-attempt", "-created_at", "-id").first()
-    review = _delivery_review_summary(step.task, step) if step else None
-    if not review or review["decision"] != "approve":
-        return False
-    if EventLog.objects.filter(task_id=workflow_id, event_type="delivery_bundle_reviewed",
-                               payload_summary__refs__generation_step_id=step.pk).count() != 1:
-        return False
-    events = list(EventLog.objects.filter(
-        task_id=workflow_id, event_type="workflow_delivery_completed",
-    ).values_list("payload_summary", flat=True)[:2])
-    if len(events) != 1 or not isinstance(events[0], dict):
-        return False
-    refs = events[0].get("refs")
-    ids = refs.get("artifact_version_ids") if isinstance(refs, dict) else None
-    return (isinstance(ids, list) and all(isinstance(pk, str) for pk in ids)
-            and refs.get("workflow_step_id") == review["generation_step_id"]
-            and sorted(ids) == review["artifact_version_ids"])
+def _verified_delivery_ids(workflow_ids):
+    return {task for task, evidence in workflow_receipts(workflow_ids).items() if evidence["verified"]}
+
+
+def _list_rows(rows):
+    completed = {row["id"] for row in rows if row["status"] == "completed"}
+    verified = _verified_delivery_ids(completed)
+    for row in rows:
+        label = STEP_LABELS.get(row["current_step"], "其他业务步骤")
+        note = ""
+        if row["id"] in verified:
+            label, note = "工作流已完成", "本版内部交付完成回执已核实"
+        elif row["id"] in completed:
+            label = note = "内部交付完成回执待核实"
+        yield {**row, "current_step_label": label, "receipt_note": note}
 
 
 def _local_plan(workflow_id):
@@ -267,10 +264,12 @@ def workflow_detail(request, workflow_id):
             "status": STATUS_LABELS.get(status, "未知状态"),
             "attempt": attempt,
         })
+    evidence = workflow_receipts([workflow_id])[workflow_id]
     delivery_review = workflow_delivery_review(
         workflow_id, row["status"], row["current_step"], review_ids=request.GET.getlist("review"),
+        evidence=evidence,
     )
-    completed = row["status"] == "completed" and row["current_step"] == "completed"
+    completed = row["status"] == "completed"
     return render(request, "enterprise_portal/business_workflows.html", {
         "workflow": workflow,
         "nodes": nodes,
@@ -284,13 +283,14 @@ def workflow_detail(request, workflow_id):
         ),
         "generation_form": _generation_form(request.user, workflow_id, row["status"], row["current_step"]),
         "delivery_review": delivery_review,
+        "delivery_evidence": None if delivery_review and delivery_review.get("historical") else evidence,
         "delivery_completed": completed,
         "show_delivery_receipt": bool((completed or (delivery_review and delivery_review.get("approved")))
                                       and (not delivery_review or not delivery_review.get("historical"))),
         "delivery_receipt_matches": bool(completed and delivery_review and delivery_review.get("approved")
-                                         and _delivery_completion_recorded(workflow_id)),
+                                         and evidence["verified"]),
         "can_complete_delivery": (
-            row["status"] == "running" and row["current_step"] == "complete_workflow"
+            row["status"] == "running" and row["current_step"] == "complete_workflow" and evidence["can_complete"]
             and bool(delivery_review and delivery_review.get("approved"))
         ),
     })
@@ -371,12 +371,9 @@ def workbench_workflow_plan(request):
             "detail_url": reverse("enterprise-workflow-detail", args=[row["id"]]),
             "batch": {"title": row["batch__title"]},
             "task_type_label": TASK_TYPE_LABELS.get(row["task_type"], "业务工作流"),
-            "current_step_label": (
-                "工作流已完成" if row["status"] == "completed" and row["current_step"] == "completed"
-                else STEP_LABELS.get(row["current_step"], "其他业务步骤")
-            ),
+            "current_step_label": row["current_step_label"],
             **_pane_status(row["status"]),
-        } for row in workflows[:PANE_LIST_LIMIT]],
+        } for row in _list_rows(workflows[:PANE_LIST_LIMIT])],
         "subtasks": [{
             "detail_url": reverse("enterprise-workflow-detail", args=[row["task_id"]]),
             "agent_role_label": AGENT_ROLE_LABELS.get(row["agent_role"], "其他任务"),
@@ -517,7 +514,15 @@ def complete_workflow_delivery(request, workflow_id):
         return denied
     workflow = get_object_or_404(_workflows(), pk=workflow_id)
     try:
-        complete_workflow_with_deliverables(workflow_id)
+        # Reject ambiguous approvals before starting. Re-read the committed evidence in
+        # the same transaction so partial or stale receipts cannot acknowledge success.
+        with transaction.atomic():
+            evidence = workflow_receipts([workflow_id])[workflow_id]
+            if not (evidence["can_complete"] or evidence["verified"]):
+                raise DeliveryConflict("请核对本版逐项批准及完成记录。")
+            complete_workflow_with_deliverables(workflow_id)
+            if not workflow_receipts([workflow_id])[workflow_id]["verified"]:
+                raise DeliveryConflict("本次内部交付完成回执不完整。")
     except DeliveryNotFound as exc:
         raise Http404 from exc
     except DeliveryConflict:

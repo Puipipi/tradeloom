@@ -11,12 +11,19 @@ def _current_indices(evidence):
     return [i for i in reversed(range(len(evidence))) if not evidence[i].get("unconfirmed_on")]
 
 
-def assess(companies, frontier):
-    model = os.environ.get("TRADELOOM_PROSPECT_LOCAL_MODEL", "").strip()
+def configuration_issue(model):
     if not model:
-        return {}, None, "未配置本机模型，使用本地批量规则"
+        return "未配置本机模型，使用本地批量规则"
     if not re.fullmatch(r"[A-Za-z0-9_.:/-]{1,100}", model) or "cloud" in model.lower() or "/" in model:
-        return {}, None, "仅接受已安装的本机模型"
+        return "仅接受已安装的本机模型"
+    return ""
+
+
+def _with_verified_model(operation, unavailable):
+    model = os.environ.get("TRADELOOM_PROSPECT_LOCAL_MODEL", "").strip()
+    issue = configuration_issue(model)
+    if issue:
+        return unavailable(issue)
     con = HTTPConnection("127.0.0.1", 11434, timeout=12)
     try:
         # Require stored local model metadata. Ollama also lists remote/cloud references;
@@ -24,7 +31,7 @@ def assess(companies, frontier):
         con.request("GET", "/api/tags")
         r = con.getresponse()
         if r.status != 200:
-            return {}, None, "本机模型服务未就绪"
+            return unavailable("本机模型服务未就绪")
         inventory = json.loads(r.read(256000))["models"]
         local = next(
             (m for m in inventory if m.get("name") == model or m.get("name") == model + ":latest"), None
@@ -36,13 +43,13 @@ def assess(companies, frontier):
             or local.get("remote_host")
             or local.get("details", {}).get("format") != "gguf"
         ):
-            return {}, None, "指定模型没有本机 GGUF 权重"
+            return unavailable("指定模型没有本机 GGUF 权重")
         con.request(
             "POST", "/api/show", json.dumps({"model": model}).encode(), {"Content-Type": "application/json"}
         )
         metadata_response = con.getresponse()
         if metadata_response.status != 200:
-            return {}, None, "无法核实本机模型权重"
+            return unavailable("无法核实本机模型权重")
         metadata = json.loads(metadata_response.read(1_000_000))
         model_file = metadata.get("modelfile", "")
         if (
@@ -51,7 +58,44 @@ def assess(companies, frontier):
             or metadata.get("details", {}).get("format") != "gguf"
             or not re.search(r"(?im)^FROM\s+[^\r\n]*[\\/]blobs[\\/]sha256[-:][a-f0-9]{64}\s*$", model_file)
         ):
-            return {}, None, "模型未指向已安装的本机 GGUF 文件"
+            return unavailable("模型未指向已安装的本机 GGUF 文件")
+        return operation(con, model)
+    except (OSError, HTTPException, ValueError, TypeError, AttributeError, KeyError, RecursionError):
+        return unavailable("本机模型不可用或输出无效，保留本地规则结果")
+    finally:
+        con.close()
+
+
+def _generate(con, model, prompt):
+    body = json.dumps(
+        {
+            "model": model,
+            "prompt": prompt,
+            "format": "json",
+            "stream": False,
+            "options": {"temperature": 0, "num_predict": 512},
+        }
+    ).encode()
+    con.request("POST", "/api/generate", body, {"Content-Type": "application/json"})
+    r = con.getresponse()
+    if r.status != 200:
+        return None
+    return json.loads(r.read(160000))
+
+
+def suggest_plan(prompt):
+    """Return only a finished local response. The caller must validate and review its contents."""
+    def suggest(con, model):
+        result = _generate(con, model, prompt)
+        if result and result.get("done") is True and result.get("done_reason", "stop") == "stop":
+            return result["response"]
+        return None
+
+    return _with_verified_model(suggest, lambda reason: None)
+
+
+def assess(companies, frontier):
+    def rank(con, model):
         payload = []
         for c in companies:
             # Keep the latest example for every fact type, then fill remaining slots with
@@ -86,20 +130,10 @@ def assess(companies, frontier):
                 ensure_ascii=False,
             )
         )
-        body = json.dumps(
-            {
-                "model": model,
-                "prompt": prompt,
-                "format": "json",
-                "stream": False,
-                "options": {"temperature": 0, "num_predict": 512},
-            }
-        ).encode()
-        con.request("POST", "/api/generate", body, {"Content-Type": "application/json"})
-        r = con.getresponse()
-        if r.status != 200:
+        result = _generate(con, model, prompt)
+        if result is None:
             return {}, None, "本机模型请求失败，保留本地规则结果"
-        answer = json.loads(json.loads(r.read(160000))["response"])
+        answer = json.loads(result["response"])
         valid = {c["id"]: {f["id"] for f in c["evidence"]} for c in payload}
         decisions = {}
         for item in answer["decisions"]:
@@ -123,7 +157,5 @@ def assess(companies, frontier):
             nxt if type(nxt) is int and 0 <= nxt < min(8, len(frontier)) else None,
             "本机模型已完成批量排序",
         )
-    except (OSError, HTTPException, ValueError, TypeError, AttributeError, KeyError):
-        return {}, None, "本机模型不可用或输出无效，保留本地规则结果"
-    finally:
-        con.close()
+
+    return _with_verified_model(rank, lambda reason: ({}, None, reason))

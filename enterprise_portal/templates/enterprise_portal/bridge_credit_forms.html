@@ -1,0 +1,51 @@
+{% if adjustments %}
+<section>
+<h2>退货与开票调整依据</h2>
+{% if adjustments.error %}<p role="alert">{{ adjustments.error }}</p>{% else %}
+<p>只登记本单依据。保存后仍须逐张核对、批准并回读 ERPNext。此处不收付款，不变动库存。</p>
+{% for row in adjustments.rows %}
+<details{% if not row.saved %} open{% endif %}>
+  <summary>{% if row.customer %}客户退款{% else %}供应商退货 · 验收{% endif %} #{{ row.source }}{% if row.saved %} · 已登记{% endif %}</summary>
+  {% if row.saved %}
+  <p>{{ row.saved.day }} · {{ row.saved.reference }} ·
+    {% if row.customer %}销售红字，款式 {{ row.saved.item }}，数量 {{ row.saved.qty }}
+    {% else %}{% if row.saved.mode == 'net' %}净额来票{% else %}采购红字{% endif %} {{ row.saved.amount }} {{ adjustments.currency }}，到期 {{ row.saved.due_date }}{% endif %}
+    · 请在单据列表核对处理状态。</p>
+  {% elif row.error %}<p role="alert">{{ row.error }}</p>
+  {% else %}
+  {% if row.customer %}
+  <p>已核销退款 {{ row.ref }} · {{ row.amount }} {{ adjustments.currency }} · 原销售发票 {{ row.invoice }}。仅有独立红字依据时填写，退款本身不代表退货或开票调整。</p>
+  {% else %}
+  <p>{{ row.supplier }} · 收货 {{ row.receipt }} · 退货 {{ row.returned }}（{{ row.ref }}） · {{ row.sku }}
+    收 {{ row.count }} {{ row.unit }}，退 {{ row.qty }} {{ row.unit }}，原单价 {{ row.rate }} {{ adjustments.currency }}。
+    {% if row.mode == 'net' %}未关联原发票，核对实际净额来票{% else %}原采购发票 {{ row.invoice }}，核对供应商红字凭证{% endif %}
+    {{ row.amount }} {{ adjustments.currency }}。</p>
+  {% endif %}
+  <form method="post" class="row map">
+    <input type="hidden" name="field" value="{{ row.field }}">
+    <input type="hidden" name="source" value="{{ row.source }}">
+    {% if row.customer %}
+    <label>原发票款式 <select name="item" required>
+      <option value="">选择对应原行</option>
+      {% for c in row.choices %}<option value="{{ c.code }}">{{ c.code }} · {{ c.sku }} · {{ c.line }} · 单价 {{ c.rate }} · 可调 {{ c.remaining }} {{ c.unit }}</option>{% endfor %}
+    </select></label>
+    <label>红字数量（正数） <input name="qty" required inputmode="decimal" maxlength="24"></label>
+    {% else %}
+    <input type="hidden" name="mode" value="{{ row.mode }}">
+    <label>凭证金额（正数） <input name="amount" required inputmode="decimal" maxlength="24"></label>
+    {% endif %}
+    <label>{% if row.mode == 'net' %}净额来票号{% else %}红字凭证号{% endif %} <input name="reference" required maxlength="120"></label>
+    <label>凭证日期 <input type="date" name="day" min="{{ row.earliest }}" max="{{ row.latest }}" required></label>
+    {% if not row.customer %}
+    {% if row.due %}<span>原采购约定到期日 {{ row.due }}，本次净额来票须一致。</span>{% endif %}
+    <label>实际到期日 <input type="date" name="due_date" min="{{ row.earliest }}" value="{{ row.due }}" required></label>
+    {% endif %}
+    {% include 'enterprise_portal/bridge_token.html' with card=None explicit="已核对原单、调整凭证、金额和日期，确认登记后不可覆盖" %}
+    <button name="action" value="credit_basis">确认登记依据</button>
+  </form>
+  {% endif %}
+</details>
+{% endfor %}
+{% endif %}
+</section>
+{% endif %}

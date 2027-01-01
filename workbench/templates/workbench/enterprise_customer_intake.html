@@ -58,6 +58,9 @@
   {% for record in inquiry_history %}
     <details><summary>{{ record.received }} · {{ record.channel_label }} · {{ record.sku }} · {{ record.reference }}</summary>
       <p>{{ record.company }} · {{ record.format }} · 正文指纹 <code>{{ record.fingerprint }}</code></p>
+      {% if record.reply_key %}
+        <a class="button secondary small" href="{% url 'enterprise-inquiry-reply' customer.id record.reply_key %}">带图回复草稿</a>
+      {% endif %}
       {% for group in record.groups %}
         <strong>{{ group.name }}</strong>
         {% for q in group.quotes %}<p>{{ q.quote }} · 第 {{ q.line }} 行「{{ q.source }}」</p>{% empty %}<p>未提取</p>{% endfor %}

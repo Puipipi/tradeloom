@@ -13,12 +13,12 @@
 {% elif book == 'suppliers' %}<a href="{% url 'enterprise-owner-quote-sourcing' %}">询价与回复 →</a>{% endif %}</header>
 {% if saved %}<p class="ok" role="status">已保存。可以在下方名录里继续跟进。{% if book == 'buyers' %}这里保存的是线索，不会自动建立客户档案。{% endif %}</p>{% endif %}
 {% if target %}<p>正在为 {{ target.number }} 选择供应商。核对后可带回本单比价。</p>{% endif %}
-{% if staffing %}<section><details {% if staffing.is_bound %}open{% endif %}><summary>按旺季日期和技能估算缺口</summary>
-<p>按全名录的岗位与技能文字匹配。班组、未注明用工类型、日期不全的临时工和暑期工需另核。候选人不计入在岗人数。还需人工核实技能和其他班次占用。</p>
+{% if staffing %}<section><details {% if staffing.is_bound %}open{% endif %}><summary>按旺季日期和技能估算缺口 · 淡季复核与人员储备</summary>
+<p>按全名录查找。关键词只匹配文字，可能含否定表述，不代表已掌握技能。选指定技能只看本版人工核实的项目；同时填关键词需两者均匹配。班组、未注明用工类型、日期不全的临时工和暑期工需另核。候选人不计入在岗人数。日期覆盖不代表实际可排班，仍需人工核实意愿、技能与其他班次占用。</p>
 <form method="get"><input type="hidden" name="directory" value="staff">
 {% include 'enterprise_portal/trade_fields.html' with form=staffing %}
 <button name="staffing" value="1">估算缺口</button></form>
-{% if estimate %}<p role="status">需要 {{ estimate.needed }} 人 · 全程在岗 {{ estimate.active }} 人 · 缺口 {{ estimate.gap }} 人</p>
+{% if estimate %}<p>{% if estimate.verified_skill %}已核实技能 · {{ estimate.verified_skill }}　储备待人工确认 {{ estimate.reserve }} 人（不抵扣缺口）{% else %}仅按岗位文字估算 · 未核实技能{% endif %}</p><p role="status">需要 {{ estimate.needed }} 人 · 全程在岗 {{ estimate.active }} 人 · 缺口 {{ estimate.gap }} 人</p>
 {% for title,names in estimate.groups %}{% if names %}<div class="bar"><strong>{{ title }} · {{ names|length }} 条</strong>
 {% for pk,name in names %}<a href="?directory=staff&amp;edit={{ pk }}#card">{{ name }}</a>{% endfor %}</div>{% endif %}{% endfor %}
 {% endif %}</details></section>{% endif %}
@@ -32,20 +32,35 @@
 {% if material %}<p role="status"><strong>{{ material }}</strong> · {{ supply_note }} 不会自动换厂或修改订单。</p>{% endif %}
 {% if book == 'staff' %}<p>这里登记岗位、排班和交接事项，不会自动开通账号。合并版请从右上角「工作台工具」进入「服务器管理」，分离版请联系服务端管理员。在「账号与权限」开通账号后，再回到订单里「分配工作」。</p>{% endif %}
 <details id="card" {% if expanded %}open{% endif %}><summary>{% if selected %}编辑资料{% else %}＋ 登记{{ label }}{% endif %}</summary>
-<form method="post">{% csrf_token %}<input type="hidden" name="version" value="{% if supply %}{{ supplier_edit_version }}{% else %}{{ selected.version }}{% endif %}">
+<form method="post">{% csrf_token %}<input type="hidden" name="version" value="{% if supply or period %}{{ supplier_edit_version }}{% else %}{{ selected.version }}{% endif %}">
 {% include 'enterprise_portal/trade_fields.html' %}
 {% if period %}{% include 'enterprise_portal/trade_fields.html' with form=period %}
+<details{% if assessment.errors %} open{% endif %}><summary>招聘筛选与技能复核 · 人工登记</summary>
+<p>仅记录与岗位有关的试工或复核结果。候选和待到岗人员有完整可用日期、技能经核实后可按日期查看储备。人工决定录用、调岗和到岗，系统不排序、不发通知。</p>
+{% include 'enterprise_portal/trade_fields.html' with form=assessment %}
+</details>
+<p>每次保存形成新版本，旧版技能结果只留作历史。复核栏留空表示本版未核实，继续采用时请重新核对填写。</p>
 <p>候选和待到岗人员不会计入在岗人数。到岗后请手动确认在岗。排班按登记的姓名或班组全名核对起止日，未录日期不限制。</p>{% endif %}
 {% if supply %}<details {% if supply.errors %}open{% endif %}><summary>联系人、账期与主备材料</summary>
 <p>主营品类填在产品与规格，来源请填 1688 店铺、行业活动或其他可追溯依据。每种规格可登记 1–2 家固定主供和多家备选。相同规格请用相同名称。保存后点材料名称，可查看同种材料的其他厂家。暂停合作的厂家仍留档，不计入可用名单。</p>
 <p>有效期按证照原件填写，不明确或长期请留空并在备注说明。日期只用于提醒，不代表资质审核或自动停用。</p>
 {% include 'enterprise_portal/trade_fields.html' with form=supply %}</details>{% endif %}
 <button class="primary">保存资料</button>　<a href="?directory={{ book }}{{ edit_suffix }}">取消</a></form></details></section>
+{% if staff_reviews %}<section id="staff-history"><h2>用工变动与人工复核</h2>
+{% for entry in staff_reviews %}{% with d=entry.snapshot %}
+<details{% if forloop.first %} open{% endif %}><summary>版本 {{ entry.revision }} · {{ entry.recorded_at|date:"Y-m-d H:i" }} · {{ d.label }} · {{ d.status }} · {{ d.result }} {{ d.skills|join:"、" }}</summary>
+<p>{{ d.specialty }} · {{ d.employment|default:"类型未注明" }} · {{ d.first_day|default:"起日未填" }} 至 {{ d.last_day|default:"止日未填" }}</p>
+{% if d.day %}<p>复核日 {{ d.day }} · {{ d.basis }}</p>{% endif %}</details>
+{% endwith %}{% endfor %}
+{% if staff_reviews.has_previous %}<a href="?directory=staff&amp;edit={{ selected.pk }}&amp;review_page={{ staff_reviews.previous_page_number }}#staff-history">较新复核记录</a>{% endif %}
+{% if staff_reviews.has_next %}<a href="?directory=staff&amp;edit={{ selected.pk }}&amp;review_page={{ staff_reviews.next_page_number }}#staff-history">更早复核记录</a>{% endif %}
+</section>{% endif %}
 {% if page %}<section><h2>我的{{ label }}</h2>
 {% for row in page %}<div class="order"><strong>{{ row.label }}　{{ row.area }}</strong>
 <span>{{ row.specialty }}</span><span>{{ row.status }}</span>
 {% if period %}<span>{{ row.period.employment }} {% if row.period.first_day %}{{ row.period.first_day|date:"Y-m-d" }} 到岗{% endif %}
 {% if row.period.last_day %}至 {{ row.period.last_day|date:"Y-m-d" }}{% endif %}</span>
+<span>本版技能 · {{ row.assessment.result|default:"未核实" }} {{ row.assessment.skills|join:"、" }} {{ row.assessment.day }}</span>
 {% if row.unavailable %}<small>今天不可选 · {{ row.unavailable }}</small>{% endif %}{% endif %}
 {% if supply %}<span>{{ row.supplier.channel }} {{ row.source }}</span>
 {% if row.supplier.availability %}<span>{{ row.supplier.availability }}</span>{% endif %}

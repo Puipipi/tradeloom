@@ -14,6 +14,7 @@ from workbench.agents.result_contracts import (
     validate_role_result,
 )
 from workbench.agents.workflow_contracts import workflow_markers
+from workbench.commercial_scope import HUMAN_REVIEW, needs_human_decision
 from workbench.models import (
     EventLog,
     HumanReview,
@@ -518,6 +519,9 @@ class WorkflowOrchestrator:
         step_id: str | None = None,
     ) -> WorkflowStep:
         """Persist the shared CAS claim used by mock dispatch and native assignment."""
+        # A plan saved under older rules can still be read, but cannot start a new commercial action.
+        if needs_human_decision(workflow.user_goal):
+            raise SubTaskNotDispatchable(HUMAN_REVIEW)
         if workflow.status in {"queued", "waiting_human"}:
             workflow = transition_workflow(workflow, "running", actor="orchestrator")
         now = timezone.now()
@@ -1017,6 +1021,8 @@ class WorkflowOrchestrator:
                 raise RetryNotAllowed("失败步骤已变化，请刷新后重试")
             if latest.status != "failed" or subtask.status != "failed":
                 raise RetryNotAllowed("只有最新失败步骤可以重试")
+            if needs_human_decision(workflow.user_goal):
+                raise RetryNotAllowed(HUMAN_REVIEW)
             if not latest.output_refs.get("retryable"):
                 raise RetryNotAllowed("该失败类型不支持重试")
             if getattr(self.runtime, "supports_safe_retry", False) is not True:
