@@ -133,6 +133,8 @@ class CopyEvidenceTests(dispatch.DispatchCartonTests):
         self.dispatch()
         self.ship("已交提单副本", "SIGNED-COPY")
         self.money(89, "IN-1")
+        from .bl_bank_review import verify_order_receipts
+        verify_order_receipts(self, self.order)
         released = self.step("release", **self.release)
         self.order.steps.create(kind="ship", actor=self.owner, details=dict(
             stage="已交提单副本", day=day().isoformat(), ref="", note="SYN-INCOMPLETE"))
@@ -177,6 +179,8 @@ class CopyEvidenceTests(dispatch.DispatchCartonTests):
         self.rejected("release", revision=before[0], **self.release)
         self.rejected("release", **self.release)
         self.money(1, "RESTORE")
+        from .bl_bank_review import verify_order_receipts
+        verify_order_receipts(self, self.order)
         record = self.step("release", **self.release)
         self.rejected("release", **self.release)
         self.assertEqual(self.order.steps.filter(kind="release").count(), 1)
@@ -208,6 +212,8 @@ class CopyEvidenceTests(dispatch.DispatchCartonTests):
         self.money(1, "IN-1")
         self.assertTrue(state(self.order)["can_release"])
         self.assertFalse(state(self.order)["released"])
+        from .bl_bank_review import verify_order_receipts
+        verify_order_receipts(self, self.order)
         saved = self.step("release", **self.release)
         frozen = deepcopy(saved.details)
         outgoing = self.money(1, "R-1", "客户退款")

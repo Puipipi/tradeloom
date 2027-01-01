@@ -42,7 +42,7 @@ class ParcelEvidenceNavigationTests(EmailVerifiedTestCase):
 
     def from_report(self, tracking):
         page = self.client.get(self.ops + "?report=samples")
-        anchors = re.findall(r'<a class="order" href="([^"]+)">(.*?)</a>', page.content.decode(), re.S)
+        anchors = re.findall(r'<a class="order" href="([^"]+)" id="parcel-\d+">(.*?)</a>', page.content.decode(), re.S)
         link, = [urlsplit(urljoin(self.ops, unescape(href))) for href, text in anchors if " " + tracking + "<" in text]
         self.assertEqual(link.path, self.ops)
         target = self.client.get(link.path + "?" + link.query)

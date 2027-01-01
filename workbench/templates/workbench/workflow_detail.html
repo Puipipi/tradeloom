@@ -1,6 +1,6 @@
 {% extends "workbench/base.html" %}
 {% load business_urls %}
-{% block stylesheets %}{{ block.super }}<link rel="stylesheet" href="{{ '/static/workbench/workflow-graph.css?v=workflow-graph5'|business_url }}">{% endblock %}
+{% block stylesheets %}{{ block.super }}<link rel="stylesheet" href="{{ '/static/workbench/runs-health.css?v=review3'|business_url }}"><link rel="stylesheet" href="{{ '/static/workbench/workflow-graph.css?v=workflow-graph5'|business_url }}">{% endblock %}
 {% block page_eyebrow %}工作流 / 计划详情{% endblock %}
 {% block page_title %}业务计划详情{% endblock %}
 {% block content %}
@@ -12,6 +12,7 @@
     <a class="button secondary small" href="#steps-heading">步骤轨迹</a>
     <a class="button secondary small" href="#reviews-heading">人工确认</a>
     <a class="button secondary small" href="#workflow-delivery-actions">交付文件</a>
+    <a class="button secondary small" href="#workflow-event-log">事件历史</a>
   </nav>
   <section id="workflow-plan" class="panel workflow-plan-panel" aria-labelledby="plan-heading">
     <div class="panel-heading"><div><h2 id="plan-heading">{{ batch.title }} · 计划画布</h2><p>{{ classification_summary }} · 仅连接已保存的任务关系</p></div><span class="status-pill {{ workflow.status }}">{{ status_label }}</span></div>
@@ -460,10 +461,10 @@
   </details>
 
   <details class="workflow-secondary-disclosure">
-    <summary>工作流事件历史 · {{ events|length }} 条</summary>
+    <summary id="workflow-event-log">工作流事件历史 · {{ events|length }} 条</summary>
   <section class="panel workflow-events-panel" aria-labelledby="events-heading">
     <div class="panel-heading"><div><h2 id="events-heading">工作流事件历史</h2><p>按发生时间和事件 ID 排序。</p></div><span class="count-badge">{{ events|length }}</span></div>
-  {% if events %}<div class="table-wrap"><table class="workflow-events"><thead><tr><th>时间</th><th>事件</th><th>记录者</th><th>摘要</th><th>技术信息</th></tr></thead><tbody>{% for event in events %}<tr><td>{{ event.created_at_display }}</td><td>{{ event.event_type }}</td><td>{{ event.actor }}</td><td>{{ event.summary|default:"—" }}</td><td><details class="workflow-technical-details"><summary>事件详情</summary><span class="mono">{{ event.id }}</span></details></td></tr>{% endfor %}</tbody></table></div>
+  {% if events %}<div class="table-wrap"><table class="workflow-events" aria-label="工作流事件历史"><thead><tr><th>时间</th><th>事件</th><th>记录者</th><th>摘要</th><th>技术信息</th></tr></thead><tbody>{% for event in events %}<tr><td>{{ event.created_at_display }}</td><td>{{ event.event_type }}</td><td>{{ event.actor }}</td><td>{{ event.summary|default:"—" }}</td><td><details class="workflow-technical-details"><summary>事件详情</summary><span class="mono">{{ event.id }}</span></details></td></tr>{% endfor %}</tbody></table></div>
     {% else %}<div class="empty-state compact"><p>尚无事件记录。</p></div>{% endif %}
   </section>
   </details>

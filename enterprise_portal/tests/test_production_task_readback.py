@@ -50,6 +50,8 @@ class ProductionTaskReadbackTests(EmailVerifiedTestCase):
             self.step("ship", stage=stage, day=flow.day(), ref=stage, note="合成")
             if stage == "已交提单副本":
                 self.step("payment", direction="客户到账", day=flow.day(), amount=100, ref="TEST", note="合成")
+                from .bl_bank_review import verify_order_receipts
+                verify_order_receipts(self, self.order)
                 self.step("release", channel="电放", proof="合成", confirm="on")
             before = self.order.steps.count()
             for duty in duties:

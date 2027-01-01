@@ -6,3 +6,133 @@
 .tool-workflow summary { cursor: pointer; }
 .tool-workflow small { display: block; }
 .tool-workflow button { margin-inline-end: 1rem; }
+
+/* Scope this sheet to the workflow pages that opt in. Keep the host's theme selection. */
+.portal:has(> .tl-process) {
+  --flow-paper: var(--tl-panel, light-dark(#fff, #060a16));
+  --flow-top: var(--tl-raised, light-dark(#f4f7fd, #0a1122));
+  --flow-edge: var(--tl-line, light-dark(#c6d1e6, #5876be55));
+  --flow-ink: var(--tl-text, light-dark(#172843, #e9efff));
+  --flow-dim: var(--tl-muted, light-dark(#526385, #9aa7c8));
+  --flow-link: var(--tl-cyan, light-dark(#006082, #63d8ff));
+  --flow-blue: var(--tl-blue, light-dark(#235ca6, #6fb3ff));
+  --flow-good: var(--tl-green, light-dark(#146641, #75dfa8));
+  --flow-stop: var(--tl-pink, light-dark(#ab215f, #ff5fb2));
+  --flow-note: var(--tl-gold, light-dark(#845100, #f1b763));
+  --flow-trail: var(--tl-purple, light-dark(#634495, #b195ff));
+  background: var(--tl-bg, light-dark(#f4f7fd, #04070f));
+  color: var(--flow-ink);
+}
+.portal:has(> .tl-process) > .portal-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 12px clamp(10px, 3vw, 26px);
+  background: var(--flow-paper);
+  color: var(--flow-ink);
+  border-bottom: 1px solid var(--flow-edge);
+}
+.portal:has(> .tl-process) > .portal-header h1 { font-size: 1.24rem; margin: 0 auto 0 0; }
+.portal .tl-process { max-width: 74rem; margin-inline: auto; padding: clamp(10px, 2vw, 22px); overflow-wrap: anywhere; }
+.portal .tl-process > section {
+  min-width: 0;
+  border: 1px solid var(--flow-edge);
+  border-radius: 11px;
+  background: var(--flow-paper);
+  color: var(--flow-ink);
+  padding: clamp(12px, 2vw, 20px);
+  margin-block: 0 12px;
+  scroll-margin-block-start: 1em;
+}
+.portal .tl-process h2 { color: var(--flow-ink); margin-block: 0 .55em; font-size: 1.08rem; }
+.tl-process :is(p, ol, ul, form) { margin-block: .55em; }
+.tl-process :is(small, bdi, [id^="wf-record-"]) { color: var(--flow-dim); font-variant-numeric: tabular-nums; }
+.tl-process :is(input, textarea, select, button, meter) { max-inline-size: 100%; min-inline-size: 0; }
+.portal .tl-process :is(input:not([type=checkbox],[type=radio]), select, textarea) {
+  border: 1px solid var(--flow-edge);
+  color: var(--flow-ink);
+  background: var(--flow-top);
+  border-radius: 7px;
+  padding: .55em .72em;
+  font: inherit;
+}
+.tl-process #handoff-code { font-variant-numeric: tabular-nums; letter-spacing: .12em; }
+.tl-process label:has(> input[type=checkbox]) {
+  display: block;
+  padding: .55em .8em;
+  border: 1px solid var(--flow-edge);
+  border-radius: 7px;
+  background: var(--flow-top);
+  margin-inline: 0;
+}
+.tl-process input[type=checkbox] { accent-color: var(--flow-blue); }
+.tl-process .process-jumps { display: flex; gap: .4em; flex-wrap: wrap; padding: 0; background: none; }
+.portal:has(> .tl-process) a { color: var(--flow-link); text-underline-offset: .19em; overflow-wrap: anywhere; }
+.portal .tl-process button,
+.portal .tl-process .process-jumps a,
+.portal:has(> .tl-process) > .portal-header a {
+  --action: var(--flow-blue);
+  background: color-mix(in srgb, var(--action) 11%, var(--flow-paper));
+  border: 1px solid color-mix(in srgb, var(--action) 42%, var(--flow-edge));
+  border-radius: 7px;
+  color: var(--action);
+  font: inherit;
+  font-weight: 600;
+  padding: .4em .85em;
+  min-height: 2.25em;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-decoration: none;
+}
+.portal .tl-process .process-jumps a { --action: var(--flow-trail); }
+.portal .tl-process :is(button[value=confirm], button[value=run], button[value=approve]) { --action: var(--flow-good); }
+.portal .tl-process :is(button[value=reject], button[value=return]) { --action: var(--flow-stop); }
+.portal .tl-process .process-jumps a:hover,
+.portal:has(> .tl-process) > .portal-header a:hover,
+.portal .tl-process button:enabled:hover {
+  border-color: var(--action);
+  background: color-mix(in srgb, var(--action) 19%, var(--flow-paper));
+}
+.portal .tl-process button:disabled { opacity: .64; cursor: not-allowed; }
+.portal:has(> .tl-process) :focus-visible { outline: 2px solid var(--tl-focus, var(--flow-link)); outline-offset: 3px; }
+.tl-process .process-timeline { margin-block: 0; padding-inline-start: 1.55em; }
+.tl-process .process-timeline > li {
+  border-inline-start: 2px solid var(--flow-edge);
+  padding: .65em .9em;
+  scroll-margin-block-start: 1em;
+  overflow-wrap: anywhere;
+}
+.tl-process .process-timeline > li::marker { color: var(--flow-trail); font-weight: 600; }
+.tl-process .process-timeline > li + li { border-top: 1px solid var(--flow-edge); }
+.portal .tl-process :is(section, li):target {
+  outline: 2px solid var(--flow-link);
+  outline-offset: -2px;
+  background: color-mix(in srgb, var(--flow-link) 5%, var(--flow-paper));
+}
+.tl-process [data-receipt], .tl-process [data-tool-result] { --outcome: var(--flow-note); }
+.tl-process [data-receipt=verified], .tl-process [data-tool-result=complete] { --outcome: var(--flow-good); }
+.tl-process [data-tool-result=failed] { --outcome: var(--flow-stop); }
+.portal .tl-process > :is([data-receipt], [data-tool-result]) { border-inline-start: 3px solid var(--outcome); }
+.tl-process .process-phase, .tl-process .receipt-state {
+  display: inline-block;
+  color: var(--outcome, var(--flow-note));
+  background: color-mix(in srgb, currentColor 9%, transparent);
+  padding: .2em .65em;
+  border-radius: 5px;
+}
+.tl-process [data-tool-step=review] strong { color: var(--flow-note); }
+.tl-process [data-tool-step=skipped] strong, .tl-process .process-hint { color: var(--flow-dim); }
+.tl-process [role=alert], .tl-process [data-tool-step=failed] strong { color: var(--flow-stop); }
+@media (prefers-reduced-motion: no-preference) {
+  .tl-process button, .tl-process .process-jumps a { transition: background-color .14s ease, border-color .14s ease; }
+}
+@media (max-width: 510px) {
+  .portal .tl-process .process-jumps a { flex: 1 1 42%; text-align: center; }
+  .portal .tl-process form { min-width: 0; flex-wrap: wrap; }
+  .portal .tl-process button { margin: .35em .3em .35em 0; }
+}
+@media (pointer: coarse) {
+  .portal .tl-process :is(button, .process-jumps a), .portal:has(> .tl-process) .portal-header a { min-height: 44px; }
+}

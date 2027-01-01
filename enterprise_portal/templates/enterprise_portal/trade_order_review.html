@@ -1,6 +1,129 @@
+{% load static %}
+<link rel="stylesheet" href="{% static 'enterprise_portal/trade-retrospective.css' %}?v=order-review1">
 {% url 'enterprise-trade-operations' as review_ops %}{% url 'enterprise-trade-shipping' as review_ship %}
-<section><details id="order-review" {% if actual_requested or request.GET.actuals %}open{% endif %}>
-  <summary>本单复盘 · 预计与实付（{{ order.currency }}）</summary>
+<section class="trade-retrospective" aria-label="本单复盘">
+<details id="order-review" open>
+  <summary class="trr-heading"><span>本单复盘 · 预计与实付（{{ order.currency }}）</span><span class="trr-id">{{ order.number }}</span></summary>
+  {% with b=r.board %}
+  <dl class="trr-facts">
+    <div><dt>合同金额</dt><dd>{% if contract %}{{ contract.amount }} {{ order.currency }}{% else %}未登记合同{% endif %}</dd></div>
+    <div><dt>报价目标毛利率</dt><dd>{% if r.quote_cost != None %}{{ source.tier.target_margin_percent }}%{% elif r.styles|length == 1 %}{{ r.styles.0.margin }}% · {{ r.styles.0.item }}{% elif r.styles %}按款核对 {{ r.styles|length }} 项{% else %}暂无可核依据{% endif %}</dd></div>
+    <div><dt>有预算的实付减预计</dt><dd>{% if r.variance != None %}{% if r.variance > 0 %}+{% endif %}{{ r.variance }} {{ order.currency }}{% else %}暂无可比实付{% endif %}</dd></div>
+  </dl>
+  <div class="trr-grid">
+    <details class="trr-card trr-trail">
+      <summary>
+        <span class="trr-label">履约时间线</span>
+        <strong{% if b.delivery.attention %} class="trr-attention"{% endif %}>{{ b.delivery.label }}</strong>
+        <span>预计交货 {{ order.due|date:"Y-m-d" }}{% if b.delivery.sent %} · 出运 {{ b.delivery.sent|date:"Y-m-d" }}{% endif %}</span>
+      </summary>
+      <div class="trr-body">
+        {% if domains.production and b.late_plans %}
+          <p class="trr-alert">当前排期中有 {{ b.late_plans|length }} 道未完成工序预计超过交期。</p>
+          <ul class="trr-records">{% for plan in b.late_plans %}<li><span>{{ plan.details.item }} · {{ plan.details.process }} · 预计 {{ plan.finish|date:"Y-m-d" }} 完工，尚余 {{ plan.left }} 件</span></li>{% endfor %}</ul>
+          <a href="{{ review_ops }}?order={{ order.pk }}&amp;tab=plan">核对排期与产能</a>
+        {% endif %}
+        <p>按保存顺序列出各环节最近一条。下方时间为登记时间，出运日期另列，客户签收需另核。</p>
+        <ol class="trr-timeline" aria-label="各环节登记时间">
+        {% for point in b.milestones %}
+          {% if not point.scope or point.scope == "sales" and domains.sales or point.scope == "production" and domains.production %}
+          <li>
+            <time datetime="{{ point.row.created|date:'c' }}">{{ point.row.created|date:"Y-m-d H:i" }}</time>
+            <a href="{% if point.shipping %}{{ review_ship }}{% else %}{{ review_ops }}{% endif %}?order={{ order.pk }}&amp;tab={{ point.tab }}{% if point.tab == 'report' %}#order-entry-{{ point.row.pk }}{% elif point.tab == 'payment' %}#trr-payment-{{ point.row.pk }}{% endif %}">{{ point.title }} · #{{ point.row.pk }}</a>
+            {% if point.row.details.day %}<span>业务日期 {{ point.row.details.day }}</span>{% endif %}
+            {% if point.count > 1 %}<span>共 {{ point.count }} 条</span>{% endif %}
+          </li>
+          {% endif %}
+        {% empty %}<li>暂无履约记录。</li>{% endfor %}
+        </ol>
+        <a href="{{ review_ship }}?order={{ order.pk }}&amp;tab=ship">核对出运日期与单据</a>
+      </div>
+    </details>
+
+    <details class="trr-card trr-cash">
+      <summary>
+        <span class="trr-label">客户款项 · {{ order.currency }}</span>
+        <strong>{% if b.has_customer_cash %}登记净收 {{ paid }}{% else %}暂无客户流水{% endif %}</strong>
+        <span>{% if b.verified_net != None %}本单逐笔核销净额 {{ b.verified_net }}{% elif b.has_customer_cash %}逐笔核销金额待核对{% else %}到账与退款按本单份额核对{% endif %}</span>
+      </summary>
+      <div class="trr-body">
+        {% if b.verified_net != None %}
+          <label class="trr-meter">客户流水已核销 {{ b.verified_count }} / {{ b.customer_rows|length }} 笔
+            <progress value="{{ b.verified_count }}" max="{{ b.customer_rows|length }}">{{ b.verified_count }} / {{ b.customer_rows|length }}</progress>
+          </label>
+        {% endif %}
+        {% if b.customer_rows %}<ul class="trr-records">{% for entry in b.customer_rows %}
+          <li id="trr-payment-{{ entry.row.pk }}">
+            <a href="{{ review_ship }}?order={{ order.pk }}&amp;tab=payment#order-entry-{{ entry.row.pk }}">{{ entry.row.details.day }} · {{ entry.row.details.direction }} {{ entry.row.details.amount }} · #{{ entry.row.pk }}</a>
+            <a href="{{ review_ship }}?order={{ order.pk }}&amp;tab=reconcile#payment-{{ entry.row.pk }}">{% if entry.verified %}本单已核销{% elif b.verified_net == None %}依据待核对{% else %}本单未核销{% endif %} · 查核销依据</a>
+          </li>
+        {% endfor %}</ul>{% endif %}
+        <p>净收为登记到账减退款。核销净额只统计本单核对通过的客户流水，未检查其他订单的共用凭证。放单以独立记录为准。</p>
+        <p>{% if released %}已有放单记录{% else %}未见放单记录{% endif %}{% if pending_cash %} · 放单后另有 {{ pending_cash|length }} 笔客户流水待复核{% endif %}</p>
+        <a href="{{ review_ship }}?order={{ order.pk }}&amp;tab=reconcile">打开逐笔核销记录</a>
+        <a href="{{ review_ship }}?order={{ order.pk }}&amp;tab=release">核对放单依据</a>
+      </div>
+    </details>
+
+    {% if domains.production %}
+    <details class="trr-card trr-quality">
+      <summary>
+        <span class="trr-label">工厂质量</span>
+        <strong{% if b.waiting %} class="trr-attention"{% endif %}>{% if b.inspections %}已检 {{ b.inspections|length }} 款 · {{ b.waiting }} 款待返工{% else %}尚无抽检记录{% endif %}</strong>
+        <span>{% if b.reports %}日报 {{ b.reports }} 份 · 标记返工 {{ b.rework }} 份{% else %}尚无生产日报{% endif %}</span>
+      </summary>
+      <div class="trr-body">
+        {% if b.inspections %}<p>按款号取最新抽检，复检件数不重复相加。</p>
+        <ul class="trr-records">{% for check in b.inspections %}<li>
+          <strong>{{ check.details.item }} · {{ check.details.decision }}</strong>
+          <span>{{ check.details.day }} · 抽检 {{ check.details.checked }} 件，不合格 {{ check.details.defects }} 件</span>
+          <span>{{ check.details.note }}</span>
+        </li>{% endfor %}</ul>{% endif %}
+        <a href="{{ review_ship }}?order={{ order.pk }}&amp;tab=quality">核对历次抽检</a>
+        <a href="{{ review_ops }}?order={{ order.pk }}&amp;tab=report">查看日报与返工依据</a>
+        <h3>班组改进记录</h3>
+        <ul class="trr-records">{% for entry in b.notes %}<li>
+          <a href="{{ review_ops }}?order={{ order.pk }}&amp;tab=report#order-entry-{{ entry.pk }}">{{ entry.details.day }} · 日报 #{{ entry.pk }}</a>
+          <span>{{ entry.details.note }}</span>
+        </li>{% empty %}<li>暂无日报改进备注。补充说明时请勿重复报工。</li>{% endfor %}</ul>
+      </div>
+    </details>
+    {% endif %}
+
+    {% if domains.production or domains.sales %}
+    <details class="trr-card trr-follow">
+      <summary>
+        <span class="trr-label">{% if domains.production %}客诉处理{% if domains.sales %}与{% endif %}{% endif %}{% if domains.sales %}客户跟进{% endif %}</span>
+        <strong{% if domains.production and b.open_cases %} class="trr-attention"{% endif %}>{% if domains.production %}{% if b.cases %}客诉 {{ b.cases|length }} 件 · {{ b.open_cases }} 件未结案{% else %}尚无客诉记录{% endif %}{% else %}{{ b.lead.details.stage|default:"尚无跟进记录" }}{% endif %}</strong>
+        <span>{% if domains.sales %}{% if b.stopped %}{{ b.lead.details.stage }} · 不安排联系{% elif b.lead.details.next_date %}下次跟进 {{ b.lead.details.next_date }}{% else %}未安排下次跟进{% endif %}{% else %}按本单客诉编号查看处理进度{% endif %}</span>
+      </summary>
+      <div class="trr-body">
+        {% if domains.production %}
+          {% if b.cases %}<ul class="trr-records">{% for case in b.cases %}<li>
+            <strong>{{ case.details.case_no }} · {{ case.details.status }}</strong>
+            <span>第 {{ case.details.box }} 箱 · {{ case.details.affected }} 件 · {{ case.details.reported }}</span>
+            <span>{{ case.details.issue }}</span>
+            {% if case.details.outcome %}<span>处理结果 · {{ case.details.outcome }}</span>{% endif %}
+            {% if case.details.status != "已结案" and case.details.follow_up %}<span>下次处理 {{ case.details.follow_up }}</span>{% endif %}
+            {% if shipment == "已出运" or shipment == "已交提单副本" %}<a href="{{ review_ship }}?order={{ order.pk }}&amp;tab=pack&amp;case={{ case.pk }}#complaint">核对客诉 {{ case.details.case_no }}，补充处理结果或下次跟进</a>{% endif %}
+          </li>{% endfor %}</ul>{% endif %}
+          {% if shipment == "已出运" or shipment == "已交提单副本" %}<a href="{{ review_ship }}?order={{ order.pk }}&amp;tab=pack#complaint">查看或登记客诉</a>{% endif %}
+        {% endif %}
+        {% if domains.sales %}
+          {% if b.lead %}<p>{{ b.lead.details.stage }} · {{ b.lead.created|date:"Y-m-d" }} 记录</p>
+            {% if b.lead.details.action %}<p>{% if b.stopped %}停止原因{% else %}下一步{% endif %} · {{ b.lead.details.action }}</p>{% endif %}
+            {% if b.lead.details.preference %}<p>市场偏好 · {{ b.lead.details.preference }}</p>{% endif %}
+          {% endif %}
+          <a href="{{ review_ops }}?order={{ order.pk }}&amp;tab=lead#step-form">{% if b.stopped %}核对停止跟进记录{% else %}记录客户偏好与下一步{% endif %}</a>
+          <p>在本单客户跟进表保存后，回到复盘可查看最近一次记录。这里不会发送消息。</p>
+        {% endif %}
+      </div>
+    </details>
+    {% endif %}
+  </div>
+  {% endwith %}
+  <details class="trr-evidence" {% if actual_requested or request.GET.actuals %}open{% endif %}>
+  <summary>报价依据、成本与实付明细{% if r.quote_cost != None %} · 目标毛利率 {{ source.tier.target_margin_percent }}%{% elif r.styles %} · {{ r.styles|length }} 款有测算{% endif %}{% if r.incomplete %} · {{ r.incomplete }} 笔实付资料待补{% endif %}</summary>
   <p>本单币种 {{ order.currency }}。收支净额不是实际利润。未核清的材料损耗、工钱、税费和汇兑差额需另外核对。</p>
   {% if r.quote_cost != None %}
     <p><a href="{% url 'enterprise-owner-quote-drafts' %}?draft={{ source.revision.draft_id }}&amp;revision={{ source.revision.revision }}">原报价第 {{ source.revision.revision }} 版 · 第 {{ source.tier_number }} 档</a>
@@ -9,7 +132,7 @@
   {% elif order.quote_revision_id %}<p>原报价无法核对，不沿用其他测算。</p>
   {% elif r.styles %}
     <p>按签约前各款最后一次供应商实报测算列示。请另核成交依据，共用费用不跨款相加。</p>
-    {% for line in r.styles %}<p>{{ line.item }} · <a href="{{ review_ops }}?order={{ order.pk }}&amp;tab=cost#order-entry-{{ line.pk }}">测算 #{{ line.pk }}</a>
+    {% for line in r.styles %}<p>{{ line.item }} · {% if domains.sales %}<a href="{{ review_ops }}?order={{ order.pk }}&amp;tab=cost#order-entry-{{ line.pk }}">测算 #{{ line.pk }}</a>{% else %}测算 #{{ line.pk }}{% endif %}
       {{ line.quantity }} 件预计成本 {{ line.total }}，目标毛利率 {{ line.margin }}%，测算汇率 {{ line.exchange }}。</p>{% endfor %}
   {% elif contract %}<p>缺少可核对的签约前成本。</p>{% endif %}
   {% for item, issue in r.style_issues %}<p>{{ item }} · {{ issue }}</p>{% endfor %}
@@ -24,14 +147,15 @@
     <p>实付按本单登记的流水列示，预计是原预算，不另计入实付。多张订单共用一张运费等支出凭证时，请对照原件核对各单份额与整票总额。仅凭相同编号无法判断是否重复分摊。</p>
     {% if r.incomplete %}<p>{{ r.incomplete }} 笔支出的核对资料不全，已计入实付。{% if r.missing_notes %}其中 {{ r.missing_notes }} 笔支出未填凭证位置。{% endif %}请展开逐笔核对。</p>{% endif %}
     <details><summary>逐笔核对实付（{{ r.expenses|length }} 笔）</summary>
-      {% for line in r.expenses %}<p><a href="{{ review_ship }}?order={{ order.pk }}&amp;tab=payment#order-entry-{{ line.pk }}">#{{ line.pk }} {% if line.gaps.ref %}未填编号{% else %}{{ line.ref }}{% endif %}</a>
+      {% for line in r.expenses %}<p id="trr-payment-{{ line.pk }}"><a href="{{ review_ship }}?order={{ order.pk }}&amp;tab=payment#order-entry-{{ line.pk }}">#{{ line.pk }} {% if line.gaps.ref %}未填编号{% else %}{{ line.ref }}{% endif %}</a>
         {{ line.category|default:"未分类" }} · 实付 {{ line.amount }}{% if line.difference != None %}，预计 {{ line.budget }}，差额 {{ line.difference }}{% elif not line.gaps.budget %}，未填预计{% endif %}{% if line.gaps %}。待核对{{ line.gaps.values|join:"、" }}{% endif %}</p>{% endfor %}
     </details>
   {% else %}<p>暂无实付记录，成本仍待核实。</p>{% endif %}
   <p>以下单列人民币（CNY），不换汇、不重复计入实付。</p>
-  <p><a href="{{ review_ship }}?order={{ order.pk }}&amp;tab=payable">采购账期</a>　{% if r.supplier_open != None %}尚待核对 {{ r.supplier_open }} 元{% else %}未登记{% endif %}
-    <a href="{{ review_ops }}?order={{ order.pk }}&amp;tab=report&amp;wages=1">核对工钱</a>　{% if r.wage_total != None %}已核算 {{ r.wage_total }} 元{% else %}尚无核算金额{% endif %}{% if r.pending_wages %}，另有 {{ r.pending_wages }} 份日报待核算{% endif %}</p>
-  <a href="{{ review_ops }}?order={{ order.pk }}&amp;tab=report">对照日报用料和报废 →</a>
+  <p><a href="{{ review_ship }}?order={{ order.pk }}&amp;tab=payable">采购账期</a>　{% if r.supplier_adjustment_hold %}应付调整待复核{% elif r.supplier_open != None %}尚待核对 {{ r.supplier_open }} 元{% else %}未登记{% endif %}
+    {% if domains.production %}<a href="{{ review_ops }}?order={{ order.pk }}&amp;tab=report&amp;wages=1">核对工钱</a>{% else %}工钱{% endif %}　{% if r.wage_total != None %}已核算 {{ r.wage_total }} 元{% else %}尚无核算金额{% endif %}{% if r.pending_wages %}，另有 {{ r.pending_wages }} 份日报待核算{% endif %}</p>
+  {% if domains.production %}<a href="{{ review_ops }}?order={{ order.pk }}&amp;tab=report">对照日报用料和报废 →</a>{% endif %}
   {% if tab == "payment" %}{% include "enterprise_portal/trade_actuals.html" %}
   {% else %}<a href="{{ review_ship }}?order={{ order.pk }}&amp;tab=payment&amp;actuals=1#actuals">核对本单实际结算 →</a>{% endif %}
+  </details>
 </details></section>

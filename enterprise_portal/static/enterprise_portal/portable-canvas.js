@@ -95,11 +95,69 @@
   canvas.hidden = false;
   document.getElementById("portable-graph-hint").hidden = false;
 
+  // Use the saved topology only. Form inputs, including rejected values, stay in the editor.
+  const strip = document.getElementById("portable-step");
+  const kinds = { input: "输入", output: "输出", review: "人工确认", agent: "助手", external: "外部步骤" };
+  const label = i => "节点 " + (i + 1) + " · " + kinds[nodes[i].kind];
+  let selected = null;
+  let suppressClick = null;
+  function bindSummary(handle, i) {
+    const status = strip.querySelector("span");
+    const jump = strip.querySelector("a");
+    const incoming = edges.filter(([, to]) => to === i).map(([from]) => from + 1);
+    const outgoing = edges.filter(([from]) => from === i).map(([, to]) => to + 1);
+    const summary = label(i) + "　上游 " + (incoming.join("、") || "无") + "　下游 " + (outgoing.join("、") || "无");
+    const show = () => {
+      if (selected || drag) return;
+      status.textContent = summary;
+      jump.hidden = true;
+      strip.hidden = false;
+    };
+    const hide = () => { if (!selected) strip.hidden = true; };
+    handle.type = "button";
+    handle.dataset.kind = nodes[i].kind;
+    handle.setAttribute("aria-label", summary);
+    handle.setAttribute("aria-pressed", "false");
+    handle.setAttribute("aria-controls", "portable-step");
+    handle.addEventListener("pointerenter", event => { if (event.pointerType !== "touch") show(); });
+    handle.addEventListener("pointerleave", hide);
+    handle.addEventListener("focus", show);
+    handle.addEventListener("blur", hide);
+    handle.addEventListener("click", event => {
+      if (event.detail && suppressClick === handle) return;
+      const previous = selected;
+      previous?.setAttribute("aria-pressed", "false");
+      selected = null;
+      if (previous === handle) return hide();
+      show();
+      selected = handle;
+      handle.setAttribute("aria-pressed", "true");
+      jump.href = "#node-" + (i + 1);
+      jump.hidden = false;
+    });
+  }
+  if (strip) {
+    const clear = event => {
+      if (event.key !== "Escape" || event.isComposing) return;
+      const restore = selected && strip.contains(event.target);
+      selected?.setAttribute("aria-pressed", "false");
+      if (restore) selected.focus({preventScroll:true});
+      selected = null;
+      strip.hidden = true;
+    };
+    document.addEventListener("keydown", event => {
+      if (stage.contains(event.target) || strip.contains(event.target) || !selected) clear(event);
+    });
+  }
+
   function draw() {
     const style = getComputedStyle(canvas);
     const theme = name => style.getPropertyValue(name).trim();
-    context.fillStyle = theme("--bg");
-    context.fillRect(0, 0, stageWidth, stageHeight);
+    if (strip) context.clearRect(0, 0, stageWidth, stageHeight);
+    else {
+      context.fillStyle = theme("--bg");
+      context.fillRect(0, 0, stageWidth, stageHeight);
+    }
     context.strokeStyle = theme("--dim");
     context.fillStyle = context.strokeStyle;
     for (const [start, end] of edges) {
@@ -152,6 +210,8 @@
     const dy = event.clientY - drag.clientY;
     if (!drag.moved && Math.hypot(dx, dy) < dragThreshold) return;
     drag.moved = true;
+    suppressClick = drag.handle;
+    if (strip && !selected) strip.hidden = true;
     drag.handle.classList.add("is-dragging");
     const {index, originalPoint, originalNode} = drag;
     const pointX = bound(originalPoint.x + dx, 0, stageWidth - width);
@@ -184,13 +244,15 @@
   }
 
   points.forEach((point, index) => {
-    const handle = document.createElement("div");
+    const handle = document.createElement(strip ? "button" : "div");
+    if (strip) bindSummary(handle, index);
     handle.className = "portable-graph-handle";
     handle.style.width = `${width}px`;
     handle.style.height = `${height}px`;
     positionHandle(handle, point);
     handle.addEventListener("pointerdown", event => {
       if (event.button !== 0 || !event.isPrimary || drag) return;
+      suppressClick = null;
       handle.setPointerCapture(event.pointerId);
       drag = {
         handle, index, pointerId: event.pointerId, clientX: event.clientX, clientY: event.clientY,

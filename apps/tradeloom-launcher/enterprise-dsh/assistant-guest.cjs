@@ -139,6 +139,29 @@ function compactQueueLayout(account) {
 
 function compactComposerLayout(account) {
   return account ? '' : `<style>
+/* Use the validated role snapshot for the native fade and input surface.
+   Keep this local to compact chat. Account and popovers keep their own theme. */
+html[data-tl-native-theme] [data-source-owned-role] [data-source-native-root][data-conversation-density="compact"] [data-composer-seat] {
+  --dsw-alias-bg-base: var(--tl-native-panel);
+}
+@supports (color: light-dark(white, black)) {
+  html[data-tl-native-theme] [data-source-owned-role] [data-source-native-root][data-conversation-density="compact"] [data-composer-card] {
+    --dsw-specific-input-major: light-dark(#f2f5fb, #101931);
+    --dsw-alias-label-primary: light-dark(#18233a, #e9efff);
+    --dsw-alias-label-secondary: light-dark(#394b67, #c4d0ed);
+    --dsw-alias-label-caption: light-dark(#4d5e7b, #9aa7c8);
+    --dsw-alias-label-tertiary: light-dark(#536585, #9aa7c8);
+    --dsw-alias-border-l2: light-dark(#b8c6de, #3a4c70);
+  }
+  /* The attachment glyph inherits the dark card's pale label on a light button. */
+  html[data-tl-native-theme] body[data-ds-dark-theme] [data-source-owned-role]
+    [data-source-native-root][data-conversation-density="compact"] [data-composer-card]
+    :is(button[class$="_add"], button[class*="_add "]) {
+    color: var(--dsw-alias-label-primary);
+    background-color: var(--dsw-alias-border-l2);
+    &:enabled:hover { background-color: color-mix(in srgb, var(--dsw-alias-border-l2) 85%, currentColor); }
+  }
+}
 /* In a short role pane the upstream 26px cap clips line two when
    shrinking the workflow. Let the scroll box fit two lines when needed. */
 @media (min-height: 144px) and (max-height: 280px) {

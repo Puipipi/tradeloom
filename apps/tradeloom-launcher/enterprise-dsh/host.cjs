@@ -1787,7 +1787,10 @@ async function openEnterpriseWorkbench({
     const pathname = current.pathname
     const marketTrialEventsPage = mode === 'personal' && ownerMarketTrialEventsPath.test(pathname)
       && !current.hash && (!current.search || /^\?page=(?:[1-9][0-9]{0,3}|10000)$/.test(current.search))
-    const knownPage = themedPanePaths.has(pathname) || (mode === 'server'
+    // These two business pages already provide their own order and ERP return links.
+    const erpBridge = mode === 'personal' && (pathname === '/enterprise/workbench/panes/erp/'
+      || pathname === '/enterprise/workbench/panes/erp/inbound/')
+    const knownPage = erpBridge || themedPanePaths.has(pathname) || (mode === 'server'
       ? themedServerPaths.has(pathname) || peopleFormPath.test(pathname)
       : themedPersonalPaths.has(pathname) || ownerSourcingPath.test(pathname) || marketQuotePath.test(pathname) || marketTrialEventsPage || personalUuidDetailPath.test(pathname)
         || workflowDetailPath.test(pathname) || (!current.search && batchDetailPath.test(pathname))
@@ -1800,7 +1803,7 @@ async function openEnterpriseWorkbench({
     // Never follow referrers, browser history or a return URL in the query.
     const start = mode === 'server' ? projection.routes.get('console')
       : route === originalPaneRoutes.sources ? route : projection.routes.get('center/business-main')
-    const returnPath = pathname !== route && !exactURL && route.startsWith('/enterprise/') ? route : ''
+    const returnPath = !erpBridge && pathname !== route && !exactURL && route.startsWith('/enterprise/') ? route : ''
     const label = route === originalPaneRoutes.overview ? '返回工作总览'
       : route === '/enterprise/console/panes/overview/' ? '返回服务总览' : '返回本面板首页'
     return guest.executeJavaScript(`

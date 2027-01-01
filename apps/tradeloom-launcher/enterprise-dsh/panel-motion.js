@@ -21,8 +21,10 @@
     target.querySelectorAll('.tl-tab-line').forEach(line => line.remove())
     const bar = target.querySelector('.pi-component-tabs')
     const after = tabRect(target)
-    if (!before?.width || !after?.width || !bar || !motionEnabled()) return
+    if (!before?.width || !after?.width || !bar || !motionEnabled()
+      || (before.left === after.left && before.width === after.width)) return
     const line = document.createElement('span')
+    if (!line.animate) return
     line.className = 'tl-tab-line'
     line.setAttribute('aria-hidden', 'true')
     const box = bar.getBoundingClientRect()

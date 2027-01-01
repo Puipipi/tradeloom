@@ -597,6 +597,50 @@
       });
     }
 
+    // Only fixed labels and counts may enter the always-visible graph hint.
+    // The inspector still owns explicit record, file and review actions.
+    const hint = stage.querySelector(".workflow-graph-hint");
+    const idleHint = hint?.textContent;
+    const relationCounts = new Map(data.nodes.map(node => [node.id, {up: 0, down: 0}]));
+    for (const edge of data.edges) {
+      relationCounts.get(edge.from).down++;
+      relationCounts.get(edge.to).up++;
+    }
+    function recordSummary(node) {
+      const {up, down} = relationCounts.get(node.id);
+      const parts = ["上游 " + up, "下游 " + down];
+      if (node.kind === "review") {
+        parts.push("来源字段 " + Object.keys(node.sourceRefs).length, "选项 " + node.options.length);
+        if (node.uiApplied) parts.push("已应用");
+      } else if (node.kind === "artifact") {
+        parts.push("版本记录 " + node.versions.length, node.currentVersion ? "已关联当前版本" : "未匹配当前版本");
+      } else {
+        const fields = value => value && typeof value === "object" ? Object.keys(value).length : 0;
+        if (node.requiredFields) parts.push("必填 " + node.requiredFields.length);
+        parts.push("输入字段 " + fields(node.inputRefs), "输出字段 " + fields(node.outputRefs));
+      }
+      return parts.join(" · ");
+    }
+    let hintCard;
+    function clearSummary(card) {
+      if (!hintCard || (card && hintCard !== card)) return;
+      hintCard = null;
+      hint.textContent = idleHint;
+      delete hint.dataset.summary;
+    }
+    function showSummary(card, node) {
+      if (!hint || draggingStage || draggingNode || activeReviewEditor) return;
+      const box = stage.getBoundingClientRect(), point = card.getBoundingClientRect();
+      const status = node.status === "planned" ? "计划已保存" : STATUS_LABELS[safeStatusClass(node.status)] || "状态未知";
+      hintCard = card;
+      hint.dataset.summary = point.top + point.height / 2 > box.top + box.height / 2 ? "top" : "bottom";
+      hint.textContent = kindWord(node.kind) + " · " + status + "　" + recordSummary(node);
+    }
+    window.addEventListener("pagehide", () => clearSummary());
+    document.addEventListener("keydown", event => {
+      if (event.key === "Escape" && !event.isComposing) clearSummary();
+    });
+
     function renderInspector(node) {
       selectedId = node.id;
       for (const [id, card] of cardById) card.classList.toggle("is-selected", id === selectedId);
@@ -609,7 +653,7 @@
       headerCopy.append(eyebrow, title);
       const status = makeElement("span", `workflow-graph-status ${safeStatusClass(node.status)}`, node.statusLabel);
       header.append(headerCopy, status);
-      details.append(header);
+      details.append(header, makeElement("p", "workflow-graph-summary", recordSummary(node)));
 
       if (["plan", "subtask"].includes(node.kind)) {
         appendField(details, "角色", node.role || node.key || "—");
@@ -707,6 +751,7 @@
     }
 
     function renderNodes() {
+      clearSummary();
       nodesHost.replaceChildren();
       cardById = new Map();
       for (const node of data.nodes) {
@@ -734,11 +779,20 @@
         if (node.kind === "subtask" && node.latestStep) footerText = `最近步骤：${node.latestStep.step_label || node.latestStep.step_key} · ${node.latestStep.status_label || node.latestStep.status}`;
         else if (node.kind === "subtask") footerText = node.canDispatch ? "可以继续派发" : "等待依赖或人工处理";
         else if (node.kind === "plan") footerText = `计划序位 ${node.order} · 尚未建立子任务记录`;
-        else if (node.kind === "execution") footerText = node.error || (node.stepKey === "subtask" ? "执行状态已保存" : `记录状态：${node.statusLabel}`);
-        else if (node.kind === "review") footerText = node.uiSupported ? "待填写核验" : "查看处理结果";
-        else if (node.kind === "artifact") footerText = node.previewSupported ? "可预览当前版本" : "可查看版本或下载";
+        else if (node.kind === "execution") footerText = node.error ? "详情中有错误记录" : (node.stepKey === "subtask" ? "执行状态已保存" : `记录状态：${node.statusLabel}`);
+        else if (node.kind === "review") footerText = node.uiApplied ? "已应用" :
+          node.status === "pending" ? "待填写核验" : "查看处理结果";
+        else if (node.kind === "artifact") footerText = node.previewSupported ? "可预览当前版本" :
+          node.versions.length ? "查看版本记录" : "尚无版本记录";
         const footer = makeElement("span", "workflow-graph-node-footer", footerText);
         card.append(header, title, type, footer);
+        card.setAttribute("aria-description", recordSummary(node));
+        card.addEventListener("pointerenter", event => {
+          if (event.pointerType !== "touch") showSummary(card, node);
+        });
+        card.addEventListener("pointerleave", () => clearSummary(card));
+        card.addEventListener("focus", () => { if (card.matches(":focus-visible")) showSummary(card, node); });
+        card.addEventListener("blur", () => clearSummary(card));
         card.addEventListener("click", () => {
           if (suppressClickId === node.id) { suppressClickId = ""; return; }
           renderInspector(node);
@@ -751,6 +805,8 @@
         });
         card.addEventListener("pointerdown", (event) => {
           if (event.button !== 0) return;
+          clearSummary();
+          suppressClickId = "";
           draggingNode = { id: node.id, x: event.clientX, y: event.clientY, point: nodePosition(node), moved: false };
           card.setPointerCapture?.(event.pointerId);
           card.classList.add("is-moving");
@@ -780,6 +836,7 @@
         };
         card.addEventListener("pointerup", endNodeDrag);
         card.addEventListener("pointercancel", endNodeDrag);
+        card.addEventListener("lostpointercapture", endNodeDrag);
         cardById.set(node.id, card);
         nodesHost.append(card);
       }
@@ -863,6 +920,7 @@
     }
 
     function setMode(mode) {
+      clearSummary();
       const graphVisible = mode !== "list";
       stage.hidden = !graphVisible;
       details.hidden = !graphVisible;
@@ -943,6 +1001,7 @@
     }, { passive: false });
     stage.addEventListener("pointerdown", (event) => {
       if (event.target.closest(".workflow-graph-node,button,a,input,textarea,select")) return;
+      clearSummary();
       draggingStage = { x: event.clientX, y: event.clientY, panX, panY };
       stage.setPointerCapture?.(event.pointerId);
       stage.classList.add("is-panning");
@@ -956,6 +1015,7 @@
     const endStageDrag = () => { draggingStage = null; stage.classList.remove("is-panning"); };
     stage.addEventListener("pointerup", endStageDrag);
     stage.addEventListener("pointercancel", endStageDrag);
+    stage.addEventListener("lostpointercapture", endStageDrag);
     stage.addEventListener("keydown", (event) => {
       const current = data.nodes.findIndex((node) => node.id === selectedId);
       let targetIndex = -1;

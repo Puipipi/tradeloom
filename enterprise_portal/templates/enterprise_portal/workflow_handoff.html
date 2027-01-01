@@ -7,6 +7,7 @@
   <title>跨设备接力 · 织贸企业服务</title>
   <link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}">
   <link rel="stylesheet" href="{% static 'enterprise_portal/portal.css' %}">
+  <link rel="stylesheet" href="{% static 'enterprise_portal/workflow-tools.css' %}?v=review3">
 </head>
 <body class="portal">
   <header class="portal-header">
@@ -17,7 +18,7 @@
       <a href="{% url 'enterprise-workflows' %}">返回工作流列表</a>
     {% endif %}
   </header>
-  <main class="portal-content">
+  <main class="portal-content tl-process">
     {% if code %}
       <section>
         <h2>在另一设备打开工作流</h2>
@@ -30,6 +31,7 @@
     {% else %}
       <section>
         <h2>接收工作流</h2>
+        <p class="process-hint">请使用生成接力码的同一企业账号。打开后先核对计划编号。</p>
         <form method="post" action="{% url 'enterprise-workflow-handoff-receive' %}">
           {% csrf_token %}
           {% if invalid %}<p role="alert">接力码不可用。请核对账号和输入的接力码。该码可能已使用、已过期或被新码替换。请在发送设备上重新生成。</p>{% endif %}

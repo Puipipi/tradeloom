@@ -6,6 +6,7 @@
   <title>创建业务工作流 · 织贸企业服务</title>
   <link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}">
   <link rel="stylesheet" href="{% static 'enterprise_portal/portal.css' %}">
+  <link rel="stylesheet" href="{% static 'enterprise_portal/workflow-tools.css' %}?v=review3">
 </head>
 <body class="portal business-workflows-page">
   <header class="portal-header">
@@ -14,11 +15,12 @@
     <a href="{% url 'enterprise-workbench-workflow-plan' %}?batches=1#enterprise-workflow-batches">返回工作流计划</a>
     {% else %}<a href="{% url 'enterprise-products' %}">返回批次与商品</a>{% endif %}
   </header>
-  <main class="portal-content">
+  <main class="portal-content tl-process">
     <section>
       <h2>{{ batch.title }}</h2>
       {% if error %}<p role="alert">{{ error }}</p>{% endif %}
       {% if confirmation %}
+        <strong class="process-phase">待确认创建</strong>
         <p>目标：{{ goal }}</p>
         <p>计划：{{ task_label }}</p>
         <p>批次资料：{{ sources.products }} 项商品，{{ sources.files }} 份文件。</p>
@@ -34,6 +36,7 @@
         {% if reason %}<p role="status">{{ reason }}</p>{% endif %}
         <form method="post" action="{% url 'enterprise-create-from-batch' batch.pk %}" class="workflow-create-form">
           {% csrf_token %}
+          <p class="process-hint">先预览目标和批次资料，确认后才创建计划。</p>
           <label for="workflow-goal">工作流目标</label>
           <textarea id="workflow-goal" name="goal" maxlength="{{ max_goal }}" rows="3"
                     placeholder="例如：整理本批产品资料" required>{{ goal }}</textarea>

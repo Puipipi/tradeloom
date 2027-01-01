@@ -1,63 +1,98 @@
 {% load static %}{% url 'enterprise-trade-operations' as ops %}{% url 'enterprise-trade-shipping' as shipping %}
-<link rel="stylesheet" href="{% static 'enterprise_portal/journey.css' %}?v=overview5">
-<section class="panel journey">
-<div class="panel-heading">
-  <div class="jr-heading"><h2>生意进度</h2><time datetime="{{ journey.today|date:'Y-m-d' }}">{{ journey.today|date:"Y 年 n 月 j 日" }}</time></div>
-  <div class="jr-heading">
-    <a class="button secondary" href="{{ ops }}?workspace=erp">业务 ERP · 订单工作台</a>
-    <a class="button secondary" href="{{ ops }}?report=display&amp;scope=overview" title="只展示业务环节是否有记录，其他窗口仍可能显示原始资料">隐私展示</a>
-    <button class="button secondary" type="submit" form="overview-redacted-copy" name="redacted_copy" value="overview"
+<link rel="stylesheet" href="{% static 'enterprise_portal/journey.css' %}?v=1246">
+<section class="panel journey" aria-labelledby="jr-title">
+  <div class="jr-top">
+    <div class="jr-heading"><h2 id="jr-title">生意进度</h2><time datetime="{{ journey.today|date:'Y-m-d' }}">{{ journey.today|date:"Y 年 n 月 j 日" }}</time></div>
+    <nav class="jr-controls" aria-label="订单与报价">
+      {% if caps.quotation_data %}<a href="{% url 'enterprise-owner-quote-drafts' %}">报价草稿</a>{% endif %}
+      <a href="{{ ops }}?workspace=erp">业务 ERP · 订单工作台</a>
+      <a class="jr-primary" href="{{ ops }}?new=1">＋ 新建询盘或订单</a>
+    </nav>
+  </div>
+  <div class="jr-workspace">
+    <div class="jr-board">
+      {% if journey.unavailable %}
+      <p role="alert" class="jr-warning">生意进度读取失败，暂时无法核对单据金额。请核对原始记录后刷新。</p>
+      {% else %}
+      <div class="jr-summary" role="group" aria-label="待办与交期提醒">
+        <div class="jr-box jr-delivery">
+          {% include "enterprise_portal/journey_chart.html" with icon="truck" title="已签待出运提醒" unit="单" first_label="已到交期" first=journey.delivery.reached second_label="未来 7 天" second=journey.delivery.upcoming metric="delivery" ops=ops asof=journey.today first_scope="reached" second_scope="upcoming" only %}
+          <span class="jr-action">查看待出运订单</span>
+        </div>
+        <div class="jr-box jr-contact">
+          {% include "enterprise_portal/journey_chart.html" with icon="people" title="到期跟进" unit="条" first_label="客户档案" first=journey.customer_due_count second_label="名录" second=journey.due_count metric="contact" ops=ops asof=journey.today first_scope="customer" second_scope="directory" only %}
+          <span class="jr-action">查看截至今天的到期跟进</span>
+        </div>
+        <a class="jr-metric" href="{% url 'enterprise-deadlines' %}?pending=1">
+          {% include "enterprise_portal/journey_chart.html" with icon="calendar" title="事项与回签" unit="项" first_label="事项提醒" first=journey.reminders.due second_label="待跟进采购" second=journey.reminders.follow only %}
+          <span class="jr-action">只看待处理事项和采购</span>
+        </a>
+      </div>
+      {% if journey.rate_hits %}
+      <p class="jr-rate" role="status">参考汇率已到提示线
+      {% for hit in journey.rate_hits %}<a href="{% url 'enterprise-deadlines' %}?watch=1#watch-{{ hit.market }}">{{ hit.unit }} 兑 {{ hit.value }} 元</a> {% endfor %}
+       · 仅作参考，成交价请核对原单</p>
+      {% endif %}
+      <div class="jr-section-heading">
+        <h3>最近单据 · 当前账号共 {{ journey.total }} 单{% if journey.total > journey.recent|length %}，显示最近 {{ journey.recent|length }} 单{% endif %}</h3>
+        <a href="{{ ops }}">查看全部 →</a>
+      </div>
+      {% if journey.recent %}
+      <div class="jr-orders">
+        <div class="jr-columns" aria-hidden="true"><span>单号 / 客户</span><span>当前进度</span><span>交货日</span><span>合同收款差额</span></div>
+        {% for o in journey.recent %}
+        <a class="jr-row" href="{% if o.shipping %}{{ shipping }}{% else %}{{ ops }}{% endif %}?order={{ o.pk }}&tab={{ o.next_tab }}"><b>{{ o.number }}<span>{{ o.customer }}</span></b><span class="jr-stage">{{ o.stage }}</span><time datetime="{{ o.due|date:'Y-m-d' }}"><span>交货 </span>{{ o.due|date:"Y-m-d" }}</time>{% if o.excess %}<span>超收 {{ o.excess }} {{ o.currency }}</span>{% elif o.outstanding != None %}<span>待收 {{ o.outstanding }} {{ o.currency }}</span>{% else %}<span class="jr-unknown">暂无余额依据</span>{% endif %}{% if o.reminder %}<small>{{ o.reminder }}</small>{% endif %}</a>
+        {% endfor %}
+      </div>
+      <p class="jr-note">待收和超收按单据币种列示，未区分公司与个人款项。打开单据后，如有复盘资料，可在「本单复盘」核对预计与实付。</p>
+      {% else %}
+      <div class="jr-empty">
+        <h4>还没有单据</h4>
+        <p>从客户需求开始，记录款号和数量，再比较供应商回复。</p>
+        <a href="{{ ops }}?new=1">建第一张单据 →</a>
+        <a href="{{ ops }}?directory=buyers">从客户名录开始 →</a>
+      </div>
+      {% endif %}
+      {% if journey.customer_due_count or journey.due_count %}
+      <div class="jr-section-heading">
+        <h3>到期跟进{% if journey.customer_due_count > 5 or journey.due_count > 5 %} · 每类先列最早 5 条{% endif %}</h3>
+        <a href="{{ ops }}?report=risks&amp;reminder=contact&amp;asof={{ journey.today|date:'Y-m-d' }}">查看全部跟进 →</a>
+      </div>
+      <div class="jr-follow">
+        {% for profile in journey.customer_due %}
+        <a class="jr-row" href="{% url 'enterprise-workbench-customer-detail' profile.customer_id %}?tab=overview#followups"><b>{{ profile.details.display_name|default:profile.customer.display_name }}</b><span>客户档案 · {{ profile.review_label }}</span><time datetime="{{ profile.next_day|date:'Y-m-d' }}">{{ profile.next_day|date:"Y-m-d" }}</time></a>
+        {% endfor %}
+        {% for c in journey.due %}
+        <a class="jr-row" href="{{ ops }}?directory={{ c.kind }}&edit={{ c.pk }}"><b>{{ c.label }}</b><span>名录 · {{ c.status }}{% if c.specialty %} · {{ c.specialty }}{% endif %}</span><time datetime="{{ c.next_day|date:'Y-m-d' }}">{{ c.next_day|date:"Y-m-d" }}</time></a>
+        {% endfor %}
+      </div>
+      {% endif %}
+      {% endif %}
+    </div>
+    <div class="jr-rail">
+      <h3>常用业务</h3>
+      <nav aria-label="老板常用业务">
+        <a href="{{ ops }}?report=risks"><b>经营总览</b><span>当前账号已签订单预警</span></a>
+        {% if caps.erpnext_status and caps.workbook_requirement_read %}
+        <a href="{% url 'enterprise-erp-bridge' %}"><b>ERPNext 业务核对</b><span>选择订单，核对关联单据</span></a>
+        {% endif %}
+        <a href="{% url 'enterprise-deadlines' %}"><b>企业事项与采购回签</b><span>查看与登记</span></a>
+        <a href="{{ ops }}?directory=buyers"><b>找客户</b><span>销售渠道与跟进{% if not journey.unavailable %} · {{ journey.buyers }}{% endif %}</span></a>
+        <a href="{{ ops }}?directory=suppliers"><b>找供应商</b><span>货源与联系记录{% if not journey.unavailable %} · {{ journey.suppliers }}{% endif %}</span></a>
+        {% if caps.quotation_data %}<a href="{% url 'enterprise-owner-quote-sourcing' %}"><b>采购询价</b><span>整理需求，比较回复</span></a>{% endif %}
+        <a href="{{ ops }}?step=cost"><b>成本与售价</b><span>工时、用料和目标毛利</span></a>
+        {% if caps.quotation_data %}<a href="{% url 'enterprise-owner-quote-drafts' %}"><b>客户报价</b><span>查看草稿与历史版本</span></a>{% endif %}
+        <a href="{{ ops }}"><b>生产与采购</b><span>备料、领料和排期</span></a>
+        <a href="{{ shipping }}"><b>出货与收款</b><span>验货、装箱和放单</span></a>
+        <a href="{{ ops }}?report=turnover"><b>每月收支</b><span>按币种查看净额与明细</span></a>
+        <a href="{{ ops }}?directory=staff"><b>人员与分工</b>{% if not journey.unavailable %}<span>在岗 {{ journey.staff }} 人或班组</span>{% endif %}</a>
+      </nav>
+    </div>
+  </div>
+  <div class="jr-privacy">
+    <a href="{{ ops }}?report=display&amp;scope=overview" title="只展示业务环节是否有记录，其他窗口仍可能显示原始资料">隐私展示</a>
+    <button type="submit" form="overview-redacted-copy" name="redacted_copy" value="overview"
             title="按下载时本人各单的环节记录汇总，隐藏客户、供应商、金额和工价。请核对文本文件后再分享。">下载总览脱敏摘要</button>
-    <a class="button" href="{{ ops }}?new=1">＋ 新建询盘或订单</a>
+    <span>分享前请先核对展示范围。</span>
   </div>
-</div>
-{% if journey.unavailable %}
-<p role="alert">生意进度读取失败，暂时无法核对单据金额。请核对原始记录后刷新。</p>
-{% else %}
-<div class="jr-summary">
-  <div class="jr-box jr-delivery">
-    {% include "enterprise_portal/journey_chart.html" with icon="truck" title="已签待出运提醒" unit="单" first_label="已到交期" first=journey.delivery.reached second_label="未来 7 天" second=journey.delivery.upcoming metric="delivery" ops=ops asof=journey.today first_scope="reached" second_scope="upcoming" only %}
-    <span class="jr-action">核对已到交期和未来 7 天待出运订单 →</span>
-  </div>
-  <div class="jr-box jr-contact">
-    {% include "enterprise_portal/journey_chart.html" with icon="people" title="到期跟进" unit="条" first_label="客户档案" first=journey.customer_due_count second_label="名录" second=journey.due_count metric="contact" ops=ops asof=journey.today first_scope="customer" second_scope="directory" only %}
-    <span class="jr-action">查看截至今天的到期跟进 →</span>
-  </div>
-  <a class="jr-metric" href="{% url 'enterprise-deadlines' %}?pending=1">
-    {% include "enterprise_portal/journey_chart.html" with icon="calendar" title="事项与回签" unit="项" first_label="事项提醒" first=journey.reminders.due second_label="待跟进采购" second=journey.reminders.follow only %}
-    <span class="jr-action">只看待处理事项和采购 →</span>
-  </a>
-</div>
-{% if journey.rate_hits %}
-<p role="status">参考汇率已到提示线
-{% for hit in journey.rate_hits %}<a href="{% url 'enterprise-deadlines' %}?watch=1#watch-{{ hit.market }}">{{ hit.unit }} 兑 {{ hit.value }} 元</a> {% endfor %}
- · 仅供核对，不是成交价</p>
-{% endif %}
-{% endif %}
-<div class="panel-heading">
-  <h3>常用业务</h3>
-  <a href="{{ ops }}?report=risks">经营总览 · 当前账号已签订单预警 →</a>
-  <a href="{% url 'enterprise-deadlines' %}">企业事项与采购回签 · 查看与登记 →</a>
-</div>
-<nav aria-label="老板常用业务">
-<a href="{{ ops }}?directory=suppliers"><b>找供应商</b>货源与联系记录{% if not journey.unavailable %} · {{ journey.suppliers }}{% endif %}</a>
-<a href="{% url 'enterprise-owner-quote-sourcing' %}"><b>采购询价</b>整理需求，比较回复</a>
-<a href="{{ ops }}?directory=buyers"><b>找客户</b>销售渠道与跟进{% if not journey.unavailable %} · {{ journey.buyers }}{% endif %}</a>
-<a href="{{ ops }}?step=cost"><b>成本与售价</b>工时、用料和目标毛利</a>
-<a href="{% url 'enterprise-owner-quote-drafts' %}"><b>客户报价</b>查看草稿与历史版本</a>
-<a href="{{ ops }}"><b>生产与采购</b>备料、领料和排期</a>
-<a href="{{ shipping }}"><b>出货与收款</b>验货、装箱和放单</a>
-<a href="{{ ops }}?directory=staff"><b>人员与分工</b>{% if not journey.unavailable %}在岗 {{ journey.staff }} 人或班组{% endif %}</a>
-</nav>
-{% if not journey.unavailable %}
-{% if journey.customer_due_count or journey.due_count %}
-<h3>到期跟进{% if journey.customer_due_count > 5 or journey.due_count > 5 %} · 每类先列最早 5 条{% endif %}</h3>
-{% for profile in journey.customer_due %}<a class="jr-row" href="{% url 'enterprise-workbench-customer-detail' profile.customer_id %}?tab=overview#followups"><b>{{ profile.details.display_name|default:profile.customer.display_name }}</b>{{ profile.review_label }} · {{ profile.next_day|date:"Y-m-d" }}</a>{% endfor %}
-{% if journey.due %}{% for c in journey.due %}<a class="jr-row" href="{{ ops }}?directory={{ c.kind }}&edit={{ c.pk }}"><b>{{ c.label }}</b>{{ c.status }} · {{ c.next_day|date:"m-d" }}　{{ c.specialty }}</a>{% endfor %}{% endif %}
-{% endif %}
-<div class="panel-heading"><h3>最近单据 · 当前账号共 {{ journey.total }} 单{% if journey.total > journey.recent|length %}，显示最近 {{ journey.recent|length }} 单{% endif %}</h3><a href="{{ ops }}">查看全部 →</a></div>
-{% if journey.recent %}<small>待收、超收按单据币种列示，未区分公司与个人款项。</small>{% endif %}
-{% for o in journey.recent %}<a class="jr-row" href="{% if o.shipping %}{{ shipping }}{% else %}{{ ops }}{% endif %}?order={{ o.pk }}&tab={{ o.next_tab }}"><b>{{ o.number }}　{{ o.customer }}</b><span>{{ o.stage }}</span><span>交货 {{ o.due|date:"Y-m-d" }}</span>{% if o.excess %}<span>超收 {{ o.excess }} {{ o.currency }}</span>{% elif o.outstanding != None %}<span>待收 {{ o.outstanding }} {{ o.currency }}</span>{% endif %}<small>{{ o.reminder }}</small></a>
-{% empty %}<p>还没有单据。有客户需求时先建单，填写款号和数量就能开始比价。</p>{% endfor %}
-{% endif %}
 </section>

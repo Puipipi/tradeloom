@@ -9,9 +9,10 @@ async function mountCanvas(t, title, graph, clipboard, viewport) {
   const layer = { querySelector: () => edgeLayer, append() {}, style: {} }
   const controller = { addEventListener() {} }
   const controls = () => ({ addEventListener(type, callback) { this[type] = callback } })
+  const bounds = viewport ?? { width: 0, height: 0 }
   const surface = {
-    ...controls(), getBoundingClientRect: () => viewport,
-    get clientWidth() { return viewport.width }, get clientHeight() { return viewport.height },
+    ...controls(), getBoundingClientRect: () => bounds,
+    get clientWidth() { return bounds.width }, get clientHeight() { return bounds.height },
     focus() {}, setPointerCapture() {},
   }
   let click
@@ -30,11 +31,13 @@ async function mountCanvas(t, title, graph, clipboard, viewport) {
   ])
   if (viewport) selectors.set('.tl-wf-tabs a[aria-current="page"]', { title })
   const root = {
-    dataset: {}, ownerDocument: { defaultView: { navigator: { clipboard }, devicePixelRatio: 1.25 } },
+    addEventListener() {},
+    dataset: {}, ownerDocument: { defaultView: { ResizeObserver: globalThis.ResizeObserver, navigator: { clipboard }, devicePixelRatio: 1.25 } },
     querySelector: selector => selectors.get(selector), querySelectorAll: () => [],
   }
   t.mock.method(globalThis, 'fetch', () => { throw new Error('Copy must not make a request') })
   globalThis.document = {
+    addEventListener() {},
     querySelector: () => root,
     getElementById: () => ({ textContent: JSON.stringify(graph) }),
     createElement: () => ({ style: { setProperty() {} }, append() {}, setAttribute() {} }),
@@ -93,6 +96,11 @@ test('copy reports an unavailable clipboard visibly', async t => {
 
 const small = { nodes: [{ kind: 'input', title: '输入', x: 20, y: 40 }], edges: [] }
 
+test('an untouched starter keeps its original layout in a roomy viewport', async t => {
+  const { transform } = await mountCanvas(t, '画布', small, null, { width: 800, height: 500 })
+  assert.deepEqual(transform(), { x: 0, y: 0, scale: 1 })
+})
+
 test('opening a small workflow keeps native size, explicit fit and reset remain available', async t => {
   const { controls, transform, surface } = await mountCanvas(t, '画布', small, null, { width: 801, height: 503 })
   assert.equal(transform().scale, 1)
@@ -123,26 +131,34 @@ for (const manual of [false, true]) {
   test('hidden canvas waits for layout and respects manual zoom: ' + manual, async t => {
     let notify, disconnected = false
     globalThis.ResizeObserver = class {
-      constructor(callback) { notify = callback }
+      constructor(callback) { notify = () => callback([{ contentRect: { ...viewport } }]) }
       observe() {}
       disconnect() { disconnected = true }
     }
     t.after(() => { delete globalThis.ResizeObserver })
     const viewport = { width: 0, height: 0 }
-    const { controls, transform } = await mountCanvas(t, '画布', small, null, viewport)
+    // Exercise a real step. A single unsaved input intentionally keeps its original position.
+    const review = { ...small, nodes: [{ ...small.nodes[0], kind: 'review', title: '人工确认' }] }
+    const { controls, transform } = await mountCanvas(t, '画布', review, null, viewport)
     viewport.width = 800
     notify()
     assert.equal(disconnected, false)
     if (manual) controls.get('[data-zoom="in"]').click()
     viewport.height = 500
     notify()
-    assert.equal(disconnected, true)
+    assert.equal(disconnected, false)
     const final = transform()
     assert.equal(final.scale, manual ? 1.1 : 1)
     if (!manual) assert.ok(Math.abs(final.x - 285) < 1)
     viewport.width = 1200
     notify()
-    assert.deepEqual(transform(), final)
+    // The observer stays connected for splitter changes. Only untouched views refit.
+    await new Promise(resolve => setTimeout(resolve, 140))
+    if (manual) assert.deepEqual(transform(), final)
+    else {
+      assert.equal(transform().scale, 1)
+      assert.ok(Math.abs(transform().x - 485) < 1)
+    }
   })
 }
 

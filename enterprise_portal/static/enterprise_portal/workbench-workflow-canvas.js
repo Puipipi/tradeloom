@@ -172,6 +172,219 @@ function traceNeighbors(item, index) {
   item.addEventListener('focusout', () => mark('data-near-focus', false))
 }
 
+// The draft projection has topology, not execution results. Never copy user
+// text, paths, identifiers, tool arguments or the ticket into the preview.
+function installNodePreview(panel) {
+  if (!panel) return
+  const heading = panel.querySelector('[data-step-heading]')
+  const content = panel.querySelector('[data-step-content]')
+  const pin = panel.querySelector('[data-step-pin]')
+  const canvasId = root.dataset.canvasId
+  let revision = root.dataset.revision
+  let active, timer, stale = false, restoring = false, moved = false
+  const number = i => String(i + 1).padStart(2, '0')
+  const kind = i => (NODE_APPEARANCE[nodes[i].kind] ?? agentFallback).label
+  const label = i => number(i) + ' · ' + kind(i)
+  const available = () => !stale && !root.inert && !surface.inert && !refreshRequired && !saving &&
+    !drag && !linkDrag && linking == null && !dismissNodeMenu && !editor?.open &&
+    !(floatingEditor && !floatingEditor.window.closed) && canvasId === root.dataset.canvasId &&
+    revision === root.dataset.revision
+  function close(restore = false) {
+    clearTimeout(timer)
+    if (!active) return
+    const { index, item } = active
+    active = undefined
+    panel.hidden = true
+    content.replaceChildren()
+    delete item.dataset.previewed
+    item.setAttribute('aria-expanded', 'false')
+    for (const i of connectedEdges[index]) edgePaths[i].removeAttribute('data-preview-edge')
+    if (restore && item.isConnected) {
+      restoring = true
+      item.focus({ preventScroll: true })
+      restoring = false
+    }
+  }
+  function position() {
+    if (!active || panel.hidden) return
+    const box = panel.parentElement.getBoundingClientRect()
+    if (!box.width || !box.height) return close()
+    const rect = active.item.getBoundingClientRect()
+    const gap = 12, pad = 6
+    const w = panel.offsetWidth, h = panel.offsetHeight
+    const left = rect.left - box.left, top = rect.top - box.top
+    const right = left + rect.width, bottom = top + rect.height
+    let x = right + gap, y = top + (rect.height - h) / 2
+    if (x + w > box.width - pad) {
+      if (left >= w + gap + pad) x = left - gap - w
+      else {
+        x = left + (rect.width - w) / 2
+        y = box.height - bottom >= top ? bottom + gap : top - h - gap
+        // A hover must not cover the only pointer target in a small pane.
+        if ((active.mode === 'hover' || active.mode === 'focus') &&
+            (y < pad || y + h > box.height - pad)) return close()
+      }
+    }
+    const clamp = (v, max) => Math.round(Math.max(pad, Math.min(v, max - pad))) + 'px'
+    panel.style.left = clamp(x, box.width - w)
+    panel.style.top = clamp(y, box.height - h)
+  }
+  function setMode(mode) {
+    active.mode = mode
+    active.item.dataset.previewed = panel.dataset.mode = mode
+    pin.setAttribute('aria-pressed', String(mode === 'pinned'))
+    pin.textContent = mode === 'pinned' ? '取消固定' : '固定'
+    position()
+  }
+  function related(title, list, empty) {
+    const group = element('div', 'wf-step-links')
+    group.append(element('strong', '', title + ' · ' + list.length))
+    if (!list.length) group.append(element('span', '', empty))
+    for (const i of list) {
+      const link = element('button', '', label(i))
+      link.type = 'button'
+      link.dataset.stepTarget = i
+      link.setAttribute('aria-label', '定位' + title + '节点 ' + label(i))
+      group.append(link)
+    }
+    content.append(group)
+  }
+  function show(index, mode) {
+    clearTimeout(timer)
+    if (!available() || !nodes[index]) return
+    if (active?.mode === 'pinned') {
+      if (mode !== 'selected') return
+      mode = 'pinned'
+    }
+    if (active?.index === index) {
+      if (mode === 'selected' || mode === 'pinned' || active.mode === 'hover') setMode(mode)
+      return
+    }
+    close()
+    const node = nodes[index], item = nodeElements[index]
+    active = { index, item, mode }
+    const incoming = [], outgoing = []
+    for (const i of connectedEdges[index]) {
+      const [from, to] = edges[i]
+      if (from === index) outgoing.push(to)
+      else incoming.push(from)
+      edgePaths[i].setAttribute('data-preview-edge', from === index ? 'out' : 'in')
+    }
+    const group = workflowNodeGroup(node.kind)
+    panel.dataset.group = group.id
+    heading.textContent = '节点 ' + label(index)
+    const config = element('div', 'wf-step-config')
+    const state = incoming.length + outgoing.length ? '已连线' : '未连线'
+    const length = Array.from(node.description?.trim() || '').length
+    config.append(element('span', '', group.label), element('span', '', state),
+      element('span', '', length ? '说明 ' + length + ' 字' : '未填说明'))
+    content.append(config)
+    related('上游输入', incoming, node.kind === 'input' ? '起始节点' : '未连接上游')
+    related('下游输出', outgoing, node.kind === 'output' ? '交付节点' : '未连接下游')
+    item.setAttribute('aria-expanded', 'true')
+    panel.hidden = false
+    panel.scrollTop = 0
+    setMode(mode)
+  }
+  function leave() {
+    clearTimeout(timer)
+    if (active?.mode === 'hover') timer = setTimeout(() => close(), 220)
+  }
+  function bind(item, index) {
+    item.dataset.stepNumber = number(index)
+    item.dataset.group = workflowNodeGroup(nodes[index].kind).id
+    item.setAttribute('aria-controls', panel.id)
+    item.setAttribute('aria-expanded', 'false')
+    item.setAttribute('aria-keyshortcuts', 'Space Enter Shift+F10')
+    item.setAttribute('aria-describedby', 'wf-node-keys')
+    item.addEventListener('pointerenter', event => {
+      if (event.pointerType === 'touch' || active?.mode === 'pinned' || active?.mode === 'selected' ||
+          active?.mode === 'focus' || !available()) return
+      clearTimeout(timer)
+      timer = setTimeout(() => show(index, 'hover'), 230)
+    })
+    item.addEventListener('pointerleave', leave)
+    item.addEventListener('focus', () => {
+      if (!restoring && item.matches(':focus-visible') && active?.mode !== 'pinned') show(index, 'focus')
+    })
+    item.addEventListener('blur', event => {
+      if (active?.index === index && active.mode === 'focus' && !panel.contains(event.relatedTarget)) close()
+    })
+    item.addEventListener('pointerdown', event => {
+      moved = false
+      clearTimeout(timer)
+      if (event.target.closest('[data-port],[data-local-node-file]')) close()
+    })
+    item.addEventListener('click', event => {
+      if ((moved && event.detail) || event.detail > 1 || event.target.closest('[data-port],[data-local-node-file]')) return
+      if (nodeElements[index] === item) show(index, 'selected')
+    })
+    item.addEventListener('keydown', event => {
+      if (event.target !== item || event.key !== ' ' || event.repeat) return
+      event.preventDefault()
+      if (!available()) return
+      show(index, 'selected')
+      pin.focus({ preventScroll: true })
+    })
+  }
+  panel.addEventListener('pointerenter', () => clearTimeout(timer))
+  panel.addEventListener('pointerleave', leave)
+  panel.addEventListener('focusin', () => {
+    clearTimeout(timer)
+    if (active?.mode === 'hover') setMode('focus')
+  })
+  panel.addEventListener('focusout', event => {
+    if (active?.mode === 'focus' && !panel.contains(event.relatedTarget)) close()
+  })
+  panel.addEventListener('click', event => {
+    const button = event.target.closest('button')
+    if (!button || !active) return
+    if (button.hasAttribute('data-step-close')) return close(true)
+    if (!available()) return close()
+    if (button === pin) return setMode(active.mode === 'pinned' ? 'selected' : 'pinned')
+    const { index } = active
+    if (button.hasAttribute('data-step-edit')) {
+      close(true)
+      openEditor(index)
+    } else {
+      const next = button.hasAttribute('data-step-center') ? index : Number(button.dataset.stepTarget)
+      if (!nodes[next]) return
+      centerNode(next, view.scale)
+      show(next, 'selected')
+    }
+  })
+  root.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return
+    clearTimeout(timer)
+    if (!active) return
+    const inside = panel.contains(event.target)
+    if (inside || event.target === active.item) event.preventDefault()
+    close(inside)
+  })
+  root.addEventListener('pointerdown', event => {
+    if (panel.contains(event.target)) return
+    clearTimeout(timer)
+    if (active?.mode !== 'pinned' && !active?.item.contains(event.target)) close()
+  }, true)
+  // Hover can begin before this document has a focused canvas control.
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !event.isComposing && !event.defaultPrevented &&
+        (!active || active.mode === 'hover')) close()
+  })
+  root.addEventListener('workflow-revision-stale', () => { stale = true; close() })
+  document.addEventListener('visibilitychange', () => { if (document.hidden) close() })
+  window.addEventListener('pagehide', () => close())
+  surface.addEventListener('scroll', position)
+  const invalidation = new MutationObserver(() => { if (!available()) close() })
+  invalidation.observe(root, { attributes: true, attributeFilter: ['data-canvas-id', 'data-revision', 'inert'] })
+  invalidation.observe(surface, { attributes: true, attributeFilter: ['inert'] })
+  return { bind, close, position,
+    changed() { close(); revision = root.dataset.revision },
+    moved() { moved = true; close() },
+  }
+}
+const nodePreview = installNodePreview(root.querySelector('[data-node-preview]'))
+
 function makeNode(node, index) {
   const look = NODE_APPEARANCE[node.kind] ?? agentFallback
   const item = element('div', 'tl-wf-node')
@@ -180,7 +393,8 @@ function makeNode(node, index) {
     item.dataset.nodeKind = node.kind
     item.setAttribute('role', 'group')
     item.tabIndex = 0
-    item.title = '双击编辑节点，右键打开节点菜单'
+    if (nodePreview) nodePreview.bind(item, index)
+    else item.title = '双击编辑节点，右键打开节点菜单'
     item.setAttribute('aria-haspopup', 'menu')
     item.addEventListener('contextmenu', event => {
       if (event.target.closest('[data-port]')) return
@@ -197,7 +411,7 @@ function makeNode(node, index) {
         if (!event.repeat) showNodeMenu(index)
         return
       }
-      if (!['Enter', ' '].includes(event.key)) return
+      if (event.key !== 'Enter' && (nodePreview || event.key !== ' ')) return
       event.preventDefault()
       if (!event.repeat) openEditor(index)
     })
@@ -206,7 +420,7 @@ function makeNode(node, index) {
     left: node.x + 'px', top: node.y + 'px', width: NODE_W + 'px', height: NODE_H + 'px',
   })
   item.style.setProperty('--tl-wf-color', look.color)
-  item.style.setProperty('--tl-wf-category-color', workflowNodeGroup(node.kind).color)
+  if (!nodePreview || !editUrl) item.style.setProperty('--tl-wf-category-color', workflowNodeGroup(node.kind).color)
   const bar = element('span', 'tl-wf-node-category-bar')
   const icon = element('span', 'tl-wf-icon', look.icon)
   icon.setAttribute('aria-hidden', 'true')
@@ -619,6 +833,7 @@ async function save(operation, change, values, status = reportStatus, publish) {
   dismissLocate()
   const reveal = change === 'add-node' && canRevealAdd()
   if (!reveal && change !== 'undo-delete') cancelInitialFit()
+  nodePreview?.close()
   saving = true
   root.setAttribute('aria-busy', 'true')
   status('')
@@ -650,6 +865,7 @@ async function save(operation, change, values, status = reportStatus, publish) {
     // Publish the accepted revision and its display before clearing aria-busy.
     accepted = result
     root.dataset.revision = result.revision
+    nodePreview?.changed()
     if (undoDelete) undoDelete.hidden = change !== 'remove-node' && change !== 'remove-edge'
     if (operation === 'edit-graph') {
       const count = nodes.length
@@ -743,6 +959,7 @@ function endLinkDrag() {
 }
 
 function selectOutput(index) {
+  if (index != null) nodePreview?.close()
   endLinkDrag()
   if (linking != null) nodeElements[linking]?.querySelector('[data-port="out"]')?.setAttribute('aria-pressed', 'false')
   linking = index
@@ -763,6 +980,7 @@ async function connect(end) {
 
 let dismissNodeMenu
 function showNodeMenu(index, x, y) {
+  nodePreview?.close()
   flushWheel()
   if (refreshRequired || saving || drag || linkDrag || editor.open) return
   dismissNodeMenu?.()
@@ -850,6 +1068,7 @@ function showNodeMenu(index, x, y) {
 }
 
 function openEditor(index) {
+  nodePreview?.close()
   flushWheel()
   if (refreshRequired || saving || editor.open) return
   dismissLocate()
@@ -968,6 +1187,7 @@ function flushWheel() {
 }
 
 function finishViewportChange({ width, height } = {}) {
+  nodePreview?.position()
   // Adding a digit to the counts can wrap the toolbar. Its observer reports
   // the same post-save size that offerLocate already measured.
   if (width !== locateAdded?.area.width || height !== locateAdded?.area.height) dismissLocate()
@@ -1025,6 +1245,7 @@ function paint(resting = true) {
   const ratio = root.ownerDocument.defaultView.devicePixelRatio || 1
   const pixel = value => resting ? Math.round(value * ratio) / ratio : value
   layer.style.transform = 'translate(' + pixel(view.x) + 'px, ' + pixel(view.y) + 'px) scale(' + view.scale + ')'
+  nodePreview?.position()
   updateCounts()
 }
 
@@ -1172,6 +1393,7 @@ surface.addEventListener('pointermove', event => {
     const dy = event.clientY - drag.startY
     if (!drag.moved && Math.hypot(dx, dy) < 4) return
     cancelInitialFit()
+    if (!drag.moved) nodePreview?.moved()
     drag.moved = true
     const coordinate = value => Math.max(-100000, Math.min(100000, Math.round(value)))
     updateNode(drag.index, {

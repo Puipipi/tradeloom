@@ -6,20 +6,21 @@
   <title>AI 工具箱 · 业务工作流</title>
   <link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}">
   <link rel="stylesheet" href="{% static 'enterprise_portal/portal.css' %}">
-  <link rel="stylesheet" href="{% static 'enterprise_portal/workflow-tools.css' %}">
+  <link rel="stylesheet" href="{% static 'enterprise_portal/workflow-tools.css' %}?v=review3">
 </head>
 <body class="portal business-workflows-page">
   <header class="portal-header">
     <h1>AI 工具箱</h1>
     <a href="{% url 'enterprise-workflows' %}">返回业务工作流</a>
   </header>
-  <main class="portal-content tool-workflow">
+  <main class="portal-content tool-workflow tl-process">
     {% if error %}<p role="alert">{{ error }}</p>{% endif %}
     {% if ticket %}
       <section>
         <h2>核对工具和来源</h2>
+        <strong class="process-phase">待确认 · 尚未运行</strong>
         <p>{{ planner }} · 请在 15 分钟内核对，确认后按顺序运行一次。各记录独立选取，不自动关联。</p>
-        <ol>{% for row in rows %}<li><strong>{{ row.label }}</strong><br>{{ row.source }}</li>{% endfor %}</ol>
+        <ol class="process-timeline">{% for row in rows %}<li><strong>{{ row.label }}</strong><br>{{ row.source }}</li>{% endfor %}</ol>
         <form method="post" enctype="multipart/form-data">
           {% csrf_token %}
           <input type="hidden" name="action" value="execute">
@@ -50,12 +51,12 @@
       </section>
     {% else %}
       {% if run %}
-      <section aria-labelledby="result-heading">
+      <section aria-labelledby="result-heading" data-tool-result="{{ run.status }}">
         <h2 id="result-heading">{{ run.state }} · {{ run.label }}</h2>
         <p>已确认本次工具方案 · {{ run.created|date:"Y-m-d H:i:s" }} · 历史快照 {{ run.pk }}，来源链接打开当前记录。</p>
-        <ol>
+        <ol class="process-timeline">
         {% for item in run.results %}
-          <li><strong>{{ item.label }}{% if item.error %} · 失败{% elif item.skipped %} · 跳过{% elif item.warning %} · 待核对{% endif %}</strong>
+          <li{% if item.error %} data-tool-step="failed"{% elif item.skipped %} data-tool-step="skipped"{% elif item.warning %} data-tool-step="review"{% endif %}><strong>{{ item.label }}{% if item.error %} · 失败{% elif item.skipped %} · 跳过{% elif item.warning %} · 待核对{% endif %}</strong>
             <p>{{ item.summary }}</p>
             {% for bar in item.bars %}<label>{{ bar.label }} <meter min="0" max="{{ bar.scale }}" value="{{ bar.value }}"></meter> {{ bar.value }}</label>{% endfor %}
             {% for detail in item.details %}<div>{{ detail }}</div>{% endfor %}
@@ -114,7 +115,7 @@
       </section>
       <section>
         <h2>本人最近 15 次运行</h2>
-        <ul>{% for item in recent %}<li><a href="?run={{ item.pk }}">{{ item.created|date:"Y-m-d H:i:s" }} · {{ item.label }} · {{ item.state }}</a></li>{% empty %}<li>暂无运行记录。</li>{% endfor %}</ul>
+        <ul class="process-timeline">{% for item in recent %}<li><a href="?run={{ item.pk }}">{{ item.created|date:"Y-m-d H:i:s" }} · {{ item.label }} · {{ item.state }}</a></li>{% empty %}<li>暂无运行记录。</li>{% endfor %}</ul>
       </section>
     {% endif %}
   </main>

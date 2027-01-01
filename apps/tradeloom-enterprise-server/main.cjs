@@ -81,6 +81,9 @@ function openServerWindow(backend, options = {}) {
   let busy = null
   const releaseTray = desktopTray?.watch(win, () => !startupSignal?.aborted)
   win.trayExitBusy = () => Boolean(busy && busy !== 'status')
+  const pinnedSetup = Boolean(presentation && setupFeedback && !localOwner)
+  let setupShown = !pinnedSetup
+  const setupReady = () => !pinnedSetup || (setupShown && !startupSignal.aborted && presentation.isPlaced(win))
   let autoStartFreshHintPending = autoStartFresh === true
   let initialSetupStateHintPending = validIncompleteSetupState(initialSetupState)
   const wc = win.webContents
@@ -107,6 +110,7 @@ function openServerWindow(backend, options = {}) {
     if (win.isDestroyed() || event.sender !== wc || event.senderFrame !== wc.mainFrame || event.senderFrame.url !== pageUrl) {
       return { ok: false, message: '当前页面不能管理服务器。' }
     }
+    if (!setupReady()) return { ok: false, message: '尚未确认副屏上的服务器设置窗口。' }
     try { payloadFor(action, input) }
     catch { return { ok: false, message: '操作或输入不符合服务器工作台要求。' } }
     if (busy) return { ok: false, message: '已有操作正在进行。' }
@@ -195,9 +199,17 @@ function openServerWindow(backend, options = {}) {
   }
   function present() {
     if (!loaded || !painted || failed || startupSignal.aborted || win.isDestroyed()) return
-    wc.on('did-finish-load', sendHint)
+    // A fresh hint can start installation. Withhold it and IPC until the
+    // inactive secondary window has passed both placement checks.
+    if (pinnedSetup) {
+      try { presentation.show(win) }
+      catch { failSetup(); return }
+      if (failed || startupSignal.aborted || win.isDestroyed()) return
+      setupShown = true
+    }
+    wc.on('did-finish-load', () => { if (setupReady()) sendHint() })
     sendHint()
-    showWindow(win)
+    if (!pinnedSetup) showWindow(win)
     finish()
   }
   function onPaint() { painted = true; present() }
@@ -968,7 +980,7 @@ async function start() {
   const localOwner = edition === 'local-owner'
   app.setName(localOwner ? 'TradeLoom Local Owner' : 'TradeLoom Enterprise Server Workbench')
   if (secondaryRequested) {
-    try { presentation = startupPresentation(process.argv, () => require('electron').screen) }
+    try { presentation = startupPresentation(process.argv, () => require('electron').screen, { pinServer: !localOwner }) }
     catch { app.exit(64); return }
     app.on('browser-window-focus', () => presentation.setInteractive(true))
     app.on('browser-window-blur', () => presentation.setInteractive(false))
@@ -1041,6 +1053,8 @@ async function start() {
     })
     const open = (origin, show) => openLocalConsole(origin, show, openWorkbench, openClientEndpoint, resumeSignIn, backend, edition)
     async function resumeSignIn() {
+      // Bind the secondary before the status request, even if the splash never appears.
+      if (presentation && !localOwner) presentation.options(940, 710, 450, 500)
       const feedback = startupFeedback(localOwner)
       if (localOwner) {
         try {

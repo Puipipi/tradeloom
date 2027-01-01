@@ -1,8 +1,8 @@
 {% load l10n %}
 {% with total=first|add:second %}
-  {% if metric %}<a class="jr-metric" id="jr-{{ metric }}" href="{{ ops }}?report=risks&amp;reminder={{ metric }}&amp;asof={{ asof|date:'Y-m-d' }}">{% endif %}
+  {% if metric %}<a class="jr-metric" id="jr-{{ metric }}" aria-label="{{ title }} {{ total }} {{ unit }}，查看明细" href="{{ ops }}?report=risks&amp;reminder={{ metric }}&amp;asof={{ asof|date:'Y-m-d' }}">{% endif %}
   <span class="jr-title">
-    <svg class="jr-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <svg class="jr-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
       {% if icon == "truck" %}
         <path d="M3 17H2V5h12v12H8m6-9h4l4 5v4h-1m-5 0h-2"/><circle cx="5.5" cy="17" r="2.5"/><circle cx="18.5" cy="17" r="2.5"/>
       {% elif icon == "people" %}
@@ -12,20 +12,20 @@
       {% endif %}
     </svg>
     <b>{{ title }}</b>
-    <span><strong class="jr-value">{{ total }}</strong> {{ unit }}</span>
+    <span class="jr-amount"><strong class="jr-value">{{ total }}</strong> {{ unit }}</span>
   </span>
   {% if metric %}</a>{% endif %}
   <span class="jr-chart" role="{% if metric %}group{% else %}img{% endif %}" aria-label="{{ first_label }} {{ first }} · {{ second_label }} {{ second }}">
-    {% if metric %}<a class="jr-subtotal" id="jr-{{ metric }}-{{ first_scope }}" href="{{ ops }}?report=risks&amp;reminder={{ metric }}&amp;segment={{ first_scope }}&amp;asof={{ asof|date:'Y-m-d' }}">{% endif %}
+    {% if metric %}<a class="jr-subtotal" id="jr-{{ metric }}-{{ first_scope }}" aria-label="{{ title }} · {{ first_label }} {{ first }} {{ unit }}" href="{{ ops }}?report=risks&amp;reminder={{ metric }}&amp;segment={{ first_scope }}&amp;asof={{ asof|date:'Y-m-d' }}">{% endif %}
     <span>{{ first_label }}</span>
-    <svg aria-hidden="true" viewBox="0 0 {{ total|default:1|unlocalize }} 1" preserveAspectRatio="none">
+    <svg aria-hidden="true" focusable="false" viewBox="0 0 {{ total|default:1|unlocalize }} 1" preserveAspectRatio="none">
       {% if first %}<rect class="jr-fill" width="{{ first|unlocalize }}" height="1"/>{% endif %}
     </svg>
     <b>{{ first }}</b>
     {% if metric %}</a>{% endif %}
-    {% if metric %}<a class="jr-subtotal" id="jr-{{ metric }}-{{ second_scope }}" href="{{ ops }}?report=risks&amp;reminder={{ metric }}&amp;segment={{ second_scope }}&amp;asof={{ asof|date:'Y-m-d' }}">{% endif %}
+    {% if metric %}<a class="jr-subtotal" id="jr-{{ metric }}-{{ second_scope }}" aria-label="{{ title }} · {{ second_label }} {{ second }} {{ unit }}" href="{{ ops }}?report=risks&amp;reminder={{ metric }}&amp;segment={{ second_scope }}&amp;asof={{ asof|date:'Y-m-d' }}">{% endif %}
     <span>{{ second_label }}</span>
-    <svg aria-hidden="true" viewBox="0 0 {{ total|default:1|unlocalize }} 1" preserveAspectRatio="none">
+    <svg aria-hidden="true" focusable="false" viewBox="0 0 {{ total|default:1|unlocalize }} 1" preserveAspectRatio="none">
       {% if second %}<rect class="jr-fill" width="{{ second|unlocalize }}" height="1"/>{% endif %}
     </svg>
     <b>{{ second }}</b>

@@ -1,3 +1,194 @@
+/* Keep the live surface stationary. Only its frame and the actual split
+   handle change while the host computes the final guest bounds. */
+#grid > .panel {
+  background:var(--tl-panel,var(--bg-panel));
+  border-color:var(--tl-line,var(--border));
+  border-radius:6px;
+}
+#grid > .panel:has(> .panel-header :focus-visible),
+#grid > .panel:is(.panel-expanded,.pi-maximized) {
+  border-color:color-mix(in srgb,var(--tl-cyan,var(--accent)) 58%,var(--tl-line,var(--border)));
+}
+#grid > .panel.panel-expanded {
+  animation:none;
+  box-shadow:0 10px 28px var(--surface-shadow);
+}
+#grid > .panel:is(.tl-panel-lift,.pi-tab-dragging,.snap-target) { border-color:var(--tl-cyan,var(--accent)); }
+#grid > .panel > .panel-header {
+  --pane-ink:var(--tl-text,var(--text));
+  --pane-soft:var(--tl-muted,var(--text-dim));
+  --pane-edge:var(--tl-line,var(--line));
+  --pane-highlight:var(--tl-cyan,var(--accent));
+  --pane-surface:var(--tl-raised,var(--bg-panel-hover));
+  color:var(--tl-text,var(--text));
+  background:linear-gradient(180deg,color-mix(in srgb,var(--tl-blue,var(--accent)) 7%,var(--pane-surface)),var(--tl-panel,var(--bg-panel)));
+  border-color:var(--pane-edge);
+}
+/* Shared chrome only. The host owns header height and all body rectangles. */
+#grid > .panel > .panel-header .panel-title {
+  color:var(--pane-ink);
+  font-weight:600;
+  letter-spacing:.015em;
+}
+#grid > .panel > .panel-header :is(.grip,.panel-sub,.icon-control,.panel-expand svg) {
+  color:var(--pane-soft);
+}
+#grid > .panel > .panel-header :is(.panel-expand,.icon-control) {
+  border-radius:5px;
+  background-color:transparent;
+  box-shadow:inset 0 0 0 1px transparent;
+}
+#grid > .panel > .panel-header :is(.panel-expand,.icon-control):enabled:is(:hover,:focus-visible),
+#grid > .panel > .panel-header :is(.icon-control,.panel-expand):is([aria-expanded=true],[aria-pressed=true]) {
+  color:var(--pane-highlight);
+  background-color:color-mix(in srgb,var(--pane-highlight) 10%,var(--pane-surface));
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--pane-highlight) 40%,var(--pane-edge));
+}
+#grid > .panel > .panel-header .panel-expand:is(:hover,:focus-visible,[aria-pressed=true]) svg,
+#grid > .panel > .panel-header:hover .grip { color:var(--pane-highlight); }
+#grid > .panel > .panel-header :is(.pi-close,.business-assistant-tab-close):enabled:is(:hover,:focus-visible) {
+  color:var(--tl-pink,var(--danger));
+  background-color:color-mix(in srgb,currentColor 12%,var(--pane-surface));
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,currentColor 35%,transparent);
+}
+#grid > .panel > .panel-header button:focus-visible {
+  outline:2px solid var(--tl-focus,var(--accent));
+  outline-offset:-2px;
+}
+#grid > .panel > .panel-header :is(.icon-control,.panel-expand):disabled {
+  opacity:.48;
+  cursor:default;
+}
+/* Keep restoration on the stock role-filtered panel menu. A background
+   tab isn't closed. Derive this cue directly from the current grid without
+   another observer, measuring a guest, or scheduling a layout pass. */
+#grid:has(> .panel.pi-closed) > .panel > .panel-header > .pi-tab-add {
+  color:var(--tl-gold,var(--accent));
+  background-color:color-mix(in srgb,currentColor 9%,var(--pane-surface));
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,currentColor 38%,var(--pane-edge));
+}
+@container (min-width:520px) {
+  #grid:has(> .panel.pi-closed) > .panel > .panel-header > .pi-tab-add {
+    width:auto;
+    gap:.32em;
+    padding-inline:.5em;
+    white-space:nowrap;
+  }
+  #grid:has(> .panel.pi-closed) > .panel > .panel-header > .pi-tab-add::after {
+    content:"恢复面板";
+    font:600 var(--tl-tool-size,11px)/1 var(--ui-font,sans-serif);
+  }
+}
+/* A tab is selected only by the underlying panel or assistant renderer.
+   Hover is a preview cue, never a check mark or a running-state indicator. */
+#grid > .panel > .panel-header :is(.pi-component-tabs,.business-assistant-tabs) {
+  overscroll-behavior-inline:contain;
+  scrollbar-width:none;
+}
+#grid > .panel > .panel-header .pi-component-tabs { overflow-y:hidden; }
+#grid > .panel > .panel-header :is(.pi-component-tabs,.business-assistant-tabs) [role=tab] {
+  box-sizing:border-box;
+  color:var(--pane-soft);
+  font-size:var(--tl-caption-size,var(--ui-font-title-size,11.5px));
+  font-weight:500;
+  line-height:1.35;
+  border-radius:5px 5px 2px 2px;
+  background-color:transparent;
+  border-bottom:2px solid transparent;
+}
+#grid > .panel > .panel-header :is(.pi-component-tabs,.business-assistant-tabs) [role=tab]:hover {
+  color:var(--pane-ink);
+  background-color:color-mix(in srgb,var(--tl-blue,var(--accent)) 10%,var(--pane-surface));
+}
+#grid > .panel > .panel-header :is(.pi-component-tabs,.business-assistant-tabs) [role=tab][aria-selected=true] {
+  color:var(--pane-ink);
+  background:linear-gradient(180deg,color-mix(in srgb,var(--tl-blue,var(--accent)) 17%,var(--pane-surface)),var(--pane-surface));
+  box-shadow:inset 0 1px 0 var(--pane-edge);
+  font-weight:600;
+  border-bottom-color:var(--pane-highlight);
+}
+#grid > .panel > .panel-header .pi-component-tabs:has(.tl-tab-line) [role=tab][aria-selected=true] {
+  border-bottom-color:transparent;
+}
+#grid > .panel > .panel-header .pi-component-tabs [data-drop-edge=before] { box-shadow:inset 2px 0 var(--pane-highlight); }
+#grid > .panel > .panel-header .pi-component-tabs [data-drop-edge=after] { box-shadow:inset -2px 0 var(--pane-highlight); }
+#grid > .panel > .panel-header .business-assistant-tabs {
+  --pane-highlight:var(--tl-purple,var(--accent));
+  overflow-x:auto;
+}
+#grid > .panel > .panel-header .business-assistant-tabs-scroll {
+  scrollbar-width:none;
+  overscroll-behavior-inline:contain;
+}
+#grid > .panel > .panel-header .business-assistant-tab-current {
+  background-color:color-mix(in srgb,var(--tl-purple,var(--accent)) 9%,var(--pane-surface));
+  border-radius:5px;
+}
+#grid > .panel > .panel-header .business-assistant-tab-close {
+  color:var(--pane-soft);
+  border-radius:4px;
+}
+@container (max-width:440px) {
+  /* One scroll area rather than a second, squeezed viewport between seats. */
+  #grid > .panel > .panel-header .business-assistant-tabs-scroll {
+    flex:none;
+    overflow:visible;
+  }
+  #grid > .panel > .panel-header .business-assistant-tab-current { flex:none; }
+}
+@container (min-width:441px) {
+  #grid > .panel > .panel-header .business-assistant-tabs-scroll:not(:empty) { min-width:min(28%,6em); }
+}
+#grid > .panel > .panel-header :is(.icon-control,[role=tab],.panel-expand):enabled:active {
+  background-color:color-mix(in srgb,var(--pane-highlight) 17%,var(--pane-surface));
+}
+@media (prefers-reduced-motion:no-preference) {
+  html:not(.reduce-motion) #grid > .panel > .panel-header :is(.business-assistant-tabs button,.panel-expand) {
+    transition:background-color .12s ease-out,box-shadow .12s ease-out,border-color .12s ease-out;
+  }
+}
+/* Panel popovers are body children above native views. Keep their positioning,
+   keyboard ownership, checked text and hit boxes in the existing controller. */
+.pi-menu:is([aria-label="面板操作"],[aria-label="本场景面板"],.business-assistant-menu) {
+  color:var(--tl-text,var(--text));
+  border-color:var(--tl-line,var(--line-2));
+  background:var(--tl-panel,var(--bg-panel));
+  scrollbar-color:var(--tl-line,var(--line-2)) transparent;
+}
+.pi-menu:is([aria-label="面板操作"],[aria-label="本场景面板"],.business-assistant-menu) .pi-menu-item:enabled:is(:hover,:focus-visible) {
+  color:var(--tl-cyan,var(--accent));
+  background:color-mix(in srgb,currentColor 10%,var(--tl-raised,var(--bg-panel-hover)));
+}
+.pi-menu:is([aria-label="面板操作"],[aria-label="本场景面板"],.business-assistant-menu) .pi-menu-item:focus-visible {
+  outline:2px solid var(--tl-focus,var(--accent));
+  outline-offset:-2px;
+}
+.pi-menu:is([aria-label="面板操作"],[aria-label="本场景面板"],.business-assistant-menu) :is(.pi-menu-item:disabled,.source-assistant-empty) {
+  color:var(--tl-muted,var(--text-dim));
+  background:transparent;
+  cursor:default;
+}
+#grid > .panel:is(.tl-panel-lift,.pi-tab-dragging,.snap-target) > .panel-header {
+  background:color-mix(in srgb,var(--tl-cyan,var(--accent)) 10%,var(--tl-raised,var(--bg-panel)));
+}
+#grid > .panel:is(.pi-maximized,.panel-expanded) > .panel-header {
+  box-shadow:inset 2px 0 var(--tl-cyan,var(--accent));
+}
+#grid > .panel.panel-anim::after {
+  /* Avoid a moving wash over the document while its edge is moving. */
+  content:none;
+}
+.pi-resize-layer .pi-resize-handle::after {
+  background:var(--tl-cyan,var(--accent));
+  box-shadow:0 0 0 1px var(--tl-panel,var(--bg-panel));
+}
+.pi-grid-resizing .pi-resize-layer .pi-resize-handle[data-active="true"]::after {
+  box-shadow:0 0 0 1px var(--tl-panel,var(--bg-panel)),0 0 8px var(--tl-cyan,var(--accent));
+}
+html:not(.reduce-motion) .pi-resize-layer .pi-resize-handle::after {
+  transition:opacity .1s ease-out,box-shadow .12s ease-out;
+}
+
 /* A drawn outline and a location thumbnail stay visible around native views. */
 .panel.tl-panel-lift,.panel.pi-tab-dragging{
   border-color:var(--accent);box-shadow:0 6px 20px var(--surface-shadow),0 0 0 2px var(--accent-soft);cursor:grabbing;
@@ -28,7 +219,7 @@
 }
 .pi-component-tabs{position:relative}
 .pi-component-tabs:has(.tl-tab-line) button[aria-selected="true"]{border-bottom-color:transparent}
-.tl-tab-line{position:absolute;bottom:0;height:2px;pointer-events:none;background:var(--accent);transform-origin:left center}
+.tl-tab-line{position:absolute;bottom:0;height:2px;pointer-events:none;background:var(--tl-cyan,var(--accent));transform-origin:left center}
 .pi-component-tabs [data-drop-edge="before"]{box-shadow:inset 2px 0 var(--accent)}
 .pi-component-tabs [data-drop-edge="after"]{box-shadow:inset -2px 0 var(--accent)}
 html:not(.reduce-motion) :is(.tl-drop-preview,.panel-drop-hint,.pi-tab-split-preview){animation:tl-drop-in 100ms ease-out}
@@ -49,6 +240,15 @@ html:not(.reduce-motion) :is(.tl-drop-preview,.panel-drop-hint,.pi-tab-split-pre
 html:not(.reduce-motion) .tl-drag-chip { animation:tl-drag-lift .12s ease-out; }
 html:not(.reduce-motion) .pi-tab-split-preview { transition:left .12s,top .12s,width .12s,height .12s; }
 @keyframes tl-drag-lift { from { opacity:.35; scale:.93; } to { opacity:1; scale:1; } }
+
+html.reduce-motion :is(.pi-tab-split-preview,.tl-drag-chip,.tl-drop-preview,.panel-drop-hint),
+html.reduce-motion #grid > .panel > .panel-header :is(button,svg),
+html.reduce-motion .pi-resize-layer .pi-resize-handle::after { transition:none; animation:none; }
+@media (prefers-reduced-motion:reduce) {
+  html:not(.reduce-motion) :is(.pi-tab-split-preview,.tl-drag-chip,.tl-drop-preview,.panel-drop-hint),
+  html:not(.reduce-motion) #grid > .panel > .panel-header :is(button,svg),
+  html:not(.reduce-motion) .pi-resize-layer .pi-resize-handle::after { transition:none; animation:none; }
+}
 
 .tl-drag-chip.tl-drag-in-header{position:absolute;top:2px;bottom:2px;max-width:85%;padding:0 8px;font-size:12px;z-index:4;box-shadow:none}
 .panel-header > .panel-drop-hint{background:var(--panel-header);color:var(--text)}

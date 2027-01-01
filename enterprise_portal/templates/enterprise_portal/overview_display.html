@@ -10,20 +10,20 @@
 </head>
 <body>
 <main class="overview-display">
-  <header>
+  <header class="od-header">
     <h1>工作总览 · 隐私展示</h1>
     <p>每项只说明是否存在符合条件的记录。各项可能来自不同业务，不能据此判断完成情况。</p>
     <p class="sharing"><strong>请只分享此窗格。</strong>建议截取本页区域。其他窗口可能显示真实业务资料。切换场景、刷新工作台或返回前请先停止共享。</p>
   </header>
-  <div class="groups">
+  <div class="groups" role="group" aria-label="各业务环节的记录状态">
     {% for title, items in rows|slice:":3" %}
-    <section>
-      <h2>{{ title|force_escape }}</h2>
+    <section aria-labelledby="od-step-{{ forloop.counter }}">
+      <h2 id="od-step-{{ forloop.counter }}">{{ title|force_escape }}</h2>
       <dl>
         {% for label, present in items|slice:":6" %}
         <div>
           <dt>{{ label|force_escape }}</dt>
-          <dd>{% if present %}<b>有记录</b>{% else %}暂无记录{% endif %}</dd>
+          <dd{% if present %} class="od-present"{% endif %}>{% if present %}<b>有记录</b>{% else %}暂无记录{% endif %}</dd>
         </div>
         {% endfor %}
       </dl>

@@ -6,20 +6,24 @@
   <title>预览工作流工单</title>
   <style>
     :root { color-scheme:light dark; font:14px/1.5 system-ui,sans-serif;
-      --edge:light-dark(#d7dde7,#343d51); --paper:light-dark(#fff,#131722);
-      --ink:light-dark(#1f2937,#e6e8ee); --muted:light-dark(#505e73,#b2bcd0);
-      --panel:light-dark(#f5f7fa,#0b0d12); --accent:light-dark(#2456cb,#a7c4ff) }
+      --edge:var(--tl-line,light-dark(#c5d1e5,#5876be55)); --paper:var(--tl-panel,light-dark(#fff,#060a16));
+      --ink:var(--tl-text,light-dark(#172843,#e9efff)); --muted:var(--tl-muted,light-dark(#526385,#9aa7c8));
+      --panel:var(--tl-raised,light-dark(#f4f7fd,#0a1122)); --accent:var(--tl-cyan,light-dark(#006082,#63d8ff));
+      --step:var(--tl-purple,light-dark(#634495,#b195ff)); --send:var(--tl-blue,light-dark(#215ea6,#6fb3ff)) }
     * { box-sizing:border-box }
-    body { display:grid; grid-template-rows:auto auto minmax(5em,1fr) auto auto;
+    body { display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:auto auto minmax(5em,1fr) auto auto;
       gap:8px; height:100vh; margin:0; padding:14px 16px;
       color:var(--ink); background:var(--paper) }
     header,footer { display:flex; align-items:center; gap:8px; flex-wrap:wrap }
     header { justify-content:space-between }
     header strong { font-size:16px }
-    header span { color:var(--accent); font-weight:600 }
+    header span { color:var(--accent); font-weight:600; font-size:13px }
+    header { border-bottom:1px solid var(--edge); padding-block-end:7px }
+    body > * { min-width:0; overflow-wrap:anywhere }
+    [data-preview-message] { border-inline-start:2px solid var(--step); padding-inline-start:9px }
     p { margin:0; color:var(--muted); font-size:13px }
     [hidden] { display:none !important }
-    .mode { display:flex; align-items:center; justify-content:space-between; gap:8px }
+    .mode { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap }
     .mode button { background:transparent; border:0; color:var(--accent); padding:3px 6px }
     .mode:has(button[hidden]) { display:none }
     body:has(.mode button[hidden]) { grid-template-rows:auto minmax(5em,1fr) auto auto }
@@ -31,9 +35,10 @@
     h3 { font-size:14px; margin:8px 0 3px; border-top:1px solid var(--edge); padding-top:7px }
     ol { list-style:none; counter-reset:step; margin-top:6px }
     ol li { counter-increment:step; display:grid; grid-template-columns:24px minmax(0,1fr) auto;
-      align-items:start; gap:2px 8px; padding:5px 0 }
+      align-items:start; gap:2px 8px; padding:7px 0 }
+    ol li + li { border-block-start:1px solid var(--edge) }
     ol li::before { content:counter(step); background:var(--paper); border:1px solid var(--edge);
-      font:600 12px/20px system-ui,sans-serif; border-radius:6px; text-align:center; color:var(--accent) }
+      font:600 12px/20px system-ui,sans-serif; border-radius:6px; text-align:center; color:var(--step) }
     li strong,li p,ul li { white-space:pre-wrap }
     li span { border-radius:5px; padding:1px 7px; font-size:13px; color:var(--accent);
       background:color-mix(in srgb,var(--accent) 9%,var(--paper)) }
@@ -45,10 +50,21 @@
     button { padding:5px 12px; font:inherit; background:var(--paper); color:inherit;
       border:1px solid var(--edge); border-radius:6px; cursor:pointer }
     button:enabled:hover { background:var(--panel) }
-    button[data-send]:enabled { background:#2558cd; color:white; border-color:transparent }
-    button[data-send]:enabled:hover { background:#1945ad }
+    footer button { min-height:34px; font-weight:600 }
+    button[data-send]:enabled { background:var(--send); color:light-dark(white,#04070f); border-color:transparent }
+    button[data-send]:enabled:hover { background:color-mix(in srgb,var(--send) 85%,light-dark(#04070f,white)) }
     button:disabled { opacity:.65; cursor:default }
-    :focus-visible { outline:2px solid var(--accent); outline-offset:2px }
+    :focus-visible { outline:2px solid var(--tl-focus,var(--accent)); outline-offset:2px }
+    @media (prefers-reduced-motion:no-preference) {
+      button { transition:background-color .14s ease,border-color .14s ease }
+      section:not([hidden]) { animation:reveal .15s ease-out }
+    }
+    @keyframes reveal { from { opacity:.55; transform:translateY(-3px) } }
+    @media (pointer:coarse) { button,footer button { min-height:44px } }
+    @media (max-height:410px) {
+      .preview-notice { max-height:24vh; overflow:auto; scrollbar-gutter:stable }
+      header { padding-block-end:3px }
+    }
     @media (max-height:340px) {
       body { padding:7px 10px; gap:4px }
       button { padding-block:3px }
@@ -58,7 +74,8 @@
       header { gap:2px }
       header strong { font-size:15px }
       header span { font-size:13px }
-      ol li { gap:2px 5px }
+      ol li { gap:2px 5px; grid-template-columns:24px minmax(0,1fr) }
+      ol li span { grid-column:2; justify-self:start }
     }
   </style>
 </head>
@@ -70,7 +87,7 @@
   </div>
   <section data-outline aria-label="节点与依赖" tabindex="0" hidden></section>
   <textarea id="original" aria-label="将发送的工作流工单" readonly></textarea>
-  <p data-preview-message role="status">工单不会自动附上交接草稿、项目记忆或本地文件。新会话首轮可能另读本场景已保存的交接。确认后尝试排队。切换场景或刷新可能隐藏核对入口，重发前请先点「取消」，到「中心助手」核对原会话。助手未就绪或无回执时，将尝试复制工单并覆盖剪贴板。</p>
+  <div class="preview-notice" tabindex="0" role="region" aria-label="发送前须知"><p data-preview-message role="status">工单不会自动附上交接草稿、项目记忆或本地文件。新会话首轮可能另读本场景已保存的交接。确认后尝试排队。切换场景或刷新可能隐藏核对入口，重发前请先点「取消」，到「中心助手」核对原会话。助手未就绪或无回执时，将尝试复制工单并覆盖剪贴板。</p></div>
   <footer>
     <button type="button" data-cancel autofocus>取消</button>
     <button type="button" data-send disabled>确认发送工单</button>

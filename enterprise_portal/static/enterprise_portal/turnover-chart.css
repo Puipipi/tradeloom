@@ -1,31 +1,57 @@
-/* Only the monthly owner chart moves into the top layer. */
+/* The native dialog moves the same month controls, comparison rings and links. */
 .turnover-chart {
-  max-inline-size: 760px;
+  --tc-panel: var(--tl-panel, var(--panel));
+  --tc-raised: var(--tl-raised, var(--soft));
+  --tc-rule: var(--tl-line, var(--border));
+  --tc-ink: var(--tl-text, var(--text));
+  --tc-muted: var(--tl-muted, var(--dim));
+  --tc-link: var(--tl-cyan, var(--accent));
+  --tc-focus: var(--tl-focus, var(--accent));
+  min-inline-size: 0;
+  max-inline-size: 100%;
   margin-block: 1rem;
+  color: var(--tc-ink);
+  font-variant-numeric: tabular-nums;
+}
+.turnover-chart__content {
+  container: turnover / inline-size;
+  min-inline-size: 0;
+  color: var(--tc-ink);
+  background: var(--tc-panel);
+  border: 1px solid var(--tc-rule);
+  border-radius: .65rem;
 }
 .turnover-chart [hidden], .turnover-chart__dialog:not([open]),
 .turnover-chart__restore, .turnover-chart__dialog .turnover-chart__expand { display: none; }
 .turnover-chart__dialog .turnover-chart__restore { display: inline; }
-
 .turnover-chart__bar {
   display: flex;
   flex-wrap: wrap;
+  justify-content: space-between;
   align-items: center;
   gap: .5rem 1rem;
-  padding: .5rem;
-  border-radius: 8px;
-  background: var(--soft);
-  font-variant-numeric: tabular-nums;
+  padding: .55rem .75rem;
+  border-block-end: 1px solid var(--tc-rule);
+  border-radius: .62rem .62rem 0 0;
+  background: var(--tc-raised);
+  overflow-wrap: anywhere;
 }
 .turnover-chart__bar [data-chart-toggle] {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: .55em;
-  min-height: 44px;
+  min-block-size: 44px;
+  max-inline-size: 100%;
+  white-space: normal;
   padding: .5em .8em;
-  color: var(--accent);
+  color: var(--tc-link);
+  background: var(--tc-panel);
+  border: 1px solid var(--tc-rule);
+  border-radius: .45rem;
   font-weight: 600;
 }
+.turnover-chart__bar [data-chart-toggle]:hover { border-color: currentColor; }
 .turnover-chart__bar [data-chart-toggle]::before {
   content: "";
   border: .38em solid transparent;
@@ -40,29 +66,49 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
+  min-inline-size: 0;
+  max-inline-size: 100%;
   gap: .5em;
-  margin: 0 0 0 auto;
+  margin: 0;
+  color: var(--tc-muted);
 }
-.turnover-chart__bar select { font-variant-numeric: tabular-nums; }
+.turnover-chart__bar select {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  font-variant-numeric: tabular-nums;
+}
 .turnover-chart__plot {
+  min-inline-size: 0;
   overflow: auto;
+  overscroll-behavior-inline: contain;
   padding: .5rem;
   scroll-padding: .5rem;
+  scrollbar-color: var(--tc-muted) var(--tc-panel);
 }
 .trade .turnover-chart .retail-trend {
   margin: 0;
-  max-width: none;
+  max-inline-size: none;
+  color: var(--tc-muted);
 }
-.turnover-chart svg { min-inline-size: 36rem; }
+.turnover-chart svg { display: block; min-inline-size: 36rem; }
+.turnover-chart svg path[fill="none"] { stroke: var(--tl-blue, var(--tc-link)); }
+.turnover-chart svg a { color: var(--tc-link); }
+.turnover-chart svg a circle[fill="none"] { stroke: var(--tl-gold, var(--tc-link)); }
+.turnover-chart svg a:is(:hover,:focus-visible) circle[r="4"],
 .turnover-chart [data-highlight] {
-  stroke: var(--accent);
-  stroke-width: 4;
-  fill: var(--panel);
-  r: 8px;
+  stroke: var(--tl-gold, var(--tc-link));
+  stroke-width: 3;
+  fill: var(--tc-panel);
+  r: 7px;
 }
-.turnover-chart svg a:focus-visible { outline-offset: -1px; }
-
-/* Native modal inertness covers clicks and focus. Lock document scrolling too. */
+.turnover-chart :is(a,button,select,.turnover-chart__plot):focus-visible {
+  outline: 2px solid var(--tc-focus);
+  outline-offset: -2px;
+}
+@container turnover (max-width: 31rem) {
+  .turnover-chart__bar { display: grid; grid-template-columns: minmax(0,1fr); }
+  .turnover-chart__bar select { width: 100%; }
+}
 html.turnover-chart-open, html.turnover-chart-open body {
   overflow: hidden;
   overscroll-behavior: none;
@@ -70,6 +116,7 @@ html.turnover-chart-open, html.turnover-chart-open body {
 .turnover-chart__dialog {
   position: fixed;
   inset: 0;
+  box-sizing: border-box;
   margin: auto;
   width: calc(100vw - 1.5rem);
   height: calc(100vh - 1.5rem);
@@ -79,26 +126,34 @@ html.turnover-chart-open, html.turnover-chart-open body {
   overflow: auto;
   overscroll-behavior: contain;
   padding: clamp(.5rem, 1.5vw, 1.5rem);
-  color: var(--text);
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 12px;
+  color: var(--tc-ink);
+  background: var(--tc-panel);
+  border: 1px solid var(--tc-rule);
+  border-radius: .8rem;
 }
-.turnover-chart__dialog::backdrop { background: rgb(9 18 36 / 54%); }
+.turnover-chart__dialog::backdrop { background: rgb(4 7 15 / 66%); }
 .turnover-chart__dialog .turnover-chart__content {
   display: grid;
-  grid-template-rows: auto minmax(6rem, 1fr);
-  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(6rem,1fr);
+  grid-template-columns: minmax(0,1fr);
   height: 100%;
-  gap: .75rem;
+  border: 0;
 }
 .turnover-chart__dialog .turnover-chart__plot {
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
+  grid-template-columns: minmax(0,1fr);
   align-items: safe center;
   overscroll-behavior: contain;
 }
 .turnover-chart__dialog svg { min-inline-size: 52rem; }
+@media (prefers-reduced-motion: reduce) {
+  .turnover-chart__plot { scroll-behavior: auto; }
+  .turnover-chart :is(button,circle) { transition: none; }
+}
+@media (forced-colors: active) {
+  .turnover-chart svg a { color: LinkText; }
+  .turnover-chart [data-highlight] { stroke: Highlight; }
+}
 @media print {
   .turnover-chart .turnover-chart__bar { display: none; }
   .turnover-chart__plot { overflow: visible; }

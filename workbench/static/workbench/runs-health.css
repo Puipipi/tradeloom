@@ -288,3 +288,145 @@ html[data-business-iframe="true"] .runs-event-scroll .timeline-item p { margin-b
 .enterprise-runs-layout .run-scope summary { cursor: pointer; color: var(--ink); }
 .enterprise-runs-layout .run-scope details { flex-basis: 100%; }
 .enterprise-runs-layout .run-scope details p { margin-block-start: 4px; }
+
+/* Plan, records and saved event history use the workbench palette at the user's scale. */
+:is(.tl-plan, .enterprise-runs-layout, .workflow-detail-layout) {
+  --run-paper: var(--tl-panel, var(--surface));
+  --run-edge: var(--tl-line, var(--line));
+  --run-ink: var(--tl-text, var(--ink));
+  --run-dim: var(--tl-muted, var(--muted));
+  --run-link: var(--tl-cyan, var(--accent));
+  --run-ready: var(--tl-green, light-dark(#106744, #75dfa8));
+  --run-queued: var(--tl-blue, light-dark(#215ea6, #6fb3ff));
+  --run-review: var(--tl-gold, light-dark(#855000, #f1b763));
+  --run-error: var(--tl-pink, light-dark(#ad205e, #ff5fb2));
+  --run-history: var(--tl-purple, light-dark(#6744a1, #b195ff));
+  min-inline-size: 0;
+}
+.tl-plan .plan-jumps,
+.workflow-detail-layout > .workflow-page-navigation {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .4em;
+  align-items: center;
+  min-width: 0;
+}
+.tl-plan .plan-jumps a,
+.enterprise-runs-layout .run-scope .run-open-plan,
+.enterprise-runs-layout .run-plan a,
+.enterprise-runs-layout .runs-filter-controls button,
+.workflow-detail-layout > .workflow-page-navigation a {
+  --tone: var(--run-link);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .45em;
+  min-height: 2.15em;
+  min-width: 0;
+  max-width: 100%;
+  padding: .28em .68em;
+  border: 1px solid color-mix(in srgb, var(--tone) 30%, var(--run-edge));
+  border-radius: 7px;
+  color: var(--tone);
+  background: color-mix(in srgb, var(--tone) 7%, var(--run-paper));
+  font: inherit;
+  font-weight: 550;
+  text-decoration: none;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.tl-plan .plan-jumps a[href="#plan-subtasks"],
+.enterprise-runs-layout [data-run-filters] [data-run-filter="active"] { --tone: var(--run-queued); }
+.tl-plan .plan-jumps a[href="#plan-reviews"],
+.enterprise-runs-layout [data-run-filters] [data-run-filter="attention"],
+.workflow-detail-layout > .workflow-page-navigation a[href="#reviews-heading"] { --tone: var(--run-review); }
+.tl-plan .plan-jumps a:last-child,
+.enterprise-runs-layout .run-plan a + span + a,
+.workflow-detail-layout > .workflow-page-navigation a[href="#workflow-event-log"] { --tone: var(--run-history); }
+.enterprise-runs-layout [data-run-filters] [data-run-filter="ended"] { --tone: var(--run-ready); }
+.enterprise-runs-layout [data-run-filters] [data-run-filter="other"] { --tone: var(--run-dim); }
+.tl-plan .plan-jumps b { font-variant-numeric: tabular-nums; }
+.tl-plan .plan-jumps a:hover,
+.enterprise-runs-layout :is(.run-open-plan, .run-plan a):hover,
+.enterprise-runs-layout .runs-filter-controls button:is(:hover, [aria-pressed="true"]),
+.workflow-detail-layout > .workflow-page-navigation a:hover {
+  background: color-mix(in srgb, var(--tone) 16%, var(--run-paper));
+  border-color: var(--tone);
+}
+.enterprise-runs-layout .runs-filter-controls button[aria-pressed="true"] {
+  box-shadow: inset 0 -3px var(--tone);
+  font-weight: 700;
+}
+.tl-plan :is(.plan-jumps a, .plan-attempt summary, .plan-attempt a):focus-visible,
+.enterprise-runs-layout :is(button, a, summary):focus-visible,
+.workflow-detail-layout > nav a:focus-visible,
+.workflow-detail-layout > details > summary:focus-visible {
+  outline: 2px solid var(--tl-focus, var(--run-link));
+  outline-offset: 2px;
+}
+.tl-plan :is(.workflow-create-panel, .state-card),
+.enterprise-runs-layout .runs-records {
+  min-width: 0;
+  background: var(--run-paper);
+  color: var(--run-ink);
+  border: 1px solid var(--run-edge);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.tl-plan .state-grid { align-items: start; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19em), 1fr)); }
+.tl-plan .state-card .compact-row { min-width: 0; padding-block: .62em; gap: .3em; }
+.tl-plan .state-card .compact-row > * { min-width: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.tl-plan :is(.plan-number, .muted-text), .enterprise-runs-layout .cell-subtitle { color: var(--run-dim); }
+.tl-plan :is(.plan-draft, .attempt-note) { color: var(--run-review); font-weight: 600; }
+.tl-plan .plan-attempt { border-inline-start: 2px solid var(--run-edge); padding-inline-start: .65em; }
+.tl-plan .plan-attempt[open] { border-color: var(--run-history); }
+.tl-plan .plan-attempt summary { color: var(--run-history); cursor: pointer; }
+.tl-plan .plan-attempt a { display: inline-block; padding-block: .25em; color: var(--run-link); }
+.tl-plan :is(h2, .state-card):target { text-decoration: underline; text-decoration-color: var(--run-link); text-underline-offset: .25em; }
+:is(.tl-plan, .enterprise-runs-layout) .status-pill { --status: var(--run-dim); }
+:is(.tl-plan, .enterprise-runs-layout) .status-pill:is(.queued, .running) { --status: var(--run-queued); }
+:is(.tl-plan, .enterprise-runs-layout) .status-pill:is(.succeeded, .completed) { --status: var(--run-ready); }
+:is(.tl-plan, .enterprise-runs-layout) .status-pill:is(.needs_review, .waiting_human, .pending, .submitted),
+.enterprise-runs-layout [data-run-check] .status-pill { --status: var(--run-review); }
+:is(.tl-plan, .enterprise-runs-layout) .status-pill:is(.failed, .rejected, .unavailable) { --status: var(--run-error); }
+:is(.tl-plan, .enterprise-runs-layout) .compact-row .status-pill,
+.enterprise-runs-layout #run-records-table .status-pill {
+  color: var(--status);
+  background: color-mix(in srgb, var(--status) 10%, var(--run-paper));
+  border: 1px solid color-mix(in srgb, var(--status) 26%, transparent);
+  white-space: normal;
+}
+.enterprise-runs-layout #run-records-table { width: 100%; min-width: 0; }
+.enterprise-runs-layout #run-records-table .run-problem { color: var(--run-review); }
+.enterprise-runs-layout #run-records-table [data-run-status="failed"] .run-problem { color: var(--run-error); }
+.enterprise-runs-layout .run-times > span, .workflow-detail-layout .workflow-events td:first-child {
+  border-inline-start: 2px solid var(--run-edge);
+  padding-inline-start: .65em;
+  font-variant-numeric: tabular-nums;
+}
+.enterprise-runs-layout .run-plan a { margin-block: .2em; }
+.enterprise-runs-layout #run-records-table tr:target {
+  outline: 2px solid var(--run-link);
+  outline-offset: -2px;
+  background: color-mix(in srgb, var(--run-link) 7%, var(--run-paper));
+}
+.workflow-detail-layout > .workflow-secondary-disclosure > summary { color: var(--run-ink); cursor: pointer; }
+.workflow-detail-layout > .workflow-secondary-disclosure[open] > summary { color: var(--run-link); }
+.workflow-detail-layout .workflow-events td { overflow-wrap: anywhere; white-space: normal; }
+@media (prefers-reduced-motion: no-preference) {
+  .tl-plan .plan-jumps a, .enterprise-runs-layout .runs-filter-controls button {
+    transition: border-color .14s ease, background-color .14s ease;
+  }
+  .tl-plan .plan-attempt[open] > div, .enterprise-runs-layout .run-scope details[open] > p {
+    animation: run-reveal .15s ease-out;
+  }
+}
+@keyframes run-reveal { from { opacity: .5; transform: translateY(-3px); } }
+@media (max-width: 420px) {
+  .tl-plan .plan-jumps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .enterprise-runs-layout .runs-filter-controls button { flex: 1 1 8em; }
+  .tl-plan .workflow-create-summary { flex-wrap: wrap; }
+}
+@media (pointer: coarse) {
+  .tl-plan .plan-jumps a, .enterprise-runs-layout :is(.run-plan a, .runs-filter-controls button, .run-open-plan) { min-height: 44px; }
+}

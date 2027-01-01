@@ -66,6 +66,50 @@
 @container (max-width: 21rem) {
   .erp-pick-preview { grid-column: 1 / -1; }
 }
+@media screen {
+  .trade .erp-selector {
+    padding: .55em .7em;
+    border: 1px solid var(--tl-line, var(--border));
+    border-radius: .55em;
+    background: var(--tl-raised, var(--panel));
+  }
+  .trade .erp-selector > summary::marker { color: var(--tl-cyan, var(--accent)); }
+  .erp-pick-grid > *, .erp-pick-tools > * { min-inline-size: 0; }
+  .erp-pick-list {
+    align-content: start;
+    margin-inline: 0;
+    margin-block-start: .25em;
+    background: var(--tl-panel, var(--panel));
+    border-radius: .4em;
+  }
+  .trade .erp-selector button {
+    border-color: var(--tl-line, var(--border));
+    line-height: 1.4;
+    text-align: start;
+    padding: .4em .6em;
+  }
+  .trade .erp-selector button:is(:hover,:focus-visible) { border-color: var(--tl-cyan, var(--accent)); }
+  .trade .erp-selector button[aria-pressed="true"] {
+    color: var(--tl-text, var(--text));
+    border-color: var(--tl-blue, var(--accent));
+    background: var(--soft);
+    box-shadow: inset .18em 0 var(--tl-blue,var(--accent));
+  }
+  .trade .erp-selector.is-compact .erp-pick-list button { padding-inline: 0; text-align: center; }
+  .trade .erp-pick-preview { border-color: var(--tl-line,var(--border)); }
+  .trade .erp-pick-preview label { gap: .5em; }
+  .trade .erp-pick-preview input { flex: none; }
+  .trade .erp-pick-list .is-marked::after { color: var(--tl-green,var(--accent)); }
+  .trade [data-selector-warning] { color: var(--tl-gold,var(--text)); }
+  @container (max-width: 21rem) {
+    .erp-pick-grid { gap: .45rem; }
+    .erp-selector.is-compact .erp-pick-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+    .trade .erp-pick-preview { border-inline-start: 0; border-block-start: 1px solid var(--tl-line,var(--border)); }
+  }
+}
+@media (forced-colors: active) {
+  .trade .erp-selector button[aria-pressed="true"] { border: 2px solid Highlight; }
+}
 @media print {
   .trade .erp-selector, .trade [data-selector-warning] { display: none; }
 }

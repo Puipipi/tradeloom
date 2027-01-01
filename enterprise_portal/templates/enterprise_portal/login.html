@@ -1,20 +1,20 @@
 {% load static %}
 <!doctype html>
 <html lang="zh-Hans">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>织贸企业服务登录</title><link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}"><link rel="stylesheet" href="{% static 'enterprise_portal/portal.css' %}"></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>织贸企业服务登录</title><link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}?v=portal-ui2"><link rel="stylesheet" href="{% static 'enterprise_portal/portal.css' %}?v=portal-ui2"></head>
 <body class="portal portal-login">
-  <main class="login-panel">
+  <main class="login-panel" aria-labelledby="login-title">
     <header class="login-heading">
-      <h1>{% if email_step %}邮箱验证{% else %}登录织贸企业服务{% endif %}</h1>
+      <h1 id="login-title">{% if email_step %}邮箱验证{% else %}登录织贸企业服务{% endif %}</h1>
       <p id="login-intro">{% if email_step %}{{ email_message }}{% else %}使用织贸企业服务账号登录。{% endif %}</p>
     </header>
-    {% if login_error %}<p class="login-error" role="alert">{{ login_error }}</p>{% endif %}
-    <form method="post">
+    {% if login_error %}<p id="login-error" class="login-error" role="alert">{{ login_error }}</p>{% endif %}
+    <form method="post" aria-labelledby="login-title" aria-describedby="login-intro{% if login_error %} login-error{% endif %}">
       {% csrf_token %}
       {% if email_step %}
         <input type="hidden" name="action" value="verify">
         <label for="email-code">邮箱验证码</label>
-        <input id="email-code" name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" aria-describedby="login-intro" required>
+        <input id="email-code" name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" aria-describedby="login-intro{% if login_error %} login-error{% endif %}"{% if login_error %} aria-invalid="true"{% endif %} required>
       {% else %}
         {{ form.as_p }}
       {% endif %}
@@ -22,7 +22,7 @@
       <button class="primary" type="submit">{% if email_step %}验证并登录{% else %}登录{% endif %}</button>
     </form>
     {% if email_step %}
-      <form class="login-secondary-actions" method="post">
+      <form class="login-secondary-actions" method="post" aria-label="其他验证操作">
         {% csrf_token %}
         <button type="submit" name="action" value="resend">重新发送验证码</button>
         <button type="submit" name="action" value="restart">返回账号密码</button>

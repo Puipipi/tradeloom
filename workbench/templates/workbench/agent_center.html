@@ -1,6 +1,7 @@
 {% extends "workbench/base.html" %}
 {% load business_urls %}
 {% block stylesheets %}<link rel="stylesheet" href="{{ '/static/workbench/styles.css?v=business-ui-density8'|business_url }}">{% if enterprise_business_pane %}
+<link rel="stylesheet" href="{{ '/static/workbench/runs-health.css?v=review3'|business_url }}">
 <style>
   .agent-center-page .plan-draft,
   .agent-center-page details:not([open]) .plan-collapse { display: none; }
@@ -36,7 +37,7 @@
 {% block page_eyebrow %}工作流 / 业务计划{% endblock %}
 {% block page_title %}工作流{% endblock %}
 {% block content %}
-<div class="page-stack agent-center-page">
+<div class="page-stack agent-center-page{% if enterprise_business_pane %} tl-plan{% endif %}">
   {% if enterprise_business_pane %}
   {% url 'enterprise-workflows' as plan_root %}
   <nav class="workflow-page-navigation" aria-label="业务计划导航">
@@ -49,6 +50,14 @@
     <a class="button secondary small" href="{% business_path '/runs' %}">运行记录</a>
   </nav>
   <p class="muted-text">选择已保存计划查看节点图、当前步骤与人工确认；文件和助手保留在独立面板中。</p>
+  {% endif %}
+  {% if enterprise_business_pane %}
+  <div class="plan-jumps" role="navigation" aria-label="计划与运行">
+    <a href="#workflow-list-heading">已保存计划 <b>{{ workflow_count }}</b></a>
+    <a href="#plan-subtasks">子任务 <b>{{ subtask_count }}</b></a>
+    <a href="#plan-reviews">待填写 <b>{{ pending_review_count }}</b></a>
+    <a href="{% url 'enterprise-workbench-runs' %}">运行记录</a>
+  </div>
   {% endif %}
   <section class="panel workflow-create-panel">
     {% if enterprise_business_pane and not batch_options %}
@@ -214,7 +223,7 @@
 
     <section class="panel state-card">
       <div class="panel-heading">
-        <div><h2>子任务</h2><p>{% if enterprise_business_pane %}子任务记录。当前进度请查看原计划。{% else %}角色分工与执行状态。{% endif %}</p></div>
+        <div><h2{% if enterprise_business_pane %} id="plan-subtasks"{% endif %}>子任务</h2><p>{% if enterprise_business_pane %}子任务记录。排队不代表已经开始。当前进度请查看原计划。{% else %}角色分工与执行状态。{% endif %}</p></div>
         <span class="mono count-badge"{% if enterprise_business_pane %} data-testid="agent-subtask-count"{% endif %}>{{ subtask_count }}</span>
       </div>
       {% if subtasks %}
@@ -239,6 +248,8 @@
           {% endif %}
           {% if enterprise_business_pane %}
           {% with run=subtask.latest_attempt %}
+          {% if run.status == "failed" %}<span class="attempt-note">最近一次尝试失败，请打开原计划核对后续处理。</span>
+          {% elif run.status == "unknown" %}<span class="attempt-note">最近一次结果不明，请核对原计划。</span>{% endif %}
           {% if run.started_at or run.finished_at %}
           <details class="plan-attempt">
             <summary aria-describedby="subtask-plan-{{ forloop.counter }}{% if subtask.task_id and subtask.latest_step_id %} subtask-record-{{ forloop.counter }}{% endif %}">{% if run.status != subtask.status %}最近运行记录 · 第 {{ run.attempt }} 次尝试 · {{ run.status_label }}{% else %}第 {{ run.attempt }} 次尝试 · 运行时间{% endif %}{% if not run.finished_at %}{% if run.status == "completed" or run.status == "succeeded" %} · 未记录结束时间，结果待核对{% endif %}{% endif %}</summary>
@@ -274,7 +285,7 @@
 
     <section class="panel state-card">
       <div class="panel-heading">
-        <div><h2>人工确认</h2><p>{% if enterprise_business_pane %}按保存状态统计，含已取消计划的记录。{% else %}需要人工补齐或决策的项目。{% endif %}</p></div>
+        <div><h2{% if enterprise_business_pane %} id="plan-reviews"{% endif %}>人工确认</h2><p>{% if enterprise_business_pane %}按保存状态统计，含已取消计划的记录。{% else %}需要人工补齐或决策的项目。{% endif %}</p></div>
         <span class="mono count-badge">{% if enterprise_business_pane %}待填写 <span data-testid="agent-review-count">{{ pending_review_count }}</span>{% else %}{{ pending_review_count }}{% endif %}</span>
       </div>
       {% if workflow_reviews %}

@@ -172,6 +172,48 @@
 @container erp-data (min-width: 56em) {
   .erp-summary__cards { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
+@media screen {
+  .erp-summary__layout { gap: .7em; }
+  .erp-summary__rail,
+  .erp-summary__card {
+    min-inline-size: 0;
+    border-color: var(--tl-line, var(--border));
+    border-radius: .6em;
+    background: var(--tl-raised, var(--panel));
+  }
+  .erp-summary__rail a {
+    padding-inline: .65em;
+    border-radius: .42em;
+    color: var(--tl-muted, var(--dim));
+  }
+  .trade .erp-summary__rail a:is(:hover,:focus-visible) {
+    color: var(--tl-text,var(--text));
+    background: var(--soft);
+  }
+  .trade .erp-summary__rail .erp-summary__service { color: var(--tl-cyan, var(--accent)); }
+  .erp-summary__cards { gap: .6em; }
+  .erp-summary__card { padding: .72em .8em .45em; gap: .24em; }
+  .erp-summary__card:focus-within { border-color: var(--tl-focus,var(--accent)); }
+  .erp-summary__heading { justify-content: space-between; }
+  .erp-summary__value { color: var(--tl-text,var(--text)); font-size: 1.35em; }
+  .erp-summary__state { line-height: 1.4; white-space: normal; }
+  .erp-summary [data-state="ready"] .erp-summary__state { color: var(--tl-green,var(--accent)); }
+  .erp-summary [data-state="incomplete"] .erp-summary__state { color: var(--tl-gold,var(--text)); }
+  .erp-summary [data-state="unavailable"] .erp-summary__state { color: var(--tl-pink,var(--text)); }
+  .erp-summary [data-state] .erp-summary__state::before { background: currentColor; }
+  .erp-summary__card .erp-summary__meta { color: var(--tl-muted,var(--dim)); }
+  .trade .erp-summary__link { color: var(--tl-blue,var(--accent)); }
+  .erp-summary__link, .erp-summary__heading > *, .erp-summary__row > * { min-inline-size: 0; }
+  .erp-summary__link { max-inline-size: 100%; }
+  @container erp-pane (max-width: 40em) {
+    .erp-summary__rail { gap: .15em .35em; padding: .35em; }
+    .erp-summary__view { padding: .25em; }
+  }
+}
+@media screen and (max-height: 29rem) {
+  /* Short splits must not trap scrolling in a dashboard with one line of content. */
+  .erp-summary__view { max-block-size: none; overflow: visible; }
+}
 @media print {
   .erp-summary__rail, .erp-summary__view {
     position: static;

@@ -1,7 +1,9 @@
 """Owner-only review of one already authorized order snapshot. No new queries."""
+from datetime import date
 from decimal import Decimal, DecimalException, ROUND_CEILING, localcontext
 
 from django.core.exceptions import ValidationError
+from django.utils import timezone
 
 from .trade_cash import payable_hold
 from .trade_forms import SECTIONS
@@ -105,6 +107,97 @@ def _wages(groups):
     return total, pending
 
 
+def _delivery(order, snapshot, today):
+    # Only a recorded departure can be compared with the expected date.
+    # The later B/L copy and the timestamp of an edit are not departure dates.
+    rows = [r for r in snapshot["groups"]["ship"] if r.details.get("stage") == "已出运"]
+    if rows:
+        try:
+            sent = date.fromisoformat(rows[0].details.get("day"))
+        except (TypeError, ValueError):
+            sent = None
+        if len(rows) != 1 or not sent or sent > today:
+            return dict(label="出运日期待核对", attention=True)
+        gap = (sent - order.due).days
+        label = "交期当天出运" if not gap else f"{'晚' if gap > 0 else '提前'} {abs(gap)} 天出运"
+        return dict(label=label, sent=sent, attention=gap > 0)
+    if snapshot.get("shipment") in ("已出运", "已交提单副本"):
+        return dict(label="出运依据待核对", attention=True)
+    elapsed = (today - order.due).days
+    if elapsed > 0:
+        return dict(label=f"已过交期 {elapsed} 天，未见出运记录", attention=True)
+    return dict(label="今天到交期" if not elapsed else f"距交期 {-elapsed} 天", attention=not elapsed)
+
+
+def _review_board(order, snapshot):
+    from .trade_reconciliation import _order_ledger
+
+    groups = snapshot["groups"]
+    today = timezone.localdate()
+    customer_cash = [r for r in groups["payment"] if r.details["direction"] != "实际支出"]
+    verified_net = None
+    verified = set()
+    if customer_cash and snapshot["contract"]:
+        # Reuse the same read-only projection as payment_feedback. It cannot
+        # decide clearance or check for evidence reused across other orders.
+        ledger = _order_ledger(order, rows=snapshot["rows"])
+        ar = ledger["ar"]
+        if not ar["issue"] and ar["net"] == snapshot["paid"]:
+            verified_net = ar["verified_net"]
+            verified = {p["id"] for p in ledger["payments"]
+                        if p["direction"] != "实际支出" and p["verified"]}
+
+    # One point per milestone (the latest saved entry in each group). Keep
+    # distinct shipping stages. Never show post-contract trials as the quote.
+    milestones = []
+    for tab, title, scope in (
+        ("contract", "签订合同", "sales"),
+        ("plan", "工序排期", "production"),
+        ("report", "生产日报", "production"),
+        ("quality", "出货抽检", "production"),
+        ("pack", "装箱", "production"),
+        ("payment", "收支登记", ""),
+        ("release", "放单记录", ""),
+    ):
+        rows = groups.get(tab)
+        if rows:
+            milestones.append(dict(row=rows[-1], title=title, tab=tab, count=len(rows), scope=scope))
+    stages = {r.details.get("stage"): r for r in groups["ship"]}
+    for title, row in stages.items():
+        milestones.append(dict(row=row, title=title, tab="ship"))
+    milestones.sort(key=lambda entry: entry["row"].pk)
+    for entry in milestones:
+        entry["shipping"] = entry["tab"] in ("quality", "pack", "ship", "payment", "release")
+
+    # Reuse the production calendar's existing forecast only for unfinished
+    # work. A forecast is not a reported completion or a delivery date.
+    late_plans = [plan for plan in snapshot.get("plans", {}).values()
+                  if getattr(plan, "finish", None) and plan.left and plan.finish > order.due]
+    late_plans.sort(key=lambda plan: (plan.finish, plan.pk))
+
+    # A re-inspection supersedes the older decision for that style only.
+    # Counts from multiple processes or inspections are not unique pieces.
+    inspections = {r.details.get("item"): r for r in groups["quality"]}
+    latest_checks = sorted(inspections.values(), key=lambda row: row.pk, reverse=True)
+    cases = sorted(snapshot.get("complaints", {}).values(), key=lambda row: row.pk, reverse=True)
+    reports = groups["report"]
+    notes = [row for row in reversed(reports) if row.details.get("note")]
+    leads = groups.get("lead", [])
+    last_lead = leads[-1] if leads else None
+    stopped = last_lead and last_lead.details.get("stage") in ("暂停", "拒绝联系")
+    return dict(
+        delivery=_delivery(order, snapshot, today), milestones=milestones,
+        late_plans=late_plans, has_customer_cash=bool(customer_cash), verified_net=verified_net,
+        verified_count=len(verified), customer_rows=[
+            dict(row=row, verified=row.pk in verified) for row in reversed(customer_cash)
+        ],
+        inspections=latest_checks, waiting=sum(r.details["decision"] == "待返工" for r in latest_checks),
+        rework=sum(r.details.get("report_kind") == "返工" for r in reports), reports=len(reports),
+        notes=notes, cases=cases, open_cases=sum(r.details["status"] != "已结案" for r in cases),
+        lead=last_lead, stopped=stopped,
+    )
+
+
 def order_review(order, snapshot, source):
     if snapshot.get("payment_issue") or snapshot.get("adjustments", {}).get("ar_hold"):
         return None
@@ -154,7 +247,8 @@ def order_review(order, snapshot, source):
     wage_total, pending = _wages(groups)
     bills = snapshot["obligations"]
     supplier_hold = payable_hold(snapshot)
-    return dict(quote_cost=quote_cost, quote_spread=quote_spread, styles=styles, missing_styles=list(missing),
+    return dict(board=_review_board(order, snapshot),
+                quote_cost=quote_cost, quote_spread=quote_spread, styles=styles, missing_styles=list(missing),
                 style_issues=list(missing.items()),
                 received=snapshot["paid"] + refunds, refunds=refunds,
                 cash=snapshot["net"] if groups["payment"] else None,

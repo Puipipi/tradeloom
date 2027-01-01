@@ -1744,12 +1744,27 @@ class TradeHandoffTests(EmailVerifiedTestCase):
             self.assertContains(listing, f'?order={self.order.pk}&amp;tab={step}')
         self.assertNotContains(self.client.get(self.ops, {"step": "unknown"}), "tab=unknown")
 
+    def assert_practice_isolated(self, queries):
+        # Live policy checks may read this owner's access mode and revision only.
+        table = '"enterprise_portal_tradeenablement"'
+        policy = (f'select {table}."mode" as "mode", {table}."revision" as "revision" '
+                  f'from {table} where {table}."owner_id" = {self.owner.pk}')
+        for query in queries:
+            sql = query["sql"].lower()
+            if sql in (policy + ' limit 1', policy + f' order by {table}."owner_id" asc limit 1'):
+                continue
+            for private in ("enterprise_portal_trade", "workbench_customer", "enterprise_portal_businessquote",
+                            "enterprise_portal_ownercustomer", "enterprise_portal_ownersupplier"):
+                self.assertNotIn(private, sql)
+
     def test_practice_is_stateless_and_only_accepts_simulation_choices(self):
         from django.db import connection
         from django.test.utils import CaptureQueriesContext
         self.pricing_case()
         target = self.ops+"?report=practice"
-        self.assertContains(self.client.get(self.ops),"模拟订单练习")
+        listing = self.client.get(self.ops)
+        self.assertNotContains(listing, "模拟订单练习")
+        self.assertNotContains(listing, "report=practice")
         with CaptureQueriesContext(connection) as queries:
             result = self.client.get(target)
         self.assertNotContains(result,self.order.number)
@@ -1760,9 +1775,7 @@ class TradeHandoffTests(EmailVerifiedTestCase):
         self.assertContains(result,"5.7639 元")
         self.assertContains(result,"778.13 元")
         self.assertIn("no-store",result.headers["Cache-Control"])
-        sql = " ".join(q["sql"] for q in queries)
-        for table in ("enterprise_portal_trade","workbench_customer","enterprise_portal_businessquote"):
-            self.assertNotIn(table,sql)
+        self.assert_practice_isolated(queries)
         ready = self.client.get(target+"&qty=120&vendor=3&margin=25&paid=100&cargo=copy")
         self.assertContains(ready,"可以交给负责人复核放单")
         self.assertContains(ready,"8.8000 元")
@@ -3027,6 +3040,8 @@ class TradeHandoffTests(EmailVerifiedTestCase):
         review.update(decision="已人工复核", bank_note="模拟复核记录")
         self.step("release", "银行意见后再确认", **review)
         self.step("release", **review, confirmed_review="on")
+        from .bl_bank_review import verify_order_receipts
+        verify_order_receipts(self, self.order)
         audit = self.step("release", **release)
         self.assertEqual(self.client.post(self.step_url("payment"), dict(review, csrfmiddlewaretoken=self.csrf)).status_code, 403)
         self.assertEqual(audit.details["copy_ref"], "BL")

@@ -58,6 +58,8 @@ class BusinessEmbedTests(SimpleTestCase):
             product_dto = service._product_dict(product)
         self.assertEqual(detail["files"][0]["url"], "/business-media/tasks/task-3/SKU-7.png")
         self.assertEqual(product_dto["image_url"], "/business-media/products/SKU-7.png")
+        self.assertEqual(detail["products"][0]["image_url"], product_dto["image_url"])
+        self.assertIsNone(service._product_dict(product, decisions={product.pk: None})["image_url"])
         self.assertEqual(image_file.stored_name, "tasks/task-3/SKU-7.png")
 
         with self.settings(TRADELOOM_DSH_EMBED=False, MEDIA_URL="/uploads/"):
@@ -98,7 +100,9 @@ class BusinessEmbedTests(SimpleTestCase):
         request = RequestFactory().get("/business/home")
         html = render_to_string("workbench/base.html", _page_context("home"), request=request)
         self.assertIn('data-business-embed="true"', html)
-        self.assertIn('href="/business-static/workbench/styles.css?v=business-ui-scrollbars12-customer-ui1"', html)
+        self.assertIn('data-color-scheme="light"', html)
+        self.assertNotIn('data-business-iframe="true"', html)
+        self.assertIn('href="/business-static/workbench/styles.css?v=business-ui-scrollbars12-customer-ui2"', html)
         self.assertIn('src="/business-static/workbench/app.js?v=business-popout-bridge1"', html)
         self.assertNotIn('aria-label="主导航"', html)
 
@@ -208,9 +212,23 @@ class BusinessEmbedTests(SimpleTestCase):
         request = RequestFactory().get("/home")
         html = render_to_string("workbench/base.html", _page_context("home"), request=request)
         self.assertIn('data-business-embed="false"', html)
-        self.assertIn('href="/static/workbench/styles.css?v=business-ui-scrollbars12-customer-ui1"', html)
+        self.assertIn('data-color-scheme="light"', html)
+        self.assertNotIn('data-business-iframe="true"', html)
+        self.assertIn('href="/static/workbench/styles.css?v=business-ui-scrollbars12-customer-ui2"', html)
         self.assertIn('src="/static/workbench/app.js?v=business-popout-bridge1"', html)
         self.assertIn('aria-label="主导航"', html)
+
+    def test_enterprise_pane_starts_dark_and_keeps_static_aliases(self):
+        request = RequestFactory().get("/enterprise/")
+        for embedded, prefix in ((False, "/static"), (True, "/business-static")):
+            with self.subTest(embedded=embedded), self.settings(TRADELOOM_DSH_EMBED=embedded):
+                context = _page_context("home", business_embed=True, enterprise_business_pane=True)
+                html = render_to_string("workbench/base.html", context, request=request)
+                self.assertIn('data-color-scheme="dark"', html)
+                self.assertIn('data-business-iframe="true"', html)
+                self.assertNotIn('aria-label="主导航"', html)
+                self.assertIn(f'href="{prefix}/workbench/styles.css?v=business-ui-scrollbars12-customer-ui2"', html)
+                self.assertIn(f'src="{prefix}/workbench/app.js?v=business-popout-bridge1"', html)
 
     def test_embed_frame_header_preserves_existing_csp_directives(self):
         middleware = EmbedFramePolicyMiddleware(lambda _request: HttpResponse("ok", headers={"Content-Security-Policy": "sandbox allow-downloads; default-src 'none'"}))

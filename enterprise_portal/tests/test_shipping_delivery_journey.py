@@ -41,7 +41,10 @@ class ShippingJourneyTests(dispatch.DispatchCartonTests):
         body = response.json()
         self.assertEqual((body["total"], body["pending_release"]), (1, int(not released)))
         row, = body["orders"]
-        self.assertEqual(set(row), {"number", "due", "phase", "shipment", "released"})
+        self.assertEqual(set(row), {"number", "due", "phase", "shipment", "released",
+                                    "delivery_decision", "quote_reference"})
+        self.assertEqual(row["delivery_decision"], "proposed")
+        self.assertIs(row["quote_reference"], False)
         self.assertEqual((row["number"], row["phase"], row["shipment"], row["released"]),
                          (self.order.number, phase, state(self.order)["shipment"], released))
         self.assertEqual(self.client.get(url, params, HTTP_X_TRADELOOM_REVISION="obsolete").status_code, 403)
@@ -102,7 +105,7 @@ class ShippingJourneyTests(dispatch.DispatchCartonTests):
         self.step("release", "尚未核清", **release)
         self.read_delivery("待核收款", False)
         self.step("payment", direction="客户到账", day=day(), amount=1, ref="SYN-1", note="模拟")
-        self.read_delivery("待放单", False)
+        self.read_delivery("待逐笔核销", False)
         review = dict(action="bank_review", buyer_name="模拟买方", buyer_country="中国", paying_bank="模拟行甲",
                       paying_country="中国", receiving_bank="模拟行乙", receiving_country="中国",
                       source_version="SYN-1", checked_on=day(), decision="暂缓放单", bank_note="模拟人工待查")
@@ -112,6 +115,9 @@ class ShippingJourneyTests(dispatch.DispatchCartonTests):
         review.update(decision="已人工复核", bank_note="模拟人工复核记录")
         self.step("release", "银行意见后再确认", **review)
         self.step("release", confirmed_review="on", **review)
+        from .bl_bank_review import verify_order_receipts
+        verify_order_receipts(self, self.order)
+        self.read_delivery("待放单", False)
         self.step("release", **release)
         self.step("payment", direction="客户退款", day=day(), amount=1, ref="SYN-R", note="模拟退回")
         self.client, self.csrf = self.verified_client()

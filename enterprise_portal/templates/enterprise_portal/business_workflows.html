@@ -6,6 +6,7 @@
   <title>{% if runs_page %}运行记录{% else %}业务工作流{% endif %} · 织贸企业服务</title>
   <link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}">
   <link rel="stylesheet" href="{% static 'enterprise_portal/portal.css' %}">
+  <link rel="stylesheet" href="{% static 'enterprise_portal/workflow-tools.css' %}?v=review3">
 </head>
 <body class="portal business-workflows-page">
   <header class="portal-header">
@@ -17,7 +18,7 @@
       <a href="{% url 'enterprise-home' %}">返回企业首页</a>
     {% endif %}
   </header>
-  <main class="portal-content">
+  <main class="portal-content tl-process">
     {% if workflow or runs_page %}
       {% if not focused_run or runs %}
         <div role="status" aria-atomic="true" data-workflow-target="{% if workflow %}step{% else %}run{% endif %}">
@@ -34,7 +35,7 @@
       <section aria-label="业务工作流运行记录">
         {% if focused_run %}<p><a href="{% url 'enterprise-workflow-runs' %}">全部运行记录</a>{% if runs %} · 未提供对应的助手会话链接。{% endif %}</p>{% endif %}
         <p>这里记录业务计划中各步骤的运行情况。请在原计划核对交付回执。画布工单的回复请在工作台的「工作流」里查看「中心助手」会话。</p>
-        <ul>
+        <ul class="process-timeline">
           {% for run in runs %}
             <li{% if run.id %} id="run-{{ run.id }}" tabindex="-1"{% endif %}>
               <a href="{% url 'enterprise-workflow-detail' run.task_id %}{% if run.id %}#step-{{ run.id }}{% endif %}" aria-describedby="record-{{ forloop.counter }}">{{ run.title }}</a>
@@ -62,6 +63,12 @@
         <h2>{{ workflow.title }}</h2>
         <div id="workflow-plan-id">计划编号 <bdi>{{ workflow.id }}</bdi></div>
         <p>{{ workflow.kind }} · {{ workflow.status }} · {{ workflow.updated_at|date:"Y-m-d H:i" }}</p>
+        <nav class="process-jumps" aria-label="本计划核对">
+          <a href="#workflow-tasks">任务与依赖</a>
+          <a href="#workflow-steps">步骤轨迹</a>
+          {% if delivery_review %}<a href="#delivery-review">{% if delivery_review.historical %}历史审核{% else %}交付审核{% endif %}</a>{% endif %}
+          {% if show_delivery_receipt %}<a href="#delivery-receipt">内部回执</a>{% endif %}
+        </nav>
         <form method="post" action="{% url 'enterprise-workflow-handoff-start' workflow.id %}">
           {% csrf_token %}
           <button type="submit">在另一设备继续</button>
@@ -116,8 +123,9 @@
         </section>
       {% endif %}
       {% if show_delivery_receipt %}
-        <section id="delivery-receipt" aria-label="交付回执核对">
+        <section id="delivery-receipt" aria-label="交付回执核对" data-receipt="{% if delivery_receipt_matches %}verified{% elif delivery_completed %}unverified{% else %}pending{% endif %}">
           <h2>交付回执核对</h2>
+          <strong class="receipt-state">{% if delivery_receipt_matches %}内部回执已核实{% elif delivery_completed %}回执待核实{% else %}待完成{% endif %}</strong>
           {% if delivery_receipt_matches %}
             <p>工作流已完成。内部交付完成回执与本版审核记录一致。</p>
           {% elif delivery_completed %}
@@ -148,10 +156,10 @@
           {% empty %}<li>当前没有已记录的任务。</li>{% endfor %}
         </ol>
       </section>
-      <section>
+      <section id="workflow-steps">
         <h2>已记录步骤</h2>
-        <p>步骤状态不能代替运行回执。请在<a href="{% url 'enterprise-workflow-runs' %}">运行记录</a>中按计划编号、步骤和尝试次数核对。</p>
-        <ol>
+        <p>步骤状态不能代替运行回执。请在<a href="{% if history_route %}{% url history_route %}{% else %}{% url 'enterprise-workflow-runs' %}{% endif %}">运行记录</a>中按计划编号、步骤和尝试次数核对。</p>
+        <ol class="process-timeline">
           {% for step in steps %}
             <li{% if step.id %} id="step-{{ step.id }}" tabindex="-1"{% endif %}>
               <span id="wf-attempt-{{ forloop.counter }}">{{ step.label }} · {{ step.status }} · 第 {{ step.attempt }} 次</span>

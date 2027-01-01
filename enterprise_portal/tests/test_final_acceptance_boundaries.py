@@ -59,7 +59,7 @@ class FinalAcceptanceBoundaryTests(EmailVerifiedTestCase):
         row = next(o for o in listing.context["page"] if o.pk == self.order.pk)
         secondary = shipment if shipment not in ("未订舱", phase) else ""
         self.assertEqual((row.work, row.status), (phase, secondary))
-        self.assertContains(listing, "<span>" + phase + (" · " + secondary if secondary else "") + "</span>")
+        self.assertContains(listing, '<span class="trade-work">' + phase + (" · " + secondary if secondary else "") + "</span>")
         detail = self.page(self.step_url(tab))
         self.assertContains(detail, f"当前环节<b>{phase}</b>")
         self.assertContains(detail, f"出运<b>{shipment}</b>")
@@ -122,6 +122,13 @@ class FinalAcceptanceBoundaryTests(EmailVerifiedTestCase):
         self.assertFalse(state(self.order)["can_release"])
         self.step("payment", direction="客户到账", day=flow.day(), amount=state(self.order)["balance"],
                   ref="SYN-FINAL", note="模拟")
+        self.order_display("payment", "待逐笔核销", "已交提单副本")
+        self.assertTrue(state(self.order)["can_release"])
+        self.assertFalse(self.page(self.step_url("release")).context["can_release"])
+        self.step("release", "请先逐笔核销银行到账和退款", channel="电放", proof="模拟放单决定", confirm="on")
+        self.assertFalse(self.order.steps.filter(kind="release").exists())
+        from .bl_bank_review import verify_order_receipts
+        verify_order_receipts(self, self.order)
         self.order_display("payment", "待放单", "已交提单副本")
         self.assertTrue(state(self.order)["can_release"])
         self.step("release", channel="电放", proof="模拟放单决定", confirm="on")

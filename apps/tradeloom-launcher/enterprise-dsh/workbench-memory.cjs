@@ -428,6 +428,17 @@ function createWorkbenchMemoryStore(profileRoot, { authorize = () => false, now 
   function result(data, scene, title, identity, bound = Boolean(data.accountTag)) {
     const editor = projectOwner === identity && hasAccountScope(identity);
     const handoffOnly = bound && !editor;
+    // Identical contents or timestamps do not establish authorship. Supply
+    // the editor with read-only row IDs and its own verified revision only.
+    // Neither the journal nor another scene's details belong in the snapshot.
+    const latestIndex = new Map();
+    const protectedIndex = new Set();
+    if (editor) {
+      for (const event of data.publications ?? []) {
+        if (event.kind === 'index') latestIndex.set(event.id, event);
+        if (event.projectId && event.id) protectedIndex.add(event.id);
+      }
+    }
     const projects = handoffOnly ? [] : scene.projects.map(({ review, ...published }) => {
       if (!review) return published;
       const key = projectKey(identity, scene.id, published.id);
@@ -436,6 +447,16 @@ function createWorkbenchMemoryStore(profileRoot, { authorize = () => false, now 
       if (editor) published.review = { account: key.slice(0, 12), version: review.version,
         proposals: review.proposals, history: review.history, revision: review.revision ?? null,
         shares: review.shares ?? [] };
+      if (editor) {
+        const share = review.shares?.findLast(item => item.status === 'approved');
+        const event = share?.indexId && latestIndex.get(share.indexId);
+        if (event && event.sceneId === scene.id && event.projectId === published.id &&
+            event.proposalId === share.id && event.projectVersion === share.baseVersion &&
+            event.revision === share.decidedRevision && event.updatedAt === share.decidedAt &&
+            INDEX_FIELDS.every(field => event.values?.[field] === share.values?.[field])) {
+          published.review.currentIndexRevision = event.revision;
+        }
+      }
       return published;
     });
     const markdown = handoffMarkdown(scene, title);
@@ -449,6 +470,7 @@ function createWorkbenchMemoryStore(profileRoot, { authorize = () => false, now 
         ...(scene.updatedAt && !handoffOnly ? { updatedAt: scene.updatedAt, handoffTitle: scene.handoffTitle } : {}),
         ...(editor ? { projectReviewEnabled: true, handoffRevision: scene.handoffRevision ?? null } : {}) },
       shared: handoffOnly ? { notices: [], tasks: [], index: [] } : data.shared,
+      ...(protectedIndex.size ? { readOnlyIndexIds: data.shared.index.filter(row => protectedIndex.has(row.id)).map(row => row.id) } : {}),
       health: { handoffBytes, handoffLimit: 4096, projectLimit: 8192, rulesLimit: RULES_LIMIT },
     };
   }

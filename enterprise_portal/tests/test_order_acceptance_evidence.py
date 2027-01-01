@@ -89,6 +89,8 @@ class OrderAcceptanceEvidenceTests(EmailVerifiedTestCase):
         self.step("payment", direction="客户到账", day=flow.day(), amount=state(self.order)["balance"],
                   ref="SYN-FINAL", note="模拟")
         self.assertTrue(state(self.order)["can_release"])
+        from .bl_bank_review import verify_order_receipts
+        verify_order_receipts(self, self.order)
         self.step("release", channel="电放", proof="模拟放单决定", confirm="on")
         self.assertEqual(self.totals()["signed"], 0)
         self.assertEqual(state(self.order)["phase"], "已登记放单")

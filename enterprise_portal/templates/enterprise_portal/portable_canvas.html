@@ -7,7 +7,7 @@
   <link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}">
   <link rel="stylesheet" href="{% static 'enterprise_portal/portal.css' %}">
   <link rel="stylesheet" href="{% static 'enterprise_portal/portable-canvas.css' %}">
-  <script defer src="{% static 'enterprise_portal/portable-canvas.js' %}?v=leave1"></script>
+  <script defer src="{% static 'enterprise_portal/portable-canvas.js' %}?v=structure2"></script>
 </head>
 <body class="portal portable-canvas-page">
   <header class="portal-header">
@@ -31,11 +31,15 @@
       <section>
         <h2>{{ canvas.title }}</h2>
         <p>版本 {{ canvas.revision }} · {{ canvas.updated_at|date:"Y-m-d H:i" }}</p>
-        <p id="portable-graph-hint" hidden>拖动节点后保存。滑动画布空白处查看其他节点。</p>
+        <p id="portable-graph-hint" hidden>单击节点查看连线，再次单击取消选择。拖动后需保存修改。</p>
         <div class="portable-graph" tabindex="0" aria-label="工作流画布">
-          <div class="portable-graph-stage" aria-hidden="true">
-            <canvas hidden></canvas>
+          <div class="portable-graph-stage">
+            <canvas hidden aria-hidden="true"></canvas>
           </div>
+        </div>
+        <div class="portable-step" id="portable-step" hidden>
+          <span role="status"></span>
+          <a hidden>定位编辑栏</a>
         </div>
         {{ canvas.graph|json_script:"portable-graph-data" }}
         {% if can_export %}

@@ -190,7 +190,7 @@ class WorkflowPagesTests(TestCase):
         self.assertContains(response, "规范结果引用")
         self.assertContains(response, "subtask:source-subtask:output_refs.result")
         self.assertContains(response, "revision-30")
-        self.assertContains(response, "2026-") if step.started_at else None
+        self.assertContains(response, f"开始：{timezone.localtime(step.started_at):%Y-%m-%d %H:%M}")
         self.assertContains(response, 'data-testid="mode-note"')
         self.assertContains(response, "local_mock")
         self.assertContains(response, "AgentArts 未配置")

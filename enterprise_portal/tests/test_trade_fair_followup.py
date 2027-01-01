@@ -51,7 +51,7 @@ class FairFollowupTests(EmailVerifiedTestCase):
 
     def report_links(self):
         html = self.client.get(self.report).content.decode()
-        links = re.findall(r'<a class="order" href="([^"]+)">(.*?)</a>', html, re.S)
+        links = re.findall(r'<a class="order" href="([^"]+)" id="parcel-\d+">(.*?)</a>', html, re.S)
         return {tracking: unescape(href) for href, text in links for tracking in ("FAIR-A", "FAIR-B")
                 if tracking in text}
 

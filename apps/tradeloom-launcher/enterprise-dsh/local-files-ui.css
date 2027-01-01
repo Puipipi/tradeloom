@@ -96,7 +96,7 @@
   background:transparent; color:var(--text); text-align:left; cursor:pointer;
   font:calc(var(--ui-font-size,13px) - 1px)/1.35 var(--mono,monospace);
 }
-.tl-workflow-directory[data-directory-view="files"] .tl-workflow-directory-row:hover {
+.tl-workflow-directory[data-directory-view="files"] .tl-workflow-directory-row:enabled:hover {
   background:color-mix(in srgb,var(--accent) 7%,transparent);
 }
 .tl-workflow-directory[data-directory-view="files"] .tl-workflow-directory-row[aria-current="true"] {
@@ -129,9 +129,8 @@
 .tl-workflow-directory button.tl-workflow-directory-card {
   display:flex; flex-direction:column; min-width:0; min-height:0; overflow:hidden; padding:0;
   border:1px solid var(--border); border-radius:9px; background:var(--bg-panel); color:var(--text); text-align:left; cursor:pointer;
-  transition:border-color .14s ease,box-shadow .14s ease,transform .1s ease;
+  transition:border-color .14s ease,box-shadow .14s ease,background-color .1s ease;
 }
-.tl-workflow-directory-card:hover { border-color:var(--accent)!important; box-shadow:0 4px 14px rgb(0 0 0 / 35%); transform:translateY(-1px); }
 .tl-workflow-directory-card .tl-workflow-directory-icon { display:flex; flex:0 0 auto; min-height:66px; align-self:stretch; align-items:center; justify-content:center; margin:13px 8px 4px; }
 .tl-workflow-directory-folder-badge, .tl-workflow-directory-type-badge { display:inline-flex; flex:0 0 auto; width:max-content; min-width:46px; align-items:center; justify-content:center; align-self:center; }
 .tl-workflow-directory-folder-badge { min-height:32px; border:1px solid rgba(224,179,65,.36); border-radius:9px; background:rgba(224,179,65,.14); color:#ffd479; font-size:17px; }
@@ -407,4 +406,111 @@
     flex-wrap:wrap; row-gap:1px; padding-block:0;
   }
   #grid .tl-workflow-file-head-actions:has(.enterprise-local-route) .tl-workflow-file-path-badge { flex-basis:100%; padding-block:0; }
+}
+
+/* Project the native directory state. A current row can still be reading,
+   stale or closed; keep its actual status and node association visible. */
+#grid .tl-workflow-directory,
+#grid .tl-workflow-file-head-actions {
+  --file-panel:var(--tl-panel,var(--bg-panel));
+  --file-surface:var(--tl-raised,var(--bg-panel-hover));
+  --file-ink:var(--tl-text,var(--text));
+  --file-detail:var(--tl-muted,var(--text-dim));
+  --file-edge:var(--tl-line,var(--border));
+  --file-active:var(--tl-cyan,var(--accent));
+}
+#grid .tl-workflow-directory {
+  background:var(--file-panel);
+  color:var(--file-ink);
+}
+#grid .tl-workflow-directory :is(.tl-workflow-directory-bar,.tl-workflow-directory-pathbar) {
+  background:var(--file-surface);
+  border-color:var(--file-edge);
+}
+#grid .tl-workflow-directory :is(.tl-workflow-directory-path,.tl-workflow-directory-name) {
+  color:var(--file-ink);
+}
+#grid .tl-workflow-directory :is(.tl-workflow-directory-fullpath,.tl-workflow-directory-kind,
+  .tl-workflow-directory-row-modified,.tl-file-node-hint,.tl-pdf-preview-status) {
+  color:var(--file-detail);
+}
+#grid .tl-workflow-file-head-actions .tl-workflow-file-path-badge {
+  color:var(--tl-blue,var(--accent));
+  background:color-mix(in srgb,currentColor 8%,var(--file-panel));
+  border-color:color-mix(in srgb,currentColor 30%,var(--file-edge));
+  border-radius:5px;
+}
+#grid :is(.tl-workflow-file-head-tools button,.tl-workflow-directory-tool,.tl-pdf-preview-toolbar button,
+  .tl-pdf-preview-toolbar input) {
+  color:var(--tl-text,var(--text));
+  background:var(--tl-panel,var(--bg-panel));
+  border-color:var(--tl-line,var(--border));
+  border-radius:5px;
+}
+#grid :is(.tl-workflow-file-head-tools button,.tl-workflow-directory-tool,.tl-pdf-preview-toolbar button):enabled:hover,
+#grid .tl-workflow-directory-tool:is([aria-expanded=true],[aria-pressed=true]) {
+  color:var(--tl-cyan,var(--accent));
+  background:color-mix(in srgb,currentColor 10%,var(--tl-raised,var(--bg-panel-hover)));
+  border-color:color-mix(in srgb,currentColor 50%,var(--tl-line,var(--border)));
+}
+#grid .tl-workflow-directory .tl-workflow-directory-status {
+  color:var(--file-ink);
+  border-color:var(--file-edge);
+  background:var(--file-surface);
+}
+#grid .tl-workflow-directory .tl-workflow-directory-preview-empty {
+  background:var(--file-surface);
+  border-color:var(--file-edge);
+  color:var(--file-detail);
+  overflow-wrap:anywhere;
+}
+#grid .tl-workflow-directory .tl-workflow-directory-preview-empty strong { color:var(--file-ink); }
+#grid .tl-workflow-directory .tl-workflow-directory-cards {
+  grid-template-columns:repeat(auto-fill,minmax(min(100%,136px),1fr));
+  gap:8px;
+  scrollbar-color:var(--file-edge) transparent;
+}
+#grid .tl-workflow-directory .tl-workflow-directory-card {
+  border-radius:6px;
+  border-color:var(--file-edge);
+  background:var(--file-surface);
+}
+#grid .tl-workflow-directory .tl-workflow-directory-card:enabled:hover { border-color:var(--file-active); }
+#grid .tl-workflow-directory .tl-workflow-directory-folder-badge {
+  color:var(--tl-gold,var(--file-ink));
+  background:color-mix(in srgb,currentColor 10%,var(--file-panel));
+  border-color:color-mix(in srgb,currentColor 36%,var(--file-edge));
+}
+#grid .tl-workflow-directory .tl-workflow-directory-type-badge {
+  color:var(--tl-blue,var(--accent));
+  background:color-mix(in srgb,currentColor 9%,var(--file-panel));
+  border-color:color-mix(in srgb,currentColor 35%,var(--file-edge));
+}
+#grid .tl-workflow-directory :is(.tl-workflow-directory-row,.tl-workflow-directory-card):enabled:hover {
+  background:color-mix(in srgb,var(--tl-blue,var(--accent)) 8%,var(--file-surface));
+}
+#grid .tl-workflow-directory :is(.tl-workflow-directory-row,.tl-workflow-directory-card)[aria-current=true] {
+  background:color-mix(in srgb,var(--file-active) 10%,var(--file-surface));
+  box-shadow:inset 3px 0 var(--file-active),inset 0 0 0 1px color-mix(in srgb,var(--file-active) 36%,transparent);
+}
+#grid :is(.tl-workflow-directory,.tl-workflow-file-head-actions,.tl-pdf-preview-toolbar) :is(input,button):focus-visible {
+  outline:2px solid var(--tl-focus,var(--accent));
+  outline-offset:-2px;
+}
+#grid .tl-pdf-preview-toolbar { flex-wrap:wrap; }
+#grid .tl-workflow-directory-body[data-list-view=preview] pre {
+  color:var(--file-ink);
+  line-height:1.6;
+  tab-size:4;
+}
+/* Never move the embedded PDF, native preview or the list's scroll origin. */
+@media (prefers-reduced-motion:no-preference) {
+  html:not(.reduce-motion) #grid .tl-workflow-directory-body[data-list-view=preview] > :is(pre,img) {
+    animation:tl-file-reveal .14s ease-out;
+  }
+}
+@keyframes tl-file-reveal { from { opacity:.68; } to { opacity:1; } }
+html.reduce-motion #grid .tl-workflow-directory button { transition:none; animation:none; }
+@media (prefers-reduced-motion:reduce) {
+  #grid .tl-workflow-directory button { transition:none; animation:none; }
 }

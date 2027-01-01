@@ -2,6 +2,29 @@
   const openChoosers = new WeakMap()
   const sceneTabs = new Map()
 
+  // Only the strip should scroll. Moving focus must never scroll a native
+  // guest's ancestors, select a seat, or cause the host to rebind a view.
+  function reveal(rail, item) {
+    if (!rail || !item || !(rail.scrollWidth > rail.clientWidth)) return
+    const box = rail.getBoundingClientRect()
+    const rect = item.getBoundingClientRect()
+    if (rect.left < box.left) rail.scrollLeft += rect.left - box.left
+    else if (rect.right > box.right) rail.scrollLeft += rect.right - box.right
+  }
+
+  function scrollSeats(event) {
+    if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey
+      || event.deltaX || !event.deltaY) return
+    const strip = event.currentTarget
+    const extras = strip.querySelector('.business-assistant-tabs-scroll')
+    const rail = extras?.scrollWidth > extras?.clientWidth ? extras : strip
+    if (rail.scrollWidth <= rail.clientWidth) return
+    const step = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rail.clientWidth : 1
+    const before = rail.scrollLeft
+    rail.scrollLeft += event.deltaY * step
+    if (rail.scrollLeft !== before) event.preventDefault()
+  }
+
   // The guest owns the activity status. Explain where to check a read without inferring its outcome.
   function describeRead(button, role) {
     const hint = role === 'user-profile' ? '展开「工具调用」查看「输出」，确认是否读到单元格。'
@@ -25,6 +48,25 @@
     const tabBar = el('div', 'business-assistant-tabs')
     tabBar.setAttribute('role', 'tablist')
     tabBar.setAttribute('aria-label', '助手标签')
+    tabBar.addEventListener('wheel', scrollSeats, { passive: false })
+    tabBar.addEventListener('focusin', event => {
+      reveal(event.target.closest('.business-assistant-tabs-scroll'), event.target)
+      reveal(tabBar, event.target)
+    })
+    // The active seat is pinned beside the fixed one. Navigate the displayed
+    // order and leave activation to native Enter / Space or a pointer click.
+    tabBar.addEventListener('keydown', event => {
+      if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey
+        || event.shiftKey || event.target.getAttribute('role') !== 'tab') return
+      const buttons = Array.from(tabBar.querySelectorAll('[role="tab"]'))
+      const index = buttons.indexOf(event.target)
+      if (index < 0) return
+      const target = { ArrowLeft: index - 1, ArrowRight: (index + 1) % buttons.length, Home: 0, End: -1 }[event.key]
+      if (!Number.isInteger(target)) return
+      event.preventDefault()
+      event.stopPropagation()
+      buttons.at(target).focus({ preventScroll: true })
+    })
     tabRow.append(tabBar)
     title.after(tabRow)
     if (title.textContent.trim() === panel.fixedAssistant.label) {
@@ -35,15 +77,18 @@
     function syncComponentTab() {
       const components = header.querySelector('.pi-component-tabs')
       // A grouped panel can hide its separate assistant strip. Describe only its selected fixed seat.
+      // The moving selection underline is not a second component. Counting it
+      // would briefly expose two titles and change native guest placement.
+      const items = Array.from(components?.children || []).filter(item => item.className !== 'tl-tab-line')
       const current = components && viewport.dataset.panelId && tabBar.querySelector('[aria-selected="true"]')?.dataset.assistantFixed
-        ? Array.from(components.children).find(item => item.dataset.componentTab === viewport.dataset.panelId
+        ? items.find(item => item.dataset.componentTab === viewport.dataset.panelId
           && item.getAttribute('aria-selected') === 'true') : undefined
       if (current !== describedTab) {
         restoreDescription?.()
         describedTab = current
         restoreDescription = current && describeRead(current, panel.fixedAssistant.roleId)
       }
-      if (components?.children.length === 1 && components.textContent.trim() === panel.fixedAssistant.label) {
+      if (items.length === 1 && components.textContent.trim() === panel.fixedAssistant.label) {
         tabRow.dataset.assistantComponentDuplicate = 'true'
         components.setAttribute('aria-hidden', 'true')
       } else if (tabRow.dataset.assistantComponentDuplicate) {
@@ -79,7 +124,7 @@
         cleanupSurface = window.enterprisePanelRenderers['enterprise-surface']({ ...panel, surfaceId: seat.sharedSurfaceId ?? seat.id, assistantPopout: true }, content)
       }
       renderBar()
-      if (focus) tabBar.querySelector('[aria-selected="true"]')?.focus()
+      if (focus) tabBar.querySelector('[aria-selected="true"]')?.focus({ preventScroll: true })
     }
 
     function buttonFor(seat) {
@@ -89,6 +134,7 @@
       describeRead(button, seat.roleId)
       button.setAttribute('role', 'tab')
       button.setAttribute('aria-selected', String(seat === active))
+      button.tabIndex = seat === active ? 0 : -1
       button.dataset.assistantTabRole = seat.roleId
       button.addEventListener('click', event => {
         event.stopPropagation()

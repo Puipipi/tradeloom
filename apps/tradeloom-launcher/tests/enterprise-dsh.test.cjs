@@ -337,7 +337,7 @@ test('native business pane hides only its matching mounted pending copy', () => 
   assert.match(source, /const suppressPendingCopy = !panel\.assistantPopout && !panel\.workflowPopout\s*&& panel\.type !== 'canvas' && panel\.hostPanelId !== 'preview'/)
 })
 
-test('a managed Workbench follows the system before Account loads, without overriding saved choices', t => {
+test('a fresh managed Workbench follows the system before Account loads and respects saved choices', t => {
   const { stageRenderer } = require('../enterprise-dsh/stage-renderer.cjs')
   const destination = mkdtempSync(path.join(tmpdir(), 'tl-enterprise-theme-test-'))
   t.after(() => rmSync(destination, { recursive: true, force: true }))
@@ -361,6 +361,8 @@ test('a managed Workbench follows the system before Account loads, without overr
   }
   assert.deepEqual(paint(true, true), ['system', 'light'])
   assert.deepEqual(paint(true, false), ['system', 'dark'])
+  assert.deepEqual(paint(true, true, { preference: 'system' }), ['system', 'light'])
+  assert.deepEqual(paint(true, false, { preference: 'system' }), ['system', 'dark'])
   assert.deepEqual(paint(true, true, { preference: 'dark' }), ['dark', 'dark'])
   assert.deepEqual(paint(true, false, { preference: 'light' }), ['light', 'light'])
   assert.deepEqual(paint(true, false, { preference: 'system', colorScheme: 'light' }), ['system', 'light'])
@@ -381,6 +383,87 @@ test('a managed Workbench follows the system before Account loads, without overr
   renderTitle(false, snapshot)
   assert.equal(colors.size, 0)
   assert.match(source, /applyAccountTitleTheme\(open, enterpriseAccountTheme\)/)
+})
+
+test('opening Account preserves the fresh system choice and a late read cannot undo a live update', async t => {
+  const { stageRenderer } = require('../enterprise-dsh/stage-renderer.cjs')
+  const destination = mkdtempSync(path.join(tmpdir(), 'tl-theme-return-'))
+  t.after(() => rmSync(destination, { recursive: true, force: true }))
+  stageRenderer(destination)
+  const source = readFileSync(path.join(destination, 'replica-ui/renderer.js'), 'utf8')
+  const theme = source.slice(source.indexOf("const THEME_KEY = 'guiTheme'"), source.indexOf('function setStatus('))
+  for (const initial of ['light', 'dark']) {
+    const other = initial === 'light' ? 'dark' : 'light'
+    const button = { dataset: {}, addEventListener() {}, setAttribute() {} }
+    const media = { matches: initial === 'light', addEventListener() {} }
+    const publishes = [], writes = []
+    let deliver, resolveRead
+    const pending = new Promise(resolve => { resolveRead = resolve })
+    const document = {
+      documentElement: { dataset: {} }, body: { classList: { contains: () => false } },
+      getElementById: id => id === 'btn-theme' ? button : null,
+    }
+    const window = {
+      addEventListener() {}, matchMedia: () => media,
+      enterpriseWorkbench: {
+        onAccountTheme(fn) { deliver = fn; return () => {} },
+        getAccountTheme: () => pending,
+        setAccountTheme: choice => writes.push(choice),
+      },
+    }
+    runInNewContext(theme + '\nenterpriseAccountThemeManaged = enterpriseAccountThemeOwner = true; initTheme()', {
+      window, document, readUiScale: () => 1,
+      publishEnterprisePaneTheme: (scheme, scale, preference) => publishes.push([preference, scheme]),
+    })
+    const state = () => [button.dataset.themeIcon, document.documentElement.dataset.theme]
+    assert.deepEqual(state(), ['system', initial])
+    deliver(accountThemeSnapshot('system', initial))
+    assert.deepEqual(state(), ['system', initial])
+    resolveRead(accountThemeSnapshot(other))
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(state(), ['system', initial])
+    assert.ok(publishes.length && publishes.every(([p, s]) => p === 'system' && s === initial))
+    deliver(accountThemeSnapshot(other))
+    assert.deepEqual(state(), [other, other])
+    assert.deepEqual(writes, [])
+  }
+})
+
+test('only the compact owned role consumes the native panel fade and two-scheme composer colors', () => {
+  const guest = readFileSync(path.join(__dirname, '../enterprise-dsh/assistant-guest.cjs'), 'utf8')
+  const layout = runInNewContext(guest.slice(guest.indexOf('function compactComposerLayout'), guest.indexOf('const assetTypes'))
+    + '\ncompactComposerLayout')
+  assert.equal(layout(true), '')
+  const css = layout(false)
+  const scope = 'html[data-tl-native-theme] [data-source-owned-role] [data-source-native-root][data-conversation-density="compact"]'
+  function rule(marker) {
+    const selector = scope + ' [' + marker + ']'
+    const start = css.indexOf(selector)
+    assert.ok(start >= 0 && css.lastIndexOf(selector) === start)
+    const match = css.slice(start + selector.length).match(/^\s*\{([^{}]+)\}/)
+    assert.ok(match)
+    return match[1]
+  }
+  assert.match(rule('data-composer-seat'), /--dsw-alias-bg-base:\s*var\(--tl-native-panel\);/)
+  const card = rule('data-composer-card')
+  assert.match(css, /@supports\s*\(color:\s*light-dark\(/)
+  assert.equal(css.split('--dsw-specific-input-major:').length, 2)
+  for (const token of ['specific-input-major', 'alias-label-primary', 'alias-label-secondary',
+    'alias-label-caption', 'alias-label-tertiary', 'alias-border-l2']) {
+    assert.match(card, new RegExp('--dsw-' + token + ':\\s*light-dark\\(#[0-9a-f]{6},\\s*#[0-9a-f]{6}\\);', 'i'))
+  }
+  const add = scope.replace(' [data-source-owned-role]', ' body[data-ds-dark-theme] [data-source-owned-role]')
+    + ' [data-composer-card] :is(button[class$="_add"], button[class*="_add "])'
+  const button = css.replace(/\s+/g, ' ').split(add + ' {')[1]?.split('}')[0]
+  assert.ok(button, 'dark compact attachment button needs a contrasting fill')
+  const luminance = property => {
+    const token = button.match(new RegExp(' ' + property + ': var\\((--[\\w-]+)\\);'))[1]
+    const dark = card.match(new RegExp(token + ':\\s*light-dark\\(#[\\da-f]+,\\s*#([\\da-f]{6})\\)', 'i'))[1]
+    const [r, g, b] = dark.match(/../g).map(hex => parseInt(hex, 16) / 255)
+      .map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+    return r * 0.2126 + g * 0.7152 + b * 0.0722
+  }
+  assert.ok((luminance('color') + 0.05) / (luminance('background-color') + 0.05) >= 3)
 })
 
 test('staged Workbench uses the original Stage 6.17 metrics at each saved scale', t => {
@@ -2022,6 +2105,29 @@ test('the isolated host themes fixed panes and opens authenticated previews in t
         assert.match(context.document.adoptedStyleSheets[0].css, /--tl-surface:var\(--wb-theme-panel,#131722\)/)
       }
     }
+    // ERP pages have their own return links. A saved order or inbound selection
+    // changes the query, but must not cancel live theme updates or add a second home.
+    for (const suffix of ['erp/?tab=connection&order=00000000-0000-0000-0000-000000000001', 'erp/inbound/?page=2']) {
+      const url = new URL('https://example.test/enterprise/workbench/panes/' + suffix)
+      const before = guest.scripts.length
+      await guest.loadURL(url.href)
+      assert.equal(guest.scripts.length, before + 1, url.pathname)
+      const root = { dataset: {}, style: { setProperty(key, value) { this[key] = value } } }
+      const doc = { contentType: 'text/html', documentElement: root, body: {},
+        querySelectorAll: () => [], querySelector: () => null,
+        createElement: () => assert.fail('the ERP page already provides its return path') }
+      const apply = () => runInNewContext(guest.scripts.at(-1), { document: doc, location: url })
+      apply()
+      assert.equal(root.dataset.colorScheme, 'light')
+      ipc.emit('enterprise-dsh:theme', { senderFrame: mainFrame }, dark)
+      apply()
+      assert.equal(root.dataset.colorScheme, 'dark')
+      assert.equal(root.style['--wb-theme-panel'], dark.palette.panel)
+      ipc.emit('enterprise-dsh:theme', { senderFrame: mainFrame }, light)
+      apply()
+      assert.equal(root.dataset.colorScheme, 'light')
+      assert.equal(root.style['--wb-theme-panel'], light.palette.panel)
+    }
     const trialEventsPath = '/enterprise/business/market-trials/0123456789abcdef0123456789abcdef/customer-events/'
     for (const search of ['?page=2', '?page=10000']) {
       const count = guest.scripts.length
@@ -2032,6 +2138,9 @@ test('the isolated host themes fixed panes and opens authenticated previews in t
     const count = guest.scripts.length
     for (const url of [
       'https://other.test/enterprise/workflows/',
+      'https://other.test/enterprise/workbench/panes/erp/',
+      'https://example.test/enterprise/workbench/panes/erp/other/',
+      'https://example.test/enterprise/workbench/panes/erp/inbound/other/',
       'https://other.test' + trialEventsPath,
       'https://example.test/enterprise/business/market-trials/0123456789ABCDEF0123456789ABCDEF/customer-events/',
       'https://example.test/enterprise/business/market-trials/0123456789abcdef0123456789abcdef/customer-events/?page=0',

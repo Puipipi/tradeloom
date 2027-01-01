@@ -256,9 +256,10 @@
 
   document.addEventListener('keydown', event => {
     const tab = event.target.closest?.('[data-component-tab]')
-    if (!tab || event.ctrlKey || event.altKey || event.metaKey) return
+    if (!tab || event.defaultPrevented || event.isComposing || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return
     const tabs = [...tab.parentElement.querySelectorAll('[data-component-tab]')]
     const index = tabs.indexOf(tab)
+    if (index < 0) return
     const target = { ArrowLeft: index - 1, ArrowRight: (index + 1) % tabs.length, Home: 0, End: -1 }[event.key]
     if (!Number.isInteger(target)) return
     event.preventDefault()

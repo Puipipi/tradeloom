@@ -1,9 +1,10 @@
-{% load static %}<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{ title }}</title><link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}"><link rel="stylesheet" href="{% static 'enterprise_portal/portal.css' %}"></head><body class="portal business-page">
-<header class="portal-header"><h1>{{ title }}</h1><a href="/enterprise/">返回企业台账</a></header><main class="portal-content">
+{% load static %}<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{ title }}</title><link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}?v=portal-ui2"><link rel="stylesheet" href="{% static 'enterprise_portal/portal.css' %}?v=portal-ui2"></head><body class="portal business-page">
+<a class="skip" href="#business-results">跳到资料列表</a>
+<header class="portal-header"><h1 id="business-title">{{ title }}</h1><a href="/enterprise/">返回企业台账</a></header><main class="portal-content">
 <nav class="business-nav" aria-label="只读业务资料">{% if caps.business_data %}<a href="/enterprise/business/products/"{% if kind == "products" %} aria-current="page"{% endif %}>批次与商品</a>{% endif %}{% if caps.customer_data %}<a href="/enterprise/business/customers/"{% if kind == "customers" %} aria-current="page"{% endif %}>客户名录</a>{% endif %}{% if caps.quotation_data %}<a href="/enterprise/business/quotations/"{% if kind == "quotations" %} aria-current="page"{% endif %}>来源报价记录</a>{% endif %}</nav>
 {% if kind == "products" %}
 <section aria-label="查找商品">
-  <form method="get" class="business-product-search">
+  <form method="get" class="business-product-search" role="search" aria-label="查找商品">
     <label for="product-search">SKU 或商品名称</label>
     <input id="product-search" type="search" name="q" value="{{ query }}" maxlength="120">
     <button type="submit">查找商品</button>
@@ -16,7 +17,7 @@
 {% endif %}
 {% if kind == "quotations" %}<p>最近{{ limit }}条来源中仅展示关系和数值校验通过的报价记录；不是商品价目或正式售价，不推算数量、单位或价格性质。</p>{% if caps.owner_tools %}<p><a class="button" href="/enterprise/business/quotation-drafts/">创建个人报价草稿</a> <span>草稿仅对创建者可见，不写入客户名录或 ERP。</span></p>{% endif %}{% elif kind == "customers" %}<p>仅客户名称与时间，不含联系方式、备注或来源原文。</p>{% endif %}
 {% if kind == "customers" and caps.customer_insights %}<p><a class="button" href="{% url 'enterprise-prospect-discovery' %}">寻找新客户</a></p>{% endif %}
-<section><div class="table-wrap"><table><thead><tr>{% for column in columns %}<th scope="col">{{ column }}</th>{% endfor %}</tr></thead><tbody>{% for row in rows %}<tr>{% for cell in row %}<td>{{ cell|default_if_none:"—" }}</td>{% endfor %}</tr>{% empty %}<tr><td colspan="{{ columns|length }}">本次受限查询中没有符合条件的资料。</td></tr>{% endfor %}</tbody></table></div></section>
+<section class="business-results"><div class="table-wrap" id="business-results" tabindex="0" role="region" aria-labelledby="business-title"><table aria-labelledby="business-title"><thead><tr>{% for column in columns %}<th scope="col">{{ column }}</th>{% endfor %}</tr></thead><tbody>{% for row in rows %}<tr>{% for cell in row %}<td>{{ cell|default_if_none:"—" }}</td>{% endfor %}</tr>{% empty %}<tr class="empty-row"><td colspan="{{ columns|length }}">本次受限查询中没有符合条件的资料。</td></tr>{% endfor %}</tbody></table></div></section>
 {% if page.paginator.num_pages > 1 %}
 <nav class="business-product-pages" aria-label="商品分页">
   {% if page.has_previous %}<a href="?q={{ query|urlencode }}&amp;page={{ page.previous_page_number }}">上一页</a>{% endif %}
@@ -24,5 +25,5 @@
   {% if page.has_next %}<a href="?q={{ query|urlencode }}&amp;page={{ page.next_page_number }}">下一页</a>{% endif %}
 </nav>
 {% endif %}
-{% if batches %}<section><h2>服务端批次</h2><ul>{% for batch in batches %}<li>{{ batch.title }} · {{ batch.mode }} · {{ batch.status }} · {{ batch.created_at }}{% if can_create_workflow %} · <a href="{% url 'enterprise-create-from-batch' batch.id %}">创建工作流</a>{% endif %}</li>{% endfor %}</ul></section>{% endif %}
+{% if batches %}<section class="business-batches"><h2>服务端批次</h2><ul>{% for batch in batches %}<li>{{ batch.title }} · {{ batch.mode }} · {{ batch.status }} · {{ batch.created_at }}{% if can_create_workflow %} · <a href="{% url 'enterprise-create-from-batch' batch.id %}">创建工作流</a>{% endif %}</li>{% endfor %}</ul></section>{% endif %}
 </main>{% include "enterprise_portal/live_permissions.html" %}</body></html>

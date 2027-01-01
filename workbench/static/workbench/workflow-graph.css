@@ -6,7 +6,12 @@
   --graph-text: var(--ink, #eceef0);
   --graph-muted: var(--muted, #a5a9af);
   --graph-accent: var(--teal, #79b8ad);
-  --graph-selection: #e4c44a;
+  --graph-selection: var(--tl-pink, #ff5fb2);
+  --graph-focus: var(--tl-focus, var(--tl-cyan, #63d8ff));
+  --graph-plan: var(--tl-blue, #6fb3ff);
+  --graph-execution: var(--tl-purple, #b195ff);
+  --graph-review: var(--tl-gold, #f1b763);
+  --graph-artifact: var(--tl-green, #75dfa8);
   min-width: 0;
   margin-top: calc(12px * var(--graph-ui-scale, 1));
   border: calc(1px * var(--graph-ui-scale, 1)) solid var(--graph-line);
@@ -16,7 +21,12 @@
 }
 
 html[data-color-scheme="light"] .workflow-graph {
-  --graph-selection: #94700b;
+  --graph-selection: var(--tl-pink, #a32469);
+  --graph-focus: var(--tl-focus, #00669d);
+  --graph-plan: var(--tl-blue, #145d98);
+  --graph-execution: var(--tl-purple, #7142a1);
+  --graph-review: var(--tl-gold, #885500);
+  --graph-artifact: var(--tl-green, #096341);
 }
 
 .page-stack.workflow-detail-layout {
@@ -208,7 +218,7 @@ html[data-color-scheme="light"] .workflow-graph {
   outline: none;
   background-color: var(--graph-canvas);
   background-image: radial-gradient(color-mix(in srgb, var(--graph-muted) 24%, transparent) calc(0.7px * var(--graph-ui-scale, 1)), transparent calc(0.8px * var(--graph-ui-scale, 1)));
-  background-size: calc(18px * var(--graph-ui-scale, 1)) calc(18px * var(--graph-ui-scale, 1));
+  background-size: calc(12px * var(--graph-ui-scale, 1)) calc(12px * var(--graph-ui-scale, 1));
   cursor: grab;
   touch-action: none;
 }
@@ -379,6 +389,27 @@ html[data-color-scheme="light"] .workflow-graph {
   background: color-mix(in srgb, var(--graph-canvas) 92%, transparent);
   font-size: calc(11px * var(--graph-ui-scale, 1));
   pointer-events: none;
+  max-width:calc(100% - 20px * var(--graph-ui-scale, 1));
+  box-sizing:border-box;
+  overflow-wrap:anywhere;
+}
+.workflow-graph-hint[data-summary] {
+  border-color:var(--graph-focus);
+  color:var(--graph-text);
+  font-size:max(12px, calc(12px * var(--graph-ui-scale, 1)));
+  line-height:1.55;
+}
+.workflow-graph-hint[data-summary="top"] {top:7px;bottom:auto}
+.workflow-graph-summary {
+  margin:0;
+  color:var(--graph-text);
+  font-size:max(12px, calc(12px * var(--graph-ui-scale, 1)));
+  line-height:1.6;
+  overflow-wrap:anywhere;
+}
+.workflow-graph .workflow-graph-node:focus-visible {
+  outline:2px solid var(--graph-focus);
+  outline-offset:2px;
 }
 
 .workflow-graph-details {
@@ -556,16 +587,16 @@ html[data-color-scheme="light"] .workflow-graph {
   background: var(--legend-color);
   content: "";
 }
-.workflow-graph-legend .legend-plan { --legend-color: #a8b2bf; }
-.workflow-graph-legend .legend-execution { --legend-color: #7f9fbd; }
-.workflow-graph-legend .legend-review { --legend-color: #c39b61; }
-.workflow-graph-legend .legend-artifact { --legend-color: #7ea58a; }
+.workflow-graph-legend .legend-plan { --legend-color: var(--graph-plan); }
+.workflow-graph-legend .legend-execution { --legend-color: var(--graph-execution); }
+.workflow-graph-legend .legend-review { --legend-color: var(--graph-review); }
+.workflow-graph-legend .legend-artifact { --legend-color: var(--graph-artifact); }
 
 .workflow-graph-node.kind-plan,
-.workflow-graph-node.kind-subtask { --node-type: #a8b2bf; }
-.workflow-graph-node.kind-execution { --node-type: #7f9fbd; }
-.workflow-graph-node.kind-review { --node-type: #c39b61; }
-.workflow-graph-node.kind-artifact { --node-type: #7ea58a; }
+.workflow-graph-node.kind-subtask { --node-type: var(--graph-plan); }
+.workflow-graph-node.kind-execution { --node-type: var(--graph-execution); }
+.workflow-graph-node.kind-review { --node-type: var(--graph-review); }
+.workflow-graph-node.kind-artifact { --node-type: var(--graph-artifact); }
 
 .workflow-graph-node.is-moving { z-index: 4; transform: scale(1.015); }
 .workflow-graph-node[data-status="running"] {
@@ -592,13 +623,13 @@ html[data-color-scheme="light"] .workflow-graph {
   font-size: calc(14px * var(--graph-ui-scale, 1));
   line-height: 1.4;
 }
-.workflow-graph-edge.edge-dependency { stroke: #a8b2bf; }
-.workflow-graph-edge.edge-execution { stroke: #7f9fbd; }
+.workflow-graph-edge.edge-dependency { stroke: var(--graph-plan); }
+.workflow-graph-edge.edge-execution { stroke: var(--graph-execution); }
 .workflow-graph-edge.edge-review-source,
-.workflow-graph-edge.edge-review-applied { stroke: #c39b61; }
+.workflow-graph-edge.edge-review-applied { stroke: var(--graph-review); }
 .workflow-graph-edge.edge-review-source { stroke-dasharray: 5 4; }
 .workflow-graph-edge.edge-review-applied { stroke-dasharray: 2 3; }
-.workflow-graph-edge.edge-artifact-output { stroke: #7ea58a; }
+.workflow-graph-edge.edge-artifact-output { stroke: var(--graph-artifact); }
 
 .workflow-graph-inspector-header {
   display: flex;
@@ -778,5 +809,6 @@ html[data-color-scheme="light"] .workflow-graph {
 
 @media (prefers-reduced-motion: reduce) {
   .workflow-graph-node { transition: none; }
+  .workflow-graph-node.is-moving { transform:none; }
   .workflow-graph-node[data-status="running"] { animation: none; }
 }

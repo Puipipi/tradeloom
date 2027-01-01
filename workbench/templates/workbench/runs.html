@@ -1,6 +1,6 @@
 {% extends "workbench/base.html" %}
 {% load business_urls %}
-{% block stylesheets %}{{ block.super }}<link rel="stylesheet" href="{% if enterprise_business_pane %}{{ '/static/workbench/runs-health.css?v=workflow-history2'|business_url }}{% else %}{{ '/static/workbench/runs-health.css?v=business-ui-density5'|business_url }}{% endif %}">{% endblock %}
+{% block stylesheets %}{{ block.super }}<link rel="stylesheet" href="{% if enterprise_business_pane %}{{ '/static/workbench/runs-health.css?v=review3'|business_url }}{% else %}{{ '/static/workbench/runs-health.css?v=business-ui-density5'|business_url }}{% endif %}">{% endblock %}
 {% block page_eyebrow %}业务执行 / 状态记录{% endblock %}
 {% block page_title %}运行记录{% endblock %}
 {% block content %}
@@ -99,6 +99,7 @@
         <h2 data-testid="runs-empty">暂无运行记录</h2>
         <p>还没有步骤的时间记录，工单是否执行仍需核对。</p>
         {% endif %}
+        <a class="run-open-plan" href="{% url 'enterprise-workbench-workflow-plan' %}">查看业务计划</a>
         <details>
           <summary>排队、助手回复和交付去哪里看？</summary>
           <p>这里只列有开始或结束时间的步骤。在「业务计划」看排队和人工确认，在「中心助手」看画布工单的回复。请回到原计划核对交付文件。</p>
@@ -127,7 +128,7 @@
           {% endif %}
           <tbody>
             {% for run in runs %}
-            <tr {% if not enterprise_business_pane %}data-testid="run-{{ run.run_id }}"{% elif run.id %}id="run-{{ run.id }}" tabindex="-1"{% endif %} data-run-status="{% if enterprise_business_pane and not run.started_at and not run.finished_at %}needs_review{% else %}{{ run.status }}{% endif %}">
+            <tr {% if not enterprise_business_pane %}data-testid="run-{{ run.run_id }}"{% elif run.id %}id="run-{{ run.id }}" tabindex="-1"{% endif %}{% if enterprise_business_pane %}{% if run.status == "completed" or run.status == "succeeded" %}{% if not run.finished_at %} data-run-check="incomplete"{% endif %}{% elif run.status == "queued" and run.started_at or run.status == "queued" and run.finished_at %} data-run-check="conflict"{% endif %}{% endif %} data-run-status="{% if enterprise_business_pane and not run.started_at and not run.finished_at %}needs_review{% else %}{{ run.status }}{% endif %}">
               {% if enterprise_business_pane %}
               <td>
                 <strong id="run-step-{{ forloop.counter }}">{{ run.capability_label }}</strong>
@@ -136,6 +137,8 @@
               <td>
                 {% if run.started_at or run.finished_at %}
                 <span class="status-pill {{ run.status }}">{{ run.status_label }}</span>
+                {% if run.status == "failed" %}<span class="cell-subtitle run-problem">本次尝试失败，请到原计划核对后续步骤。</span>
+                {% elif run.status == "unknown" %}<span class="cell-subtitle run-problem">无法判断本次结果，请核对原计划。</span>{% endif %}
                 {% if run.status == "running" %}<span class="cell-subtitle">记录状态，当前进度请查看原计划。</span>{% endif %}
                 {% if run.status == "queued" %}<span class="cell-subtitle">排队状态与时间记录并存，请核对原计划。</span>{% endif %}
                 {% else %}
@@ -224,6 +227,6 @@
 
 </div>
 {% endblock %}
-{% block scripts %}{{ block.super }}<script src="{{ '/static/workbench/run-filters.js?v=1'|business_url }}" defer></script>
+{% block scripts %}{{ block.super }}<script src="{{ '/static/workbench/run-filters.js?v=2'|business_url }}" defer></script>
 {% if enterprise_business_pane %}<script src="{{ '/static/enterprise_portal/workflow-record-target.js?v=2'|business_url }}" defer></script>{% endif %}
 {% endblock %}

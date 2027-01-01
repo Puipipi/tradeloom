@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-scheme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -10,11 +10,11 @@
 </head>
 <body>
   <header>
-    <div><h1>工作台记忆</h1><p id="scene"></p></div>
-    <button id="reload" type="button">重新读取</button>
+    <div><h1>工作台记忆</h1><p id="scene" aria-live="polite"></p></div>
+    <button id="reload" type="button" title="从当前账号重新读取已保存的记忆">重新读取</button>
   </header>
   <nav aria-label="记忆分类" id="tabs"></nav>
-  <main id="content"></main>
+  <main id="content" aria-describedby="scene"></main>
   <p id="status" role="status" aria-live="polite"></p>
 </body>
 </html>

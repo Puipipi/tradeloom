@@ -1,11 +1,22 @@
 // In the desktop host a fragment navigation can interrupt a live business pane.
 // Only these two templates opt in. Full URLs and form submissions stay native.
 (() => {
+  // The stage list has its own scrollport. Reveal the current stage without
+  // changing document scroll, focus, or a restored navigation position.
+  const stages = document.getElementById('order-steps')
+  if (stages) window.addEventListener('pageshow', event => {
+    if (event.persisted || stages.scrollTop || window.performance?.getEntriesByType?.('navigation')[0]?.type === 'back_forward') return
+    const current = stages.querySelector('[aria-current="page"]')
+    if (!current || stages.scrollHeight <= stages.clientHeight) return
+    const bounds = stages.getBoundingClientRect()
+    const active = current.getBoundingClientRect()
+    if (active.bottom > bounds.bottom) stages.scrollTop = active.top - bounds.top - (stages.clientHeight - active.height) / 2
+  }, { once: true })
   // A preview replaces the separate report editor. Mobile owns its own leave prompt.
   const report = document.querySelector('main.trade section > #quick-report + form#step-form[method="post"]')
   if (report) {
     let dirty = !!report.querySelector('.errorlist') ||
-      !!document.querySelector('main.trade > aside[role="alert"] ~ section > #quick-report + form#step-form input[name="good"]')
+      !!document.querySelector(':is(main.trade, main.trade .trade-step-body) > aside[role="alert"] ~ section > #quick-report + form#step-form input[name="good"]')
     const mark = event => {
       if (event.target.form === report && !['submit', 'button', 'reset', 'password', 'hidden'].includes(event.target.type)) dirty = true
     }
@@ -127,7 +138,9 @@
       field.focus({ preventScroll: true })
       return
     }
-    if (document.documentElement.dataset.tradeloomDesktop !== '1' || !jumps.test(link.getAttribute('href'))) return
+    // Keep the cost/payment draft in this document when opening the authorized review.
+    const review = link.matches('.trade-review-link[href="#order-review"]')
+    if (!review && (document.documentElement.dataset.tradeloomDesktop !== '1' || !jumps.test(link.getAttribute('href')))) return
     const target = document.getElementById(link.hash.slice(1))
     if (!target || target.closest('[hidden],[inert],[aria-hidden="true"]')) return
     event.preventDefault()

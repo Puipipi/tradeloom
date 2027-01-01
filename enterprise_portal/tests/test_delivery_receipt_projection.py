@@ -167,7 +167,14 @@ class DeliveryReceiptProjectionTests(EmailVerifiedTestCase):
         self.assertFalse(state(order)["released"])
         counts(0, first)
         route = reverse("enterprise-trade-shipping") + f"?order={order.pk}&tab=release"
-        response = self.client.post(route, {"revision": 0, "channel": "电放", "proof": "模拟", "confirm": "on"})
+        pending = self.client.post(route, {"revision": 0, "channel": "电放", "proof": "模拟", "confirm": "on"})
+        self.assertEqual(pending.status_code, 200)
+        self.assertFalse(order.steps.filter(kind="release").exists())
+        counts(0, first)
+        self.csrf = self.client.cookies["csrftoken"].value
+        from .bl_bank_review import verify_order_receipts
+        verify_order_receipts(self, order)
+        response = self.client.post(route, {"revision": order.revision, "channel": "电放", "proof": "模拟", "confirm": "on"})
         self.assertEqual(response.status_code, 302)
         self.assertTrue(state(order)["released"])
         self.assertEqual(order.steps.filter(kind="release").count(), 1)

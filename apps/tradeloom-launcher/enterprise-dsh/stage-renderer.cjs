@@ -36,11 +36,26 @@ function stageRenderer(destination, brand = 'workbench') {
   }
   copyFileSync(path.join(__dirname, 'panel-renderers.js'), path.join(destination, 'replica-ui/panel-renderers.js'))
   copyFileSync(path.join(__dirname, 'assistant-tabs.js'), path.join(destination, 'replica-ui/assistant-tabs.js'))
-  for (const asset of ['local-files-ui.js', 'local-files-ui.css']) {
+  for (const asset of ['local-files-ui.js', 'local-files-ui.css', 'shell-navigation.js', 'shell-navigation.css']) {
     copyFileSync(path.join(__dirname, asset), path.join(destination, 'replica-ui', asset))
   }
+  // Publish the same opaque colors to the workspace and the authenticated business
+  // panes through publishEnterprisePaneTheme. Never rewrite the SDK's original palette.
+  const nightColors = {
+    bg: '#04070f', titlebar: '#080d1d', scenebar: '#080f20', 'bg-panel': '#060a16',
+    'panel-header': '#0d1730', card: '#0a1122', input: '#101931', chat: '#090f20',
+    text: '#e9efff', 'text-2': '#c4d0ed', 'text-dim': '#9aa7c8', 'text-mute': '#8594b9',
+    border: '#263758', line: '#1a2845', accent: '#586ad7', 'accent-ink': '#ffffff',
+    cyan: '#63d8ff', green: '#75dfa8', ok: '#75dfa8', amber: '#ffd166', warn: '#f1b763',
+  }
+  const defaults = Object.entries(nightColors).map(([key, value]) => '  --tl-palette-dark-' + key + ':' + value + ';')
+  appendFileSync(path.join(destination, 'replica-ui/palette-tokens.css'), '\n:root {\n' + defaults.join('\n') + '\n}\n')
   let entry = readFileSync(path.join(original, 'source-entry.html'), 'utf8')
-  entry = replace(entry, '</head>', '<link rel="stylesheet" href="replica-ui/local-files-ui.css"></head>')
+  entry = replace(entry, '<html lang="zh-CN">', '<html lang="zh-CN" data-theme="dark">')
+  entry = replaceBetween(entry, '<span class="brand-tip-line brand-tip-title">', '\n        </span>',
+    '<span class="brand-tip-line brand-tip-title">织贸工作台 · 企业工作区</span>')
+  entry = replace(entry, '</head>', '<link rel="stylesheet" href="replica-ui/local-files-ui.css">\n<link rel="stylesheet" href="replica-ui/shell-navigation.css">\n</head>')
+  entry = replace(entry, '</body>', '  <script src="replica-ui/shell-navigation.js"></script>\n</body>')
   entry = replace(entry, '<script src="replica-ui/renderer.js">', `<script src="replica-ui/panel-renderers.js"></script>
   <script src="replica-ui/assistant-tabs.js"></script>
   <script src="replica-ui/local-files-ui.js"></script>
@@ -660,8 +675,8 @@ function applyAccountTitleTheme(open, snapshot) {
 }
 function currentThemeMode() {
   if (enterpriseAccountTheme) return enterpriseAccountTheme.preference
-  // Match Account's default before the first snapshot arrives. The old shell's
-  // local preference belongs only to windows without a managed Account.
+  // Until Account publishes its snapshot, match its system default.
+  // Never turn an initial presentation fallback into a saved preference.
   if (enterpriseAccountThemeManaged) return 'system'`)
   source = replace(source, "  const onSys = () => { if (!native && currentThemeMode() === 'system') applyTheme('system') }", `
   const onSys = () => {

@@ -224,6 +224,7 @@ enterprise_portal/static/enterprise_portal/repeat-packing.js
 enterprise_portal/static/enterprise_portal/trade-balance.js
 enterprise_portal/static/enterprise_portal/trade-demand.css
 enterprise_portal/static/enterprise_portal/trade-readiness.js
+enterprise_portal/static/enterprise_portal/trade-retrospective.css
 enterprise_portal/static/enterprise_portal/trade-shop-card.css
 enterprise_portal/static/enterprise_portal/trade-shop-card.js
 enterprise_portal/static/enterprise_portal/turnover-chart.css

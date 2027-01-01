@@ -4,9 +4,9 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <title>企业控制台 · 织贸工作台</title>
-  <link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}">
+  <link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}?v=portal-ui2">
 </head>
-<body{% if component %} class="console-pane"{% endif %}>
+<body class="{% if component %}console-pane{% else %}console-page{% endif %}">
 <a class="skip" href="#main">跳到主要内容</a>
 {% if not component %}
 <aside class="sidebar" aria-label="企业导航">
@@ -22,13 +22,13 @@
   </div>
 </aside>
 {% endif %}
-<main id="main">
+<main id="main" tabindex="-1">
   {% if component == 'overview' %}
     {% include 'enterprise_portal/service_home.html' %}
     {% if can_operate %}
     <section aria-labelledby="health-title">
       <div class="section-header"><h2 id="health-title">运行状态</h2><a class="button" href="{% url 'enterprise-console-pane' 'overview' %}">刷新状态</a></div>
-      <dl class="status-list"><dt>企业服务</dt><dd>运行中</dd><dt>数据库</dt><dd>{% if database_health == 'ok' %}正常{% else %}不可用{% endif %}</dd></dl>
+      <dl class="status-list"><dt>企业服务</dt><dd>运行中</dd><dt>数据库</dt><dd class="database-health{% if database_health == 'ok' %} is-healthy{% else %} is-offline{% endif %}">{% if database_health == 'ok' %}正常{% else %}不可用{% endif %}</dd></dl>
       {% if can_manage_credentials %}<p class="muted">在服务端桌面应用的「数据与备份」中查看本机备份与校验结果。</p>{% endif %}
     </section>
     {% endif %}
@@ -77,7 +77,7 @@
     <div class="table-wrap" tabindex="0" role="region" aria-label="账号列表"><table>
       <thead><tr><th scope="col">账号</th><th scope="col">状态</th><th scope="col">用户组</th><th scope="col">数据权限</th></tr></thead>
       <tbody>{% for account in accounts_page.object_list %}<tr{% if account.pk == selected_account.pk %} class="selected"{% endif %}>
-        <th scope="row">{{ account.get_username }}</th><td>{% if account.is_active %}正常{% else %}已停用{% endif %}</td>
+        <th scope="row">{{ account.get_username }}</th><td><span class="account-state{% if not account.is_active %} inactive{% endif %}">{% if account.is_active %}正常{% else %}已停用{% endif %}</span></td>
         <td>{% for group in account.groups.all %}<span class="tag">{{ group.name }}</span>{% empty %}未加入用户组{% endfor %}</td>
         <td><a href="{% if component %}{% url 'enterprise-console-pane' 'permissions' %}{% endif %}?user={{ account.pk }}{% if account_search %}&amp;q={{ account_search|urlencode }}{% endif %}{% if request.GET.group %}&amp;group={{ request.GET.group|urlencode }}{% endif %}#permissions"{% if account.pk == selected_account.pk %} aria-current="true"{% endif %}>查看权限</a></td>
       </tr>{% empty %}<tr><td colspan="4">没有匹配账号。清空搜索可恢复全部账号。</td></tr>{% endfor %}</tbody>
@@ -119,7 +119,7 @@
   {% if component == 'database' %}
   <section id="database" aria-labelledby="database-title">
     <div class="section-header"><h2 id="database-title">数据与备份</h2><a class="button" href="{% url 'enterprise-console-pane' 'database' %}">刷新状态</a></div>
-    <dl class="status-list"><dt>数据库类型</dt><dd>{{ database_type }}</dd><dt>连接状态</dt><dd>{% if database_health == 'ok' %}正常{% else %}不可用{% endif %}</dd></dl>
+    <dl class="status-list"><dt>数据库类型</dt><dd>{{ database_type }}</dd><dt>连接状态</dt><dd class="database-health{% if database_health == 'ok' %} is-healthy{% else %} is-offline{% endif %}">{% if database_health == 'ok' %}正常{% else %}不可用{% endif %}</dd></dl>
   </section>
   {% endif %}
   {% if component == 'credentials' or not component and can_operate %}

@@ -18,7 +18,11 @@
     const empty = panel.querySelector('[data-run-filter-empty]');
     const rows = [...panel.querySelectorAll('tbody [data-run-status]')];
     if (!controls || !summary || !empty || !rows.length) continue;
-    const category = row => Object.keys(statuses).find(key => statuses[key].has(row.dataset.runStatus)) || 'other';
+    // A saved completion without an end time is not a confirmed outcome.
+    const category = row => {
+      if (row.dataset.runCheck === 'incomplete' || row.dataset.runCheck === 'conflict') return 'attention';
+      return Object.keys(statuses).find(key => statuses[key].has(row.dataset.runStatus)) || 'other';
+    };
     const counts = Object.fromEntries(groups.map(([key]) => [key, key === 'all' ? rows.length : rows.filter(row => category(row) === key).length]));
     const buttons = [];
     const select = key => {
@@ -36,6 +40,9 @@
       const button = document.createElement('button');
       button.type = 'button';
       button.dataset.runFilter = key;
+      if (key === 'attention' && rows.some(row => row.dataset.runCheck)) {
+        button.title = '包括缺少结束时间的完成记录，以及附有时间的排队记录';
+      }
       button.textContent = `${label} · ${counts[key]}`;
       button.setAttribute('aria-controls', 'run-records-table');
       button.addEventListener('click', () => select(key));

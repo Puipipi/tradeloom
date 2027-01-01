@@ -1,70 +1,115 @@
+/* Counts, identities and live account context are intentionally absent here. */
 main.overview-display {
-  max-width: 68rem;
+  --od-panel: var(--tl-panel, var(--panel));
+  --od-rule: var(--tl-line, var(--border));
+  --od-ink: var(--tl-text, var(--text));
+  --od-note: var(--tl-muted, var(--dim));
+  --od-link: var(--tl-cyan, var(--accent));
+  --od-soft: var(--tl-raised, var(--soft));
+  container: overview-display / inline-size;
+  max-inline-size: 74rem;
   margin: 0 auto;
-  padding: clamp(.875rem, 3vw, 2rem);
+  padding: clamp(.85rem, 2.4vw, 1.8rem);
   font-size: var(--wb-font-body, .9375rem);
+  line-height: 1.5;
   overflow-wrap: anywhere;
+  color: var(--od-ink);
 }
-
-.overview-display h1 { font-size: clamp(1.25rem, 3vw, 1.625rem); }
-.overview-display p { max-width: none; margin: .5rem 0; }
+.overview-display .od-header {
+  display: block;
+  position: static;
+  margin: 0;
+  padding: 0;
+  background: none;
+  border: none;
+}
+.overview-display h1 {
+  margin: 0;
+  font-size: clamp(1.3em, 2.6vw, 1.8em);
+  font-weight: 650;
+}
+.overview-display p { max-width: none; margin: .35rem 0; color: var(--od-note); }
 .overview-display .sharing {
   margin-block: 1rem;
-  padding: .625rem .875rem;
-  border-inline-start: .2rem solid var(--accent);
-  background: var(--soft);
+  padding: .68rem .95rem;
+  border-inline-start: .19rem solid var(--tl-gold, var(--accent));
+  background: var(--od-soft);
+  color: var(--od-ink);
 }
-
+.overview-display .sharing strong { color: var(--tl-gold, var(--od-ink)); }
 .overview-display .groups {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: .875rem;
+  gap: 1px;
+  padding: 1px;
+  background: var(--od-rule);
+  border-radius: .68rem;
+  overflow: hidden;
 }
-.overview-display section { margin: 0; padding: .875rem 1rem .5rem; }
-.overview-display h2 { font-size: 1.0625rem; }
-.overview-display dl { display: grid; margin: .625rem 0 0; }
+.overview-display .groups section {
+  min-inline-size: 0;
+  margin: 0;
+  padding: .85rem 1rem;
+  background: var(--od-panel);
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+.overview-display h2 {
+  margin: 0 0 .5rem;
+  font-size: 1.1em;
+  font-weight: 650;
+  color: var(--od-link);
+}
+.overview-display dl { display: grid; margin: 0; }
 .overview-display dl > div {
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
   align-items: baseline;
-  gap: .125rem .75rem;
-  padding-block: .5625rem;
-  border-block-start: 1px solid var(--border);
+  gap: .125rem .65rem;
+  padding-block: .56rem;
+  border-block-start: 1px solid var(--od-rule);
 }
-.overview-display dd { margin: 0; color: var(--dim); }
-.overview-display dd b { color: var(--text); }
-.overview-display dd b::before {
+.overview-display dd { margin: 0; color: var(--od-note); }
+.overview-display .od-present { color: var(--tl-green, var(--od-link)); }
+.overview-display .od-present::before {
   content: "";
   display: inline-block;
-  width: .5em;
-  height: .5em;
-  margin-inline-end: .45em;
+  inline-size: .45em;
+  block-size: .45em;
+  margin-inline-end: .43em;
   vertical-align: .12em;
   border-radius: 50%;
-  background: var(--accent);
+  background: currentColor;
 }
-
-.overview-display details { margin-top: .75rem; }
-.overview-display summary, .overview-display a {
+.overview-display details { margin-top: 1rem; }
+.overview-display :is(summary,a) {
   width: fit-content;
   max-width: 100%;
   padding-block: .5rem;
-  color: var(--text);
+  cursor: pointer;
+  color: var(--od-ink);
   font-weight: 600;
 }
-.overview-display a { display: inline-block; }
+.overview-display a { display: inline-block; color: var(--od-link); }
 .overview-display summary:hover { text-decoration: underline; }
-
-@media print {
-  .overview-display details { display: none; }
-  .overview-display section { break-inside: avoid; }
+.overview-display :is(a,summary):focus-visible {
+  outline: 2px solid var(--tl-focus, var(--od-link));
+  outline-offset: 2px;
 }
-
-@media (max-width: 50rem) {
+@container overview-display (max-width: 52rem) {
   .overview-display .groups { grid-template-columns: minmax(0, 1fr); }
   .overview-display dl {
     grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr));
     column-gap: 1.5rem;
   }
+}
+@media print {
+  .overview-display details { display: none; }
+  .overview-display section { break-inside: avoid; }
+  .overview-display .groups { display: block; }
+}
+@media (forced-colors: active) {
+  .overview-display .groups section { border: 1px solid CanvasText; }
 }

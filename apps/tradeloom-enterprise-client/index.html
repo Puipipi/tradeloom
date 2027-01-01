@@ -6,49 +6,177 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>登录织贸 - TradeLoom</title>
   <style>
-    /* Same palette, type and controls as the accepted Personal portal/console. */
-    :root { color-scheme:light; --bg:#f5f7fa; --panel:#fff; --hover:#eef1f6; --border:#d7dde7; --text:#1f2430; --dim:#667085; --accent:#2563eb; --on-accent:#fff; }
-    @media (prefers-color-scheme:dark) { :root { color-scheme:dark; --bg:#0b0d12; --panel:#131722; --hover:#1a2030; --border:#232a3a; --text:#e6e8ee; --dim:#a5aec2; --accent:#4f8cff; --on-accent:#0b0d12; } }
+    :root {
+      color-scheme:dark;
+      --tl-bg:#04070f;
+      --tl-panel:#060a16;
+      --tl-raised:#0a1122;
+      --tl-line:#5876be55;
+      --tl-text:#e9efff;
+      --tl-muted:#9aa7c8;
+      --tl-cyan:#63d8ff;
+      --tl-blue:#6fb3ff;
+      --tl-pink:#ff5fb2;
+      --tl-focus:var(--tl-cyan);
+      --control-line:#5c729e;
+      --primary:#2458b7;
+      --primary-hover:#2b65ce;
+      --on-primary:#fff;
+      --shadow:0 14px 44px #0005;
+      --gap:14px;
+    }
+    @media (prefers-color-scheme:light) {
+      :root {
+        color-scheme:light;
+        --tl-bg:#edf2fa;
+        --tl-panel:#fff;
+        --tl-raised:#f5f8fe;
+        --tl-line:#c9d5e9;
+        --tl-text:#172641;
+        --tl-muted:#50617d;
+        --tl-cyan:#006685;
+        --tl-blue:#1c57ab;
+        --tl-pink:#a41851;
+        --control-line:#7082a2;
+        --shadow:0 10px 32px #243c6812;
+      }
+    }
     * { box-sizing:border-box; }
     [hidden] { display:none !important; }
-    body { display:grid; min-height:100vh; margin:0; padding:clamp(16px, 6vw, 40px); background:var(--panel); color:var(--text); font:14px/1.6 "Segoe UI","Microsoft YaHei",system-ui,sans-serif; }
-    main { width:100%; max-width:384px; margin:auto; overflow-wrap:anywhere; }
-    h1 { margin:0; font-size:24px; line-height:1.4; font-weight:600; }
-    p { margin:8px 0 0; color:var(--dim); }
-    header { margin-bottom:24px; }
-    header h1 { display:flex; align-items:center; gap:10px; }
-    header h1::before { content:""; flex:none; width:32px; height:32px; background:url("enterprise-dsh/notification.png") center/contain no-repeat; }
-    .fields { display:grid; gap:16px; }
-    label { display:block; margin-bottom:6px; font-weight:500; }
-    input { width:100%; min-height:40px; padding:8px 10px; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:5px; font:inherit; }
-    input::placeholder { color:var(--dim); opacity:1; }
-    button { min-height:40px; padding:8px 12px; border:1px solid var(--border); border-radius:5px; background:var(--panel); color:var(--text); font:inherit; cursor:pointer; }
-    button:not(:disabled):hover { background:var(--hover); }
-    button:disabled { opacity:.55; cursor:default; }
-    :focus-visible { outline:3px solid var(--accent); outline-offset:3px; }
-    #company-info { margin:0; padding:12px; display:grid; gap:8px; border:1px solid var(--border); border-radius:6px; background:var(--bg); }
-    #company-info div { display:grid; grid-template-columns:4em minmax(0,1fr); gap:12px; align-items:baseline; }
-    #company-info dt { color:var(--dim); }
+    html { scroll-padding-block:12px; }
+    body {
+      margin:0;
+      min-height:100vh;
+      padding:clamp(12px, 4vw, 24px);
+      display:grid;
+      grid-template-columns:minmax(0, 1fr);
+      color:var(--tl-text);
+      background:var(--tl-bg);
+      font:14px/1.5 "Microsoft YaHei UI","Microsoft YaHei","Segoe UI",system-ui,sans-serif;
+    }
+    main {
+      width:100%;
+      max-width:446px;
+      min-width:0;
+      margin:auto;
+      padding:clamp(16px, 5vw, 26px);
+      border:1px solid var(--tl-line);
+      border-radius:12px;
+      background:linear-gradient(var(--tl-raised), var(--tl-panel) 110px);
+      box-shadow:var(--shadow);
+      overflow-wrap:anywhere;
+    }
+    header { margin-bottom:18px; }
+    h1 {
+      display:flex;
+      gap:10px;
+      align-items:center;
+      margin:0;
+      font-size:22px;
+      line-height:1.35;
+      font-weight:650;
+    }
+    h1::before {
+      content:"";
+      flex:none;
+      width:32px;
+      height:32px;
+      background:url("enterprise-dsh/notification.png") center/contain no-repeat;
+    }
+    p { margin:8px 0 0; color:var(--tl-muted); }
+    label { display:block; margin-bottom:5px; font-weight:500; }
+    input, button {
+      min-width:0;
+      min-height:42px;
+      padding:8px 10px;
+      border:1px solid var(--control-line);
+      border-radius:7px;
+      font:inherit;
+      color:var(--tl-text);
+    }
+    input { width:100%; background:var(--tl-bg); caret-color:var(--tl-cyan); }
+    input::placeholder { color:var(--tl-muted); opacity:1; }
+    input:enabled:hover { border-color:var(--tl-blue); }
+    input:user-invalid { border-color:var(--tl-pink); }
+    input:focus { border-color:var(--tl-focus); }
+    :focus-visible { outline:2px solid var(--tl-focus); outline-offset:3px; }
+    button {
+      background:var(--tl-raised);
+      font-weight:500;
+      overflow-wrap:anywhere;
+      cursor:pointer;
+    }
+    button:enabled:hover { border-color:var(--tl-blue); color:var(--tl-cyan); }
+    button.primary {
+      font-weight:600;
+      color:var(--on-primary);
+      background:var(--primary);
+      border-color:var(--tl-blue);
+    }
+    button.primary:enabled:hover { color:var(--on-primary); background:var(--primary-hover); }
+    button:enabled:active { box-shadow:inset 0 0 0 1px currentColor; }
+    button:disabled, input:disabled {
+      opacity:1;
+      color:var(--tl-muted);
+      background:var(--tl-panel);
+      border-color:var(--tl-line);
+      cursor:default;
+    }
+    .fields {
+      display:grid;
+      grid-template-columns:minmax(0, 1fr);
+      gap:var(--gap);
+    }
+    #account-fields { min-width:0; margin:0; padding:0; border:0; }
+    #connect-form, .secondary-actions { display:flex; flex-wrap:wrap; gap:var(--gap); }
+    #password-step, #email-step { min-width:0; flex:0 0 100%; }
+    #connect-form > .secondary-actions { display:contents; }
+    #login-button, .secondary-actions button { flex:1 1 8em; }
+    #connection-actions button { flex-basis:7em; }
+    #company-info {
+      margin:0;
+      padding:10px 12px;
+      display:grid;
+      grid-template-columns:minmax(0, 1fr);
+      gap:5px;
+      border:1px solid var(--tl-line);
+      border-radius:8px;
+      background:var(--tl-raised);
+    }
+    #company-info div { display:grid; grid-template-columns:4em minmax(0, 1fr); gap:12px; align-items:baseline; }
+    #company-info dt { color:var(--tl-muted); }
     #company-info dd { margin:0; overflow-wrap:anywhere; user-select:all; }
-    #company-name { font-weight:600; }
+    #company-name { color:var(--tl-cyan); font-weight:600; }
     #company-id { font-size:13px; font-variant-numeric:tabular-nums; }
-    @media (max-width:430px) { #company-info div { grid-template-columns:minmax(0,1fr); gap:0; } }
-    #account-fields { min-width:0; border:0; padding:0; margin:0; }
-    #account-fields[hidden] { display:none; }
-    .primary { background:var(--accent); color:var(--on-accent); border-color:var(--accent); font-weight:600; }
-    .primary:not(:disabled):hover { background:var(--accent); filter:brightness(.92); }
-    #login-button { width:100%; margin-top:24px; }
-    #email-step>p { margin:0 0 20px; }
-    #email-code { font-variant-numeric:tabular-nums; letter-spacing:.12em; }
-    .secondary-actions { display:flex; flex-wrap:wrap; gap:10px; margin-top:16px; }
-    .secondary-actions button { flex:1; }
-    #deepseek-settings { margin-top:24px; }
-    #deepseek-settings .secondary-actions { margin-top:8px; }
-    .startup-track { height:5px; border-radius:5px; overflow:hidden; background:var(--border); }
+    #email-hint, #connection-actions p { margin:0 0 var(--gap); }
+    #email-code {
+      margin-bottom:var(--gap);
+      font-size:18px;
+      font-variant-numeric:tabular-nums;
+      letter-spacing:.3em;
+      text-align:center;
+    }
+    #email-step .secondary-actions button { flex-basis:9em; }
+    #current-server { display:block; color:var(--tl-text); }
+    #deepseek-settings { margin-top:18px; border-top:1px solid var(--tl-line); padding-top:var(--gap); }
+    #deepseek-settings .secondary-actions { margin-top:var(--gap); }
+
+    /* The same live region carries instructions, progress and errors. */
+    #status { margin:0; overflow-wrap:anywhere; }
+    #status:not(:empty) {
+      margin-top:var(--gap);
+      padding:8px 10px;
+      color:var(--tl-text);
+      background:var(--tl-raised);
+      border-inline-start:3px solid var(--tl-blue);
+      border-radius:3px 7px 7px 3px;
+    }
+    .startup-track { height:5px; border-radius:5px; overflow:hidden; background:var(--tl-line); }
     .startup-track::after {
       content:""; display:block; width:25%; height:100%; border-radius:inherit;
-      background:var(--accent);
+      background:var(--tl-cyan);
     }
+    #startup-elapsed { font-variant-numeric:tabular-nums; color:var(--tl-cyan); }
     @media (prefers-reduced-motion:no-preference) {
       .startup-track::after { animation:startup-sweep 1.4s linear infinite alternate; }
     }
@@ -59,13 +187,46 @@
       from { transform:translateX(0); }
       to { transform:translateX(300%); }
     }
+
+    /* Keep the natural page scroll for long addresses and enlarged system text. */
+    @media (max-height:660px) {
+      :root { --gap:10px; }
+      body { padding:10px; }
+      main { padding:14px 16px; }
+      header { margin-bottom:12px; }
+      h1 { font-size:20px; }
+      h1::before { width:28px; height:28px; }
+      p { margin-top:5px; }
+      label { margin-bottom:4px; }
+      input, button { min-height:40px; }
+      #account-fields { grid-template-columns:repeat(auto-fit, minmax(min(100%, 10em), 1fr)); }
+      #company-info { padding:7px 10px; gap:3px; }
+    }
+    @media (max-width:360px) {
+      body { padding:8px; }
+      main { padding:12px; }
+      #company-info div { grid-template-columns:minmax(0, 1fr); gap:0; }
+      #account-fields { grid-template-columns:minmax(0, 1fr); }
+    }
     @media (forced-colors:active) {
+      :root {
+        --tl-bg:Canvas;
+        --tl-panel:Canvas;
+        --tl-raised:Canvas;
+        --tl-text:CanvasText;
+        --tl-muted:CanvasText;
+        --tl-line:CanvasText;
+        --tl-blue:Highlight;
+        --tl-cyan:CanvasText;
+        --tl-focus:Highlight;
+        --control-line:ButtonText;
+        --shadow:none;
+      }
+      main { background:Canvas; }
+      button.primary { border:2px solid Highlight; }
+      button:disabled, input:disabled { color:GrayText; border-color:GrayText; }
       .startup-track::after { background:Highlight; forced-color-adjust:none; }
     }
-    #startup-elapsed { margin:6px 0; font-variant-numeric:tabular-nums; }
-    #status { min-height:1.6em; margin-top:16px; overflow-wrap:anywhere; }
-    @media (max-width:440px) { h1 { font-size:22px; } }
-    @media (forced-colors:active) { .primary { border:2px solid Highlight; } }
   </style>
 </head>
 <body>

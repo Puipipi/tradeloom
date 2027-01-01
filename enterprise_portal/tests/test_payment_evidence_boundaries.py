@@ -216,10 +216,12 @@ class IncompletePaymentTests(EmailVerifiedTestCase):
 
     def release(self, order):
         return self.client.post(self.url(order).replace("tab=payment", "tab=release"), dict(
-            revision=0, csrfmiddlewaretoken=self.csrf, channel="电放", proof="Demo", confirm="on"))
+            revision=order.revision, csrfmiddlewaretoken=self.csrf, channel="电放", proof="Demo", confirm="on"))
 
     def test_clean_ledger_can_release_once(self):
         order = self.ready_order()
+        from .bl_bank_review import verify_order_receipts
+        verify_order_receipts(self, order)
         self.assertEqual(self.release(order).status_code, 302)
         self.assertEqual(order.steps.filter(kind="release").count(), 1)
         self.assertTrue(state(order)["released"])

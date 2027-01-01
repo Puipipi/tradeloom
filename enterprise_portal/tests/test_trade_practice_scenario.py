@@ -19,6 +19,7 @@ from . import test_trade_handoff as flow
 class PracticeScenarioTests(EmailVerifiedTestCase):
     setUpTestData = classmethod(flow.TradeHandoffTests.setUpTestData.__func__)
     verified_client = flow.TradeHandoffTests.verified_client
+    assert_practice_isolated = flow.TradeHandoffTests.assert_practice_isolated
 
     def setUp(self):
         super().setUp()
@@ -51,10 +52,7 @@ class PracticeScenarioTests(EmailVerifiedTestCase):
         for label in ("生产与采购", "采购询价", "＋ 新建询盘或订单", "不带入样例"):
             self.assertIn(label, exit_panel)
         self.assertIn(f'<a data-tl-panel-home="1" href="{self.ops}">结束演示，回到单据列表', exit_panel)
-        sql = "\n".join(q["sql"].lower() for q in captured)
-        for table in ("enterprise_portal_trade", "workbench_customer", "enterprise_portal_businessquote",
-                      "enterprise_portal_ownercustomer", "enterprise_portal_ownersupplier"):
-            self.assertNotIn(table, sql)
+        self.assert_practice_isolated(captured)
         return html
 
     def link(self, html, rel):

@@ -1,47 +1,99 @@
 {% load static %}
 <!doctype html>
 <html lang="zh-Hans">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>织贸企业服务</title><link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}"><link rel="stylesheet" href="{% static 'enterprise_portal/portal.css' %}"></head>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>织贸企业服务</title>
+  <link rel="stylesheet" href="{% static 'enterprise_portal/console.css' %}">
+  <link rel="stylesheet" href="{% static 'enterprise_portal/portal.css' %}">
+  <link rel="stylesheet" href="{% static 'enterprise_portal/journey.css' %}?v=1246">
+</head>
 <body class="portal portal-home">
   <a class="skip" href="#portal-content">跳到主要内容</a>
-  {% if not desktop_overview %}<header class="portal-header"><div class="portal-heading">
-    <h1>织贸企业服务</h1>
-    </div><div class="account-actions">{% if can_use_console %}<p><a href="/enterprise/console/">企业控制台</a> · <a href="/enterprise/console/#assistant">服务与运营助手</a></p>{% endif %}
-    <p>已登录：{{ request.user.get_username }}</p>
-    {% if request.user.is_staff %}<p><a href="/admin/">账号与用户组管理</a></p>{% endif %}
-    <form method="post" action="/accounts/logout/">{% csrf_token %}<button type="submit">退出登录</button></form>
-  </div></header>{% endif %}
+  {% if not desktop_overview %}
+  <header class="portal-header">
+    <div class="portal-heading"><h1>织贸企业服务</h1></div>
+    <div class="account-actions">
+      {% if can_use_console %}<p><a href="/enterprise/console/">企业控制台</a> · <a href="/enterprise/console/#assistant">服务与运营助手</a></p>{% endif %}
+      <p>已登录：{{ request.user.get_username }}</p>
+      {% if request.user.is_staff %}<p><a href="/admin/">账号与用户组管理</a></p>{% endif %}
+      <form method="post" action="/accounts/logout/">{% csrf_token %}<button type="submit">退出登录</button></form>
+    </div>
+  </header>
+  {% endif %}
   <main id="portal-content" class="portal-content">
-  {% if can_view_workflows and not desktop_overview %}
-    <nav aria-label="订单协作"><a href="{% url 'enterprise-trade-operations' %}?workspace=erp">业务 ERP · 订单工作台</a></nav>
-  {% endif %}
-  {% if desktop_overview and not can_view_workflows %}
-    <p>当前账号无权查看经营概览。{% if caps.records_read or can_add %}下方可处理已授权的登记记录。{% endif %}</p>
-  {% endif %}
-  {% if desktop_overview and can_view_customers %}<nav aria-label="客户资料"><a href="{% url 'enterprise-workbench-customers' %}">客户名录</a></nav>{% endif %}
-  {% if not desktop_overview %}{% if can_view_business or can_view_customers or can_view_quotations or can_view_orders or can_view_deliveries or can_view_workflows %}<section><h2>服务端只读业务资料</h2><nav>{% if can_view_business %}<a href="{% url 'enterprise-products' %}">批次与商品</a>{% endif %}{% if can_view_customers %}<a href="{% url 'enterprise-customers' %}">客户名录</a>{% endif %}{% if can_view_quotations %}<a href="{% url 'enterprise-quotations' %}">来源报价</a>{% endif %}{% if can_view_orders %}<a href="{% url 'enterprise-orders' %}">订单与生产</a>{% endif %}{% if can_view_deliveries %}<a href="{% url 'enterprise-delivery-versions' %}">交付版本</a>{% endif %}{% if can_view_workflows %}<a href="{% url 'enterprise-workflows' %}">业务工作流</a><a href="{% url 'enterprise-workflow-handoff-receive' %}">接收工作流</a><a href="{% url 'enterprise-workflow-runs' %}">运行记录</a>{% endif %}</nav><p>只读当前企业数据库；不是完整ERP，不与个人本地工作台自动共享。</p></section>{% endif %}
-
-  {% if can_view_trade_tasks %}
-    <nav aria-label="订单协作">业务 ERP · <a href="{% url 'enterprise-trade-tasks' %}">我的待办</a></nav>
-  {% endif %}
-  {% if can_view_workflows %}
-    <section><h2>来源工作簿</h2><a href="{% url 'enterprise-workbooks' %}">导入或查阅工作簿</a></section>
-  {% endif %}{% endif %}
-  {% include "enterprise_portal/website_notice.html" %}
-  {% if can_view_business %}
-    <section>
-      <h2>业务批次</h2>
-      {% if tasks %}<ul>{% for task in tasks %}<li><strong>{{ task.title }}</strong> · {{ task.status }} · {{ task.id }}</li>{% endfor %}</ul>{% else %}<p>当前没有业务批次。</p>{% endif %}
-    </section>
-    <section>
-      <h2>产品资料</h2>
-      {% if products %}<ul>{% for product in products %}<li>{{ product.name }}（{{ product.sku }}） · {{ product.task.title }}</li>{% endfor %}</ul>{% else %}<p>当前没有产品资料。</p>{% endif %}
-    </section>
-  {% endif %}
-
-  {% if not desktop_overview or caps.records_read or can_add %}
-    {% include "enterprise_portal/registration_records.html" %}
-  {% endif %}
+    {% if desktop_overview and not can_view_workflows %}
+      <p class="eh-limited">当前账号无权查看经营概览。{% if caps.records_read or can_add %}下方可处理已授权的登记记录。{% endif %}</p>
+    {% endif %}
+    {% if desktop_overview and can_view_customers %}
+      <nav class="eh-actions" aria-label="客户资料"><a href="{% url 'enterprise-workbench-customers' %}">客户名录</a></nav>
+    {% endif %}
+    {% if not desktop_overview %}
+      {% if can_view_workflows or can_view_trade_tasks %}
+      <nav class="eh-actions" aria-label="订单协作">
+        {% if can_view_workflows %}
+          <a class="eh-main" href="{% url 'enterprise-trade-operations' %}?workspace=erp">业务 ERP · 订单工作台</a>
+          {% if caps.erpnext_status %}<a href="{% url 'enterprise-erp-bridge' %}">ERPNext 业务核对</a>{% endif %}
+          {% if caps.owner_tools and can_view_quotations %}<a href="{% url 'enterprise-owner-quote-drafts' %}">个人报价草稿</a>{% endif %}
+        {% endif %}
+        {% if can_view_trade_tasks %}<a href="{% url 'enterprise-trade-tasks' %}">我的待办</a>{% endif %}
+      </nav>
+      {% endif %}
+      {% if can_view_business or can_view_customers or can_view_quotations or can_view_orders or can_view_deliveries or can_view_workflows %}
+      <section class="eh-directory" aria-labelledby="eh-title">
+        <h2 id="eh-title">服务端只读业务资料</h2>
+        <nav aria-label="业务资料">
+          {% if can_view_business %}<a href="{% url 'enterprise-products' %}">批次与商品</a>{% endif %}
+          {% if can_view_customers %}<a href="{% url 'enterprise-customers' %}">客户名录</a>{% endif %}
+          {% if can_view_quotations %}<a href="{% url 'enterprise-quotations' %}">来源报价</a>{% endif %}
+          {% if can_view_orders %}<a href="{% url 'enterprise-orders' %}">订单与生产</a>{% endif %}
+          {% if can_view_deliveries %}<a href="{% url 'enterprise-delivery-versions' %}">交付版本</a>{% endif %}
+          {% if can_view_workflows %}<a href="{% url 'enterprise-workflows' %}">业务工作流</a><a href="{% url 'enterprise-workflow-handoff-receive' %}">接收工作流</a><a href="{% url 'enterprise-workflow-runs' %}">运行记录</a>{% endif %}
+        </nav>
+        <p>这里只显示当前企业数据库中的资料。个人本地工作台不会自动同步这些记录。</p>
+      </section>
+      {% endif %}
+      {% if can_view_workflows %}
+      <section class="eh-source">
+        <h2>来源工作簿</h2>
+        <a href="{% url 'enterprise-workbooks' %}">导入或查阅工作簿</a>
+      </section>
+      {% endif %}
+    {% endif %}
+    {% include "enterprise_portal/website_notice.html" %}
+    {% if can_view_business %}
+    <div class="eh-ledger">
+      <section aria-labelledby="eh-batches">
+        <h2 id="eh-batches">业务批次 <span>本页 {{ tasks|length }} 批</span></h2>
+        <ul>
+          {% for task in tasks %}
+          <li>
+            <div>{% if can_view_workflows and caps.batch_detail %}<a href="{% url 'enterprise-batch-detail' task.id %}">{{ task.title }}</a>{% else %}<strong>{{ task.title }}</strong>{% endif %}<small>{{ task.id }}</small></div>
+            <span>{{ task.status }}</span>
+          </li>
+          {% empty %}
+          <li class="eh-empty">当前没有业务批次。{% if can_view_workflows and not desktop_overview %}可先核对上方的来源工作簿。{% endif %}</li>
+          {% endfor %}
+        </ul>
+      </section>
+      <section aria-labelledby="eh-products">
+        <h2 id="eh-products">产品资料 <span>本页 {{ products|length }} 条</span></h2>
+        <ul>
+          {% for product in products %}
+          <li>
+            <div><strong>{{ product.name }}</strong><small>{{ product.task.title }}</small></div>
+            <span>{{ product.sku|default:"未填货号" }}</span>
+          </li>
+          {% empty %}<li class="eh-empty">当前没有产品资料。</li>{% endfor %}
+        </ul>
+      </section>
+    </div>
+    {% endif %}
+    {% if not desktop_overview or caps.records_read or can_add %}
+      {% include "enterprise_portal/registration_records.html" %}
+    {% endif %}
   </main>
-{% include "enterprise_portal/live_permissions.html" %}</body>
+  {% include "enterprise_portal/live_permissions.html" %}
+</body>
 </html>

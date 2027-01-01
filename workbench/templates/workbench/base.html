@@ -1,13 +1,13 @@
 {% load static business_urls %}
 <!doctype html>
-<html lang="zh-CN" data-business-embed="{{ business_embed|yesno:'true,false' }}" data-color-scheme="light"{% if enterprise_business_pane %} data-business-iframe="true"{% endif %}>
+<html lang="zh-CN" data-business-embed="{{ business_embed|yesno:'true,false' }}" data-color-scheme="{% if enterprise_business_pane %}dark{% else %}light{% endif %}"{% if enterprise_business_pane %} data-business-iframe="true"{% endif %}>
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="csrf-token" content="{{ csrf_token }}">
     <link rel="icon" href="{{ '/static/workbench/tradeloom-mark.svg'|business_url }}" type="image/svg+xml">
     <title>织贸助手（TradeWeave） · 产品资料工作台</title>
-    {% block stylesheets %}<link rel="stylesheet" href="{{ '/static/workbench/styles.css?v=business-ui-scrollbars12-customer-ui1'|business_url }}">{% endblock %}
+    {% block stylesheets %}<link rel="stylesheet" href="{{ '/static/workbench/styles.css?v=business-ui-scrollbars12-customer-ui2'|business_url }}">{% endblock %}
   </head>
   <body>
     <a class="skip-link" href="#main-content">跳到主要内容</a>

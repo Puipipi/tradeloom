@@ -1110,3 +1110,93 @@ test('height growth still recovers clipped saved graphs and width changes refit'
   assert.notEqual(transform()[0], fitted[0])
   assert.equal(fetch.mock.callCount(), 0)
 })
+
+async function previewCanvas(t) {
+  let panel, pin, heading, content, invalidate
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'MutationObserver')
+  globalThis.MutationObserver = class {
+    constructor(callback) { invalidate = callback }
+    observe() {}
+  }
+  t.after(() => original ? Object.defineProperty(globalThis, 'MutationObserver', original) : delete globalThis.MutationObserver)
+  const fixture = await loadCanvas(t, undefined, (root, layer, controls, doc) => {
+    heading = doc.createElement()
+    content = doc.createElement()
+    content.replaceChildren = () => { content.children = [] }
+    pin = doc.createElement()
+    pin.hasAttribute = () => false
+    pin.closest = () => pin
+    panel = Object.assign(doc.createElement(), {
+      parentElement: root, hidden: true, contains: target => target === pin,
+      querySelector: key => ({ '[data-step-heading]': heading, '[data-step-content]': content, '[data-step-pin]': pin })[key],
+    })
+    controls.set('[data-node-preview]', panel)
+    doc.getElementById = () => ({ textContent: JSON.stringify({
+      nodes: [
+        { kind: 'input', title: 'fixture-title', description: 'fixture-data', x: 20, y: 10 },
+        { kind: 'review', title: 'fixture-peer', x: 250, y: 10 },
+      ],
+      edges: [[0, 1]],
+    }) })
+  })
+  const [a, b] = fixture.layer.children
+  a.getBoundingClientRect = () => ({ left: 32, top: 30, width: 190, height: 96 })
+  b.getBoundingClientRect = () => ({ left: 302, top: 262, width: 190, height: 96 })
+  const text = item => [item.textContent, ...item.children.map(text)].join(' ')
+  return { ...fixture, panel, pin, heading, a, b, invalidate, metadata: () => text(content) }
+}
+
+test('node preview shows safe topology, flips at edges and supports keyboard selection without dispatch', async t => {
+  const { panel, pin, heading, a, b, doc, root, metadata } = await previewCanvas(t)
+  a.emit('click', { detail: 1 })
+  assert.equal(heading.textContent, '节点 01 · 输入')
+  assert.equal(panel.style.left, '214px')
+  assert.equal(panel.style.top, '23px')
+  assert.match(metadata(), /下游输出 · 1.*02 · 人工确认/)
+  assert.match(metadata(), /说明 12 字/)
+  assert.doesNotMatch(metadata(), /fixture/)
+  b.emit('keydown', { key: ' ' })
+  assert.equal(doc.activeElement, pin)
+  assert.equal(heading.textContent, '节点 02 · 人工确认')
+  assert.match(metadata(), /上游输入 · 1.*01 · 输入/)
+  assert.equal(panel.style.left, '132px')
+  assert.equal(panel.style.top, '255px')
+  root.emit('keydown', { key: 'Escape', target: pin })
+  assert.equal(panel.hidden, true)
+  assert.equal(b.dataset.previewed, undefined)
+  assert.equal(fetch.mock.callCount(), 0)
+})
+
+test('a pinned preview ignores hover and closes immediately on a revision conflict', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { panel, pin, a, b, root, metadata } = await previewCanvas(t)
+  a.emit('pointerenter', { pointerType: 'touch' })
+  t.mock.timers.tick(300)
+  assert.equal(panel.hidden, true)
+  a.emit('pointerenter', { pointerType: 'mouse' })
+  t.mock.timers.tick(229)
+  assert.equal(panel.hidden, true)
+  t.mock.timers.tick(1)
+  assert.equal(a.dataset.previewed, 'hover')
+  panel.emit('click', { target: pin })
+  b.emit('pointerenter', { pointerType: 'mouse' })
+  t.mock.timers.tick(300)
+  assert.equal(a.dataset.previewed, 'pinned')
+  root.emit('workflow-revision-stale')
+  assert.equal(panel.hidden, true)
+  assert.equal(metadata(), '')
+  b.emit('click', { detail: 1 })
+  assert.equal(panel.hidden, true)
+  assert.equal(fetch.mock.callCount(), 0)
+})
+
+test('a replaced canvas invalidates preview even when its revision number is unchanged', async t => {
+  const { panel, a, b, root, invalidate } = await previewCanvas(t)
+  a.emit('click', { detail: 1 })
+  assert.equal(panel.hidden, false)
+  root.dataset.canvasId = 'another-document'
+  invalidate()
+  b.emit('click', { detail: 1 })
+  assert.equal(panel.hidden, true)
+  assert.equal(fetch.mock.callCount(), 0)
+})

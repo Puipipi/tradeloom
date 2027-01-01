@@ -10,25 +10,25 @@ html[data-tradeloom-desktop] .customer-context-nav[aria-label="产品与客户"]
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   color-scheme: light;
-  --wb-theme-canvas: Canvas;
-  --wb-theme-panel: Canvas;
-  --wb-theme-header: ButtonFace;
-  --wb-theme-border: GrayText;
-  --wb-theme-buttonInk: Canvas;
-  --wb-theme-text: CanvasText;
-  --wb-theme-muted: GrayText;
-  --wb-theme-accent: LinkText;
-  --wb-theme-accentStrong: LinkText;
-  --wb-theme-accentSoft: Highlight;
-  --wb-theme-teal: LinkText;
-  --wb-theme-danger: #b42318;
-  --wb-theme-dangerBackground: Canvas;
-  --wb-theme-dangerBorder: GrayText;
-  --wb-theme-warning: #B45309;
-  --wb-theme-warningBackground: Canvas;
-  --wb-theme-warningBorder: GrayText;
-  --wb-theme-success: LinkText;
-  --wb-theme-successBackground: Canvas;
+  --wb-theme-canvas: var(--tl-base-bg);
+  --wb-theme-panel: var(--tl-base-panel);
+  --wb-theme-header: var(--tl-base-raised);
+  --wb-theme-border: var(--tl-base-line);
+  --wb-theme-buttonInk: var(--tl-base-on);
+  --wb-theme-text: var(--tl-base-text);
+  --wb-theme-muted: var(--tl-base-muted);
+  --wb-theme-accent: var(--tl-base-blue);
+  --wb-theme-accentStrong: var(--tl-base-blue);
+  --wb-theme-accentSoft: var(--tl-base-soft);
+  --wb-theme-teal: var(--tl-base-cyan);
+  --wb-theme-danger: var(--tl-base-pink);
+  --wb-theme-dangerBackground: color-mix(in srgb, var(--tl-base-pink) 9%, var(--tl-base-panel));
+  --wb-theme-dangerBorder: color-mix(in srgb, var(--tl-base-pink) 55%, var(--tl-base-panel));
+  --wb-theme-warning: var(--tl-base-gold);
+  --wb-theme-warningBackground: color-mix(in srgb, var(--tl-base-gold) 10%, var(--tl-base-panel));
+  --wb-theme-warningBorder: color-mix(in srgb, var(--tl-base-gold) 55%, var(--tl-base-panel));
+  --wb-theme-success: var(--tl-base-green);
+  --wb-theme-successBackground: color-mix(in srgb, var(--tl-base-green) 10%, var(--tl-base-panel));
   --wb-scrollbar-size: 5px;
   --wb-font-family: "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
   --wb-font-body: 1rem;
@@ -86,7 +86,6 @@ html[data-tradeloom-desktop] .customer-context-nav[aria-label="产品与客户"]
 
 html[data-color-scheme="dark"] {
   color-scheme: dark;
-  --wb-theme-danger: #ff9991;
 }
 
 * {
@@ -2256,16 +2255,6 @@ html[data-business-iframe="true"] .detail-heading p {
   margin-top: 4px;
   font-size: var(--wb-font-body);
   line-height: 1.5;
-}
-
-html[data-business-iframe="true"] .intro-panel .panel-heading h2 {
-  font-size: var(--wb-font-body);
-  line-height: var(--wb-line-height);
-}
-
-html[data-business-iframe="true"] .intro-panel .panel-heading p {
-  font-size: var(--wb-font-compact);
-  line-height: var(--wb-line-height);
 }
 
 .button-row,
@@ -4575,6 +4564,20 @@ html[data-business-iframe="true"] .empty-state {
 }
 html[data-business-iframe="true"] .empty-state h3 { font-size: var(--wb-font-body); }
 html[data-business-iframe="true"] .empty-state p { font-size: var(--wb-font-compact); }
+
+/* Keep overview and empty file previews at the same compact type scale. */
+html[data-business-iframe="true"] .intro-panel .panel-heading h2,
+html[data-business-iframe="true"] .file-preview-empty h3 {
+  font-size: var(--wb-font-body);
+  line-height: var(--wb-line-height);
+}
+
+html[data-business-iframe="true"] .intro-panel .panel-heading p,
+html[data-business-iframe="true"] .file-preview-empty p {
+  font-size: var(--wb-font-compact);
+  line-height: var(--wb-line-height);
+}
+
 html[data-business-iframe="true"] .file-pane-heading { overflow-wrap: anywhere; }
 html[data-business-iframe="true"] .file-pane-tools { flex-shrink: 0; }
 @container (max-width: 24em) {
@@ -5125,4 +5128,135 @@ html[data-tradeloom-desktop="1"] .home-page [data-overview-current] {
     outline: 2px solid var(--accent);
     outline-offset: -2px;
   }
+}
+
+/* Shared portal palette. The host can supply validated --wb-theme-* values inline.
+   Unmarked web pages follow the OS. A desktop without a preference opens in midnight. */
+:root {
+  color-scheme: light;
+  --tl-base-bg: #f4f7fc; --tl-base-panel: #fff; --tl-base-raised: #ebf1fb;
+  --tl-base-line: #cbd6e7; --tl-base-control: #71839c;
+  --tl-base-text: #16243b; --tl-base-muted: #53647d;
+  --tl-base-cyan: #006482; --tl-base-pink: #a61b62; --tl-base-blue: #2056aa;
+  --tl-base-green: #096549; --tl-base-purple: #6340b4; --tl-base-gold: #875008;
+  --tl-base-on: #fff; --tl-base-soft: #dfeaff;
+  --tl-bg: var(--wb-theme-canvas, var(--tl-base-bg));
+  --tl-panel: var(--wb-theme-panel, var(--tl-base-panel));
+  --tl-raised: var(--wb-theme-header, var(--tl-base-raised));
+  --tl-line: var(--wb-theme-border, var(--tl-base-line));
+  --tl-text: var(--wb-theme-text, var(--tl-base-text));
+  --tl-muted: var(--wb-theme-muted, var(--tl-base-muted));
+  --tl-cyan: var(--tl-base-cyan);
+  --tl-pink: var(--tl-base-pink);
+  --tl-blue: var(--wb-theme-accentStrong, var(--tl-base-blue));
+  --tl-green: var(--wb-theme-success, var(--tl-base-green));
+  --tl-purple: var(--tl-base-purple);
+  --tl-gold: var(--wb-theme-warning, var(--tl-base-gold));
+  --tl-focus: var(--tl-cyan);
+  --tl-control: var(--tl-base-control);
+  --tl-error: var(--wb-theme-danger, var(--tl-pink));
+  --tl-primary: var(--wb-theme-accent, var(--tl-base-blue));
+  --tl-on-primary: var(--wb-theme-buttonInk, var(--tl-base-on));
+  --tl-soft: var(--wb-theme-accentSoft, var(--tl-base-soft));
+  --tl-radius: var(--wb-corner-radius, 8px);
+}
+:root[data-color-scheme="dark"],
+:root:is([data-tradeloom-desktop="1"], [data-business-iframe="true"]):not([data-color-scheme]) {
+  color-scheme: dark;
+  --tl-base-bg: #04070f; --tl-base-panel: #060a16; --tl-base-raised: #0a1122;
+  --tl-base-line: #5876be55; --tl-base-control: #637ca9;
+  --tl-base-text: #e9efff; --tl-base-muted: #9aa7c8;
+  --tl-base-cyan: #63d8ff; --tl-base-pink: #ff5fb2; --tl-base-blue: #6fb3ff;
+  --tl-base-green: #75dfa8; --tl-base-purple: #b195ff; --tl-base-gold: #f1b763;
+  --tl-base-on: #061022; --tl-base-soft: #122544;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-color-scheme]) {
+    color-scheme: dark;
+    --tl-base-bg: #04070f; --tl-base-panel: #060a16; --tl-base-raised: #0a1122;
+    --tl-base-line: #5876be55; --tl-base-control: #637ca9;
+    --tl-base-text: #e9efff; --tl-base-muted: #9aa7c8;
+    --tl-base-cyan: #63d8ff; --tl-base-pink: #ff5fb2; --tl-base-blue: #6fb3ff;
+    --tl-base-green: #75dfa8; --tl-base-purple: #b195ff; --tl-base-gold: #f1b763;
+    --tl-base-on: #061022; --tl-base-soft: #122544;
+  }
+}
+/* Host button fills can be too dim when reused as link text on raised surfaces.
+   Keep the original button pair and bring only these foregrounds toward body ink. */
+@supports (color: color-mix(in srgb, black, white)) {
+  :root:where([data-tradeloom-desktop="1"], [data-business-iframe="true"]) {
+    --tl-blue: color-mix(in srgb, var(--wb-theme-accentStrong, var(--tl-base-blue)) 72%, var(--tl-text));
+    --tl-gold: color-mix(in srgb, var(--wb-theme-warning, var(--tl-base-gold)) 76%, var(--tl-text));
+    --tl-green: color-mix(in srgb, var(--wb-theme-success, var(--tl-base-green)) 82%, var(--tl-text));
+    --tl-error: color-mix(in srgb, var(--wb-theme-danger, var(--tl-base-pink)) 82%, var(--tl-text));
+  }
+}
+@media (prefers-contrast: more) {
+  :root { --tl-line: currentColor; --tl-control: currentColor; --tl-muted: var(--tl-text); }
+}
+@media (forced-colors: active) {
+  :root {
+    --tl-bg: Canvas; --tl-panel: Canvas; --tl-raised: Canvas;
+    --tl-line: CanvasText; --tl-control: ButtonText; --tl-text: CanvasText; --tl-muted: CanvasText;
+    --tl-focus: Highlight; --tl-error: CanvasText; --tl-primary: ButtonFace;
+    --tl-on-primary: ButtonText; --tl-soft: Canvas;
+    --tl-cyan: LinkText; --tl-blue: LinkText; --tl-purple: LinkText;
+    --tl-green: CanvasText; --tl-pink: CanvasText; --tl-gold: CanvasText;
+  }
+}
+@media print {
+  :root {
+    --tl-bg: white; --tl-panel: white; --tl-raised: white; --tl-line: #777; --tl-control: #555;
+    --tl-text: black; --tl-muted: #333; --tl-blue: black; --tl-primary: white;
+    --tl-on-primary: black; --tl-soft: white; --tl-green: black; --tl-error: black;
+    --tl-cyan: black; --tl-pink: black; --tl-purple: black; --tl-gold: black;
+  }
+  body { color-scheme: light; }
+}
+
+/* The public app.js theme message still owns the inline --wb-theme-* palette.
+   Local workbench controls share the portal palette before the first message. */
+html:is([data-business-iframe="true"], [data-tradeloom-desktop="1"]) {
+  --accent-strong: var(--tl-blue);
+  --warning: var(--tl-gold);
+  --success: var(--tl-green);
+  --danger: var(--tl-error);
+}
+:where(.app-shell) :is(button, a, input, select, textarea, summary, [tabindex="0"]):focus-visible {
+  outline: 2px solid var(--tl-focus);
+  outline-offset: 2px;
+}
+:where(.app-shell) :where(input:not([type="checkbox"], [type="radio"], [type="hidden"], [type="range"], [type="color"], [type="submit"], [type="button"], [type="reset"]), select, textarea) {
+  border-color: var(--tl-control);
+}
+.app-shell :where(input, select, textarea)[aria-invalid="true"] { border-color: var(--tl-error); }
+.app-shell :where(.topbar, .panel-heading, .button-row, .field) > * { min-width: 0; }
+.app-shell :where(.panel-heading h2, .topbar h1, .inline-alert, .field label) { overflow-wrap: anywhere; }
+.app-shell :where(.inline-alert, .button, .panel) { border-radius: var(--tl-radius); }
+.app-shell .main-nav .nav-link[aria-current="page"] { color: var(--tl-cyan); background: var(--tl-soft); }
+.app-shell :where(.table-wrap) { overscroll-behavior-inline: contain; }
+.app-shell :where(.table-wrap th, .table-wrap td) { font-variant-numeric: tabular-nums; }
+.app-shell :where(.table-wrap) thead th { background: var(--tl-raised); color: var(--tl-text); }
+.app-shell :where(.table-wrap) tbody tr:not(.selected, [aria-selected="true"]):is(:hover, :focus-within) {
+  background-color: color-mix(in srgb, var(--tl-blue) 6%, var(--tl-panel));
+}
+@media (prefers-reduced-motion: reduce) {
+  .app-shell :is(.nav-link, .button, .panel, .inline-alert) { transition: none; }
+}
+@media (forced-colors: active) {
+  .app-shell .main-nav .nav-link[aria-current="page"] { outline: 1px solid Highlight; }
+  .app-shell .button { border: 1px solid ButtonText; }
+}
+@media print {
+  body {
+    color-scheme: light;
+    --ink: black; --canvas: white; --surface: white; --surface-soft: white;
+    --line: #777; --border: #777; --muted: #333; --indigo: black;
+    --accent: black; --accent-strong: black; --accent-soft: white;
+    --button-bg: white; --button-fg: black; --sidebar-bg: white;
+    --danger: black; --warning: black; --success: black;
+  }
+  .app-shell .table-wrap { overflow: visible; max-height: none; }
+  .app-shell .table-wrap thead { position: static; }
+  .app-shell .table-wrap tr { break-inside: avoid; }
 }

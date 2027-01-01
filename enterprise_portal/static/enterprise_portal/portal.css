@@ -14,14 +14,16 @@
   min-height:40px
 }
 .portal .primary {
-  background:#2655bd;
-  border-color:#2655bd;
-  color:#fff;
-  font-weight:600
+  background: var(--tl-primary);
+  border-color: var(--tl-primary);
+  color: var(--tl-on-primary);
+  font-weight: 600;
 }
-.portal .primary:hover {
-  filter:brightness(.92)
+.portal .primary:not(:disabled):hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
+.portal .primary:disabled { cursor: not-allowed; }
 .portal-header {
   background:var(--panel);
   border-bottom:1px solid var(--border);
@@ -134,78 +136,83 @@
   min-width:112px
 }
 .portal-login {
-  --on-accent:#fff;
-  display:grid;
-  min-height:100vh;
-  padding:clamp(16px, 6vw, 40px);
-  background:var(--panel);
-  overflow-wrap:anywhere
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding: clamp(12px, 4vw, 40px);
+  background: var(--tl-bg);
+  overflow-wrap: anywhere;
 }
 .portal .login-panel {
-  width:100%;
-  max-width:384px;
-  margin:auto;
-  padding:0
+  width: 100%;
+  max-width: 412px;
+  margin: auto;
+  padding: clamp(18px, 5vw, 30px);
+  border: 1px solid var(--tl-line);
+  border-radius: calc(var(--tl-radius) + 4px);
+  background: var(--tl-panel);
+  background-image: linear-gradient(to bottom, var(--tl-raised), transparent 9rem);
+  box-shadow: 0 16px 46px rgb(0 9 31 / 14%);
 }
-.login-panel h1 {
-  font-weight:600
+.login-panel .login-heading {
+  margin-bottom: 20px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--tl-line);
 }
-.login-heading {
-  margin-bottom:24px
+.login-panel .login-heading h1 {
+  font-size: clamp(20px, 4vw, 23px);
+  letter-spacing: .01em;
+  font-weight: 650;
 }
-.login-heading p {
-  margin:8px 0 0;
-  color:var(--dim)
-}
-.login-panel form p {
-  margin:0
-}
-.login-panel form p + p {
-  margin-top:16px
-}
-.login-panel form label {
-  display:block;
-  margin:0 0 6px;
-  font-weight:500
-}
+.login-heading p { margin: 6px 0 0; color: var(--tl-muted); }
+.login-panel form p { margin: 0; }
+.login-panel form p + p { margin-top: 14px; }
+.login-panel form label { display: block; margin: 0 0 6px; font-weight: 500; }
 .login-panel input:not([type=hidden]) {
-  width:100%;
-  padding:8px 10px
+  width: 100%;
+  min-width: 0;
+  min-height: 42px;
+  padding: 9px 11px;
+  border: 1px solid var(--tl-control);
+  border-radius: 6px;
+  background: var(--tl-bg);
+  color: var(--tl-text);
 }
-.login-panel button {
-  padding:8px 12px
+.login-panel input:focus-visible { border-color: var(--tl-focus); }
+.login-panel button { padding: 8px 12px; min-height: 42px; border-radius: 6px; }
+.portal .login-panel .primary { width: 100%; margin-top: 20px; }
+.login-panel .login-secondary-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+.login-secondary-actions button { flex: 1 1 9rem; color: var(--tl-blue); }
+.login-panel #email-code { font-size: 1.1rem; font-variant-numeric: tabular-nums; letter-spacing: .18em; }
+.login-panel .login-error, .login-panel ul.errorlist {
+  border-inline-start: 3px solid var(--tl-error);
+  border-radius: 4px;
+  padding: 9px 12px;
+  color: var(--tl-error);
+  background: color-mix(in srgb, var(--tl-error) 8%, var(--tl-panel));
+  margin: 0 0 14px;
 }
-.portal .login-panel .primary {
-  width:100%;
-  margin-top:24px;
-  color:var(--on-accent)
+.login-panel .errorlist li { border: 0; padding: 0; }
+.login-panel .helptext { display: block; color: var(--tl-muted); font-size: .93em; }
+html[data-tradeloom-desktop] .portal-login .login-panel form button.primary[type="submit"] {
+  min-height: 40px;
+  background: var(--tl-primary);
+  border-color: var(--tl-primary);
+  color: var(--tl-on-primary);
 }
-.login-panel .login-secondary-actions {
-  display:flex;
-  flex-wrap:wrap;
-  gap:10px;
-  margin-top:16px
+@media (max-height: 520px) {
+  .portal-login { padding-block: 10px; }
+  .portal .login-panel { padding-block: 14px; }
+  .login-panel .login-heading { padding-bottom: 10px; margin-bottom: 12px; }
 }
-.login-secondary-actions button {
-  flex:1 1 auto
+@media (max-width: 520px), (pointer: coarse) {
+  .portal-login .login-panel input:not([type=hidden]) { font-size: 16px; }
+  .portal-login .login-panel button { min-height: 44px; }
 }
-.login-panel #email-code {
-  font-variant-numeric:tabular-nums;
-  letter-spacing:.12em
-}
-.login-panel .login-error {
-  border-left:3px solid var(--accent);
-  padding:10px 12px;
-  background:var(--soft);
-  margin:0 0 16px
-}
-.login-panel ul.errorlist {
-  margin-bottom:12px
-}
-.login-panel .helptext {
-  display:block;
-  color:var(--dim);
-  font-size:12px
+@media (forced-colors: active), print {
+  .portal .login-panel { background-image: none; box-shadow: none; }
+  .portal .login-panel .primary { border: 2px solid currentColor; }
 }
 @media(max-width:760px) {
   .portal-header {
@@ -237,12 +244,7 @@
     width:100%
   }
 }
-@media (prefers-color-scheme:dark) {
-  .portal-login { --on-accent:#0b0d12 }
-}
-@media (forced-colors:active) {
-  .portal .login-panel .primary { border:2px solid Highlight }
-}
+
 .account-actions, .account-actions p {
   min-width: 0;
   overflow-wrap: anywhere;
@@ -488,7 +490,7 @@
 .quote-steps li {display:flex;align-items:center;gap:7px;color:var(--dim);margin:0;padding:0}
 .quote-steps li span {border-radius:50%;background:var(--panel);border:1px solid var(--border);display:grid;place-items:center;width:25px;height:25px}
 .quote-steps [aria-current] {color:var(--text);font-weight:600}
-.quote-steps [aria-current] span {color:white;background:#2655bd;border-color:transparent}
+.quote-steps [aria-current] span {color:var(--tl-on-primary);background:var(--tl-primary);border-color:transparent}
 .quote-page .quote-note {margin:0 0 18px;color:var(--dim);max-width:none}
 .quote-page .new-request form {display:block;margin:0}
 .quote-fields,.quote-quantities {display:grid;gap:14px;grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -540,4 +542,69 @@
   .quote-page .quote-fields {grid-template-columns:1fr}
   .quote-page .quote-steps {gap:8px;display:grid}
   .quote-page .quote-action button {width:100%}
+}
+
+/* Shared account and read-only directories. Keep the search, paging and permissions server-rendered. */
+:is(.portal-home, .business-page) .portal-header {
+  flex-wrap: wrap;
+  gap: 10px 20px;
+  padding-block: 16px;
+}
+:is(.portal-home, .business-page) .portal-header h1 { font-size: clamp(19px, 3vw, 22px); }
+:is(.portal-home, .business-page) :is(.portal-heading, h1, h2, .entry-form > *, li, p, a) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+:is(.portal-home, .business-page) .portal-content { padding-block: 18px; }
+:is(.portal-home, .business-page) .portal-content > section {
+  padding: clamp(12px, 2vw, 20px);
+  margin-bottom: 14px;
+  border-radius: var(--tl-radius);
+}
+.portal-home .record-switch a, .business-page .business-nav a {
+  padding: 7px 12px;
+  border: 1px solid var(--tl-line);
+  border-radius: 6px;
+  background: var(--tl-panel);
+  color: var(--tl-text);
+}
+.portal-home .record-switch a[aria-current=page], .business-page .business-nav a[aria-current=page] {
+  color: var(--tl-cyan);
+  background: var(--tl-soft);
+  border-color: var(--tl-cyan);
+  font-weight: 600;
+}
+.portal-home .record-switch a:hover, .business-page .business-nav a:hover {
+  color: var(--tl-blue);
+  border-color: var(--tl-blue);
+}
+.business-page .business-product-search label { display: block; margin: 0; font-weight: 500; }
+.business-page .business-product-search input { min-width: 0; flex: 1 1 14rem; max-width: 30rem; }
+.business-page .business-product-pages { font-variant-numeric: tabular-nums; }
+.business-page .business-product-pages a { background: var(--tl-panel); border: 1px solid var(--tl-line); }
+.business-page .business-product-pages :is(a:hover, a:focus-visible) { border-color: var(--tl-focus); }
+.business-page .portal-content > .business-results { padding: 0; }
+.business-page .business-results .table-wrap {
+  border-radius: inherit;
+  max-width: 100%;
+  max-height: min(64vh, 48rem);
+  overflow: auto;
+  overscroll-behavior-inline: contain;
+}
+.business-results table { min-width: min(100%, 36rem); }
+.business-results thead th { position: sticky; top: 0; z-index: 1; }
+.business-results th { min-width: 6.5rem; }
+.business-results .empty-row td { padding: 24px 14px; text-align: center; color: var(--tl-muted); }
+.business-page .business-batches li { font-variant-numeric: tabular-nums; }
+@media (max-width: 520px) {
+  .business-page .business-product-search input { flex-basis: 100%; }
+  .business-page .business-product-pages { justify-content: center; }
+  .business-page .business-nav { gap: 6px; }
+  .business-page .business-nav a { padding: 8px; }
+  .business-page .business-results .table-wrap { max-height: none; }
+}
+@media print {
+  .business-page .business-results .table-wrap { max-height: none; overflow: visible; }
+  .business-page .business-results thead th { position: static; min-width: 0; }
+  .business-page :is(.business-nav, .business-product-pages, .business-product-search) { display: none; }
 }
