@@ -279,8 +279,12 @@ print(json.dumps(dict(owner=session(owner), staff=session(staff), operator=sessi
             check("arbitrary archive refused", backup("verify", owner, archive=archive.name)
                   == {"ok": False, "code": "denied"})
             verified, trial_port = observe_trial(lambda: backup("verify", owner), directory)
+            local_at = verified.get("latest", {}).get("localAt")
+            check("local verification has its own time and keeps the creation job",
+                  type(local_at) is int and local_at > 0 and result["latest"]["localAt"] is None)
+            result = {**result, "latest": {**result["latest"], "localAt": local_at}}
             check(f"isolated empty database restored with matching company and readable critical tables ({verified.get('code', 'ok')})",
-                  checked_trial_result(verified) == {**result, "verified": True})
+                  checked_trial_result(verified) == {**result, "verified": True, "checkedCopy": "local"})
             check_trial_cleanup(directory, trial_port, db_port)
             restore = pgbin / "pg_restore.exe"
             restore.rename(restore.with_suffix(".hidden"))

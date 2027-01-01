@@ -253,14 +253,18 @@ function makeBackend(root, { ProfileRoot: _profileRoot, ...options }) {
   }
   backend.startWithProgress = onProgress => backend('start', undefined, onProgress)
   backend.statusWithConsoleTarget = () => backend('status-console-target')
-  backend.databaseBackup = (action, sessionKey) => {
+  backend.databaseBackup = (request, sessionKey) => {
+    const pinned = keys(request, ['jobId', 'copy']) && typeof request.jobId === 'string'
+      && /^[a-f0-9]{32}$/.test(request.jobId) && ['local', 'offline'].includes(request.copy)
+    const action = pinned ? 'verify' : request
     if (!['status', 'start', 'verify'].includes(action) || typeof sessionKey !== 'string' || !/^[a-z0-9]{32}$/u.test(sessionKey)) {
       return { ok: false, code: 'denied' }
     }
     const dataRoot = options.DataRoot ?? path.join(process.env.LOCALAPPDATA, 'TradeLoomEnterpriseServer')
     const directory = path.resolve(dataRoot, 'backups', 'database')
     return invoke('ServerGuiBackend.ps1', ['-Action', 'backup-' + action, '-DataRoot', dataRoot],
-      { sessionKey }, line => publicBackupResult(JSON.parse(line), directory, action),
+      pinned ? { sessionKey, jobId: request.jobId, copy: request.copy } : { sessionKey },
+      line => publicBackupResult(JSON.parse(line), directory, action, pinned ? request : null),
       AbortSignal.timeout({ status: 50000, start: 210000, verify: 295000 }[action]))
   }
   backend.consoleTarget = () => {
@@ -280,10 +284,16 @@ function makeBackend(root, { ProfileRoot: _profileRoot, ...options }) {
   return backend
 }
 
-function publicBackupResult(result, directory, action) {
+function publicBackupResult(result, directory, action, expected) {
+  const validTime = value => Number.isSafeInteger(value) && value > 0 && value <= 253402300799
   if (result?.ok !== true) {
+    if (result?.code === 'copy-only' && action === 'verify' && expected?.copy === 'offline'
+        && result.jobId === expected.jobId && validTime(result.checkedAt)) {
+      return { ok: false, code: 'copy-only', jobId: expected.jobId, checkedAt: result.checkedAt }
+    }
     return { ok: false, code: ['denied', 'busy'].includes(result?.code)
-      || (action === 'verify' && ['unverified', 'cleanup'].includes(result?.code)) ? result.code : 'failed' }
+      || (action === 'verify' && ['unverified', 'cleanup', 'changed', 'missing-copy', 'bad-copy'].includes(result?.code))
+      ? result.code : 'failed' }
   }
   if (typeof result.directory !== 'string' || path.resolve(result.directory).toLowerCase() !== directory.toLowerCase()) {
     return { ok: false, code: 'failed' }
@@ -298,9 +308,27 @@ function publicBackupResult(result, directory, action) {
       || !Number.isFinite(Date.parse(archive.createdAt))) {
     return { ok: false, code: 'failed' }
   }
-  return { ok: true, directory, latest: { name: archive.name, bytes: archive.bytes,
-    createdAt: archive.createdAt, verifiable: archive.verifiable === true },
-    ...(action === 'verify' ? { verified: true } : {}) }
+  const latest = { name: archive.name, bytes: archive.bytes,
+    createdAt: archive.createdAt, verifiable: archive.verifiable === true }
+  if (archive.jobId !== undefined) {
+    if (archive.jobId !== archive.name.slice(-37, -5)) return { ok: false, code: 'failed' }
+    latest.jobId = archive.jobId
+    if (latest.verifiable) {
+      latest.creationRecorded = archive.creationRecorded === true
+      latest.hasSample = latest.creationRecorded && archive.hasSample === true
+      for (const key of ['localAt', 'offlineCheckedAt', 'offlineAt']) {
+        const value = archive[key]
+        if (value == null) continue
+        if (!validTime(value)) return { ok: false, code: 'failed' }
+        latest[key] = value
+      }
+    } else if (archive.invalidEvidence === true) latest.invalidEvidence = true
+  }
+  if (expected && (action !== 'verify' || latest.jobId !== expected.jobId
+      || result.checkedCopy !== expected.copy || !latest[expected.copy + 'At']
+      || (expected.copy === 'offline' && !latest.offlineCheckedAt))) return { ok: false, code: 'failed' }
+  return { ok: true, directory, latest, ...(action === 'verify' ? { verified: true } : {}),
+    ...(expected ? { checkedCopy: expected.copy } : {}) }
 }
 
 function localConsoleOrigin(value) {

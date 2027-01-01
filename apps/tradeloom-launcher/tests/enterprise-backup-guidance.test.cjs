@@ -30,9 +30,9 @@ async function mount(results) {
   } }, content)
   await idle()
   const [box] = content.children
-  const [start, verify] = box.children.filter(n => n.tag === 'button')
+  const [start, verify, offline] = box.children.filter(n => n.tag === 'button')
   const status = box.children.find(n => n.role === 'status')
-  return { calls, box, start, verify, status }
+  return { calls, box, start, verify, offline, status }
 }
 
 test('Backup caption maps separate files to defaults, overrides and an intact archive pair', async () => {
@@ -85,4 +85,80 @@ test('An unverified archive never gets a success caption and denied access remov
   await idle()
   assert.equal(box.isConnected, false)
   assert.deepEqual(calls, ['status', 'verify', 'start'])
+})
+
+test('Returned copy retries pin one job and never claim a remote receipt', async () => {
+  const jobId = 'a'.repeat(32)
+  const snapshot = { ...latest, jobId, creationRecorded: true, hasSample: true }
+  const saved = { ok: true, directory, latest: snapshot }
+  const { calls, box, offline, status } = await mount([
+    saved, { ok: false, code: 'missing-copy' }, { ok: false, code: 'bad-copy' },
+    { ok: false, code: 'copy-only', jobId, checkedAt: 1799999990 },
+    { ...saved, verified: true, checkedCopy: 'offline', latest: { ...snapshot, offlineCheckedAt: 1799999999, offlineAt: 1800000000 } },
+    { ok: false, code: 'changed' },
+  ])
+  assert.equal(offline.disabled, false)
+  for (const message of [/未找到同号/, /校验失败/, /文件校验通过.*试恢复失败/, /离线副本.*本机恢复验证通过.*订单标识和单号一致/, /最近备份已变更/]) {
+    offline.click()
+    await idle()
+    assert.match(status.textContent, message)
+    assert.doesNotMatch(status.textContent, /异机恢复通过|对方已收到|发送成功/)
+    if (calls.length === 5) assert.ok(box.children.some(n => n.textContent.includes(jobId)
+      && n.textContent.includes('异机收件和恢复均未确认')))
+  }
+  assert.equal(offline.disabled, true)
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), ['status', ...Array(5).fill({ jobId, copy: 'offline' })])
+})
+
+test('Backup IPC rejects extra inputs and withholds results after owner or scene changes', async () => {
+  const host = readFileSync(join(__dirname, '../enterprise-dsh/host.cjs'), 'utf8')
+  const start = host.indexOf("contents.ipc.handle('enterprise-dsh:database-backup'")
+  const end = host.indexOf('\n  })', start)
+  assert.ok(start >= 0 && end > start)
+  const base = 'http://127.0.0.1:27417'
+  const url = base + '/enterprise/'
+  let handler, onRequest, calls = 0
+  const context = {
+    contents: { ipc: { handle: (_, fn) => { handler = fn } } }, databaseBackupAvailable: true,
+    activeScene: 'database', base, localSender: event => event.local,
+    parent: { isDestroyed: () => false, webContents: { getURL: () => url, mainFrame: { url } } },
+    authorize: async () => true,
+    databaseBackup: async (request, authorize) => {
+      calls++
+      assert.equal(await authorize(), true)
+      onRequest?.()
+      return { ok: true, request }
+    },
+  }
+  runInNewContext(host.slice(start, end + 5), context)
+  const pin = { jobId: 'd'.repeat(32), copy: 'offline' }
+  const call = (arg, local = true) => handler({ local }, arg)
+  for (const invalid of [{ ...pin, path: 'elsewhere' }, { ...pin, jobId: '../' }, { ...pin, copy: 'remote' }]) {
+    assert.equal((await call(invalid)).code, 'denied')
+  }
+  assert.equal((await call(pin, false)).code, 'denied')
+  assert.equal(calls, 0)
+  assert.equal((await call(pin)).request, pin)
+  onRequest = () => { context.authorize = async () => false }
+  assert.equal((await call(pin)).code, 'denied')
+  context.authorize = async () => true
+  onRequest = () => { context.activeScene = 'other' }
+  assert.equal((await call(pin)).code, 'denied')
+})
+
+test('No success for acknowledgement, another job or the wrong restore scope', async () => {
+  const jobId = 'b'.repeat(32)
+  const pinned = { ...latest, jobId, offlineCheckedAt: 1799999999, offlineAt: 1800000000 }
+  const ok = { ok: true, directory, latest: pinned, verified: true, checkedCopy: 'offline' }
+  const { offline, status } = await mount([
+    { ok: true, directory, latest: { ...latest, jobId } }, { ...ok, verified: false },
+    { ...ok, latest: { ...pinned, jobId: 'c'.repeat(32) } }, { ...ok, checkedCopy: 'local' },
+    { ...ok, latest: { ...latest, jobId } },
+  ])
+  for (let i = 0; i < 4; i++) {
+    offline.click()
+    await idle()
+    assert.match(status.textContent, /失败/)
+    assert.doesNotMatch(status.textContent, /验证通过|已完成/)
+  }
 })

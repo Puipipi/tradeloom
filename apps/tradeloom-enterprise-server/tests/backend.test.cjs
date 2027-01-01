@@ -1184,3 +1184,29 @@ test('database backup is separate from startup IPC and returns only fixed archiv
   assert.deepEqual(publicBackupResult({ ok: true, directory, latest: { ...archive, name: '../bad.dump' } }, directory),
     { ok: false, code: 'failed' })
 })
+
+test('database backup binds proof to the requested job, copy and successful trial only', () => {
+  const directory = require('node:path').resolve('backup-fixture', 'backups', 'database')
+  const jobId = 'a'.repeat(32)
+  const pin = { jobId, copy: 'offline' }
+  const latest = { jobId, name: 'tradeloom-20261127T100000000000Z-' + jobId + '.dump',
+    createdAt: '2026-11-27T10:00:00+00:00', bytes: 123, verifiable: true, creationRecorded: true,
+    hasSample: true, offlineCheckedAt: 1799999999, offlineAt: 1800000000 }
+  const valid = { ok: true, directory, latest, verified: true, checkedCopy: 'offline' }
+  const project = result => publicBackupResult(result, directory, 'verify', pin)
+  const partial = { ok: false, code: 'copy-only', jobId, checkedAt: 1799999999 }
+  assert.deepEqual(project({ ...partial, diagnostic: 'private' }), partial)
+  assert.deepEqual(project({ ...partial, jobId: 'f'.repeat(32) }), { ok: false, code: 'failed' })
+  assert.deepEqual(project({ ...valid, remote: true, latest: { ...latest, sample: 'private', account: 'private' } }), valid)
+  assert.deepEqual(publicBackupResult(valid, directory, 'status'), { ok: true, directory, latest })
+  for (const patch of [{ checkedCopy: 'local' }, { verified: false }, { latest: { ...latest, offlineAt: null } },
+    { latest: { ...latest, offlineCheckedAt: null } },
+    { latest: { ...latest, jobId: 'b'.repeat(32) } }, { latest: { ...latest, offlineAt: '1800000000' } },
+    { latest: { ...latest, jobId: 'b'.repeat(32), name: latest.name.replace(jobId, 'b'.repeat(32)) } }]) {
+    assert.deepEqual(project({ ...valid, ...patch }), { ok: false, code: 'failed' })
+  }
+  for (const code of ['changed', 'missing-copy', 'bad-copy']) {
+    assert.deepEqual(project({ ok: false, code, directory }), { ok: false, code })
+    assert.deepEqual(publicBackupResult({ ok: false, code }, directory, 'start'), { ok: false, code: 'failed' })
+  }
+})

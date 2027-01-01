@@ -493,3 +493,24 @@ test('a failed login readiness recheck invalidates stale status, but a failed pa
   await drainMicrotasks()
   assert.equal(login.hidden, true)
 })
+
+for (const initialAction of ['status', 'start']) {
+  test(`pending ${initialAction} and login recheck never present stale health as confirmed`, async () => {
+    const success = { ok: true, running: true, database_running: true, healthy: true,
+      has_admin: true, smtp_configured: true, admin_email_state: 'ready', message: '服务已启动' }
+    const r = createRenderer(success, initialAction === 'start')
+    const labels = () => ['server-state', 'database-state', 'health-state'].map(id => r.elements.get(id).textContent)
+    assert.equal(r.calls.at(-1).action, initialAction)
+    assert.deepEqual(labels(), ['检查中', '检查中', '检查中'])
+    if (initialAction === 'start') r.resolve('start', r.state)
+    await drainMicrotasks()
+    assert.equal(r.calls.at(-1).action, 'open')
+    assert.equal(r.elements.get('notice').textContent, '正在打开登录页面…')
+    assert.deepEqual(labels(), ['检查中', '检查中', '检查中'])
+    r.resolve('open', { ok: false, stage: 'status', message: '需重新检查' })
+    await drainMicrotasks()
+    assert.equal(r.elements.get('notice').textContent, '需重新检查')
+    assert.deepEqual(labels(), ['待检查', '待检查', '待检查'])
+    assert.equal(r.elements.get('open-console').hidden, true)
+  })
+}

@@ -34,7 +34,8 @@ test('Database verification reports its scope without implying that attachments 
     { el, requestAnimationFrame: cb => cb() })
   add({ async databaseBackup(action) {
     calls.push(action)
-    return { ok: true, directory: 'example', latest: { bytes: 20, verifiable: true, name: 'example', createdAt: 0 } }
+    return { ok: true, verified: action === 'verify', directory: 'example',
+      latest: { bytes: 20, verifiable: true, name: 'example', createdAt: 0 } }
   } }, { append() {} })
   await new Promise(resolve => setImmediate(resolve))
   const verify = nodes.find(n => n.tag === 'button' && n.textContent.includes('验证'))

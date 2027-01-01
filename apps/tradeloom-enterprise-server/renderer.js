@@ -73,9 +73,12 @@ function paint() {
   const visible = stage()
   showStartup(pendingAction === 'start')
   for (const id of panels) show(id, id === visible)
-  $('server-state').textContent = state.running === true ? '运行中' : state.running === false ? '未启动' : '待检查'
-  $('database-state').textContent = state.database_running === true ? '运行中' : state.database_running === false ? '已停止' : '待检查'
-  $('health-state').textContent = healthy() ? '通过'
+  const checking = ['status', 'start', 'open'].includes(pendingAction)
+  $('server-state').textContent = checking ? '检查中'
+    : state.running === true ? '运行中' : state.running === false ? '未启动' : '待检查'
+  $('database-state').textContent = checking ? '检查中'
+    : state.database_running === true ? '运行中' : state.database_running === false ? '已停止' : '待检查'
+  $('health-state').textContent = checking ? '检查中' : healthy() ? '通过'
     : state.healthy === false || state.database_running === false ? '未通过' : '待检查'
   show('start', state.ok === true && !state.running)
   show('install-note', state.installed === false)
@@ -214,9 +217,11 @@ async function run(action, payload, success, autoPrepare = false) {
       }
     }
     if (action === 'open') return showOpenResult(result)
-    notice(result.message)
-    if (action === 'status' || action === 'start') state = typeof result.running === 'boolean' ? result : { ok: false }
+    const serviceAction = action === 'status' || action === 'start'
+    if (serviceAction) state = typeof result.running === 'boolean' ? result : { ok: false }
     else if (typeof result.running === 'boolean') state = { ...state, ...result }
+    // Opening login performs a fresh status check before loading the page.
+    notice(serviceAction && result.ok && ready() ? requestDetails('open').message : result.message)
     if (result.ok) success?.()
     if (result.ok && ready()) {
       opening = true

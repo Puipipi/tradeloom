@@ -241,7 +241,7 @@ function Assert-DatabaseOwner($Config, [object[]]$PgListeners = $null, [switch]$
   if ($pgListeners.Count -gt 0) { throw '数据库端口由其他进程占用；未操作该进程。' }
   return $false
 }
-function Assert-PrivateBackupPath([switch]$RootOnly) {
+function Assert-PrivateBackupPath([switch]$RootOnly, [switch]$Offline) {
   $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
   $allowed = @($sid, 'S-1-5-18', 'S-1-5-32-544', 'S-1-3-4')
   $inherit = [Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [Security.AccessControl.InheritanceFlags]::ObjectInherit
@@ -253,6 +253,7 @@ function Assert-PrivateBackupPath([switch]$RootOnly) {
     $current = $current.Parent
   }
   $directories = if ($RootOnly) { @($root, (Join-Path $root 'secrets')) } else { @($root, (Join-Path $root 'backups'), (Join-Path $root 'backups\database')) }
+  if ($Offline) { $directories += (Join-Path $root 'backups\database\offline') }
   foreach ($directory in $directories) {
     if (-not (Test-Path -LiteralPath $directory)) { continue }
     $item = Get-Item -LiteralPath $directory -Force
@@ -752,6 +753,9 @@ try {
     if (-not $payload -or $payload.Length -gt 1024) {
       @{ ok=$false; code='denied' } | ConvertTo-Json -Compress
       exit 1
+    }
+    if ($operation -eq 'backup-verify' -and ($payload | ConvertFrom-Json).copy -ceq 'offline') {
+      Assert-PrivateBackupPath -Offline
     }
     Invoke-AdminHelper $state $operation $payload | ConvertTo-Json -Compress
     exit 0

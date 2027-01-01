@@ -233,14 +233,22 @@ function addDatabaseBackup(enterprise, content) {
   const verifyButton = el('button', 'tb-btn', '验证数据库恢复')
   verifyButton.type = 'button'
   verifyButton.disabled = true
+  const offlineButton = el('button', 'tb-btn', '校验离线副本并试恢复')
+  offlineButton.type = 'button'
+  offlineButton.disabled = true
+  offlineButton.hidden = true
   const status = el('p', '', '正在检查备份状态…')
   status.setAttribute('role', 'status')
   const directory = el('p', '')
   directory.style.userSelect = 'text'
   const latest = el('p', '')
+  latest.style.userSelect = 'text'
+  const history = el('p', '')
   const guide = el('details', '')
   guide.append(
-    el('summary', '', '如何另存工作簿原件、任务图片和交付文件'),
+    el('summary', '', '如何核对离线副本，另存工作簿原件、任务图片和交付文件'),
+    el('p', '', '在下方保存位置新建 offline 子目录，将从备份介质取回的同名 .dump 和 .hmac 放入其中，再点“校验离线副本并试恢复”。保留原件和 .evidence 记录，不要覆盖。'),
+    el('p', '', '按任务编号与另一台机器核对。本机不发送文件，不能确认对方已接收或能恢复。重试校验无需重新备份。'),
     el('p', '', '请先暂停业务录入、上传和文件生成，再备份数据库，并将以下目录完整复制到另一处受控位置。'),
     el('p', '', '从下方保存位置向上两级就是数据目录。以下为默认路径，自定义目录请按实际位置复制。'),
     el('p', '', '工作簿原件在 private/intake（含隐藏文件）'),
@@ -248,41 +256,79 @@ function addDatabaseBackup(enterprise, content) {
     el('p', '', '交付文件在 app/data/runtime/artifacts（含历史版本）'),
     el('p', '', '请成对保留同一份备份的 .dump 和 .hmac 文件，不要改名。换机前还需核对服务配置和发信凭据。'))
   box.append(el('p', '', '这里只备份数据库中的账号、用户组和业务记录。附件请另存，换机前请核对服务配置和发信凭据。'), guide,
-    button, verifyButton, status, directory, latest)
+    button, verifyButton, offlineButton, status, directory, latest, history)
   content.append(box)
   let permitted = false
   let verifiable = false
+  let jobId
+  let record
+  function showHistory(archive) {
+    record = archive
+    const last = seconds => seconds ? new Date(seconds * 1000).toLocaleString() : '无记录'
+    history.style.userSelect = 'text'
+    history.textContent = !jobId ? '' : archive.invalidEvidence ? '任务记录校验失败，请保留原件并重新备份。'
+      : '任务编号 ' + jobId + (archive.creationRecorded ? ' · 本机创建已记录' : ' · 无创建记录')
+        + '。上次通过时间（本机） · 原件试恢复 ' + last(archive.localAt)
+        + ' · 离线副本文件校验 ' + last(archive.offlineCheckedAt) + ' · 副本试恢复 ' + last(archive.offlineAt)
+        + '。本机未自动发送，异机收件和恢复均未确认。'
+  }
   const messages = {
     busy: '此安装正在备份或验证备份，请稍后再试。',
     unverified: '最近备份缺少本机签名或完整性检查失败，请创建新备份后再验证。',
     cleanup: '未确认临时数据库已停止。请检查服务端状态后再验证。',
+    changed: '最近备份已变更或副本被替换，未记录此次验证。请重新检查备份状态。',
+    'missing-copy': '未找到同号离线副本。请将同名 .dump 和 .hmac 放入保存位置下的 offline 目录后重试。',
+    'bad-copy': '离线副本校验失败。请核对任务编号并重新取回文件，原件和上次验证记录已保留。',
   }
-  async function request(action) {
+  async function request(action, copy = 'local') {
     button.disabled = true
     verifyButton.disabled = true
+    offlineButton.disabled = true
     const failed = action === 'verify'
       ? '恢复验证失败，请检查本机服务和可用磁盘空间后重试。'
       : '数据库备份操作失败，请确认本机服务状态后重试。'
-    if (action === 'verify') status.textContent = '正在将最近备份还原到临时数据库，服务仍可使用…'
+    if (action === 'verify') status.textContent = copy === 'offline'
+      ? '正在核对离线副本并还原到本机临时数据库…' : '正在将最近备份还原到临时数据库，服务仍可使用…'
     if (action === 'start') status.textContent = '正在备份数据库，服务仍可使用…'
     try {
-      const result = await enterprise.databaseBackup(action)
+      const pinned = action === 'verify' && jobId
+      const result = await enterprise.databaseBackup(pinned ? { jobId, copy } : action)
       if (!result?.ok) {
         if (result?.code === 'denied') {
           box.remove()
           return
         }
         if (result?.code === 'unverified') verifiable = false
+        if (result?.code === 'copy-only' && pinned && copy === 'offline' && result.jobId === jobId && result.checkedAt) {
+          showHistory({ ...record, offlineCheckedAt: result.checkedAt })
+          status.textContent = '离线副本文件校验通过，但本机试恢复失败。请检查本机服务和磁盘空间后重试。'
+          return
+        }
+        if (result?.code === 'changed') {
+          permitted = verifiable = false
+          latest.textContent = history.textContent = ''
+        }
         status.textContent = messages[result?.code] || failed
         return
       }
+      if (action === 'verify' && (result.verified !== true || (pinned &&
+          (result.latest?.jobId !== jobId || result.checkedCopy !== copy || !result.latest[copy + 'At']
+            || (copy === 'offline' && !result.latest.offlineCheckedAt))))) {
+        status.textContent = failed
+        return
+      }
       permitted = true
+      jobId = result.latest?.jobId
+      offlineButton.hidden = !jobId
       verifiable = result.latest?.verifiable === true
       const separate = '导入的工作簿原件、任务图片和交付文件不在备份内，请另存。'
-      status.textContent = action === 'verify' ? '数据库恢复验证通过。临时库中的公司标识一致，关键表可读取。此次未核对附件。' + separate
-        : action === 'start' ? '数据库备份已完成。' + separate : '可以开始备份数据库。'
+      const sample = result.latest?.hasSample ? '抽查的订单标识和单号一致。' : '未抽查订单。'
+      const scope = copy === 'offline' ? '离线副本校验及本机恢复' : '本机数据库恢复'
+      status.textContent = action === 'verify' ? scope + '验证通过。临时库中的公司标识一致，关键表可读取。' + sample + '此次未核对附件。' + separate
+        : action === 'start' ? '本机数据库备份已完成。' + separate : '可以开始备份数据库。'
       directory.textContent = '保存位置 ' + result.directory
       const archive = result.latest
+      showHistory(archive)
       latest.textContent = archive
         ? '最近备份 ' + new Date(archive.createdAt).toLocaleString()
           + ' · ' + archive.bytes.toLocaleString() + ' 字节 · ' + archive.name
@@ -294,10 +340,12 @@ function addDatabaseBackup(enterprise, content) {
       button.textContent = permitted ? '立即备份数据库' : '重新检查备份状态'
       button.disabled = false
       verifyButton.disabled = !verifiable
+      offlineButton.disabled = !verifiable || !jobId
     }
   }
   button.addEventListener('click', () => { void request(permitted ? 'start' : 'status') })
   verifyButton.addEventListener('click', () => { void request('verify') })
+  offlineButton.addEventListener('click', () => { if (jobId) void request('verify', 'offline') })
   // The active-scene IPC is sent before this frame's status request.
   requestAnimationFrame(() => { if (box.isConnected) void request('status') })
 }

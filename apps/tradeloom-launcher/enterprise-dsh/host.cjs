@@ -912,12 +912,16 @@ async function openEnterpriseWorkbench({
         && parent.webContents.getURL() === base + '/enterprise/'
         && parent.webContents.mainFrame.url === base + '/enterprise/'
     const authorizeBackup = async () => isCurrent() && await authorize() && isCurrent()
-    if (!databaseBackupAvailable || !['status', 'start', 'verify'].includes(action) || !isCurrent()) {
+    const pinned = action && typeof action === 'object' && !Array.isArray(action)
+      && Object.keys(action).length === 2 && Object.hasOwn(action, 'jobId') && Object.hasOwn(action, 'copy')
+      && typeof action.jobId === 'string'
+      && /^[a-f0-9]{32}$/.test(action.jobId) && ['local', 'offline'].includes(action.copy)
+    if (!databaseBackupAvailable || !(pinned || ['status', 'start', 'verify'].includes(action)) || !isCurrent()) {
       return { ok: false, code: 'denied' }
     }
     try {
       const result = await databaseBackup(action, authorizeBackup)
-      return isCurrent() ? result : { ok: false, code: 'denied' }
+      return await authorizeBackup() ? result : { ok: false, code: 'denied' }
     } catch {
       return { ok: false, code: 'failed' }
     }
