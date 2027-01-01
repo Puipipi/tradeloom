@@ -2398,7 +2398,7 @@ async function openEnterpriseWorkbench({
         const abort = () => request.abort()
         const onNavigation = (...args) => { if (mainNavigation(...args)) abort() }
         const readTicket = () => session.fetch(url, {
-          cache: 'no-store', credentials: 'include', redirect: 'error',
+          method: 'GET', cache: 'no-store', credentials: 'include', redirect: 'error',
           signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
         })
         let handingOff = false, superseded = false
@@ -2429,12 +2429,20 @@ async function openEnterpriseWorkbench({
           if (!await previewWorkflowTicket({ BrowserWindow, owner, text, signal, repeat })) return { status: 'cancelled' }
           forgetReceipt()
           if (!current() || !await authorize() || !current()) return { status: 'denied' }
+          // Electron session.fetch can omit the final URL even for direct GETs. Both reads must
+          // come from the canvas session, reject redirects and return direct JSON for the same URL.
+          const directJSON = reply => reply instanceof Response && reply.url === ''
+            && reply.type === 'default' && reply.redirected === false
+            && /^application\/json(?:\s*;|$)/i.test(reply.headers.get('content-type') || '')
+          const verifiedDirectPair = check => process.type === 'browser' && !!process.versions.electron
+            && guest.session === session && session.fetch === Object.getPrototypeOf(session).fetch
+            && response.status === 200 && directJSON(response) && directJSON(check)
           // Re-read the reviewed revision, never the latest canvas or a replacement ticket.
           const verifyReviewed = async () => {
             try {
               const check = await readTicket()
               if (!current()) return { status: 'denied' }
-              if (check.redirected || check.url !== url) return { status: 'unverified' }
+              if (check.redirected || (check.url !== url && !verifiedDirectPair(check))) return { status: 'unverified' }
               if (check.status === 403) return { status: 'denied' }
               if (check.status !== 200 && check.status !== 409) return { status: 'unverified' }
               const data = await check.json()

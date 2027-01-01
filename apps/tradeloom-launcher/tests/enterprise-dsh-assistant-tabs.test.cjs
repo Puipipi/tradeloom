@@ -7,11 +7,19 @@ const { runInNewContext } = require('node:vm')
 const { projectWorkbench } = require('../enterprise-dsh/projection.cjs')
 const { stageRenderer } = require('../enterprise-dsh/stage-renderer.cjs')
 
+function sectionOf(source, name, next) {
+  const start = source.indexOf('function ' + name + '(')
+  const end = source.indexOf('function ' + next + '(', start + 1)
+  assert.ok(start >= 0 && end > start, 'missing or reordered staged functions: ' + name + ' → ' + next)
+  return source.slice(start, end)
+}
+
 class Element {
   constructor(tag, className, textContent) {
     Object.assign(this, { tag, className, textContent, children: [], dataset: {}, style: {}, attributes: {}, offsetWidth: 180, offsetHeight: 130 })
   }
-  setAttribute(name, value) { this.attributes[name] = value }
+  getAttribute(name) { return this.attributes[name] ?? null }
+  setAttribute(name, value) { this.attributes[name] = String(value) }
   removeAttribute(name) { delete this.attributes[name] }
   append(...children) { this.children.push(...children); children.forEach(child => { child.parentElement = this }) }
   replaceChildren(...children) { this.children = []; this.append(...children) }
@@ -64,19 +72,21 @@ test('staged Personal registrar overview omits the assistant from clean and save
     ['overview', 1, 1, 3, 4], ['files', 4, 1, 1, 2], ['preview', 4, 3, 1, 2],
   ])
   const interactions = read('panel-interactions.js')
-  const readFunction = (name, next, scope) => runInNewContext('(' + interactions.slice(
-    interactions.indexOf('function ' + name), interactions.indexOf('function ' + next)).trim() + ')', scope)
+  const readFunction = (name, next, scope) => runInNewContext('(' + sectionOf(interactions, name, next).trim() + ')', scope)
   const grid = { querySelector(query) {
     const id = query.split('"')[1]
     return registrar.panels.find(panel => panel.id === id)
   } }
   const restoreEntries = readFunction('restoreEntries', 'layoutPresetEntries', { closedPanelIdsFor: () => ['center-chat'] })
   assert.equal(restoreEntries('center', grid).length, 0, 'a stored closed chat cannot return via Restore Panel')
-  const validPreset = readFunction('validPresetGeometry', 'componentGeometry', {})
+  const validPreset = readFunction('validPresetGeometry', 'saveSplitTree', {})
   const info = { columns: registrar.cols, rows: registrar.rows,
     panels: Array.from(registrar.panels, panel => ({ dataset: { panelId: panel.id } })) }
   const geometry = scene => Array.from(scene.panels, ({ id, col, row, w, h }) => ({ id, col, row, w, h }))
   assert.equal(validPreset(info, geometry(owner)), false, 'a legacy four-panel preset safely falls back')
+  const replaced = geometry(registrar)
+  replaced[0].id = 'center-chat'
+  assert.equal(validPreset(info, replaced), false, 'a matching panel count cannot restore a hidden seat')
   assert.equal(validPreset(info, geometry(registrar)), true, 'a registrar-only preset remains compatible')
 })
 
@@ -148,6 +158,13 @@ test('staged Original assistant menu mounts and switches granted role tabs, incl
       click(menu.children.find(item => item.textContent === seat.label))
       assert.equal(selected(), seat.label)
       assert.deepEqual(calls.at(-1), ['mount', seat.id])
+      const active = tabs.querySelector('[aria-selected="true"]')
+      assert.equal(active.dataset.assistantTabRole, seat.roleId)
+      if (seat === second) {
+        const hint = active.getAttribute('aria-description')
+        assert.match(hint, /确认是否查到订单。只读查询不会修改订单。/)
+        assert.equal(active.title, seat.label + ' · ' + hint)
+      }
     }
     click(tabs.children[0])
     assert.equal(selected(), fixed.label)
@@ -160,6 +177,7 @@ test('staged Original assistant menu mounts and switches granted role tabs, incl
     assert.equal(tabs.querySelector('.business-assistant-tab-close'), undefined)
     dispose('scene-change')
     assert.equal(window.enterpriseAssistantTabs.has(panel), false)
+    assert.equal(components.getAttribute('aria-hidden'), null)
     assert.deepEqual(calls.at(-1), ['remove', fixed.id, 'scene-change'])
   }
 })
@@ -230,7 +248,7 @@ test('staged panel menu offers scene presets without changing tabs, popups or sc
     sceneGridInfo: () => ({ sceneId: 'center' }), sceneKeyFor: () => 'center', readLayoutPresets: () => presets,
     restoreEntries: () => [], arrangementEntries: () => [], activateMenuEntry: entry => calls.push([entry.sceneId, entry.presetAction]),
   }
-  const section = (name, next) => source.slice(source.indexOf('function ' + name), source.indexOf('function ' + next))
+  const section = (name, next) => sectionOf(source, name, next)
   runInNewContext(section('layoutPresetEntries', 'arrangeSceneGroup') + section('openMenu', 'setFullscreenButton'), scope)
   const menu = (target, options) => {
     scope.openMenu(null, target, options)
@@ -266,7 +284,7 @@ test('grouped source layout rotates visible slots, persists and reapplies the sa
   stageRenderer(destination)
   const read = name => readFileSync(path.join(destination, 'replica-ui', name), 'utf8')
   const source = read('panel-interactions.js'), tabs = read('panel-tabs.js')
-  const section = (name, next) => source.slice(source.indexOf('function ' + name), source.indexOf('function ' + next))
+  const section = (name, next) => sectionOf(source, name, next)
   const sceneId = 'user-profile', grid = {}, data = new Map(), notices = []
   const ids = ['sources', 'files', 'preview', 'source-chat']
   const geometry = ids.map((id, index) => ({ id, col: index + 1, row: 1, w: 1, h: 1 }))
@@ -278,7 +296,18 @@ test('grouped source layout rotates visible slots, persists and reapplies the sa
   const store = groups => data.set('uiScenePanelTabs:v1', JSON.stringify({ [sceneId]: groups }))
   store([{ slot: 'sources', tabs: ['sources'], active: 'sources' },
     { slot: 'files', tabs: ids.slice(1), active: 'source-chat' }])
-  const localStorage = { getItem: key => data.get(key), setItem: (key, value) => data.set(key, value) }
+  let failWrite, failedKey
+  const localStorage = {
+    getItem: key => data.get(key) ?? null,
+    setItem(key, value) {
+      if (key === failWrite) {
+        failedKey = key
+        throw new Error('synthetic storage failure')
+      }
+      data.set(key, String(value))
+    },
+    removeItem(key) { data.delete(key) },
+  }
   const scope = {
     window: { localStorage }, localStorage, document: { getElementById: () => grid }, states: new Map(),
     closedPanelProjection: undefined, activeTreeResize: null, activeGridResize: null, resizeTrees: new Map([[sceneId, { tree: full, geometry }]]),
@@ -299,7 +328,7 @@ test('grouped source layout rotates visible slots, persists and reapplies the sa
     + section('projectVisiblePanels', 'applyClosedPanelReflow')
     + section('arrangeProjectedGroup', 'arrangementEntries')
     + section('readSplitTrees', 'updateConfiguredGeometry')
-    + section('validPresetGeometry', 'saveSplitTree')
+    + section('componentGeometry', 'saveSplitTree')
     + section('savedTree', 'treeFor') + section('treeTopology', 'buildMeasuredTree')
     + section('treeRects', 'gridContentBounds'), scope)
   const arrange = (id, axis) => scope.arrangeSceneGroup(sceneId, id, axis)
@@ -310,9 +339,19 @@ test('grouped source layout rotates visible slots, persists and reapplies the sa
   scope.closedPanelProjection = undefined
   assert.equal(scope.closedPanelProjectionFor(info).tree.axis, 'y')
   scope.runLayoutPreset(grid, 'save', sceneId)
+  assert.equal(notices.at(-1), '已保存当前布局为预设。')
   assert.equal(arrange('source-chat', 'x'), true, 'active tab resolves to the files slot')
   assert.equal(scope.rects.get('files').left, 400)
   assert.equal(arrange('preview', 'y'), false, 'inactive tab cannot rotate another group')
+  const before = new Map(data)
+  assert.equal(localStorage.getItem('tracks'), null)
+  failWrite = 'closed'
+  scope.runLayoutPreset(grid, 'apply', sceneId)
+  assert.equal(failedKey, 'closed')
+  assert.equal(notices.at(-1), '布局预设无法应用，已保留当前布局。')
+  assert.deepEqual(data, before, 'a later write failure must undo both new and overwritten keys')
+  assert.equal(scope.rects.get('files').left, 400)
+  failWrite = undefined
   scope.runLayoutPreset(grid, 'apply', sceneId)
   assert.equal(notices.at(-1), '已应用保存的布局预设。')
   assert.equal(scope.rects.get('files').top, 300)

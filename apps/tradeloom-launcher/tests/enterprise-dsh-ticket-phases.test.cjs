@@ -12,16 +12,17 @@ const fs = require('node:fs')
 // browser, live session, clipboard, model, project folder or background polling.
 const dir = path.resolve(__dirname, '../enterprise-dsh')
 const load = createRequire(path.join(dir, 'host.cjs'))
-function isolated(name, overrides) {
+function isolated(name, overrides, runtime = process) {
   const filename = path.join(dir, name)
   const mod = {}
   compileFunction(fs.readFileSync(filename, 'utf8'),
-    ['module', 'require', '__dirname', 'setInterval', 'clearInterval'], { filename })(
-    mod, id => overrides[id] ?? load(id), dir, () => ({ unref() {} }), () => {})
+    ['module', 'require', '__dirname', 'setInterval', 'clearInterval', 'process'], { filename })(
+    mod, id => overrides[id] ?? load(id), dir, () => ({ unref() {} }), () => {}, runtime)
   return mod.exports
 }
 const route = '/enterprise/workbench/panes/workflow-canvas/'
 const selection = { id: '12345678-1234-4123-abcd-123456789012', revision: '7' }
+const ticketURL = revision => 'https://example.test' + route + '?canvas=' + selection.id + '&ticket=1&revision=' + revision
 const event = sender => ({ sender, senderFrame: sender.mainFrame })
 const trusted = { isTrusted: true }
 const prefix = 'enterprise-dsh:workflow-'
@@ -46,12 +47,13 @@ class Contents extends EventEmitter {
 }
 class View {
   webContents = new Contents()
+  constructor({ webPreferences }) { this.webContents.session = webPreferences.session }
   setVisible(value) { this.visible = value }
   getVisible() { return this.visible }
   setBounds() {}
 }
-async function fixture(t, mounted = true) {
-  const f = { inputs: [], targets: [], grants: [], forwarded: [], pages: [], events: [], copied: [], urls: [],
+async function fixture(t, mounted = true, runtime = process) {
+  const f = { inputs: [], targets: [], grants: [], forwarded: [], pages: [], events: [], copied: [], urls: [], reads: [],
     ack: Promise.withResolvers(), phase: [], calls: [], rebind: {}, policy }
   class Window extends EventEmitter {
     constructor(options) {
@@ -78,26 +80,42 @@ async function fixture(t, mounted = true) {
       'node:fs/promises': { readFile: async () => { throw Error('unavailable') } },
       './assistant-shortcuts.cjs': { attachShortcuts: () => () => {} },
     }),
-  })
+  }, runtime)
   // Run the provider's real role/seat/revision checks. Only profile I/O and
   // the native process are replaced. No account credentials are needed.
   const { createAssistantProvider } = isolated('assistant-provider.cjs', {
+    'node:fs': { lstatSync: () => { throw Error('no profile files') } },
     'node:fs/promises': { lstat: async () => ({ isDirectory: () => true }), mkdir: async () => {}, realpath: async p => p },
     './native-host.cjs': {}, './original-runtime-manifest.cjs': {}, './workbench-memory.cjs': {},
   })
   const origin = 'https://example.test'
-  const session = { async fetch(url) {
-    if (url === origin + '/enterprise/capabilities/?ui=1') return Response.json(f.policy)
-    if (url === origin + '/enterprise/workbench/assistant-scope/') {
-      return Response.json({ scope: 'b'.repeat(64), revision: policy.ui_revision })
+  class TicketSession {
+    async fetch(url, options) {
+      if (url === origin + '/enterprise/capabilities/?ui=1') return Response.json(f.policy)
+      if (url === origin + '/enterprise/workbench/assistant-scope/') {
+        return Response.json({ scope: 'b'.repeat(64), revision: policy.ui_revision })
+      }
+      f.urls.push(url)
+      f.reads.push([options?.cache, options?.credentials, options?.redirect])
+      const response = f.stale ? Response.json({ error: 'stale' }, { status: 409 }) : Response.json({
+        title: f.title ?? 'Sample', nodes: [{ title: 'Check', kind: 'review', description: '' }], edges: [],
+      })
+      // The direct Electron case uses the ordinary blank URL, default type and JSON headers.
+      if (f.direct) {
+        f.directReads.push([options?.method, response.url, response.type, response.redirected])
+        if (f.mime) response.headers.set('content-type', f.mime)
+        if (f.finalURL === undefined && !f.redirected) return response
+      }
+      return Object.defineProperties(response, {
+        url: { value: f.finalURL ?? url },
+        redirected: { value: f.redirected === true },
+      })
     }
-    f.urls.push(url)
-    return f.stale ? new Response(null, { status: 409 }) : Response.json({
-      title: 'Sample', nodes: [{ title: 'Check', kind: 'review', description: '' }], edges: [],
-    })
-  } }
+  }
+  const session = new TicketSession()
+  f.directReads = []
   const nativeAssistant = createAssistantProvider({ origin, session, runtime: { root: dir },
-    profileBase: __dirname, ownsSession: () => true,
+    profileBase: path.join(require('node:os').tmpdir(), 'synthetic-ticket-profile'), ownsSession: () => true,
     launchHost: async ({ signal, enterpriseRole, authorizeGuest, authorizeRequest }) => ({
       signal, stop() {},
       async resolveRoleBinding({ sceneId, panelId, roleId, expectedSessionId }) {
@@ -149,6 +167,8 @@ async function fixture(t, mounted = true) {
   const canvas = guests.find(g => g.getURL()?.endsWith(route))
   const chat = guests.find(g => g.getURL()?.startsWith('dsh-app:'))
   assert.ok(canvas && chat, JSON.stringify(guests.map(g => g.getURL())))
+  f.canvas = canvas
+  f.session = session
   f.chatId = chat.id
   const ask = (name, ...args) => chat.ipc['dsh-desktop:' + name](event(chat), ...args)
   f.descriptor = await ask('native-surface-descriptor')
@@ -169,6 +189,11 @@ async function fixture(t, mounted = true) {
   f.invoke = (name, ...args) => canvas.ipc[name](event(canvas), ...args)
   f.loseProgress = () => { canvas.mainFrame.send = () => { throw Error('no progress') } }
   f.notify = (...args) => canvas.send(prefix + 'sending', ...args)
+  f.revise = revision => {
+    const oldValue = f.root.dataset.revision
+    f.root.dataset.revision = revision
+    f.mutate([{ attributeName: 'data-revision', oldValue }])
+  }
   canvas.on(prefix + 'sending', (...args) => f.phase.push(args))
   const ipcRenderer = {
     invoke: (name, ...args) => { f.calls.push([name, ...args]); return f.invoke(name, ...args) },
@@ -236,6 +261,8 @@ test('X966 confirmed center ticket stays pending until its own ACK and separate 
   await f.choose(true)
   const checking = f.button.textContent
   assert.equal(checking, '处理中…')
+  assert.deepEqual(f.urls, [ticketURL('7'), ticketURL('7')])
+  assert.deepEqual(f.reads, [['no-store', 'include', 'error'], ['no-store', 'include', 'error']])
   assert.equal(f.inputs.length, 0)
   f.send.click(trusted)
   f.hold.resolve()
@@ -305,6 +332,59 @@ test('X966 confirmed center ticket stays pending until its own ACK and separate 
   assert.equal(f.calls[0][2], 1)
   assert.deepEqual(f.phase, [[1]])
 })
+
+// Scope the synthetic Electron main-process identity to the isolated host module.
+const electronMain = { type: 'browser', versions: { electron: '45.4.1' } }
+for (const outcome of ['accept', 'fail']) {
+  test('direct Electron JSON with empty URLs reaches the matching queue transport: ' + outcome, async t => {
+    const f = await fixture(t, true, electronMain)
+    f.direct = true
+    assert.equal(f.canvas.session, f.session)
+    const text = await f.open()
+    await f.choose(true)
+    assert.equal(f.inputs.length, 1, 'a direct verified pair must not stop at confirmation')
+    assert.deepEqual(f.phase, [[1]])
+    assert.deepEqual(f.inputs[0].payload.args.request.content, [{ type: 'text', text }])
+    assert.equal(f.receipt.textContent, '')
+    assert.ok(f.check.hidden)
+    f.ack.resolve(outcome)
+    await f.done
+    const accepted = outcome === 'accept'
+    const count = accepted ? 2 : 3
+    assert.deepEqual(f.urls, Array(count).fill(ticketURL('7')))
+    assert.deepEqual(f.reads, Array(count).fill(['no-store', 'include', 'error']))
+    assert.deepEqual(f.directReads, Array(count).fill(['GET', '', 'default', false]))
+    assert.equal(f.inputs.length, 1)
+    assert.equal(f.bar.dataset.receiptState, accepted ? 'sent' : 'copied')
+    assert.equal(f.check.hidden, !accepted)
+    assert.deepEqual(f.copied, accepted ? [] : [text])
+  })
+}
+
+for (const [reason, change, expected = 'unverified', runtime = electronMain] of [
+  ['other session', f => { f.canvas.session = {} }],
+  ['wrapped fetch', f => { f.session.fetch = f.session.fetch.bind(f.session) }],
+  ['wrong content type', f => { f.mime = 'text/plain' }],
+  ['redirect', f => { f.redirected = true; f.finalURL = '' }],
+  ['wrong nonempty URL', f => { f.finalURL = ticketURL('8') }],
+  ['changed content', f => { f.title = 'Different' }, 'stale'],
+  ['stale revision', f => { f.stale = true }, 'stale'],
+  ['ordinary Node context', () => {}, 'unverified', process],
+]) {
+  test('empty ticket URL is no authority for ' + reason, async t => {
+    const f = await fixture(t, true, runtime)
+    f.direct = true
+    await f.open()
+    change(f)
+    await f.choose(true)
+    await f.done
+    assert.deepEqual(f.urls, [ticketURL('7'), ticketURL('7')])
+    assert.equal(f.bar.dataset.receiptState, expected)
+    assert.deepEqual([f.grants, f.phase, f.forwarded, f.inputs, f.copied], [[], [], [], [], []])
+    assert.ok(f.check.hidden)
+    assert.equal(await f.invoke(prefix + 'receipt', selection), 'unknown')
+  })
+}
 
 test('X966 workflow route has the stated fixed role only for authorized Personal owners', () => {
   const { projectWorkbench } = load('./projection.cjs')
@@ -377,8 +457,70 @@ test('X966 stale saved revision has no preview or dispatch', async t => {
   assert.equal(f.preview, undefined)
   assert.equal(f.bar.dataset.receiptState, 'stale')
   assert.match(f.receipt.textContent, /已更新/)
+  assert.equal(f.button.disabled, true)
+  await f.button.click(trusted)
+  assert.equal(f.preview, undefined)
+  assert.deepEqual(f.urls, [ticketURL('7')], 'no retry on the stale revision')
+  f.stale = false
+  f.revise('8')
   assert.equal(f.button.disabled, false)
+  assert.equal(f.receipt.textContent, '')
+  await f.open()
+  assert.deepEqual(f.urls, [ticketURL('7'), ticketURL('8')])
+  await f.choose(false)
+  await f.done
   assert.deepEqual([f.phase, f.inputs, f.copied], [[], [], []])
+})
+
+test('X966 a revision that becomes stale during preview never reaches the origin grant', async t => {
+  const f = await fixture(t)
+  await f.open()
+  f.stale = true
+  await f.choose(true)
+  await f.done
+  assert.deepEqual(f.urls, [ticketURL('7'), ticketURL('7')])
+  assert.equal(f.bar.dataset.receiptState, 'stale')
+  assert.equal(f.button.disabled, true)
+  assert.ok(f.check.hidden)
+  assert.deepEqual([f.grants, f.phase, f.inputs, f.copied], [[], [], [], []])
+})
+
+for (const [reason, change] of [
+  ['missing final URL', { finalURL: '' }],
+  ['different revision URL', { finalURL: ticketURL('8') }],
+  ['redirect to the expected URL', { redirected: true }],
+]) {
+  test('X966 confirmation fails closed for ' + reason, async t => {
+    const f = await fixture(t)
+    await f.open()
+    Object.assign(f, change)
+    await f.choose(true)
+    await f.done
+    assert.deepEqual(f.urls, [ticketURL('7'), ticketURL('7')])
+    assert.equal(f.bar.dataset.receiptState, 'unverified')
+    assert.match(f.receipt.textContent, /本次未发送/)
+    assert.deepEqual([f.grants, f.phase, f.inputs, f.copied], [[], [], [], []])
+    assert.ok(f.check.hidden)
+    assert.equal(await f.invoke(prefix + 'receipt', selection), 'unknown')
+  })
+}
+
+test('X966 an unverifiable fallback after transport cannot copy or claim non-delivery', async t => {
+  const f = await fixture(t)
+  await f.open()
+  await f.choose(true)
+  assert.equal(f.inputs.length, 1)
+  f.finalURL = ticketURL('8')
+  f.ack.resolve('fail')
+  await f.done
+  assert.deepEqual(f.urls, Array(3).fill(ticketURL('7')))
+  assert.equal(f.inputs.length, 1)
+  assert.deepEqual(f.copied, [])
+  assert.equal(f.bar.dataset.receiptState, 'unknown')
+  assert.match(f.receipt.textContent, /排队状态未知/)
+  assert.doesNotMatch(f.receipt.textContent, /本次未发送|已排队|已复制/)
+  assert.ok(f.check.hidden)
+  assert.equal(await f.invoke(prefix + 'receipt', selection), 'unknown')
 })
 
 for (const changed of [{ roleId: 'product' }, { workspaceId: 'other' }, { bindingRevision: '2' }, { sessionId: 'other' }]) {
@@ -407,8 +549,19 @@ for (const result of ['fail', 'reject', 'other']) {
     assert.equal(f.receipt.textContent, '')
     f.ack.resolve(result)
     await f.done
-    assert.deepEqual(f.copied, [text])
-    assert.match(f.receipt.textContent, /排队状态未知/)
+    assert.doesNotMatch(f.receipt.textContent, /已排队/)
+    assert.equal(f.inputs.length, 1, 'never resubmit a prompt after an uncertain or negative ACK')
+    if (result === 'reject') {
+      assert.equal(f.bar.dataset.receiptState, 'rejected')
+      assert.match(f.receipt.textContent, /未被接受/)
+      assert.deepEqual(f.copied, [])
+      assert.deepEqual(f.urls, [ticketURL('7'), ticketURL('7')])
+    } else {
+      assert.deepEqual(f.copied, [text])
+      assert.equal(f.bar.dataset.receiptState, 'copied')
+      assert.match(f.receipt.textContent, /排队状态未知/)
+      assert.deepEqual(f.urls, Array(3).fill(ticketURL('7')), 'manual copy rechecks the same ticket')
+    }
     assert.equal(f.button.disabled, false)
     assert.equal(f.button.textContent, '预览工单')
     assert.equal(f.notice.textContent, '文件关联失败')
@@ -433,6 +586,24 @@ test('X966 late ACK after leaving the scene cannot report a queue result or copy
   assert.equal(await f.invoke(prefix + 'receipt', selection), 'unknown')
 })
 
+test('X966 changing revision while the origin grant is pending stops dispatch and copy', async t => {
+  const f = await fixture(t)
+  await f.open()
+  f.hold = Promise.withResolvers()
+  await f.choose(true)
+  assert.equal(f.grants.length, 1, 'the grant is in flight, before transport')
+  assert.equal(f.button.textContent, '处理中…')
+  f.revise('8')
+  f.hold.resolve()
+  await f.done
+  assert.deepEqual([f.inputs, f.forwarded, f.phase, f.copied], [[], [], [], []])
+  assert.deepEqual(f.urls, [ticketURL('7'), ticketURL('7')])
+  assert.equal(f.receipt.textContent, '')
+  assert.ok(f.check.hidden)
+  assert.equal(f.button.disabled, false)
+  assert.equal(await f.invoke(prefix + 'receipt', { ...selection, revision: '8' }), 'unknown')
+})
+
 test('X966 progress cannot leak across attempts, revisions or completion', async t => {
   const f = await fixture(t)
   await f.open()
@@ -441,17 +612,19 @@ test('X966 progress cannot leak across attempts, revisions or completion', async
   await f.open()
   f.notify(1)
   assert.equal(f.button.textContent, '处理中…')
-  f.hold = Promise.withResolvers()
   await f.choose(true)
-  f.root.dataset.revision = '8'
-  f.mutate([{ attributeName: 'data-revision', oldValue: '7' }])
-  f.hold.resolve()
+  assert.equal(f.inputs.length, 1, 'transport has already taken the request and is awaiting ACK')
+  assert.deepEqual(f.phase, [[1], [2]])
+  assert.equal(f.button.textContent, '发送中…')
+  f.revise('8')
   await turn()
   assert.equal(f.inputs.length, 1)
   assert.equal(f.button.textContent, '处理中…')
   f.ack.resolve('accept')
   await f.done
   f.notify(2)
+  assert.equal(f.inputs.length, 1)
+  assert.deepEqual(f.copied, [])
   assert.equal(f.button.textContent, '预览工单')
   assert.equal(f.receipt.textContent, '')
   assert.equal(f.notice.textContent, '文件关联失败')

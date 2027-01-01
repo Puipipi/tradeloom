@@ -7,6 +7,7 @@ const { test } = require('node:test')
 const { setImmediate: turn } = require('node:timers/promises')
 const { pathToFileURL } = require('node:url')
 const { runInNewContext } = require('node:vm')
+const { JSDOM, VirtualConsole } = require(process.env.TRADELOOM_DOM_MODULE || 'jsdom')
 const { openEnterpriseWorkbench } = require('../enterprise-dsh/host.cjs')
 
 class Window extends EventEmitter {
@@ -22,22 +23,17 @@ class Window extends EventEmitter {
   destroy() { if (!this.closed) { this.closed = true; this.emit('closed') } }
 }
 
-class Element extends EventTarget {
-  children = []
-  classList = { add() {}, remove() {}, toggle() {} }
-  dataset = {}
-  isConnected = true
-  get childElementCount() { return this.children.length }
-  append(...nodes) { this.children.push(...nodes) }
-  prepend(node) { this.children.unshift(node) }
-  replaceChildren(...nodes) { this.children = nodes }
-  closest() { return null }
-  setAttribute() {}
-  remove() { this.isConnected = false }
-  find(text) {
-    if (this.textContent === text) return this
-    return this.children.map(child => child.find(text)).find(Boolean)
-  }
+function fileWindow(t, markup = '') {
+  const errors = []
+  const virtualConsole = new VirtualConsole()
+  virtualConsole.on('jsdomError', error => errors.push(error.message))
+  const { window } = new JSDOM(markup, { virtualConsole })
+  t.after(() => { window.close(); assert.deepEqual(errors, []) })
+  return window
+}
+
+function findText(content, text) {
+  return [...content.querySelectorAll('*')].find(node => !node.childElementCount && node.textContent === text)
 }
 
 async function setup(t) {
@@ -70,7 +66,8 @@ async function setup(t) {
   const start = renderer.indexOf('if (localFileScenes.has(scene.id)')
   const end = renderer.indexOf('return { ...panel, surfaceId,\n', start)
   assert.ok(start > 0 && end > start)
-  const window = new EventTarget()
+  const window = fileWindow(t)
+  const { document, Event } = window
   const listeners = new Set()
   window.enterprisePanelRenderers = { 'enterprise-surface': () => () => {} }
   window.enterpriseWorkbench = {
@@ -84,15 +81,16 @@ async function setup(t) {
     },
   }
   let config = scenes()
-  runInNewContext(ui, { window, document: { createElement: () => new Element() }, setTimeout, clearTimeout })
+  runInNewContext(ui, { window, document, setTimeout, clearTimeout })
   function mount(id, hostPanelId = 'files') {
     const panel = runInNewContext('(() => {' + renderer.slice(start, end) + '})()', {
       config, localFileScenes: new Set(config.localFileScenes), routes: new Set(config.routes),
       scene: { id }, panel: { sceneId: id, hostPanelId }, surfaceId: id + '/' + hostPanelId,
     })
-    const content = new Element()
+    const content = document.createElement('div')
+    document.body.append(content)
     const dispose = window.enterprisePanelRenderers[panel.enterpriseType](panel, content)
-    return { content, dispose }
+    return { content, dispose, find: text => findText(content, text) }
   }
   return Object.assign(control, { mount, activate, request, reloadConfig: () => { config = scenes() },
     focus: () => window.dispatchEvent(new Event('focus')),
@@ -102,13 +100,15 @@ async function setup(t) {
 }
 
 test('business documents cannot refresh or revoke the hidden local directory from a stale menu', async t => {
-  const panel = new Element(), header = new Element(), title = new Element()
-  panel.querySelector = selector => selector === '.panel-header' ? header : null
-  header.querySelector = selector => selector === '.panel-title' ? title : null
-  header.insertBefore = node => header.append(node)
-  const element = () => Object.assign(new Element(), { closest: selector => selector === '.panel' ? panel : null })
+  const window = fileWindow(t, `
+    <section class="panel"><header class="panel-header"><span class="panel-title"></span></header>
+      <main></main>
+    </section>`)
+  const { document, CustomEvent, Event } = window
+  const panel = document.querySelector('.panel')
+  const header = panel.querySelector('.panel-header')
+  const content = panel.querySelector('main')
   const requests = []
-  const window = new EventTarget()
   window.enterprisePanelRenderers = { 'enterprise-surface': () => () => {} }
   window.enterpriseWorkbench = {
     onWorkflowFolderChanged: () => () => {},
@@ -118,28 +118,50 @@ test('business documents cannot refresh or revoke the hidden local directory fro
     },
   }
   const source = await readFile(path.join(__dirname, '../enterprise-dsh/local-files-ui.js'), 'utf8')
-  runInNewContext(source, { window, document: { createElement: element }, setTimeout, clearTimeout })
+  runInNewContext(source, { window, document, setTimeout, clearTimeout })
   const dispose = window.enterprisePanelRenderers['enterprise-local-files']({
     sceneId: 'products', hostPanelId: 'files', enterpriseFileRoute: '业务资料',
-  }, element())
+  }, content)
   t.after(dispose)
   await turn()
-  const send = async action => {
-    panel.dispatchEvent(new CustomEvent('workflow-files-menu-action', { detail: { action } }))
+  // The staged header captures the directory identity when the menu opens.
+  const body = content.querySelector('.tl-workflow-directory-body')
+  const first = body.directoryToken
+  assert.ok(first)
+  assert.deepEqual(Object.keys(first), [])
+  const send = async (action, directoryToken) => {
+    panel.dispatchEvent(new CustomEvent('workflow-files-menu-action', { detail: { action, directoryToken } }))
     await turn()
   }
-  header.find('业务资料').dispatchEvent(new Event('click'))
+  findText(header, '业务资料').click()
+  assert.ok(body.closest('[hidden]'))
   await send('reload')
   await send('close')
+  await send('reload', first)
+  await send('close', first)
   assert.deepEqual(requests, ['current'])
   window.dispatchEvent(new Event('focus'))
   await turn()
   assert.deepEqual(requests, ['current', 'current'])
-  header.find('本地素材').dispatchEvent(new Event('click'))
+  findText(header, '本地素材').click()
+  assert.equal(body.closest('[hidden]'), null)
+  assert.equal(body.directoryToken, first)
   await send('reload')
   await send('close')
-  await send('close')
+  await send('close', {})
+  assert.deepEqual(requests, ['current', 'current'])
+  assert.equal(content.querySelector('.tl-workflow-directory-status').textContent, '目录已变更，请重新打开菜单。')
+  await send('reload', first)
+  const refreshed = body.directoryToken
+  assert.ok(refreshed)
+  assert.notEqual(refreshed, first)
+  await send('reload', first)
+  await send('close', first)
+  assert.deepEqual(requests, ['current', 'current', 'refresh'])
+  await send('close', refreshed)
+  await send('close', refreshed)
   assert.deepEqual(requests, ['current', 'current', 'refresh', 'revoke'])
+  assert.equal(body.dataset.listView, 'files-empty')
 })
 
 test('LocalOwner fresh File and Preview do not dispatch a grantless read across a pending scene change', async t => {
@@ -151,7 +173,7 @@ test('LocalOwner fresh File and Preview do not dispatch a grantless read across 
   const preview = host.mount('center', 'preview')
   host.focus()
   await turn()
-  assert.ok(files.content.find('选择文件夹'))
+  assert.ok(files.find('选择文件夹'))
   host.activate('user-profile')
   files.dispose()
   preview.dispose()
@@ -160,7 +182,7 @@ test('LocalOwner fresh File and Preview do not dispatch a grantless read across 
   await host.settle()
   host.focus()
   await host.settle()
-  assert.ok(next.content.find('选择文件夹'))
+  assert.ok(next.find('选择文件夹'))
   next.dispose()
   for (const error of host.errors) t.diagnostic(error.stack)
   assert.deepEqual(host.errors, [])
@@ -178,18 +200,19 @@ test('LocalOwner first picker, remount, replacement and project grants still use
   host.activate('products')
   let files = host.mount('products')
   await host.settle()
-  files.content.find('选择文件夹').dispatchEvent(new Event('click'))
+  files.find('选择文件夹').click()
   await host.settle()
-  assert.ok(files.content.find('sample.txt'))
+  assert.ok(files.find('sample.txt'))
   files.dispose()
   files = host.mount('products')
   await host.settle()
-  assert.ok(files.content.find('sample.txt'))
+  assert.ok(files.find('sample.txt'))
   await rename(root, path.join(scratch, 'old'))
   await mkdir(root)
   host.focus()
   await host.settle()
-  assert.equal(files.content.find('sample.txt'), undefined)
+  assert.equal(files.find('sample.txt'), undefined)
+  assert.ok(!files.content.textContent.includes('sample.txt'))
   assert.match(host.errors[0].message, /工作流目录不可用/)
   files.dispose()
   host.activate('agent-center')
@@ -199,14 +222,14 @@ test('LocalOwner first picker, remount, replacement and project grants still use
   await host.request('agent-center', { operation: 'pick' })
   host.changed('agent-center')
   await host.settle()
-  assert.ok(workflow.content.find('project.txt'))
+  assert.ok(workflow.find('project.txt'))
   workflow.dispose()
   host.activate('center')
   await host.request('center', { operation: 'pick' })
   host.reloadConfig()
   const attached = host.mount('center')
   await host.settle()
-  assert.ok(attached.content.find('project.txt'))
+  assert.ok(attached.find('project.txt'))
   attached.dispose()
 })
 
@@ -224,15 +247,16 @@ test('LocalOwner never treats an invalid picker result or a missing grant root a
   host.choice.filePaths = [root]
   const files = host.mount('center')
   await host.settle()
-  files.content.find('选择文件夹').dispatchEvent(new Event('click'))
+  files.find('选择文件夹').click()
   await host.settle()
-  assert.ok(files.content.find('synthetic.txt'))
+  assert.ok(files.find('synthetic.txt'))
   await rename(root, path.join(scratch, 'moved'))
   host.focus()
   await host.settle()
   assert.equal(host.errors[0].code, 'ENOENT')
-  assert.ok(files.content.find('无法访问所选目录或文件。请重新打开目录。'))
-  assert.equal(files.content.find('synthetic.txt'), undefined)
+  assert.ok(files.find('无法访问所选目录或文件。请重新打开目录。'))
+  assert.equal(files.find('synthetic.txt'), undefined)
+  assert.ok(!files.content.textContent.includes('synthetic.txt'))
   files.dispose()
 })
 

@@ -4,13 +4,18 @@ const assert = require('node:assert/strict')
 const path = require('node:path')
 const { attachAssistantGuest } = require('../enterprise-dsh/assistant-guest.cjs')
 
-test('assistant uses a separate ephemeral partition and grants only its exact main frame', async () => {
+test('assistant uses a separate ephemeral partition and grants only its exact main frame', t => exerciseGuest(t, true))
+test('a matching mount acknowledgement cannot expose a role whose binding was withdrawn', t => exerciseGuest(t, false))
+
+async function exerciseGuest(t, bindingCurrent) {
   const lifetime = new AbortController()
   const host = new AbortController()
+  t.after(() => { lifetime.abort(); host.abort() })
   const handlers = new Map()
   const partition = new EventEmitter()
   let protocol, beforeRequest, beforeHeaders, granted, view, failed
   let mounted = 0
+  let bindingChecks = 0
   let policy = true
   let holdGrant
   const appURL = 'dsh-app://app/'
@@ -78,6 +83,12 @@ test('assistant uses a separate ephemeral partition and grants only its exact ma
           sessionId: 'synthetic-session', bindingRevision: '4', transport,
           frontendRoot: __dirname, preloadPath: path.join(__dirname, 'fixture-preload.cjs'),
           isCurrent: () => policy,
+          async verifyWorkflowBinding(valid, signal) {
+            if (!policy || !valid() || signal.aborted || options.sceneId !== 'products'
+                || options.panelId !== 'native-chat' || options.roleId !== 'product' || options.generation !== 2) return false
+            bindingChecks++
+            return bindingCurrent
+          },
         }
       },
     },
@@ -106,10 +117,23 @@ test('assistant uses a separate ephemeral partition and grants only its exact ma
   await assert.rejects(readTheme({ ...event, senderFrame: { url: appURL } }))
   assert.equal(handlers.has('source-shell:themePublish'), false)
   assert.equal(handlers.has('source-shell:themePreference'), false)
-  await assert.rejects(invoke('native-surface-mounted', event, { ...descriptor, sessionId: 'foreign' }))
+  await assert.rejects(invoke('native-surface-mounted', event, { ...descriptor, sessionId: 'foreign' }),
+    /Invalid assistant mount acknowledgement/)
   await assert.rejects(invoke('native-surface-descriptor', { ...event, senderFrame: { url: appURL } }))
   await assert.rejects(invoke('boot', { ...event, sender: {} }))
+  assert.equal(bindingChecks, 0)
+  if (!bindingCurrent) {
+    await assert.rejects(invoke('native-surface-mounted', event, { ...descriptor }), /Assistant mount binding unavailable/)
+    assert.equal(bindingChecks, 1)
+    assert.equal(mounted, 0)
+    assert.equal(failed, true)
+    assert.equal(guest.isDestroyed(), true)
+    assert.equal(protocol, undefined)
+    assert.equal(themeListeners.size, 0)
+    return
+  }
   await invoke('native-surface-mounted', event, { ...descriptor })
+  assert.equal(bindingChecks, 1)
   assert.equal(mounted, 1)
   publishTheme(theme('light', 'light'))
   publishTheme(theme('system', 'dark'))
@@ -172,7 +196,7 @@ test('assistant uses a separate ephemeral partition and grants only its exact ma
   assert.equal(beforeHeaders, null)
   assert.equal(guest.isDestroyed(), true)
   assert.equal(themeListeners.size, 0)
-})
+}
 
 test('both queues recheck the role binding after the native grant and before forwarding', async t => {
   const lifetime = new AbortController()

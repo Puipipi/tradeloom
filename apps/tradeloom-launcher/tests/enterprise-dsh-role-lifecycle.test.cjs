@@ -339,8 +339,12 @@ async function workbookTabs(d, scene = 'user-profile') {
         || this.children.map(n => n.querySelector(q)).find(Boolean)
     }
     addEventListener(k, fn) { this[k] = fn }
-    setAttribute(k, v) { if (k === 'aria-selected') this.selected = v === 'true'; else this[k] = v }
-    removeAttribute() {}
+    #attributes = new Map()
+    getAttribute(k) { return this.#attributes.get(k) ?? null }
+    setAttribute(k, v) { this.#attributes.set(k, String(v)) }
+    removeAttribute(k) { this.#attributes.delete(k) }
+    get role() { return this.getAttribute('role') }
+    get selected() { return this.getAttribute('aria-selected') === 'true' }
     closest() {}
     focus() {}
     getBoundingClientRect() { return { left: 0, top: 0, right: 420, bottom: 360, width: 420, height: 360 } }
@@ -383,6 +387,8 @@ async function workbookTabs(d, scene = 'user-profile') {
   return {
     dispose,
     afterSlow: () => slow(),
+    title: header.querySelector('.panel-title'),
+    selectedTab: () => viewport.querySelector('.business-assistant-tabs').querySelector('[aria-selected="true"]'),
     status: () => content.querySelector('.reserved-copy'),
     popout: () => header.querySelector('.icon-control'),
     product() {
@@ -594,14 +600,24 @@ test('a temporary tab switch revalidates the fixed workbook guest without restar
     })),
   })
   const before = await catalog(original)
+  const workbook = tabs.selectedTab()
+  assert.equal(workbook.role, 'tab')
+  assert.equal(workbook.dataset.assistantTabRole, 'user-profile')
+  assert.equal(tabs.title.getAttribute('aria-hidden'), 'true')
+  const hint = workbook.getAttribute('aria-description')
+  assert.match(hint, /确认是否读到单元格/)
+  assert.ok(workbook.title.includes(hint))
   tabs.product()
   await d.ready()
   const product = d.visible()
   assert.equal(product.descriptor.roleId, 'product')
+  assert.equal(tabs.selectedTab().dataset.assistantTabRole, 'product')
+  assert.equal(tabs.selectedTab().getAttribute('aria-description'), null)
   await assert.rejects(catalog(original))
   tabs.close()
   await d.ready()
   assert.equal(d.visible().descriptor.roleId, 'user-profile')
+  assert.equal(tabs.selectedTab().getAttribute('aria-description'), hint)
   assert.equal(d.hosts.length, 2)
   assert.equal(d.visible(), original)
   assert.ok(product.isDestroyed())
@@ -610,6 +626,7 @@ test('a temporary tab switch revalidates the fixed workbook guest without restar
   await d.ready()
   assert.equal(original.isDestroyed(), false)
   tabs.dispose('discard')
+  assert.equal(tabs.title.getAttribute('aria-hidden'), null)
   assert.ok(original.isDestroyed())
 })
 

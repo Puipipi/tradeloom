@@ -35,8 +35,22 @@ function stage() {
 const staged = stage()
 const transition = section(staged.get('renderer.js'), 'function commitScenario(scene)', '  // Advance the bridge generation')
 assert(transition.indexOf('activateLocalScene') > 0 && transition.indexOf('activateLocalScene') < transition.indexOf('clearScene('))
+// The extracted function normally closes over the renderer's normalized scene list.
+const sceneData = (...ids) => ({ scenes: ids.map(id => ({ id })) })
 const leave = vm.compileFunction('let currentTab = "agent-center", activePanelDragCancel\n' + transition +
-  '\n}\ncommitScenario({id:"products"})', ['window','clearScene'])
+  '\n}\ncommitScenario({id:"products"})', ['window','clearScene','data'])
+
+test('departure checks outgoing focus only when the active scene has been removed', () => {
+  for (const retained of [true, false]) {
+    const calls = []
+    const window = {
+      document: { activeElement: { closest() { calls.push('focus check'); return null } } },
+      enterpriseWorkbench: { activateLocalScene(id) { calls.push(id) } },
+    }
+    leave(window, () => calls.push('clear'), retained ? sceneData('agent-center', 'products') : sceneData('products'))
+    assert.deepEqual(calls, retained ? ['products', 'clear'] : ['focus check', 'products', 'clear'])
+  }
+})
 
 // Keep the existing test setup for real host, guest, shortcut dispatcher and synthetic session.
 const keyboard = path.join(__dirname, 'enterprise-dsh-scene-input.test.cjs')
@@ -168,7 +182,7 @@ async function workflow(t) {
       } else assert(!hit(800,700) && !hit(800,150))
     }
     function exit(checkQueued=false) {
-      leave(window,env.cleanups.size ? f.api.clearScene : assert.fail)
+      leave(window,env.cleanups.size ? f.api.clearScene : assert.fail,sceneData('agent-center', 'products'))
       f.notify([], [panel])
       assert.deepEqual(removed.at(-1),[id,'scene-change',generation])
       verify(null)
