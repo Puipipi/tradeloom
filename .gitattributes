@@ -581,3 +581,5 @@ apps/tradeloom-launcher/dsh-upgrades/0.2.2-rc.3/host-bridge-rc3.patch text eol=l
 /enterprise_portal/static/enterprise_portal/receipt-ocr/v1/chi_sim.traineddata binary
 /enterprise_portal/static/enterprise_portal/receipt-ocr/v1/LICENSE-core.txt binary
 /enterprise_portal/static/enterprise_portal/receipt-ocr/v1/LICENSE-data.txt binary
+
+packages/tradeloom-shell/local-directory.cjs -text
