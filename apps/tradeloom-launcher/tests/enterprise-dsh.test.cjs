@@ -3171,11 +3171,11 @@ test('the isolated host themes fixed panes and opens authenticated previews in t
 
   const orderId = 'e2911d86-7ff4-41a2-81e4-94df0d4d6145'
   for (const [scene, canQuote] of [['trade-tasks', false], ['trade-operations', true],
-    ['trade-shipping', true], ['trade-operations', false]]) {
+    ['trade-shipping', true], ['trade-operations', false], ['erpnext', true]]) {
     const role = scene === 'trade-tasks' ? 'member' : 'owner'
     const personal = role === 'owner' ? ['trade-operations'] : ['trade-tasks']
     if (canQuote) personal.push('quotations')
-    policy = { ...verified, role, capabilities: { business_data: role === 'owner' }, workbench: { personal } }
+    policy = { ...verified, role, capabilities: { business_data: role === 'owner', erpnext_status: scene === 'erpnext' }, workbench: { personal } }
     const desktop = await openEnterpriseWorkbench({
       BrowserWindow: Window, WebContentsView: View, origin: 'https://example.test', session, mode: 'personal',
     })
@@ -3197,10 +3197,13 @@ test('the isolated host themes fixed panes and opens authenticated previews in t
       assert.equal(panel.webContents.backgroundThrottling, false)
       assert.equal(panel.options.webPreferences.contextIsolation, true)
       assert.equal(panel.options.webPreferences.nodeIntegration, false)
-      assert.equal(panel.webContents.getURL(), 'https://example.test/enterprise/workbench/panes/' + scene + '/')
+      const pane = '/enterprise/workbench/panes/' + (scene === 'erpnext' ? 'trade-operations' : scene) + '/'
+      assert.equal(panel.webContents.getURL(), 'https://example.test' + pane + (scene === 'erpnext' ? '?workspace=erp' : ''))
       for (const [target, allowed] of [
-        ['/enterprise/workbench/panes/' + scene + '/?order=12&tab=items&copy=1', true],
-        ['/enterprise/workbench/panes/' + scene + '/', true],
+        [pane + '?order=12&tab=items&copy=1', true],
+        [pane, true],
+        ['/enterprise/workbench/panes/erpnext-status/', scene === 'erpnext'],
+        ['/enterprise/workbench/panes/erpnext-status/?workspace=erp', false],
         ['/enterprise/workbench/panes/trade-shipping/?order=' + orderId + '&tab=items&copy=1', role === 'owner'],
         ['/enterprise/workbench/panes/trade-operations/?order=' + orderId, role === 'owner'],
         ['/enterprise/workbench/panes/trade-tasks/?order=' + orderId, role === 'member'],
@@ -3215,7 +3218,7 @@ test('the isolated host themes fixed panes and opens authenticated previews in t
         }
       }
       const guest = panel.webContents
-      const destination = guest.getURL() + '?order=' + orderId + '&tab=design'
+      const destination = new URL(pane + '?order=' + orderId + '&tab=design', guest.getURL()).href
       const eventData = { url: destination, isMainFrame: true, preventDefault() { assert.fail('valid redirect blocked') } }
       guest.emit('did-start-navigation', eventData)
       guest.emit('will-redirect', eventData, destination, false, true)
@@ -3238,7 +3241,7 @@ test('the isolated host themes fixed panes and opens authenticated previews in t
       guest.emit('did-fail-load', {}, -101, '', destination, false)
       assert.equal(guest.isDestroyed(), false)
       ipc.emit('enterprise-dsh:place', event, [scene + '/business-main', [0, 0, 600, 600]])
-      if (scene === 'trade-operations') {
+      if (scene === 'trade-operations' || scene === 'erpnext') {
         guest.ipc.emit('tradeloom:document-edited', { senderFrame: guest.mainFrame })
         const id = scene + '/business-main'
         ipc.emit('enterprise-dsh:remove', event, id, 'scene-change')
@@ -3258,6 +3261,35 @@ test('the isolated host themes fixed panes and opens authenticated previews in t
       assert.equal(guest.isDestroyed(), true)
       assert.equal(failed, scene + '/business-main')
     } finally { desktop.destroy() }
+  }
+
+  for (const [status, query] of [[403, '?workspace=erp'], [204, '?workspace=erp'], [200, ''], [200, '?workspace=other']]) {
+    const base = 'https://example.test/enterprise/workbench/panes/trade-operations/'
+    const id = 'erpnext/business-main'
+    const loads = []
+    const original = Contents.prototype.loadURL
+    const mocked = t.mock.method(Contents.prototype, 'loadURL', async function (url) {
+      if (!url.startsWith(base)) return original.call(this, url)
+      loads.push(url)
+      this.mainFrame.url = base + query
+      this.emit('did-navigate', {}, this.mainFrame.url, status)
+      this.emit('dom-ready')
+    })
+    policy = { ...verified, workbench: { personal: ['trade-operations'] } }
+    const desktop = await openEnterpriseWorkbench({
+      BrowserWindow: Window, WebContentsView: View, origin: 'https://example.test', session, mode: 'personal',
+    })
+    try {
+      const { ipc, mainFrame } = desktop.webContents
+      const failures = []
+      desktop.webContents.on('enterprise-dsh:panel-unavailable', key => failures.push(key))
+      ipc.emit('enterprise-dsh:active-local-scene', { senderFrame: mainFrame }, 'erpnext')
+      ipc.emit('enterprise-dsh:place', { senderFrame: mainFrame }, [id, [0, 0, 600, 600]])
+      await new Promise(resolve => setImmediate(resolve))
+      assert.deepEqual(loads, [base + '?workspace=erp'])
+      assert.deepEqual(failures, [id])
+      assert.equal(desktop.views.length, 0)
+    } finally { mocked.mock.restore(); desktop.destroy() }
   }
 
   policy = { ...verified, workbench: { personal: ['records', 'trade-operations', 'customers', 'quotations'] } }
@@ -3748,6 +3780,33 @@ test('component groups respect scene layout, explicit splits and permission chan
   assert.equal(reopen().length, 3, 'explicit splits take precedence during recovery')
 })
 
+test('center resize only repaints the fixed owner seat and the paired ERP view', t => {
+  const { stageRenderer } = require('../enterprise-dsh/stage-renderer.cjs')
+  const root = mkdtempSync(path.join(tmpdir(), 'tl-center-resize-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  stageRenderer(root)
+  const read = name => readFileSync(path.join(root, 'replica-ui', name), 'utf8')
+  const scope = { addEventListener() {} }
+  runInNewContext(read('panel-tabs.js'), { window: scope, document: scope })
+  const rendered = []
+  scope.sourcePanelTabs.render = info => rendered.push(info.sceneId)
+  const source = read('panel-interactions.js')
+  const update = runInNewContext(source.slice(source.indexOf('function updateClosedProjectionHandles('),
+    source.indexOf('function visiblePanelsIn(')) + '; updateClosedProjectionHandles', {
+    window: scope, closedPanelProjectionFor: () => null, applyClosedPanelReflow() {},
+  })
+  const seat = { id: 'center/native-chat', fixed: true, roleId: 'center' }
+  const panel = (fixedAssistant, panelId = 'center-chat') => ({ dataset: { panelId }, __meta: { fixedAssistant } })
+  for (const panels of [[], [panel()], [panel({ ...seat, fixed: false })],
+    [panel({ ...seat, roleId: 'product' })], [panel({ ...seat, id: 'products/native-chat' })],
+    [panel(seat, 'overview')]]) update({}, { sceneId: 'center', panels })
+  update({}, { sceneId: 'erpnext', panels: [panel()] })
+  assert.deepEqual(rendered, [])
+  update({}, { sceneId: 'center', panels: [panel(seat)] })
+  update({}, { sceneId: 'erpnext', panels: [panel(), panel()] })
+  assert.deepEqual(rendered, ['center', 'erpnext'])
+})
+
 test('enterprise navigation projects only granted documents, with scrollable tabs and legible default tabs', t => {
   const { stageRenderer } = require('../enterprise-dsh/stage-renderer.cjs')
   const root = mkdtempSync(path.join(tmpdir(), 'tl-business-nav-'))
@@ -3759,8 +3818,8 @@ test('enterprise navigation projects only granted documents, with scrollable tab
   const begin = renderer.indexOf("    if (config.mode === 'personal') {")
   const render = renderer.slice(begin, renderer.indexOf("    document.getElementById('brand-tip')", begin))
   const permissions = ['records', 'quotations', 'trade-operations', 'trade-tasks', 'products', 'customers', 'workflows', 'orders', 'deliveries']
-  function desktop(role, personal = permissions, storage = {}) {
-    const projection = projectWorkbench({ ...verified, role, workbench: { personal } }, 'personal')
+  function desktop(role, personal = permissions, storage = {}, capabilities = verified.capabilities) {
+    const projection = projectWorkbench({ ...verified, role, capabilities, workbench: { personal } }, 'personal')
     const scope = { addEventListener() {}, localStorage: { getItem: key => storage[key] ?? null } }
     const context = { window: scope, document: scope, data: {}, config: {
       ...projection, routes: [...projection.routes.keys()], assistantSeats: [...projection.assistantSeats.values()],
@@ -3771,13 +3830,39 @@ test('enterprise navigation projects only granted documents, with scrollable tab
     runInNewContext(source + render, context)
     runInNewContext(read('panel-tabs.js'), context)
     const scene = id => context.data.scenes.find(scene => scene.id === id)
-    const groups = id => JSON.parse(JSON.stringify(scope.sourcePanelTabs.groups({ sceneId: id, geometry: scene(id).panels })))
+    const groups = (id, width = 1200) => JSON.parse(JSON.stringify(scope.sourcePanelTabs.groups({
+      sceneId: id, geometry: scene(id).panels,
+      panels: id !== 'erpnext' ? undefined : scene(id).panels.map(panel => ({ dataset: { panelId: panel.id }, __meta: panel,
+        closest: () => ({ clientWidth: width }) })),
+    })))
     return { scene, groups, projection, data: context.data }
   }
+  const statusOnly = desktop('owner', ['records'])
+  assert.equal(statusOnly.scene('erpnext').name, 'ERP 库存与采购')
+  assert.equal(statusOnly.projection.routes.get('erpnext/business-main'), '/enterprise/workbench/panes/erpnext-status/')
   const owner = desktop('owner')
   const { routes, assistantSeats } = owner.projection
+  assert.equal(owner.data.scenes.filter(scene => scene.id === 'erpnext').length, 1)
+  assert.ok(owner.data.scenes.findIndex(scene => scene.id === 'erpnext') < owner.data.scenes.findIndex(scene => scene.id === 'trade-operations'))
+  const full = desktop('owner', permissions, {}, { ...verified.capabilities,
+    owner_tools: true, local_workbench: true, business_data: true, order_followup: true })
+  const erp = full.scene('erpnext')
+  assert.equal(erp.panels.length, 2)
+  assert.equal(erp.panels[0].w, 3)
+  assert.equal(erp.panels[1].w, 1)
+  assert.equal(erp.panels[1].surfaceId, 'center/native-chat')
+  assert.ok(!full.projection.assistantSeats.has('erpnext/native-chat'))
+  assert.deepEqual(full.groups('erpnext', 1040).map(group => group.tabs), [['business-main'], ['erp-center']])
+  assert.deepEqual(full.groups('erpnext', 1039).map(group => group.tabs), [['business-main', 'erp-center']])
+  assert.equal(full.groups('erpnext', 1040).length, 2, 'narrow display did not overwrite the wide layout')
+  const savedERP = [{ slot: 'business-main', tabs: ['business-main', 'erp-center'], active: 'erp-center' }]
+  const stacked = desktop('owner', permissions, { 'uiScenePanelTabs:v1': JSON.stringify({ erpnext: savedERP }) },
+    { ...verified.capabilities, owner_tools: true, local_workbench: true, business_data: true, order_followup: true })
+  assert.deepEqual(stacked.groups('erpnext', 1400), savedERP)
+  assert.equal(desktop('owner', permissions, {}, {}).scene('erpnext'), undefined)
+  assert.ok(desktop('owner', permissions, {}, {}).scene('trade-operations'))
   for (const [scene, label, path] of [
-    ['erpnext', 'ERP 库存与采购', 'erpnext-status'],
+    ['erpnext', 'ERP 工作台', 'trade-operations'],
     ['trade-operations', '生产与采购', 'trade-operations'],
     ['trade-shipping', '出货与收款', 'trade-shipping'],
   ]) {

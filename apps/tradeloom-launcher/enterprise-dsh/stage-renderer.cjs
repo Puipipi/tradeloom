@@ -249,13 +249,14 @@ body.enterprise-account-visible #btn-toolbar-overflow {
   tabs = replace(tabs, '    if (!drag.moved && Math.hypot', `    if ((event.pointerType === 'mouse' && !(event.buttons & 1)) || !drag.button.isConnected) return cancel()
     if (!drag.moved && Math.hypot`)
   tabs += '\n' + readFileSync(path.join(__dirname, 'panel-motion.js'), 'utf8')
-  writeFileSync(tabsFile, replace(tabs, 'window.sourcePanelTabs = { storageKey', 'window.sourcePanelTabs = { activate, entries, clearTemporaryTabs, storageKey'))
+  writeFileSync(tabsFile, replace(tabs, 'window.sourcePanelTabs = { storageKey', 'window.sourcePanelTabs = { activate, entries, clearTemporaryTabs, ownerCenter, storageKey'))
 
   interactions = interactions.replaceAll('\r\n', '\n')
-  // A grid resize can cross the ERP split threshold without remounting either guest.
+  // Only ERP and an owner center with the fixed chat seat have a responsive split.
+  // Ordinary center tabs were already rendered by applyClosedPanels during mount.
   const projectionHook = '  function updateClosedProjectionHandles(grid, info) {'
   interactions = replace(interactions, projectionHook, projectionHook +
-    "\n    if ((info.sceneId === 'erpnext' && info.panels.length === 2) || info.sceneId === 'center') window.sourcePanelTabs?.render(info)")
+    "\n    if ((info.sceneId === 'erpnext' && info.panels.length === 2) || window.sourcePanelTabs?.ownerCenter?.(info)) window.sourcePanelTabs?.render(info)")
   // Use the existing projected tree, leaving the original four-panel grid available for ungrouping.
   const centerGuard = "    if (info.sceneId === 'center' && defaultClosedPanelIds(info).includes('center-chat')"
   interactions = replace(interactions, centerGuard, `    if (info.sceneId === 'center' && visible.size === 2 && visible.has('overview') && visible.has('center-chat')) {

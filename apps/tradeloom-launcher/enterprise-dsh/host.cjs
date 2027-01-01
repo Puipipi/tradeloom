@@ -2971,19 +2971,24 @@ async function openEnterpriseWorkbench({
         && lastWorkflow && lastWorkflow.revision === projection.revision && activePanel(id)
         && canRecallWorkflow() && lastWorkflow.until > Date.now() && lastWorkflow
       if (id === workflowPanel) clearWorkflowChoice()
-      const target = initialAccess ?? (chosen ? chosen.href : new URL(restore || route, base).href)
+      // Only the first GET in the ERP scene selects the queue. Keep the
+      // canonical route for navigation, draft protection and form redirects.
+      const erpQueue = id === 'erpnext/business-main' && canOpenErpNext
+        && route === originalPaneRoutes.production && projection.routes.has('trade-operations/business-main')
+      const home = erpQueue ? route + '?workspace=erp' : route
+      const target = initialAccess ?? (chosen ? chosen.href : new URL(restore || home, base).href)
       if (chosen) panel.pendingWorkflowTab = { href: target, generation: navigation + 1, until: chosen.until, restoring: true }
       // An HTTP error page can finish loading. Observe only this initial
-      // overview or workflow canvas, never later form results or navigation.
+      // overview, ERP queue or workflow canvas, never later form submissions.
       const guardInitial = mode === 'personal' && (
         (id === 'center/business-main' && route === originalPaneRoutes.overview)
-        || (id === workflowPanel && route === originalPaneRoutes.workflowCanvas)
+        || erpQueue || (id === workflowPanel && route === originalPaneRoutes.workflowCanvas)
       )
       const wrongDestination = url => typeof url !== 'string'
-        || (chosen ? url !== target : url.split(/[?#]/, 1)[0] !== target)
+        || (chosen || erpQueue ? url !== target : url.split(/[?#]/, 1)[0] !== target)
       let failedInitial = false
       const onInitialCommit = (_event, url, status) => {
-        failedInitial = (chosen ? status !== 200 : status >= 400 && status < 600) || wrongDestination(url)
+        failedInitial = (chosen || erpQueue ? status !== 200 : status >= 400 && status < 600) || wrongDestination(url)
         if (id === workflowPanel && status === 200 && !failedInitial && stillCurrent()
             && panels.get(id) === panel && !guest.isDestroyed()) {
           panel.preparingCanvas = true
