@@ -297,7 +297,8 @@ function openConfiguredWorkbench(options) {
       ...authority, ...localProvider, localOwnerPersonal: localBusiness,
     }) : null
   const nativeAssistant = localBusiness && authority && fs.existsSync(assistantModule)
-    && fs.existsSync(path.join(path.dirname(host), 'original-runtime', 'release-manifest.json'))
+    && (fs.existsSync(path.join(path.dirname(host), 'original-runtime-desktop040', 'release-manifest.json'))
+      || fs.existsSync(path.join(path.dirname(host), 'original-runtime', 'release-manifest.json')))
     ? require(assistantModule).createAssistantProvider({
       origin: options.origin, session: options.session, ownsSession: authority.ownsSession,
       profileBase: path.join(app.getPath('userData'), 'original-assistant-profiles'),
